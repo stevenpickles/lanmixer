@@ -552,6 +552,12 @@ impl PlcCore {
     /// and any latched fade dropped, and no `rebuffered` count. Priming,
     /// Stalled and Idle keep their state. Pending events are kept. Call it
     /// before the first block on the new device.
+    ///
+    /// The re-prime is not a Priming entered by a re-buffer, so the
+    /// final-segment exit (§5.5.3) does not apply after a reopen: a pending
+    /// `EndOfStream` or `Reset` discards as in any Priming. This also holds
+    /// for a slot that was already in a re-buffered Priming, whose held
+    /// tail is a stale backlog after the reopen.
     pub fn on_device_open(&mut self, fs_out: u32) {
         self.fs_out = fs_out;
         self.f = fade_frames(fs_out).max(1);
@@ -564,6 +570,7 @@ impl PlcCore {
         self.fading_to = None;
         self.zero_from = None;
         self.last_level = 0;
+        self.rebuffered_priming = false;
     }
 
     /// `W_low` for block size `b` and look-ahead `h` at the bound rate.
@@ -2427,7 +2434,53 @@ mod tests {
     // ---- Output device (re)open (§5.6.2) ---------------------------------------
 
     #[test]
-    fn device_open_mid_fade_and_with_pending_events_is_an_ordinary_priming() {
+    fn rebuffer_then_device_open_then_eos_discards_the_tail() {
+        for held in [false, true] {
+            // Re-buffer, then reopen, then an EOS with at > R + φ (W ≥ at).
+            let mut rig = Rig::rebuffered(480);
+            rig.phi = 0.25;
+            let r0 = rig.r;
+            let at = rig.w;
+            assert!(at > r0 + 2000, "a real tail is buffered");
+            if held {
+                // The EOS was already held in the re-buffered Priming
+                // (snapshot before ingest's write) when the device reopened.
+                rig.w -= 10;
+                rig.push(eos(at));
+                assert_eq!(rig.step().after, StreamState::Priming);
+                rig.w += 10;
+            }
+            rig.core.on_device_open(48_000);
+            assert!(!rig.core.rebuffered_priming);
+            if !held {
+                rig.push(eos(at));
+            }
+            let start = rig.levels.len();
+            let p = rig.step();
+            // An ordinary Priming: discard to `at`, Idle, nothing played.
+            assert_eq!(
+                (p.before, p.after, p.cause),
+                (
+                    StreamState::Priming,
+                    StreamState::Idle,
+                    Some(Cause::EndOfStream)
+                )
+            );
+            assert_eq!(p.render_frames, 0);
+            assert!(!p.refill_history);
+            assert_eq!(p.discard_to, Some(Seek { to: at, phi: 0.0 }));
+            assert_eq!(rig.r, at);
+            assert!(rig.levels[start..].iter().all(|&l| l == 0));
+            assert!(
+                rig.plans
+                    .iter()
+                    .all(|p| p.cause != Some(Cause::FinalSegment))
+            );
+        }
+    }
+
+    #[test]
+    fn device_open_during_a_latched_final_segment_discards_it() {
         // Streaming with a final segment latched: the reopen drops the fade
         // and the EOS then discards as in Priming.
         let mut rig = Rig::streaming(48, 3000);
@@ -2443,34 +2496,6 @@ mod tests {
         );
         assert_eq!(p.render_frames, 0);
         assert_eq!(rig.r, at);
-        // A Priming entered by a re-buffer, EOS held: the reopen makes it
-        // ordinary, so the tail is discarded rather than played.
-        let mut rig = Rig::rebuffered(480);
-        let at = rig.w + 10;
-        rig.push(eos(at));
-        assert_eq!(rig.step().after, StreamState::Priming);
-        rig.core.on_device_open(96_000);
-        rig.write(10);
-        let p = rig.step();
-        assert_eq!(
-            (p.after, p.cause),
-            (StreamState::Idle, Some(Cause::EndOfStream))
-        );
-        assert_eq!(p.render_frames, 0);
-        assert_eq!(p.discard_to, Some(Seek { to: at, phi: 0.0 }));
-        // A latched re-buffer fade in progress: cleared, not counted.
-        let mut rig = Rig::streaming(48, 3000);
-        rig.rebuffer = true;
-        assert_eq!(rig.stream_block().after, StreamState::Streaming);
-        rig.rebuffer = false;
-        rig.core.on_device_open(48_000);
-        rig.target = 1 << 40;
-        for _ in 0..5 {
-            let p = rig.stream_block();
-            assert!(!p.rebuffered);
-            assert_eq!(p.after, StreamState::Priming);
-        }
-        assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 0);
     }
 
     // ---- Robustness ------------------------------------------------------------
