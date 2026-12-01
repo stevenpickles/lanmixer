@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec2"
 created_at: "2026-12-01T21:08:16Z"
-updated_at: "2026-12-01T21:19:04Z"
+updated_at: "2026-12-01T21:29:44Z"
 ---
 ## Requirements
 
@@ -75,3 +75,28 @@ Noticed, not changed (out of scope): §5.11 "Validation scope" and several B.1 r
 Notes added on 8cf6ce (code changes: on_device_open(fs_out) + streamed=false, fs_in target clear compared with the last update's rate, ρ-lag docs, initial rho = 1.0), 6e253b (ρ lag, ρ_nom before the first step 7, re-prime on reopen, set_capture_block_frames timing, reader bound) and aa635f (model the lag, long-outage probe range including the 3 s release, reopen/fs_in rows).
 
 Verification: re-read every changed paragraph against clock.rs (hint_ns, on_pre latches, Dll::step/rephase, read_dll, Target::update, PiLoop::update, SlotClock::pre_block/post_block/on_device_open) and plc.rs (BlockInput.rho before block). I recomputed the 433 example in integer ns.
+
+## [opus-spec2] 2026-12-01 21:29 UTC · handoff
+Gate 2 round 1 fixes. Merged origin/dev first. Lines refer to post-change docs/SPEC.md.
+- B1: the lag is now defined on δ (§5.5 "One-block δ lag", ~1276-1305).
+  - A block uses ρ = ρ_nom·(1+δ). δ comes from the previous step 7. ρ_nom uses the fs_in bound at the block start and the current fs_out.
+  - δ = 0 before the first step 7, after a new generation and after a reopen.
+  - After an fs_in rebind or an fs_out change, the old ρ is never reused.
+  - Step 7 (~1265-1273) now gives "the δ for the next block".
+  - Made consistent:
+    - §5.5.3 no-Priming-exit-in-rebind-block (~1519-1523): ρ_nom belongs to the new binding;
+    - §5.6.2 Fill (~1800-1804);
+    - §5.6.2 Device (re)open (~1764-1769): δ = 0, and the first block renders at the new ρ_nom;
+    - §5.6.3 last bullet (~1945-1947).
+- N1: the reopen re-prime is an ordinary Priming (~1770-1776). The final-segment exit does not apply, a pending EOS/Reset discards, and the stale tail is dropped. B.1 reopen row updated.
+- N2: §5.6.3 "A rise that re-buffers" (~1884-1893). While a re-buffer fade is latched (B < F), there is no re-acquire, no pending re-acquire, and no `reacquires` count. Code fix noted on 8cf6ce.
+- N3: the rationale now says the reopened loop is in acquisition, so about 25 s per 50 ms at 2000 ppm, with pitch offset, TH-6 missed and ring pressure (~1776-1782).
+- N4: §5.3.4 Streaming and Concealing rows gain "Output device (re)open → Priming" (~1029-1030).
+- N5: §5.6.4 fs_in change (~2090-2097). The after-lock rise rule applies if the slot has locked; otherwise the pre-lock rule.
+- N6: TH-8 and TH-9 are judged on step 7's δ and mode (~1303-1305).
+- N7:
+  - k2 wording is 20 ppm at 0.3 ms and 45 ppm at 0.6 ms, in §5.6.2 (~1575-1577) and the B.1 row (~2759);
+  - ē restarts from the e of the first update after the change, the same block's (~1846-1849, matches code);
+  - long lines re-wrapped (§5.6.2 seed, plausibility, reader bound, fill; §5.6.3 start; §5.6.4 pause freeze; §5.12).
+- B.1: only the reopen and k2 rows were touched.
+- Notes added on 8cf6ce, 6e253b and aa635f.

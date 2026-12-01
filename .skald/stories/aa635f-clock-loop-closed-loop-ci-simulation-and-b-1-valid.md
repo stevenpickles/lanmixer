@@ -5,7 +5,7 @@ rank: 590
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["68b97d", "88fc99", "a24577"]
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-01T21:18:39Z"
+updated_at: "2026-12-01T21:29:14Z"
 ---
 ## Requirements
 
@@ -51,3 +51,9 @@ From 070a65 (SPEC clock follow-ups), wording changes for the simulation. Lines a
 - §5.6.2 "Long gaps" (~1545-1556) and the new B.1 row "DLL gain k2 = K2·Δt after a long gap" (~2716): k2 is unbounded. One point moves r by K2·Δt·(e/r), about 7 ppm per second of gap at 0.3 ms error. Please probe TH-15 with shifted outages from about 3 s (the §5.3.4 stall release bounds production at about 3.1 s) up to 10-30 s (the review's case, which needs a harness that skips the release). Report the rate jump, the peak |δ − d| and the TH-15 recovery, so that a k2 bound can be decided. Add the result to that B.1 row.
 - §5.6.2 device (re)open (~1740-1760): slots re-prime, the loop restarts as a first Streaming, and fs_out may change. That B.1 row stays provisional and is unsimulated; it is not in your matrix unless Gate 1 adds it.
 - §5.6.4 fs_in change within a generation (~2048): the target state is cleared and the lock is kept. That matters only if a format-change scenario is simulated.
+
+## [opus-spec2] 2026-12-01 21:29 UTC
+From 070a65 Gate 2 round 1. Lines refer to post-change docs/SPEC.md.
+- §5.5 "One-block δ lag" (~1276-1305): model it on δ. Block j+1 renders with ρ_nom·(1+δ_j). TH-8 and TH-9 are judged on the δ and the mode as step 7 leaves them, not on the lagged applied value.
+- §5.6.3 (~1884-1893): with B < F (render 48 at 48 kHz), a re-buffer fade spans blocks, and no re-acquire may happen while it is latched. The merged code currently counts one (fixed by 8cf6ce), so the burst-step run at render 48 may show reacquires = 1 until 8cf6ce lands.
+- The k2 B.1 row wording is corrected: at the 3 s release, about 20 ppm for 0.3 ms and 45 ppm for 0.6 ms.

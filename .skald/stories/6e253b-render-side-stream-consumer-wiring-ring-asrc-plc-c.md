@@ -5,7 +5,7 @@ rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "a24577", "acdf5f"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T21:18:39Z"
+updated_at: "2026-12-01T21:29:14Z"
 ---
 ## Requirements
 
@@ -44,3 +44,9 @@ From 070a65 (SPEC clock follow-ups), contract changes for the render wiring. Lin
 - §5.6.2 "Device (re)open" (~1740-1760) and §5.3.4 (~1091): on a (re)open, any slot still in Streaming or Concealing re-primes. It enters Priming with R kept and debt dropped, with no `rebuffers` count. Do not restart the loop in place. `fs_out` may change: rebuild ρ_nom, T_block and W_low, and call `RenderDll::on_device_open(fs_out)` and `SlotClock::on_device_open(fs_out)` (the new signature from 8cf6ce).
 - §5.6.4 (~1936): call `set_capture_block_frames` from the session's client_hello before the first datagram of each generation is processed.
 - §5.6.2 "Reader bound" (~1722): the seqlock reader makes 5 attempts at most, then keeps the previous block's tuple. The burst word is separate.
+
+## [opus-spec2] 2026-12-01 21:29 UTC
+From 070a65 Gate 2 round 1 (supersedes the ρ-lag part of my earlier note). Lines refer to post-change docs/SPEC.md.
+- §5.5 "One-block δ lag" (~1276-1305): compose ρ for each block as ρ_nom·(1+δ). Take δ from the previous step 7, ρ_nom from the fs_in bound at the block start, and the current fs_out. Never use a ρ built from the old rates after an fs_in rebind or a reopen at another fs_out. δ = 0 after a new generation or a reopen. Unless 8cf6ce makes `SlotClock::rho()` do this itself, compose from `delta_ppm()`/δ.
+- Reopen re-prime (§5.6.2 ~1764-1783; §5.3.4 rows ~1029-1030): this is an ORDINARY Priming, not one entered by a re-buffer. The final-segment exit does not apply: a pending EOS or Reset discards as in Priming, and the stale tail is dropped. It is not counted in `rebuffers`.
+- §5.6.3 (~1884-1893): no re-acquire while a re-buffer fade is latched. 8cf6ce fixes the clock side, but the consumer may need to pass the latched state through.
