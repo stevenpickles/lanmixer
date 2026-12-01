@@ -1,12 +1,12 @@
 ---
 title: "Follow-ups: reopen/latched-fade edge cases, plc docs, flaky mock tests"
-status: "review"
-rank: 10
+status: "done"
+rank: 230
 tags: ["epic:m1-core", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: []
 assignee: "opus-fu"
 created_at: "2026-12-01T22:19:26Z"
-updated_at: "2026-12-01T22:45:22Z"
+updated_at: "2026-12-01T23:01:40Z"
 ---
 ## Requirements
 
@@ -36,3 +36,6 @@ Done: items 1-5 and Gate 2 context (a)-(e).
 SPEC: 5.5.3 (latched-fade zero_from sentence; first-block cause; exception ends on device reopen), 5.6.2 (latched fade abandoned at reopen; re-buffered Priming becomes ordinary), 5.6.3 (pending re-acquire gated; Primed exit with a pending final segment). Did not touch 5.6.4, 5.11, B.1.
 5: mock.rs wall-clock tests now poll for their condition (30 s bound) instead of fixed sleeps; the block-count upper bound is derived from elapsed time (driver never fires early), so it holds under load. Wall-clock pacing kept, since that is what they test.
 Verify: fmt, clippy -D warnings, test debug+release, doc -D warnings, all --locked; LANMIXER_PLC_SEED 0,3,7,11,12,13,99,1234,2026,31337,55555,271828,424242,8675309,987654321,3735928559,u64::MAX pass. cargo-mutants is not installed; manual mutants on both fixes (negate/remove guard, && -> ||) are all caught except zero_from.or(front_at) -> front_at, which is equivalent (a Front latch already holds the same at).
+
+## [fable] 2026-12-01 23:01 UTC · decision
+Gate 2 (Fable): APPROVE. zero_from fix correct for every latch/front combination; run_random invariant sound; clock gate correct; mock tests still meaningful; 5/7 mutants killed (2 equivalent or near-equivalent). Non-blocking: 017cf5.
