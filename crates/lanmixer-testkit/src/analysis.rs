@@ -29,8 +29,20 @@
 //!   tones must be at least 11 bins apart.
 //! - **Band power.** [`band_power_db`] counts the DC and Nyquist bins at half
 //!   weight relative to a tone, i.e. it halves their power.
-//! - **Silence.** An all-zero record panics (no signal to measure against),
-//!   so dead output cannot pass an absolute threshold.
+//! - **Silence.** Only an exactly all-zero record panics (no signal to
+//!   measure against). Near-silence does not: a 1e-30-amplitude record reads
+//!   about -600 dB from [`band_power_db`] (the review estimated -786 dB; the
+//!   exact figure depends on the signal, the point is it is finite), so it
+//!   passes any absolute threshold. Callers that assert an absolute level (band power, spur
+//!   level) must also assert [`tone_level_db`] of the fundamental to prove
+//!   the signal is alive.
+//! - **Non-finite input.** The four measurement functions panic if any
+//!   sample is NaN or infinite (it would poison the whole spectrum).
+//! - **Underflow.** Power is computed in `f64`; at amplitudes around 1e-160
+//!   `|X|^2` goes subnormal (precision lost) and from about 1e-165 down it
+//!   underflows to zero, so the record panics as zero power (a band summing
+
+//!   normal `f32` is about 1e-38).
 //! - **DC and low f0.** If `f0` is within 19 bins of DC (about 14 Hz at
 //!   fs 48 kHz, N = 2^16), DC leakage lands in the notch and inflates the
 //!   signal power, so THD+N reads optimistic. Remove DC before measuring
@@ -205,10 +217,17 @@ impl Spectrum {
             "analysis needs N >= 2^16 samples, got {}",
             signal.len()
         );
+        let bad = signal.iter().position(|v| !v.is_finite());
+        assert!(
+            bad.is_none(),
+            "sample {} is not finite ({}): cannot measure",
+            bad.unwrap_or(0),
+            signal[bad.unwrap_or(0)]
+        );
         let s = Self::new(signal, fs);
         assert!(
             s.power.iter().any(|&p| p > 0.0),
-            "record is all zeros: nothing to measure"
+            "record is all zeros (or underflows to zero power): nothing to measure"
         );
         s
     }
@@ -511,14 +530,16 @@ mod tests {
     }
 
     #[test]
-    fn spur_19_bins_from_f0_is_measured_at_2_16() {
-        // Pins NOTCH_BINS: a -40 dBc spur 19 bins from the peak bin must count.
+    fn spur_16_bins_from_f0_is_measured_at_2_16() {
+        // Pins NOTCH_BINS: a -40 dBc spur 16 bins from the peak bin must
+        // count. Any notch of 13+ bins swallows part of its lobe and moves
+        // the reading by more than the 0.01 dB tolerance.
         let df = FS / N as f64;
         let pk = (997.0 / df).round();
         let a = lin(-1.0);
-        let x = multi_tone(FS, &[(997.0, a), ((pk + 19.0) * df, a * lin(-40.0))], N);
+        let x = multi_tone(FS, &[(997.0, a), ((pk + 16.0) * df, a * lin(-40.0))], N);
         let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
-        println!("spur 19 bins from f0 @2^16 thd+n = {v:.4} dB");
+        println!("spur 16 bins from f0 @2^16 thd+n = {v:.4} dB");
         assert!((v + 40.0).abs() < 0.01, "{v}");
     }
 
@@ -546,6 +567,54 @@ mod tests {
         assert!(r.is_err(), "band_power_db did not panic on silence");
         let r = catch_unwind(|| tone_level_db(&z, FS, 997.0));
         assert!(r.is_err(), "tone_level_db did not panic on silence");
+    }
+
+    #[test]
+    fn non_finite_samples_panic_with_clear_message() {
+        use std::panic::catch_unwind;
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut x = sine(FS, 997.0, 0.5, N);
+            x[1234] = bad;
+            let msg = |r: Result<f64, Box<dyn std::any::Any + Send>>| {
+                let e = r.expect_err("did not panic on non-finite input");
+                e.downcast_ref::<String>().cloned().unwrap_or_default()
+            };
+            let m = msg(catch_unwind(|| thd_n_db(&x, FS, 997.0, 20.0, 20_000.0)));
+            assert!(m.contains("not finite") && m.contains("1234"), "{m}");
+            let m = msg(catch_unwind(|| {
+                max_spur_db(&x, FS, 20.0, 20_000.0, &[997.0])
+            }));
+            assert!(m.contains("not finite"), "{m}");
+            let m = msg(catch_unwind(|| band_power_db(&x, FS, 20.0, 20_000.0)));
+            assert!(m.contains("not finite"), "{m}");
+            let m = msg(catch_unwind(|| tone_level_db(&x, FS, 997.0)));
+            assert!(m.contains("not finite"), "{m}");
+        }
+        // All-NaN must not be reported as "all zeros".
+        let x = vec![f64::NAN; N];
+        let e = std::panic::catch_unwind(|| band_power_db(&x, FS, 20.0, 20_000.0)).unwrap_err();
+        let m = e.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(!m.contains("zeros"), "{m}");
+    }
+
+    #[test]
+    fn near_silence_does_not_panic_so_callers_must_check_tone() {
+        // Documents the limit: a 1e-30 record reads ~-600 dB, no panic.
+        let x = sine(FS, 997.0, 1e-30, N);
+        let bp = band_power_db(&x, FS, 20.0, 20_000.0);
+        println!("1e-30 band power = {bp}");
+        assert!(bp < -500.0 && bp.is_finite(), "{bp}");
+        assert!(tone_level_db(&x, FS, 997.0) < -500.0);
+    }
+
+    #[test]
+    fn f64_amplitudes_below_1e_160_underflow_power() {
+        // Documents the limit: around 1e-160 |X|^2 is subnormal (precision
+        // lost), and by 1e-170 it underflows to zero and the record
+        // panics as zero power.
+        let x = sine(FS, 997.0, 1e-170, N);
+        let r = std::panic::catch_unwind(|| band_power_db(&x, FS, 20.0, 20_000.0));
+        assert!(r.is_err(), "1e-170 record did not panic");
     }
 
     #[test]
