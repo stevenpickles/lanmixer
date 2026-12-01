@@ -1,11 +1,12 @@
 ---
 title: "S1 probe: last polish before the C run (b09243)"
-status: "ready"
-rank: 510
+status: "done"
+rank: 80
 tags: ["epic:spikes", "hw:win-a", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-s1polish"
 created_at: "2026-12-01T16:53:29Z"
-updated_at: "2026-12-01T16:53:29Z"
+updated_at: "2026-12-01T17:06:46Z"
 ---
 ## Requirements
 
@@ -19,5 +20,17 @@ Final pre-C-run polish from Gate 2 round 2 of PR #21 (b09243), `spikes/s1-wasapi
 
 ## Acceptance
 
-- [ ] Items 1–5 done; crate fmt/clippy -D warnings/tests clean; release build works; probe not run on A
-- [ ] RUN-ON-C.md re-read cold end to end
+- [x] Items 1–5 done; crate fmt/clippy -D warnings/tests clean; release build works; probe not run on A
+- [x] RUN-ON-C.md re-read cold end to end
+
+## [claude] 2026-12-01 16:54 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
+
+## [sonnet-s1polish] 2026-12-01 16:58 UTC · handoff
+Items 1-5 done in spikes/s1-wasapi-probe. (1) capture::Loopback.side_issues carries keepalive/tone thread failures and warnings; loopback_section prints a WARNING list under the keepalive/tone lines. (2) tone line prints 'NO TONE PLAYED (mix format not writable)' when the tone stream's format is Unsupported (also loopback --tone). (3) render::run now returns warnings (fade-out timeout, fade tail) which flow into side_issues and the report. (4) RUN-ON-C.md: new PowerShell after installs, skald prerequisite, C:\s1 create/copy/cd commands, 'git merge-base --is-ancestor 8e57168 HEAD' check of the PR #21 merge. (5) step 4 now says stop music and use --tone; music only if the probe reports NO TONE PLAYED. fmt, clippy -D warnings, tests (5), release build all clean (CARGO_BUILD_BUILD_DIR short path). RUN-ON-C.md re-read cold. Probe binary NOT run. Not pushed.
+
+## [sonnet-s1polish] 2026-12-01 17:05 UTC
+Gate 2 fix: PR #21 check now uses git merge-base ...; if ($LASTEXITCODE -eq 0); added pwsh 7 prerequisite; moved LNK1104/CARGO_BUILD_BUILD_DIR fallback before the copy step; no other output-tested commands found. fmt/clippy/test/release build clean; probe not run.
+
+## [fable] 2026-12-01 17:06 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Ancestry check fixed (tests $LASTEXITCODE; orchestrator verified OK on dev / STOP on old commit), pwsh listed, LNK1104 fallback moved. Minor doc nits accepted: pasting the whole block still builds after a STOP (prose says not to use it); prebuilt-exe fallback doesn't say to cd to C:\s1.
