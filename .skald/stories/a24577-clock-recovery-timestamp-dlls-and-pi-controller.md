@@ -5,7 +5,7 @@ rank: 190
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "e103f6", "f5826f"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T19:10:15Z"
+updated_at: "2026-12-01T19:23:37Z"
 ---
 ## Requirements
 
@@ -54,3 +54,17 @@ Assertions and duties for this story:
   - resume in tracking after a re-init or re-phase (the S4 single-point re-seed variant failed TH-15, design note §6.7);
   - pause freeze;
   - burst-step extras (≤ 1 underrun, tracking within 15 s).
+
+## [opus-s4fold] 2026-12-01 19:23 UTC
+From e103f6 final commit (human decision 2026-12-01, option b). SPEC §5.6.2 now re-phases the arrival DLL with a provisional phase after RESET_STREAM or Idle:
+- the rate is kept;
+- `has_point` is set from the first offered point, used as a provisional phase;
+- that phase is overwritten (no loop step) by the first min-delay window's best point.
+The cost is a one-off phase correction of up to the jitter (about 0.6 ms) entering the tracking loop, slew-limited to 8 ppm/s. There is no onset clipping. A re-phase of a re-initialised but unseeded DLL leaves it re-initialised. The shifted/re-phased state is published before the Reset push.
+
+Please validate this (provisional, Appendix B.1) with the new §7 M1 item 5 pause/resume run: EOS at 25 s and resume at 30 s, plus a RESET_STREAM variant. It asserts reacquires == 0, TH-8 across the resume, and a resume delay (first datagram after EOS/RESET to first audible frame) ≤ target_ms + one render period.
+
+Also new:
+- §5.5 per-block order now starts with a W snapshot.
+- §5.5 ρ guard: the consumer clamps ρ to ρ_nom × [0.5, 2]; non-finite or non-positive ρ becomes ρ_nom.
+- §5.6.4 Priming occupancy bound: fits the ring at every rate for render periods ≤ 10 ms, and at fs_in ≤ 96 kHz up to 40 ms.

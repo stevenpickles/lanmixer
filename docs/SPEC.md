@@ -1024,7 +1024,7 @@ Stream states (render-side view of an Active slot):
 
 | State | Output | Read index `R` | Exit |
 | :--- | :--- | :--- | :--- |
-| **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | Held for at least one block after any `Reset` rebind (§5.5.3). Then, when available frames ≥ target frames (§5.6.4) and both DLLs have a point (§5.6.2, `has_point`): Streaming, with a 2 ms fade-in, after discarding the excess above target (§5.6.3); clock loop as in §5.6.3. `EndOfStream` → discard frames before `at`, Idle; `Reset` → discard frames before `at`, rebind the format, Priming (§5.5.3). |
+| **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | The exit is not taken in the block that applies a `Reset` rebind (§5.5.3). Otherwise, when available frames ≥ target frames (§5.6.4) and both DLLs have a point (§5.6.2, `has_point`): Streaming, with a 2 ms fade-in, after discarding the excess above target (§5.6.3); clock loop as in §5.6.3. `EndOfStream` → discard frames before `at`, Idle; `Reset` → discard frames before `at`, rebind the format, Priming (§5.5.3). |
 | **Streaming** | ASRC output | Advances by consumption | Re-buffer → Priming (§5.5.2; tested first). Low watermark → Concealing (§5.5.1). Gap → fade around the gap and stay. `Reset`/`EndOfStream` → play out to `at`, then Priming / Idle. |
 | **Concealing** | silence after the 2 ms fade-out | Advances virtually ("debt") | Re-buffer → Priming (§5.5.2; tested first). Then checked in this order each block (§5.5.2): debt covered → Streaming with a 2 ms fade-in; `EndOfStream` → Idle; `Reset` → Priming; debt > 50 ms of `fs_in` frames → **Stalled**. |
 | **Stalled** | silence | Discards everything available | `EndOfStream` → Idle; `Reset` → Priming. On entry the render thread sets `restart_request` (§5.5.2), so a `Reset` always follows the next accepted datagram. |
@@ -1244,21 +1244,30 @@ gain step per output frame is therefore at most `1/F`. This meets TH-14.
 first adds this block's point to the render DLL (§5.6.2). Then, for each
 Active slot, in this order:
 
-1. **Drain** the slot's event queue into its pending list (§5.5.3).
-2. **Target:** update `target_frames` (§5.6.4). This is skipped while the
+1. **Snapshot:** load `W` (Acquire). This block uses the snapshot,
+   loaded before the events are drained.
+2. **Drain** the slot's event queue into its pending list (§5.5.3).
+3. **Target:** update `target_frames` (§5.6.4). This is skipped while the
    stream is Idle.
-3. **Fill:** compute `fill` at this block's instant (§5.6.2), if the
+4. **Fill:** compute `fill` at this block's instant (§5.6.2), if the
    arrival DLL has a point.
-4. **Re-buffer test** (§5.5.2), in Streaming or Concealing.
-5. **State checks:**
-   * events that are due (§5.5.3);
-   * the Priming exit (§5.3.4, §5.6.3);
-   * in Streaming, the low watermark (§5.5.1);
-   * in Concealing, checks 1–4 (§5.5.2);
-   * in Stalled, the discard.
-6. **PI update** (§5.6.3), in Streaming unless the loop is frozen. It
+5. **Re-buffer test** (§5.5.2), in Streaming or Concealing.
+6. **State checks** for the current state. These are per state, not one
+   ordered list; each state runs only its own checks:
+   * any state: events that are due (§5.5.3);
+   * Priming: the Priming exit (§5.3.4, §5.6.3);
+   * Streaming: the low watermark (§5.5.1);
+   * Concealing: checks 1–4, in their order (§5.5.2);
+   * Stalled: the discard.
+7. **PI update** (§5.6.3), in Streaming unless the loop is frozen. It
    gives this block's `ρ`.
-7. **Render:** run the ASRC and apply the fades for the block.
+8. **Render:** run the ASRC and apply the fades for the block.
+
+**`ρ` guard.** Before it uses `ρ` (for the ASRC, or for the virtual
+advance in Concealing), the consumer clamps it to `ρ_nom × [0.5, 2]`,
+with `ρ_nom = fs_in / fs_out`. A non-finite or non-positive `ρ` is
+replaced by `ρ_nom`. With the §5.6.3 clamps the guard never engages; it
+bounds the consumer against a corrupt trim.
 
 #### 5.5.1 Low watermark
 
@@ -1285,7 +1294,8 @@ At the start of each render block in Streaming, after the re-buffer test
 thread starts a fade-out of `F` frames and then enters **Concealing**.
 
 **Exemption for a known end of timeline.** If an `EndOfStream{at}` or a
-same-generation `Reset{at}` is pending and `R < at`, the frames up to
+same-generation `Reset{at}` is at the front of the pending list and
+`R < at`, the frames up to
 `at` are a known final segment, and the low watermark does not apply to
 them. The render thread does not enter Concealing. It plays through to
 `at` with the fade-out scheduled to reach 0 at `at` (§5.5.3). Where the
@@ -1300,10 +1310,11 @@ waiting for frames.
 * At each block, after the re-buffer test (below), the render thread runs
   these checks **in order**, so the tail of a late burst is never
   discarded by an end-of-timeline event:
-  1. **Debt covered.** Resume if `available − debt ≥ W_low`, or if a
-     pending `EndOfStream{at}` or same-generation `Reset{at}` has
-     `at > R + φ + debt` (a known final segment, exempt from the watermark
-     as in §5.5.1; `φ` is the ASRC fractional read phase). To resume: discard `debt` frames from the ring, refill the
+  1. **Debt covered.** Resume if `available − debt ≥ W_low`, or if an
+     `EndOfStream{at}` or same-generation `Reset{at}` at the front of the
+     pending list has `at > R + φ + debt`. That is a known final segment,
+     exempt from the watermark as in §5.5.1; `φ` is the ASRC fractional
+     read phase. To resume: discard `debt` frames from the ring, refill the
      ASRC history from the `H` frames before the resume point (or zeros if
      they are gone), fade in over `F` frames, and return to Streaming. In
      the final-segment case, Streaming then plays through to `at`
@@ -1333,7 +1344,8 @@ waiting for frames.
     (§5.6.3), so there is never a re-buffer before the first lock;
   * `target_frames` rose in this block (the rise case of §5.6.4);
   * no known final segment is pending: no `EndOfStream{at}` or
-    same-generation `Reset{at}` is in the pending list (§5.5.3). This
+    same-generation `Reset{at}` is at the front of the pending list
+    (§5.5.3). This
     applies in both Streaming and Concealing. A foreign-generation
     `Reset` at the front of the pending list does **not** block the test;
     it is handled by the state checks (§5.5.3);
@@ -1376,8 +1388,10 @@ list. Events become visible at least `2 ms + T_block` before `R` reaches
 their `at`, otherwise the low watermark would already have triggered
 (§5.5.1). This ordering is what guarantees a full 2 ms fade.
 
-* **Pending-list overflow.** The pending list has a fixed capacity,
-  allocated with the slot. If an event arrives while it is full:
+* **Pending-list overflow.** The pending list has a fixed capacity of
+  256 entries (`SLOT_EVENT_CAPACITY`, the event-queue capacity of
+  §5.3.1), allocated with the slot. If an event arrives while it is
+  full:
   * an `EndOfStream` is dropped;
   * a `Reset` is kept: it replaces the newest entry, so the newest
     `Reset` always survives;
@@ -1425,10 +1439,11 @@ their `at`, otherwise the low watermark would already have triggered
   audible is handled the same way: fade out from the current level over
   `F` frames, then discard and move to Priming (or Idle for an
   `EndOfStream`). There is no instant cut.
-* **Priming hold after a rebind.** After any `Reset` rebind (same or
-  foreign generation), the stream stays in Priming for at least one
-  block. The Priming-exit inputs (`ρ`, `target_frames`, `H` and both
-  DLLs' `has_point`) therefore belong to the new binding.
+* **No Priming exit in a rebind block.** The Priming exit is not taken
+  in the block that applies a `Reset` rebind (same or foreign
+  generation). It is tested again from the next block. The Priming-exit
+  inputs (`ρ`, `target_frames`, `H` and the `has_point` flags of both
+  DLLs) therefore belong to the new binding.
 * On a re-prime within the same session, the clock loop resumes as in
   §5.6.3.
 
@@ -1517,8 +1532,8 @@ and makes the loop warble.
   min-delay points this is a calibrated statistic, not a strict standard
   error.
 * **Has a point.** A DLL *has a point* from its seed (or, after a
-  re-phase, from its phase point, below) until it is re-initialised or
-  re-phased. Until then `Ŵ(t)` or `Ŷ(t)` is undefined, and so is `fill`.
+  re-phase, from its provisional phase, below) until it is re-initialised
+  or re-phased. Until then `Ŵ(t)` or `Ŷ(t)` is undefined, and so is `fill`.
 * **Arrival DLL** (network thread), over `(t_k, W_k)`. `t_k` is the
   datagram arrival time, taken right after the receive returns (§4.D).
   `W_k` is the write index after the write. A measurement is made only
@@ -1547,33 +1562,53 @@ and makes the loop warble.
     window's best point), and it keeps its rate, gains, age, `S`, `σ_e²`
     and window state. This is what the S4 simulation does for a network
     loss, and it passes TH-15.
-  * **Re-phase**, for a `RESET_STREAM` datagram or a timeline start while
-    Idle (the first timeline after a pause), where the jump is unknown but the clock pair is the same.
-    The DLL keeps `r`, `n`, `T`, `σ_e²` and `S`. It drops the pending
-    burst point and the window's best point, and it has no point until
-    its phase point. The next offered point opens a window
-    (`win_start = t`) and is its first candidate. The interval to it does
-    not update `S`. When that window closes, its best point sets `p = X`
-    and `t_p = t` directly, with no loop step and no change to `n` or
-    `T`, and the DLL has a point again. Taking the phase from a
-    min-delay window, not from one point, matters: the simulation's
-    "re-seeded instead of shifted" variant took the phase from a single
-    point and failed TH-15 (never back within ±0.5 ms, 303 ppm).
+  * **Re-phase with a provisional phase** (human decision 2026-12-01;
+    *provisional*, Appendix B.1). This applies to a `RESET_STREAM`
+    datagram or a timeline start while Idle (the first timeline after a
+    pause), where the jump is unknown but the clock pair is the same.
+    * The DLL keeps `r`, `n`, `T`, `σ_e²` and `S`. It drops the pending
+      burst point and the window's best point, and it has no point until
+      the next offered point.
+    * That first offered point sets a *provisional phase*: `p = X` and
+      `t_p = t`, with no loop step and no change to `n` or `T`. The DLL
+      has a point from then on. The point also opens a window
+      (`win_start = t`) and is its first candidate. The interval to it
+      does not update `S`.
+    * When that first window closes, its best point overwrites the phase
+      (`p = X`, `t_p = t`, again with no loop step) instead of stepping
+      the loop. Later windows step the loop as usual.
+
+    Cost: the provisional phase comes from a single point, so it is late
+    by up to that point's delay, about 0.6 ms at the jitter budget. The
+    overwrite at the first window close is a one-off phase correction of
+    at most that size. It enters the loop, which resumes in tracking
+    (§5.6.3), as a fill step and is followed at the 8 ppm/s tracking
+    slew. Because the DLL has a point one burst after the timeline
+    starts, the Priming exit is not delayed, and no audio is clipped at
+    the onset. The simulation's "re-seeded instead of shifted" variant
+    kept its single-point phase and failed TH-15 (never back within
+    ±0.5 ms, 303 ppm). Here the single-point phase lasts only until the
+    first window closes.
   * **Re-initialise** for a new session, epoch or format and for a resync
     baseline. Otherwise, re-initialise when a jump that should shift is
     negative or implausible, or when it cannot be computed because the
-    DLL has no point. A DLL that is still waiting for a re-phase point is
-    re-phased again instead, keeping its rate.
+    DLL has no point. A DLL that is still waiting for its first point
+    after a re-phase is re-phased again instead, keeping its rate.
+    Conversely, a re-phase of a DLL that has been re-initialised but not
+    yet seeded leaves it re-initialised: the next point seeds it.
 
     Re-initialising clears all DLL state: the point, `r`, `n`, `T`,
     `σ_e²`, the pending burst point, the window and its best point, and
     `S` (the next interval sets it again). The next point seeds the DLL.
   * The DLL is published to the render thread lock-free, as a seqlock or
     a triple buffer of atomics. The published tuple is `has_point`, `p`,
-    `r`, `t_p` and `σ_r`, written together. `has_point = false` is
-    published (Release) at a re-initialisation or re-phase, before that
-    datagram's `Reset` is pushed (§5.4 step 5). A render thread that sees
-    the `Reset` therefore also sees that the DLL has no point.
+    `r`, `t_p` and `σ_r`, written together.
+  * **Publish order at a timeline start.** The DLL's new state is
+    published (Release) before that datagram's `Reset` is pushed (§5.4
+    step 5). That state is the shifted `p`, or `has_point = false` after
+    a re-phase or re-initialisation. A render thread that sees the
+    `Reset` therefore sees the shifted or cleared DLL, never the old
+    phase.
 * **Render DLL** (render thread), over `(t_j, Y_j)`. `t_j` is the
   render-block timestamp (`BlockInfo::timestamp_ns`, §4.D). `Y_j` is the
   cumulative count of output frames before block `j`. It uses the same
@@ -1698,7 +1733,7 @@ and makes the loop warble.
 * **Frozen.** The loop is frozen (no update) in Priming, Concealing,
   Stalled and Idle. In Streaming it is also frozen while a known final
   segment is pending (an `EndOfStream{at}` or same-generation `Reset{at}`
-  in the pending list, §5.5.3), and while either DLL has no point
+  at the front of the pending list, §5.5.3), and while either DLL has no point
   (§5.6.2), because `fill` is then undefined or spans two timelines.
   Frozen means that `I`, `δ`, `e_f`, `ē`, the hold, the mode and the time
   in acquisition keep their values. `ρ` is computed from the held `δ`.
@@ -1748,7 +1783,7 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
     hold `observed_burst_ms`, bits 31–0 hold `period_ms`. Both are at
     most 50 ms, so they fit;
   * the word is stored with Release before `W` is published;
-  * the render thread loads it with Acquire once per block, at step 2 of
+  * the render thread loads it with Acquire once per block, at step 3 of
     the per-block order (§5.5), and computes everything in this section
     from those two values.
 * `render_period_ms` is `B / fs_out × 1000`, where `B` is the output device
@@ -1759,7 +1794,21 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
   plus `W_low` and 1 ms) plus the largest head (25 ms, below) is at most
   118 ms of `fs_in` frames plus `H`. That is 22,796 frames at 192 kHz in
   and 44.1 kHz out. With one more 50 ms burst in flight it is 32,396
-  frames, which still fits the 38,400-frame ring (§5.3.1).
+  frames, which still fits the 38,400-frame ring (§5.3.1) in Streaming.
+* **Priming occupancy.** The Priming exit waits for `target_frames` and
+  for both DLLs to have a point. After a re-phase the arrival DLL has one
+  a burst after the timeline starts (§5.6.2). Occupancy before the exit
+  is therefore at most `target_frames` + 2 bursts + one render period:
+  * up to a burst beyond target is buffered when the rebind applies;
+  * the exit is not taken in the rebind block, during which up to one
+    render period plus a burst more arrives.
+
+  This fits the ring at every rate for a render period ≤ 10 ms (worst
+  38,156 frames at 192 kHz in, 44.1 kHz out, 50 ms bursts). For
+  `fs_in ≤ 96 kHz` it fits for any render period ≤ 40 ms (worst 24,838
+  frames). At 176.4 or 192 kHz with render periods above 10 ms and bursts
+  near 50 ms it can exceed the ring, and ingest then drops the datagram
+  as `overrun` (§5.4 step 6). See Appendix B.1.
 
 Worked examples (`H = 32`, §5.5.1), computed exactly (integer or rational
 arithmetic). They give `required_frames`; `target_frames` adds the head
@@ -1781,7 +1830,7 @@ target_ms = target_frames / fs_in × 1000
 
 `target_frames` follows `required_frames` with hysteresis. The render
 thread updates it at the start of every render block of a bound
-generation, before the state checks of §5.5 (step 2 of the per-block
+generation, before the state checks of §5.5 (step 3 of the per-block
 order). It skips the update while the stream is Idle, so `target_frames`,
 `held` and the fall timer keep their values across a pause:
 
@@ -2209,6 +2258,14 @@ Exit gates are judged at Gate 3 (PLAN §3).
        It also asserts (*provisional*, Appendix B.1) at most one underrun
        (the first gap after the step, before any estimator can see the
        new size) and tracking again within 15 s of the step.
+     * **Pause/resume run:** 48 kHz → 48 kHz at +100 ppm, capture and
+       render blocks 480. After lock, the client ends the timeline with
+       `END_OF_STREAM` at t = 25 s and resumes at t = 30 s; a second
+       variant resumes with a `RESET_STREAM` datagram instead of a pause.
+       It asserts `reacquires == 0` and TH-8 across the resume. It also
+       bounds the resume delay: from the first datagram after the EOS or
+       `RESET_STREAM` to the first audible output frame, at most
+       `target_ms` plus one render period.
      * **Loss and injection runs** repeat each scenario with 2 % random
        loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. A 20 ms burst
        necessarily enters Concealing and counts an underrun, so these runs
@@ -2368,11 +2425,11 @@ update.
 | `ping.last_rtt_us` | optional u64 | §4.A.3 |
 | macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
 | Re-buffer predicate (**PROVISIONAL**, validated by story `a24577`) | After the first lock, on a target rise, with no final segment pending: in Streaming, re-buffer if and only if `fill − burst_frames < W_low` (the new `observed_burst_ms`, head not in the test); in Concealing, every rise re-buffers; never in Priming, Stalled or Idle. The S4 simulation instead re-buffers on any rise of more than 2 ms including the head, in Streaming or Concealing | §5.5.2 |
-| Arrival DLL at a timeline start (validated by `a24577`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. Re-phase from a min-delay window after `RESET_STREAM` or Idle. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7) | §5.6.2 |
+| Arrival DLL at a timeline start (validated by `a24577`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of up to the jitter (≈ 0.6 ms), slew-limited to 8 ppm/s, with no onset clipping. Validated by `a24577` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7) | §5.6.2 |
 | Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `a24577`) | the last locked trim is kept, as for any re-prime; not simulated by S4 | §5.6.3 |
 | Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4 | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative | §7 M1 |
-| Render period bound for the ring fit | the ring-fit figure (§5.6.4) assumes a render period ≤ 40 ms. The WAV sink enforces it (§3.3), but WASAPI engine periods are not bounded by this document | §5.6.4, §6.1 |
+| Render period bound for the ring fit | the Streaming ring fit (§5.6.4) assumes a render period ≤ 40 ms. The Priming occupancy bound fits at every rate only for a render period ≤ 10 ms, and at `fs_in ≤ 96 kHz` for ≤ 40 ms. The WAV sink enforces 40 ms (§3.3), but WASAPI engine periods are not bounded by this document | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; not simulated by S4 | §5.6.2, §5.6.3 |
 
 ### B.2 Rulings on questions Q1–Q4 (`d28b0b`)

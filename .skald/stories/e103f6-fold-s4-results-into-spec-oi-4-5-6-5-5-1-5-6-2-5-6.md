@@ -6,7 +6,7 @@ tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["f5826f", "f65934"]
 assignee: "opus-s4fold"
 created_at: "2026-12-01T15:53:39Z"
-updated_at: "2026-12-01T19:12:14Z"
+updated_at: "2026-12-01T19:23:37Z"
 ---
 ## Requirements
 
@@ -215,3 +215,36 @@ Extra items from the acdf5f Gate 2 review
 Notes added or updated: a24577 (corrected in place, plus a new note), 6e253b, a34ce8 (two), acdf5f (two).
 
 Arithmetic script re-run; all earlier figures unchanged. New checks: u32 ns holds up to 4.29 s; plausibility tolerance as above.
+
+## [steven] 2026-12-01 19:20 UTC · decision
+Human decisions 2026-12-01 (PR #44 Gate 2 round 2 escalation): resume behaviour after pause/RESET = option (b) re-phase with a provisional phase (has_point from the first offered point, overwritten by the first window's best point; no onset clipping). Final human-authorized commit applies (b) + N1-N6 + PLC alignment, followed by a targeted Fable check.
+
+## [opus-s4fold] 2026-12-01 19:23 UTC · handoff
+Gate 2 round 2: final commit implementing the human decision (option b) and the small fixes. origin/dev merged first (949e1b3; no SPEC changes came in). Story left in review. §4.D, §5.4 and §5.8 are identical to origin/dev (checked by script).
+
+B1: re-phase with a provisional phase (§5.6.2, B.1)
+- The rate is kept.
+- The first offered point sets p and t_p (no loop step) and has_point.
+- The first min-delay window's best point overwrites the phase (no loop step).
+- The cost is stated: a one-off correction of up to the jitter (about 0.6 ms) entering the tracking loop, slew-limited to 8 ppm/s. There is no onset clipping; I searched the SPEC and no other text implies it.
+- The "has a point" definition is updated.
+- Ring fit re-checked by script (scratchpad s4ring2.py). Priming occupancy is at most target + 2 bursts + one render period. Worst cases (50 ms bursts, 192 kHz in, 44.1 kHz out unless stated):
+  - render period 10 ms: 38,156 frames, which fits;
+  - render period 40 ms: 49,676 frames, which does NOT fit;
+  - fs_in ≤ 96 kHz at 40 ms: 24,838 frames, which fits.
+  I stated this honestly: the overflow corner (176.4/192 kHz, render period > 10 ms, bursts near 50 ms) ends in ingest `overrun` drops. The B.1 render-period row is updated.
+- §7 M1 item 5 has a new pause/resume run (EOS at 25 s, resume at 30 s, plus a RESET_STREAM variant). It asserts reacquires == 0, TH-8, and a resume delay ≤ target_ms + one render period.
+
+Small fixes
+- N1: a re-phase of a DLL that was re-initialised but not yet seeded leaves it re-initialised.
+- N2: per-block step 6 is per state, not one ordered list.
+- N3: per-block order step 1 is the W snapshot (Acquire) before the drain. Steps are renumbered, and the two §5.6.4 references now say step 3.
+- N4: "at the front of the pending list" in §5.5.1 (exemption), §5.5.2 check 1, the re-buffer conditions, and the §5.6.3 freeze.
+- N5: a publish-order bullet: the shifted p, or has_point = false, is published (Release) before the Reset push.
+- N6: the pending-list capacity is 256 (SLOT_EVENT_CAPACITY).
+
+PLC alignment
+- §5.3.4 Priming row and §5.5.3: "the Priming exit is not taken in the block that applies a Reset rebind" replaces "held at least one block".
+- §5.5: ρ guard, clamping ρ to ρ_nom × [0.5, 2]; non-finite or non-positive ρ becomes ρ_nom.
+
+Notes: a24577 has a new note on validating the provisional phase and the pause/resume run.
