@@ -344,7 +344,10 @@ pub struct BlockPlan {
     /// exactly at `at` (a foreign-generation `Reset`, or an event seen with
     /// less than a fade's notice, including `at ≤ R`), it runs over the
     /// current level, so `R` can pass `at` by up to `F·ρ` frames: up to
-    /// 2 ms of the next timeline's head is consumed as zeros.
+    /// 2 ms of the next timeline's head is consumed as zeros. This is also
+    /// set for the front event while an earlier watermark or re-buffer
+    /// fade-out is latched: that fade keeps its timing, and `R` may pass
+    /// `at` before it ends.
     pub zero_from: Option<u64>,
     /// After rendering: if `R` is below this index, discard up to it and
     /// set `φ = 0`. The ring may not hold all of it yet; the core repeats
@@ -558,6 +561,14 @@ impl PlcCore {
     /// `EndOfStream` or `Reset` discards as in any Priming. This also holds
     /// for a slot that was already in a re-buffered Priming, whose held
     /// tail is a stale backlog after the reopen.
+    ///
+    /// Invariant relied on here: in Streaming and Concealing the discard
+    /// floor is at or below `R`. Every discard the core plans moves `R` to
+    /// at least the floor (`discard_to`, or `discard_after` on leaving
+    /// Streaming), so this holds as long as the consumer applies every
+    /// `discard_to` it is given. The re-prime therefore keeps `R` without a
+    /// `discard_to` of its own, and the next Priming exit starts from
+    /// `max(R, floor) = R`. Story 6e253b may debug-assert it.
     pub fn on_device_open(&mut self, fs_out: u32) {
         self.fs_out = fs_out;
         self.f = fade_frames(fs_out).max(1);
@@ -779,6 +790,16 @@ impl PlcCore {
     /// or same-generation `Reset` at the front of the pending list with
     /// `at > R + φ` (§5.5.3, final segment after a re-buffer). With `at`
     /// and `R` integers and `φ < 1`, `at > R + φ` is `at > R`.
+    ///
+    /// Liveness: the event is held (not applied) while the snapshot has
+    /// `W < at`, and so is everything queued behind it. This ends within
+    /// one block only because ingest pushes an `EndOfStream` or `Reset`
+    /// with `at` set to its write index at that point, which is at most
+    /// the `W` it publishes at the end of the same datagram (`ingest.rs`,
+    /// §5.4 steps 5, 7 and 8). Only a snapshot taken before that store can
+    /// show `W < at` (SPEC §5.5.3). A producer that
+    /// pushed `at` beyond its published `W` would hold the event, and the
+    /// events behind it, until `W` reached `at`.
     fn held_final_segment(&self, r: u64) -> Option<u64> {
         if self.state != StreamState::Priming || !self.rebuffered_priming {
             return None;
@@ -899,18 +920,18 @@ impl PlcCore {
             // timing. The foreign Reset is applied in the next block.
             self.fading_to = Some(Pending::Rebuffer);
         }
+        let front_at = self.front().map(|ev| match ev {
+            IngestEvent::Reset { at, .. }
+            | IngestEvent::EndOfStream { at }
+            | IngestEvent::Gap { at, .. } => at,
+        });
         if self.fading_to.is_none() {
-            if let Some(ev) = self.front() {
+            if let (Some(ev), Some(at)) = (self.front(), front_at) {
                 // A known end of timeline: exempt from the watermark and
                 // the re-buffer input; fade to 0 where the position reaches
                 // `at`. A foreign-generation Reset fades out now from the
                 // current level; it does not block the re-buffer input,
                 // which then becomes the fade's target (as in Concealing).
-                let at = match ev {
-                    IngestEvent::Reset { at, .. }
-                    | IngestEvent::EndOfStream { at }
-                    | IngestEvent::Gap { at, .. } => at,
-                };
                 let deadline = match ev {
                     IngestEvent::Reset { generation, .. } if !self.is_bound(generation) => t0,
                     _ => t0.saturating_add(out_frames_until(r, phi, plan.rho, at)),
@@ -931,6 +952,14 @@ impl PlcCore {
                     self.start_fade_out(t0, Pending::Conceal);
                 }
             }
+        } else {
+            // A fade is already latched and keeps its timing, so it is not
+            // re-timed to an event that arrives now (a watermark or
+            // re-buffer fade; a Front fade already set `zero_from` for the
+            // same event). With less notice than the rest of the fade, `R`
+            // can then pass `at`: the frames from `at` on belong to the
+            // next timeline and are consumed as zeros (§5.5.3).
+            self.zero_from = self.zero_from.or(front_at);
         }
         plan.zero_from = self.zero_from;
         plan.env.up_start = self.up_start;
@@ -2179,6 +2208,64 @@ mod tests {
     }
 
     #[test]
+    fn event_during_a_latched_fade_publishes_zero_from() {
+        // B = 48 < F = 96: a fade latched in one block runs on into the
+        // next. An end of timeline that arrives then with less notice than
+        // the rest of the fade does not re-time it, so R runs past `at`;
+        // the frames from `at` on (the next timeline) must read as zeros.
+        for latched in [Pending::Rebuffer, Pending::Conceal] {
+            let mut rig = Rig::streaming(48, 3000);
+            if latched == Pending::Rebuffer {
+                rig.rebuffer = true;
+                assert_eq!(rig.stream_block().after, StreamState::Streaming);
+                rig.rebuffer = false;
+                rig.target = 1 << 40;
+            } else {
+                // Stop writing until the watermark latches its fade.
+                while rig.core.fading_to.is_none() {
+                    assert_eq!(rig.step().after, StreamState::Streaming);
+                }
+            }
+            assert_eq!(rig.core.fading_to, Some(latched));
+            assert_eq!(rig.core.zero_from, None);
+            assert_eq!(rig.core.level(), 49, "48 frames of the fade are left");
+            // An EOS 12 frames ahead of R (W − R = 12), then frames that
+            // belong to the next timeline.
+            let at = rig.r + 12;
+            assert!(rig.w >= at);
+            rig.push(eos(at));
+            rig.write(480);
+            let p = rig.step();
+            assert_eq!(p.zero_from, Some(at), "{latched:?}: {p:?}");
+            // The latched fade kept its timing, and R ran 36 frames past
+            // `at` while the gain was still above 0.
+            assert_eq!(p.after, StreamState::Streaming);
+            assert_eq!(p.render_frames, 48);
+            assert_eq!((p.level(0), p.level(47)), (48, 1));
+            assert_eq!(rig.r, at + 36);
+            assert_eq!(rig.max_step(), 1);
+            // The fade ends at the start of the next block, which still
+            // carries `zero_from`.
+            let p = rig.step();
+            assert_eq!((p.render_frames, p.zero_from), (0, Some(at)), "{p:?}");
+            assert_ne!(p.after, StreamState::Streaming);
+            // The event, now at or below R, is then applied as in any
+            // Priming or Concealing: discard, Idle, nothing more played.
+            let p = rig.step();
+            assert_eq!(
+                (p.after, p.cause, p.render_frames),
+                (StreamState::Idle, Some(Cause::EndOfStream), 0),
+                "{latched:?}"
+            );
+            assert!(
+                rig.plans
+                    .iter()
+                    .all(|q| q.cause != Some(Cause::FinalSegment))
+            );
+        }
+    }
+
+    #[test]
     fn final_segment_waits_for_w_to_reach_at() {
         let mut rig = Rig::rebuffered(480);
         let r0 = rig.r;
@@ -2820,6 +2907,14 @@ mod tests {
             // A known end of timeline is pending and no watermark fade is
             // already latched.
             let final_pending = core.front().is_some() && core.fading_to != Some(Pending::Conceal);
+            let front_at = core.front().map(|ev| match ev {
+                IngestEvent::Reset { at, .. }
+                | IngestEvent::EndOfStream { at }
+                | IngestEvent::Gap { at, .. } => at,
+            });
+            // A final segment held in a Priming entered by a re-buffer.
+            let held = core.held_final_segment(r);
+            let pending_before = core.pending_events();
             let plan = {
                 let core = &mut core;
                 let gains = &mut gains;
@@ -2858,6 +2953,23 @@ mod tests {
                 assert_eq!(plan.discard_to, None);
                 assert!(plan.refill_history && plan.zero_from.is_some());
                 assert!(!plan.rebuffered);
+                // Entered only once the snapshot covers the segment.
+                assert!(inp.w >= plan.zero_from.unwrap_or(u64::MAX), "{plan:?}");
+            }
+            // While a final segment is held, nothing past R is discarded
+            // and the event stays queued.
+            if held.is_some() {
+                assert_eq!(plan.discard_to, None, "{plan:?}");
+                if plan.cause.is_none() {
+                    assert_eq!(plan.after, StreamState::Priming, "{plan:?}");
+                    assert_eq!(core.pending_events(), pending_before, "{plan:?}");
+                }
+            }
+            // §5.5.3: whenever a block renders while an end of timeline is
+            // pending, the frames from its `at` read as zeros, also when an
+            // earlier fade-out was already latched.
+            if plan.render_frames > 0 && front_at.is_some() {
+                assert_eq!(plan.zero_from, front_at, "{plan:?}");
             }
             // The flag lives only in a Priming entered by a re-buffer, and
             // is cleared by every Priming exit and every applied event.

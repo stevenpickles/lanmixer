@@ -1132,6 +1132,24 @@ fn wav_sink_drop_finalizes() {
 
 // ---- Wall-clock driver (smoke) ----------------------------------------------
 
+/// Generous bound for the wall-clock smoke tests. They wait for a condition
+/// instead of sleeping a fixed time, so a loaded machine that starves the
+/// driver thread only makes them slower; the bound only stops a broken
+/// driver from hanging the run.
+const WALL_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Polls `cond` every 2 ms until it holds; panics after [`WALL_DEADLINE`].
+fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !cond() {
+        assert!(
+            start.elapsed() < WALL_DEADLINE,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn wall_clock_variable_blocks() {
     let mut cap = MockCapture::new(
@@ -1152,7 +1170,10 @@ fn wall_clock_variable_blocks() {
         b.lock().unwrap().push((i.timestamp_ns, x.len() / 2));
     }))
     .unwrap();
-    std::thread::sleep(Duration::from_millis(150));
+    wait_until("three blocks of varying length", || {
+        let b = blocks.lock().unwrap();
+        b.len() >= 3 && b.iter().any(|&(_, n)| n != b[0].1)
+    });
     cap.stop().unwrap();
 
     let blocks = blocks.lock().unwrap();
@@ -1191,20 +1212,34 @@ fn wall_clock_driver_smoke() {
     let s = Arc::clone(&stamps);
     let thread = Arc::new(Mutex::new(None));
     let th = Arc::clone(&thread);
+    let started = Instant::now();
     cap.start(Box::new(move |x, i| {
         assert_eq!(x.len(), 480);
         s.lock().unwrap().push(i.timestamp_ns);
         *th.lock().unwrap() = Some(std::thread::current().id());
     }))
     .unwrap();
-    sink.start(Box::new(|out, _| out.fill(0.25))).unwrap();
-    std::thread::sleep(Duration::from_millis(120));
+    let sink_blocks = Arc::new(AtomicU64::new(0));
+    let sb = Arc::clone(&sink_blocks);
+    sink.start(Box::new(move |out, _| {
+        out.fill(0.25);
+        sb.fetch_add(1, Ordering::Relaxed);
+    }))
+    .unwrap();
+    wait_until("capture and sink blocks", || {
+        stamps.lock().unwrap().len() >= 3 && sink_blocks.load(Ordering::Relaxed) >= 1
+    });
     cap.stop().unwrap();
+    let elapsed = started.elapsed();
     sink.stop().unwrap();
 
     let n = stamps.lock().unwrap().len();
-    // ~24 blocks of 5 ms in 120 ms; be lenient for loaded CI machines.
-    assert!((3..=40).contains(&n), "{n} blocks");
+    // The driver never fires a block before its deadline (a late wake-up
+    // only delivers the overdue ones), so the count is bounded by the
+    // elapsed time: 240-frame blocks at 48 kHz + 1000 ppm are 4.995 ms
+    // apart. This holds however loaded the machine is.
+    let max = elapsed.as_nanos() / 4_990_000 + 1;
+    assert!(n >= 3 && n as u128 <= max, "{n} blocks in {elapsed:?}");
     assert!(stamps.lock().unwrap().is_sorted());
     assert_ne!(
         thread.lock().unwrap().unwrap(),
