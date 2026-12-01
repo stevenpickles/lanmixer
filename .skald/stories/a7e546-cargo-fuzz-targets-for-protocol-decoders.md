@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["3c3e92", "8edbf8"]
 assignee: "sonnet-fuzz"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T17:34:48Z"
+updated_at: "2026-12-01T17:49:34Z"
 ---
 ## Requirements
 
@@ -16,14 +16,14 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] `fuzz/` is a standalone cargo-fuzz crate with its own empty `[workspace]` table (as `spikes/s1-wasapi-probe` does) and a committed `fuzz/Cargo.lock`; root `Cargo.toml`, `Cargo.lock` and `deny.toml` unchanged
+- [x] `fuzz/` is a standalone cargo-fuzz crate with its own empty `[workspace]` table (as `spikes/s1-wasapi-probe` does) and a committed `fuzz/Cargo.lock`; root `Cargo.toml`, `Cargo.lock` and `deny.toml` unchanged
 - [ ] Root `cargo build`/`clippy`/`test --workspace --locked` and `cargo deny check` still pass
-- [ ] Three targets build on Linux nightly: `udp_decode`, `control_frames`, `control_payload`
-- [ ] Seeds committed under `fuzz/seeds/<target>/`; `.gitattributes` gains `/fuzz/seeds/** binary`
-- [ ] A stable-toolchain test in `crates/lanmixer-protocol/tests/` regenerates the seeds from `encode`/`encode_frame` and asserts the committed files match and decode
-- [ ] Each target runs 600 s with no crash; handoff carries the final libFuzzer summary lines per target plus the nightly date and cargo-fuzz version
-- [ ] CONTRIBUTING gains a "Fuzzing" section with the Docker commands
-- [ ] `.github/workflows/fuzz.yml` smoke job exists and is not part of `ci-ok`
+- [x] Three targets build on Linux nightly: `udp_decode`, `control_frames`, `control_payload`
+- [x] Seeds committed under `fuzz/seeds/<target>/`; `.gitattributes` gains `/fuzz/seeds/** binary`
+- [x] A stable-toolchain test in `crates/lanmixer-protocol/tests/` regenerates the seeds from `encode`/`encode_frame` and asserts the committed files match and decode
+- [x] Each target runs 600 s with no crash; handoff carries the final libFuzzer summary lines per target plus the nightly date and cargo-fuzz version
+- [x] CONTRIBUTING gains a "Fuzzing" section with the Docker commands
+- [x] `.github/workflows/fuzz.yml` smoke job exists and is not part of `ci-ok`
 
 ## Gate 1 decisions (Fable)
 
