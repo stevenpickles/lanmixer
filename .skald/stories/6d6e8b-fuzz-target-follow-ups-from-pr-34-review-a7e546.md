@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-fuzzfix"
 created_at: "2026-12-01T18:27:36Z"
-updated_at: "2026-12-01T19:02:31Z"
+updated_at: "2026-12-01T19:12:27Z"
 ---
 ## Requirements
 
@@ -35,3 +35,10 @@ Item 5: origin/dev was already merged (branch up to date with dev at the time). 
 - control_frames:  #8033684 DONE cov: 1699 ft: 3966 corp: 1216/156Kb lim: 4096 exec/s: 13367 rss: 435Mb | Done 8033684 runs in 601 second(s)
 - control_payload: #7725254 DONE cov: 2054 ft: 5719 corp: 1934/230Kb lim: 4096 exec/s: 12811 rss: 459Mb | Done 7725254 runs in 603 second(s)
 Local root checks (fmt, clippy -D warnings, test incl. seed sync, doc -D warnings; --locked) pass. Note: on Git Bash the mount needed $(pwd -W) because the worktree is under a temp path.
+
+## [sonnet-fuzzfix] 2026-12-01 19:12 UTC · handoff
+Gate 2 rework. Merged origin/dev (464a104 from PR #40 confirmed an ancestor of HEAD via merge-base --is-ancestor) and reran control_frames and control_payload for 600 s each (udp_decode evidence from the earlier handoff stands; its decoder is unchanged). Same Docker recipe as CONTRIBUTING (image digest 270d50d8..., nightly-2026-11-30 rustc 1.102.0-nightly (2be539647 2026-11-29), cargo-fuzz 0.13.2), run in parallel on HEAD c17d4c7; no crashes, fuzz/artifacts empty. Full stdout/stderr tee'd to log files with START/END wall-clock lines (-0500):
+- control_frames: START 2026-12-01 14:02:07, END 14:12:09. #5492187 DONE cov: 1714 ft: 4226 corp: 1000/135Kb lim: 4096 exec/s: 9138 rss: 446Mb | Done 5492187 runs in 601 second(s). Log: C:\Users\Steven\AppData\Local\Temp\claude\9101e44ae487e235\59252222-3920-4241-ab8c-01b44b5ad8f5\scratchpad\fuzzlogs\control_frames.log
+- control_payload: START 2026-12-01 14:02:07, END 14:12:15. #7596686 DONE cov: 2075 ft: 5942 corp: 1871/236Kb lim: 4096 exec/s: 12515 rss: 436Mb | Done 7596686 runs in 607 second(s). Log: C:\Users\Steven\AppData\Local\Temp\claude\9101e44ae487e235\59252222-3920-4241-ab8c-01b44b5ad8f5\scratchpad\fuzzlogs\control_payload.log
+(Both started after the cargo fuzz build, so the 600 s is fuzz time only. The earlier-handoff runs on the pre-#40 decoder are superseded.)
+N1-N3 fixed (CONTRIBUTING wording and multi-line recipe; fmt/clippy of fuzz/ now a separate lint job). Acceptance item unticked until CI on the final push is green.
