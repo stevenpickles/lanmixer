@@ -2,14 +2,26 @@ use std::hint::black_box;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use lanmixer_testkit::no_alloc::{AllocCounts, assert_no_alloc, count_allocs};
+use lanmixer_testkit::no_alloc::{__scope_depth, AllocCounts, assert_no_alloc, count_allocs};
+
+/// Allocates and leaks one box in a way the optimizer cannot remove.
+fn leak_box() {
+    std::mem::forget(black_box(Box::new(black_box(1u8))));
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+}
 
 #[test]
 fn in_capacity_push_passes() {
     let mut v: Vec<u32> = Vec::with_capacity(16);
     let v = assert_no_alloc(|| {
         for i in 0..16 {
-            v.push(black_box(i));
+            black_box(&mut v).push(black_box(i));
         }
         v
     });
@@ -17,26 +29,22 @@ fn in_capacity_push_passes() {
 }
 
 #[test]
-#[should_panic(expected = "allocation in no-alloc scope")]
+#[should_panic(expected = "allocation in no-alloc scope: 1 alloc, 0 realloc, 0 dealloc")]
 fn vec_growth_panics() {
     let mut v: Vec<u32> = Vec::new();
     assert_no_alloc(|| {
-        v.push(black_box(1));
+        black_box(&mut v).push(black_box(1));
     });
 }
 
 #[test]
-#[should_panic(expected = "allocation in no-alloc scope: 1 alloc")]
+#[should_panic(expected = "allocation in no-alloc scope: 1 alloc, 0 realloc, 0 dealloc")]
 fn box_new_panics() {
-    assert_no_alloc(|| {
-        let b = Box::new(black_box(7u64));
-        // Leak so the failure is the allocation, not the drop.
-        std::mem::forget(black_box(b));
-    });
+    assert_no_alloc(leak_box);
 }
 
 #[test]
-#[should_panic(expected = "0 alloc, 0 realloc, 1 dealloc")]
+#[should_panic(expected = "allocation in no-alloc scope: 0 alloc, 0 realloc, 1 dealloc")]
 fn dropping_preallocated_box_panics() {
     let b = Box::new(black_box(7u64));
     assert_no_alloc(move || drop(black_box(b)));
@@ -45,7 +53,7 @@ fn dropping_preallocated_box_panics() {
 #[test]
 fn counts_are_reported() {
     let ((), c) = count_allocs(|| {
-        let b = Box::new(black_box(1u32));
+        let b = black_box(Box::new(black_box(1u32)));
         drop(black_box(b));
     });
     assert_eq!(
@@ -65,7 +73,7 @@ fn realloc_is_counted() {
     let mut v: Vec<u8> = Vec::with_capacity(4);
     v.push(1);
     let (v, c) = count_allocs(|| {
-        v.reserve(4096);
+        black_box(&mut v).reserve(4096);
         v
     });
     assert_eq!(c.reallocs, 1);
@@ -75,13 +83,18 @@ fn realloc_is_counted() {
 
 #[test]
 fn other_thread_does_not_trip_scope() {
+    let started = AtomicBool::new(false);
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 drop(black_box(Box::new(black_box(0u64))));
+                started.store(true, Ordering::Release);
             }
         });
+        while !started.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         for _ in 0..50 {
             assert_no_alloc(|| {
                 for i in 0..10_000 {
@@ -95,25 +108,34 @@ fn other_thread_does_not_trip_scope() {
 
 #[test]
 fn nested_scope_counts_accumulate() {
-    let ((inner, ()), outer) = count_allocs(|| {
-        let r = count_allocs(|| std::mem::forget(Box::new(black_box(1u8))));
-        std::mem::forget(Box::new(black_box(2u8)));
-        (r.1, ())
-    });
+    let (inner, outer) = {
+        let (inner, outer) = count_allocs(|| {
+            let ((), inner) = count_allocs(leak_box);
+            leak_box();
+            inner
+        });
+        (inner, outer)
+    };
     assert_eq!(inner.allocs, 1);
     assert_eq!(outer.allocs, 2);
+    assert_eq!(__scope_depth(), 0);
 }
 
 #[test]
 fn nested_inner_violation_fails_outer() {
+    // The inner scope does not panic; the outer one must still fail.
     let r = catch_unwind(|| {
         assert_no_alloc(|| {
-            assert_no_alloc(|| {
-                std::mem::forget(Box::new(black_box(1u8)));
-            });
+            let ((), inner) = count_allocs(leak_box);
+            assert_eq!(inner.allocs, 1);
         })
     });
-    assert!(r.is_err());
+    let payload = r.unwrap_err();
+    assert_eq!(
+        panic_message(&*payload),
+        Some("allocation in no-alloc scope: 1 alloc, 0 realloc, 0 dealloc")
+    );
+    assert_eq!(__scope_depth(), 0);
     // State restored: a clean scope still passes afterwards.
     assert_no_alloc(|| black_box(1));
 }
@@ -128,13 +150,9 @@ fn panic_inside_scope_restores_state() {
         })
     }));
     let payload = r.unwrap_err();
-    let msg = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied());
-    assert_eq!(msg, Some("boom"));
-    // Depth and counters are clean: allocating outside a scope is not
-    // counted, and an empty scope reports zero.
+    assert_eq!(panic_message(&*payload), Some("boom"));
+    assert_eq!(__scope_depth(), 0);
+    // Allocating outside a scope is not counted afterwards.
     drop(black_box(Box::new(1u8)));
     let ((), c) = count_allocs(|| ());
     assert!(c.is_zero());

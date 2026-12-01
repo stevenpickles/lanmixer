@@ -26,6 +26,10 @@
 //! * `println!` and panic formatting inside the scope allocate and will be
 //!   counted.
 //! * Locks and syscalls are not detected; code review still covers them.
+//! * Violations inside `assert_no_alloc` are not reported while the thread is
+//!   already unwinding; the original panic wins.
+//! * Native thread-local storage is assumed. On targets with emulated TLS the
+//!   counters would allocate and recurse into the allocator.
 //! * Values dropped inside the scope count as deallocations. Return the
 //!   value from the closure (as in the example) to drop it outside.
 
@@ -69,7 +73,7 @@ fn bump(counter: &'static LocalKey<Cell<usize>>) {
     // `try_with` so a call during thread teardown is ignored, not a panic.
     let _ = DEPTH.try_with(|depth| {
         if depth.get() > 0 {
-            let _ = counter.try_with(|c| c.set(c.get() + 1));
+            let _ = counter.try_with(|c| c.set(c.get().wrapping_add(1)));
         }
     });
 }
@@ -155,6 +159,7 @@ impl Drop for Scope {
 /// reallocations and deallocations the current thread made meanwhile.
 ///
 /// Scopes nest: an inner scope's counts are also part of the outer scope's.
+#[must_use]
 pub fn count_allocs<T>(f: impl FnOnce() -> T) -> (T, AllocCounts) {
     let scope = Scope::enter();
     let value = f();
@@ -179,4 +184,11 @@ pub fn assert_no_alloc<T>(f: impl FnOnce() -> T) -> T {
         );
     }
     value
+}
+
+/// Current scope nesting depth on this thread. For the harness's own
+/// self-tests only.
+#[doc(hidden)]
+pub fn __scope_depth() -> usize {
+    DEPTH.with(Cell::get)
 }

@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-noalloc"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:45:47Z"
+updated_at: "2026-12-01T15:51:24Z"
 ---
 ## Requirements
 
@@ -52,3 +52,6 @@ Implemented per Gate 1: CountingAlloc global allocator + count_allocs/assert_no_
 Native Windows (MSVC, rust 1.100): cargo fmt --check; cargo clippy --workspace --all-targets --locked -- -D warnings; cargo test --workspace --locked (x5, 10/10 testkit self-tests + doctest + dsp smoke, no flakiness); RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked: all clean (pre-existing unused-dependency manifest warnings only).
 Linux rust:1.100 container (copy of tree, CARGO_TARGET_DIR=/tmp/t): same four commands clean, tests x3 green; cargo deny check: advisories ok, bans ok, licenses ok, sources ok.
 Note: a dropped Box in-scope counts as dealloc (documented); assert_no_alloc forgets the return value on violation.
+
+## [sonnet-noalloc] 2026-12-01 15:51 UTC
+Gate 2 fixes: B1 release-proof self-tests (black_box on boxes and &mut v), N1-N8 applied (docs limits, __scope_depth assertions, rewritten nested test, thread handshake, full should_panic strings, wrapping_add, must_use). Native: fmt, clippy -D warnings, test debug x3 and --release x3 (10/10 each), doc -D warnings, all --locked. Linux rust:1.100: test debug x2 and --release x2 green.
