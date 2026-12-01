@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 assignee: "opus-plc"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T19:13:59Z"
+updated_at: "2026-12-01T19:22:00Z"
 ---
 ## Requirements
 
@@ -126,3 +126,12 @@ For 6e253b:
 - Apply `prime_skip` in the Primed block, between `discard_to` and the render.
 
 Verified with --locked: fmt, clippy -D warnings, test (debug and release), doc -D warnings. Results: 31 plc tests. TH-14 passed with the built-in seeds plus 42 extra seeds in release (2000..2040 and u64::MAX) and 2 in debug.
+
+## [opus-plc] 2026-12-01 19:22 UTC
+S4-fold review follow-ups (opus-plc). origin/dev was merged before this; it brought nothing new.
+1. Re-buffer counting is now the same in Streaming and Concealing. A foreign-generation Reset at the front of the pending list does not block the re-buffer input. In Streaming, the fade still starts from the current level (zero_from = at), but its target becomes Rebuffer: the plan counts rebuffered = true and goes to Priming with R kept, and the foreign Reset is applied in the next block (rebind, discard before at). A re-buffer arriving during an already latched foreign-Reset fade retargets it the same way. A same-generation Reset or an EOS still blocks re-buffer. Covered by the test foreign_reset_does_not_block_rebuffer_in_streaming, which fails without the fix.
+2. Fixed the comment for check 2: at <= R + phi + debt.
+3. Priming hold is unchanged in code. The docs (silent_exit and BlockPlan::rebind) now say there is no Priming exit in the block that applies a rebind.
+4. Front-only handling is unchanged.
+5. dropped_events is documented as SPEC §5.12 pending_overflow. Gap-drop-on-overflow is the consumer's (6e253b) rule.
+Verified with --locked: fmt, clippy -D warnings, test (debug and release), doc -D warnings. The TH-14 test passed with 5 extra seeds in release. There are 32 plc tests.

@@ -319,7 +319,9 @@ pub struct BlockPlan {
     pub rebuffered: bool,
     /// Entered Stalled: store this generation in `restart_request`.
     pub restart_request: Option<u32>,
-    /// A `Reset` was applied (the last one, if several).
+    /// A `Reset` was applied (the last one, if several). There is no
+    /// Priming exit in the block that applies a rebind, so a plan with
+    /// `rebind` never ends in Streaming and never has cause `Primed`.
     pub rebind: Option<Rebind>,
     /// The ratio used for this block; render with it. It is the input `ρ`
     /// clamped to `nominal × [0.5, 2]` (`nominal = fs_in / fs_out`), or the
@@ -474,7 +476,9 @@ impl PlcCore {
         self.len
     }
 
-    /// Events lost to a full pending buffer.
+    /// Events lost to a full pending buffer: the SPEC §5.12
+    /// `pending_overflow` counter. The core stores no Gaps, so dropping a
+    /// Gap on overflow is the consumer's rule (6e253b).
     #[must_use]
     pub fn dropped_events(&self) -> u64 {
         self.dropped
@@ -658,8 +662,8 @@ impl PlcCore {
             plan.rebuffered = true;
             plan.cause = Some(Cause::Rebuffer);
         } else if let Some(ev) = front {
-            // 2. EndOfStream with at ≤ R + debt (a later one would be a
-            // final segment), or 3. Reset.
+            // 2. EndOfStream with at ≤ R + φ + debt (a later one would be
+            // a final segment), or 3. Reset.
             self.pop_front();
             self.apply_event(ev, plan);
         } else if self.debt > f64::from(gap_limit_frames(self.fs_in())) {
@@ -710,8 +714,9 @@ impl PlcCore {
             StreamState::Priming => {
                 let start = r.max(self.floor);
                 let avail = inp.w.saturating_sub(start);
-                // Never exit in a block that rebound: the caller computed
-                // ρ, target, H and clocks_ready for the old binding.
+                // No Priming exit in the block that applies a rebind: the
+                // caller computed ρ, target, H and clocks_ready for the old
+                // binding.
                 if plan.rebind.is_none()
                     && inp.clocks_ready
                     && start <= inp.w
@@ -756,16 +761,21 @@ impl PlcCore {
     fn stream(&mut self, inp: &BlockInput, plan: &mut BlockPlan, r: u64, phi: f64, entered: bool) {
         let t0 = self.t;
         let b = u64::from(inp.b);
-        if self.fading_to == Some(Pending::Conceal) && inp.rebuffer && self.rebuffer_allowed() {
-            // A re-buffer during a latched watermark fade changes only the
-            // target; the fade keeps its timing.
+        let rebuffer = inp.rebuffer && self.rebuffer_allowed();
+        if rebuffer && matches!(self.fading_to, Some(Pending::Conceal | Pending::Front)) {
+            // A re-buffer during a latched watermark fade, or during the
+            // fade for a foreign-generation Reset (the only Front that
+            // allows it), changes only the target; the fade keeps its
+            // timing. The foreign Reset is applied in the next block.
             self.fading_to = Some(Pending::Rebuffer);
         }
         if self.fading_to.is_none() {
             if let Some(ev) = self.front() {
                 // A known end of timeline: exempt from the watermark and
                 // the re-buffer input; fade to 0 where the position reaches
-                // `at`. A foreign-generation Reset fades out now.
+                // `at`. A foreign-generation Reset fades out now from the
+                // current level; it does not block the re-buffer input,
+                // which then becomes the fade's target (as in Concealing).
                 let at = match ev {
                     IngestEvent::Reset { at, .. }
                     | IngestEvent::EndOfStream { at }
@@ -775,10 +785,17 @@ impl PlcCore {
                     IngestEvent::Reset { generation, .. } if !self.is_bound(generation) => t0,
                     _ => t0.saturating_add(out_frames_until(r, phi, plan.rho, at)),
                 };
-                self.start_fade_out(deadline, Pending::Front);
+                self.start_fade_out(
+                    deadline,
+                    if rebuffer {
+                        Pending::Rebuffer
+                    } else {
+                        Pending::Front
+                    },
+                );
                 self.zero_from = Some(at);
             } else if !entered {
-                if inp.rebuffer {
+                if rebuffer {
                     self.start_fade_out(t0, Pending::Rebuffer);
                 } else if inp.w.saturating_sub(r) < self.w_low(inp.b, inp.h) {
                     self.start_fade_out(t0, Pending::Conceal);
@@ -1600,6 +1617,56 @@ mod tests {
         assert_eq!(p.cause, Some(Cause::Rebuffer));
         assert!(p.rebuffered);
         assert!(rig.plans.iter().all(|p| !p.underrun));
+    }
+
+    #[test]
+    fn foreign_reset_does_not_block_rebuffer_in_streaming() {
+        let mut rig = Rig::streaming(480, 3000);
+        let start = rig.levels.len();
+        let at = rig.w;
+        rig.push(reset(at, 2, 48_000));
+        rig.rebuffer = true;
+        let p = rig.step();
+        // Fades from the current level now (foreign Reset), counted as a
+        // re-buffer, like the Concealing path.
+        assert_eq!(p.after, StreamState::Priming);
+        assert_eq!(p.cause, Some(Cause::Rebuffer));
+        assert!(p.rebuffered);
+        assert_eq!(p.render_frames, 96);
+        assert_eq!(p.zero_from, Some(at));
+        assert_eq!(rig.levels[start..].iter().position(|&l| l == 0), Some(96));
+        // The foreign Reset is applied next block: rebind and discard.
+        let p = rig.step();
+        assert_eq!(p.after, StreamState::Priming);
+        assert!(p.rebind.is_some_and(|b| b.new_session && b.generation == 2));
+        assert!(!p.rebuffered);
+        assert_eq!(rig.r, at);
+        assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 1);
+        assert_eq!(rig.max_step(), 1);
+
+        // Re-buffer arriving during the foreign Reset's fade (B < F).
+        let mut rig = Rig::streaming(48, 3000);
+        rig.push(reset(rig.w, 2, 48_000));
+        let p = rig.step();
+        assert_eq!(p.after, StreamState::Streaming);
+        rig.rebuffer = true;
+        let mut p = rig.step();
+        while p.after == StreamState::Streaming {
+            p = rig.step();
+        }
+        assert!(p.rebuffered);
+        assert_eq!(p.cause, Some(Cause::Rebuffer));
+        rig.rebuffer = false;
+        assert!(rig.step().rebind.is_some_and(|b| b.generation == 2));
+        assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 1);
+        assert_eq!(rig.max_step(), 1);
+
+        // A same-generation Reset still blocks it.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.push(reset(rig.w, 1, 48_000));
+        rig.rebuffer = true;
+        while rig.step().after == StreamState::Streaming {}
+        assert!(rig.plans.iter().all(|p| !p.rebuffered));
     }
 
     #[test]
