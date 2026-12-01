@@ -19,8 +19,8 @@
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-/// Slot frame ring capacity in frames: 200 ms at 192 kHz (SPEC 5.3.1).
-pub const SLOT_RING_FRAMES: usize = 38_400;
+/// Slot frame ring capacity in frames: 300 ms at 192 kHz (SPEC 5.3.1).
+pub const SLOT_RING_FRAMES: usize = 57_600;
 
 /// Slot event queue capacity in entries (SPEC 5.3.1).
 pub const SLOT_EVENT_CAPACITY: usize = 256;
