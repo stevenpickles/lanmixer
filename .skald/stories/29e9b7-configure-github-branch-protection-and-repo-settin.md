@@ -1,11 +1,12 @@
 ---
 title: "Configure GitHub branch protection and repo settings"
-status: "ready"
-rank: 50
+status: "done"
+rank: 190
 tags: ["epic:m0-project", "owner:human", "release:0.1.0"]
 blocked_by: ["01a000"]
+assignee: "Steven Pickles"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T19:46:38Z"
+updated_at: "2026-12-01T21:15:02Z"
 ---
 ## Requirements
 
@@ -26,3 +27,6 @@ Also enable GitHub private vulnerability reporting (Settings > Security); SECURI
 
 ## [claude] 2026-12-01 19:46 UTC · context
 When configuring branch protection, require ONLY the `ci-ok` status check. Do not require `check (macos-latest)`: since bde7e5 it runs only nightly/on demand and never reports on PRs.
+
+## [Steven Pickles] 2026-12-01 21:14 UTC
+This is done.

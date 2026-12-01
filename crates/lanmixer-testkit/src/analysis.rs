@@ -318,9 +318,182 @@ fn check_power(p: f64, what: &str) {
 /// fundamental `f0`, relative to the power inside the notch.
 pub fn thd_n_db(signal: &[f64], fs: f64, f0: f64, f_lo: f64, f_hi: f64) -> f64 {
     let s = Spectrum::measure(signal, fs);
+    thd_n_with_notch(&s, f0, f_lo, f_hi, NOTCH_BINS)
+}
+
+/// THD+N with the notch widened to at least `+/-notch_hz` around the peak
+/// bin (never narrower than +/-12 bins): power in `f_lo..=f_hi` outside the
+/// notch relative to the power inside it. With `notch_hz` below 12 bins it
+/// equals [`thd_n_db`]. Used for loop-driven ratios (SPEC 5.7: a +/-2 Hz
+/// notch at `N = 2^20`), where slow ratio wander spreads the tone.
+///
+/// Panics (besides the [`thd_n_db`] cases) if `notch_hz` is negative or not
+/// finite, or if `f0` is outside 20 Hz..=20 kHz.
+pub fn thd_n_db_notch(
+    signal: &[f64],
+    fs: f64,
+    f0: f64,
+    f_lo: f64,
+    f_hi: f64,
+    notch_hz: f64,
+) -> f64 {
+    check_f0(f0);
+    let s = Spectrum::measure(signal, fs);
+    let half = notch_half_bins(&s, notch_hz);
+    thd_n_with_notch(&s, f0, f_lo, f_hi, half)
+}
+
+/// Close-in level in dBc: the power between the +/-12-bin notch edge and
+/// `+/-outer_hz` around the peak bin, both sides, relative to the power
+/// inside the +/-12-bin notch (the tone). At `N = 2^20`, fs 48 kHz and
+/// `outer_hz = 2` that is the 0.55..2 Hz band (SPEC 5.7).
+///
+/// Panics if `f0` is outside 20 Hz..=20 kHz, if `outer_hz` is not finite or
+/// does not reach past the 12-bin notch edge, if the outer band would leave
+/// the spectrum, on an all-zero or non-finite record, or if a power is zero,
+/// subnormal or not finite.
+pub fn close_in_dbc(signal: &[f64], fs: f64, f0: f64, outer_hz: f64) -> f64 {
+    check_f0(f0);
+    let s = Spectrum::measure(signal, fs);
+    assert!(
+        f0 < fs / 2.0,
+        "f0 {f0} Hz is not below Nyquist ({} Hz)",
+        fs / 2.0
+    );
+    let outer = notch_half_bins(&s, outer_hz);
+    assert!(
+        outer > NOTCH_BINS,
+        "outer_hz {outer_hz} does not reach past the {NOTCH_BINS}-bin notch edge ({} Hz)",
+        NOTCH_BINS as f64 * s.bin_hz()
+    );
     let pk = s.peak_bin(f0);
-    let n_lo = pk.saturating_sub(NOTCH_BINS);
-    let n_hi = (pk + NOTCH_BINS).min(s.len() - 1);
+    assert!(
+        pk > outer && pk + outer < s.len(),
+        "+/-{outer_hz} Hz around {f0} Hz leaves the spectrum"
+    );
+    let notch = s.sum(pk - NOTCH_BINS, pk + NOTCH_BINS);
+    let close = s.sum(pk - outer, pk - NOTCH_BINS - 1) + s.sum(pk + NOTCH_BINS + 1, pk + outer);
+    check_power(notch, "notch (signal)");
+    check_power(close, "close-in");
+    let v = 10.0 * (close / notch).log10();
+    assert!(v.is_finite(), "close-in level is not finite ({v})");
+    v
+}
+
+/// Result of [`sine_fit`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SineFit {
+    /// Fitted amplitude.
+    pub amplitude: f64,
+    /// Phase in radians: the fit is `amplitude * sin(2 pi f i / fs + phase)
+    /// + offset`.
+    pub phase: f64,
+    /// Fitted DC offset.
+    pub offset: f64,
+    /// Largest `|signal[i] - fit(i)|`.
+    pub peak_residual: f64,
+}
+
+/// Least-squares fit of `a sin(w i) + b cos(w i) + c` at the known
+/// frequency `f` (`w = 2 pi f / fs`), i = 0 at the first sample. Used for
+/// passband gain (TH-3) and click residuals. No FFT, so any length of at
+/// least 3 samples works; use several periods of `f` for an accurate
+/// amplitude.
+///
+/// Panics if `fs` is not finite and positive, `f` is not in `(0, fs/2)`, the
+/// record has fewer than 3 samples or a non-finite sample, or the normal
+/// equations are singular.
+pub fn sine_fit(signal: &[f64], fs: f64, f: f64) -> SineFit {
+    assert!(fs.is_finite() && fs > 0.0, "fs must be finite and > 0");
+    assert!(
+        f.is_finite() && f > 0.0 && f < fs / 2.0,
+        "f must satisfy 0 < f < fs/2, got {f} at fs {fs}"
+    );
+    assert!(signal.len() >= 3, "sine fit needs at least 3 samples");
+    let bad = signal.iter().position(|v| !v.is_finite());
+    assert!(
+        bad.is_none(),
+        "sample {} is not finite: cannot fit",
+        bad.unwrap_or(0)
+    );
+    let w = 2.0 * PI * f / fs;
+    let mut m = [[0.0f64; 3]; 3];
+    let mut v = [0.0f64; 3];
+    for (k, &y) in signal.iter().enumerate() {
+        let (s, c) = (w * k as f64).sin_cos();
+        let basis = [s, c, 1.0];
+        for i in 0..3 {
+            v[i] += basis[i] * y;
+            for j in 0..3 {
+                m[i][j] += basis[i] * basis[j];
+            }
+        }
+    }
+    let [a, b, c] = solve3(m, v);
+    let peak_residual = signal
+        .iter()
+        .enumerate()
+        .map(|(k, &y)| {
+            let (s, co) = (w * k as f64).sin_cos();
+            (y - (a * s + b * co + c)).abs()
+        })
+        .fold(0.0, f64::max);
+    SineFit {
+        amplitude: a.hypot(b),
+        phase: b.atan2(a),
+        offset: c,
+        peak_residual,
+    }
+}
+
+/// Solves a 3x3 linear system by Gauss-Jordan elimination with partial
+/// pivoting. Panics if it is singular.
+fn solve3(mut m: [[f64; 3]; 3], mut v: [f64; 3]) -> [f64; 3] {
+    for col in 0..3 {
+        let piv = (col..3)
+            .max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))
+            .unwrap_or(col);
+        m.swap(col, piv);
+        v.swap(col, piv);
+        let d = m[col][col];
+        assert!(
+            d.is_normal(),
+            "sine fit is singular (too few samples or f too close to 0 or fs/2)"
+        );
+        for r in 0..3 {
+            if r != col {
+                let f = m[r][col] / d;
+                for c in col..3 {
+                    m[r][c] -= f * m[col][c];
+                }
+                v[r] -= f * v[col];
+            }
+        }
+    }
+    [v[0] / m[0][0], v[1] / m[1][1], v[2] / m[2][2]]
+}
+
+fn check_f0(f0: f64) {
+    assert!(
+        (20.0..=20_000.0).contains(&f0),
+        "f0 must be within 20 Hz..=20 kHz, got {f0}"
+    );
+}
+
+/// `max(NOTCH_BINS, ceil(hz / bin))`. Panics if `hz` is negative or not
+/// finite.
+fn notch_half_bins(s: &Spectrum, hz: f64) -> usize {
+    assert!(
+        hz.is_finite() && hz >= 0.0,
+        "notch width must be finite and >= 0, got {hz}"
+    );
+    NOTCH_BINS.max((hz / s.bin_hz()).ceil() as usize)
+}
+
+fn thd_n_with_notch(s: &Spectrum, f0: f64, f_lo: f64, f_hi: f64, half: usize) -> f64 {
+    let pk = s.peak_bin(f0);
+    let n_lo = pk.saturating_sub(half);
+    let n_hi = (pk + half).min(s.len() - 1);
     let (lo, hi) = s.band_bins(f_lo, f_hi);
     let notch = s.sum(n_lo, n_hi);
     let below_hi = hi.min(n_lo.wrapping_sub(1));
@@ -695,5 +868,155 @@ mod tests {
         assert!((s - (-96.0)).abs() < 0.05, "{s}");
         let none = max_spur_db(&x, FS, 20.0, 20_000.0, &[1000.5, 7000.3]);
         assert!(none < -140.0, "{none}");
+    }
+
+    #[test]
+    fn blind_zone_self_test_at_2_20() {
+        // Spike S4 analyzer self-test: a -40 dBc spur 5 Hz above f0 reads
+        // within 0.1 dB at N = 2^20 (outside the +/-0.55 Hz notch), with the
+        // standard notch and with a +/-2 Hz notch.
+        let n = 1 << 20;
+        let a = lin(-1.0);
+        let x = multi_tone(FS, &[(997.0, a), (1002.0, a * lin(-40.0))], n);
+        let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
+        let w = thd_n_db_notch(&x, FS, 997.0, 20.0, 20_000.0, 2.0);
+        println!("blind-zone self-test: thd_n {v:.4} dB, 2 Hz notch {w:.4} dB");
+        assert!((v + 40.0).abs() <= 0.1, "{v}");
+        assert!((w + 40.0).abs() <= 0.1, "{w}");
+        // The spur is outside +/-2 Hz, so the close-in band sees only the
+        // tone's own skirt.
+        let c = close_in_dbc(&x, FS, 997.0, 2.0);
+        assert!(c < -150.0, "{c}");
+    }
+
+    #[test]
+    fn notch_widening_hides_close_spur_and_close_in_reads_it() {
+        // Spur 1.2 Hz above f0 at -60 dBc: outside the 12-bin notch at 2^20
+        // (0.55 Hz), inside a 2 Hz notch.
+        let n = 1 << 20;
+        let a = lin(-1.0);
+        let x = multi_tone(FS, &[(997.0, a), (998.2, a * lin(-60.0))], n);
+        let std = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
+        let wide = thd_n_db_notch(&x, FS, 997.0, 20.0, 20_000.0, 2.0);
+        let close = close_in_dbc(&x, FS, 997.0, 2.0);
+        println!("1.2 Hz spur: thd_n {std:.4}, 2 Hz notch {wide:.2}, close-in {close:.4} dBc");
+        assert!((std + 60.0).abs() <= 0.1, "{std}");
+        assert!((close + 60.0).abs() <= 0.1, "{close}");
+        assert!(wide < -140.0, "{wide}");
+        // Power adds up: standard = wide + close-in (here close-in dominates).
+        let sum = 10.0 * (10f64.powf(wide / 10.0) + 10f64.powf(close / 10.0)).log10();
+        assert!((sum - std).abs() < 0.01, "{sum} vs {std}");
+    }
+
+    #[test]
+    fn narrow_notch_equals_thd_n() {
+        let a = lin(-1.0);
+        let x = multi_tone(FS, &[(997.0, a), (1994.0, a * lin(-90.0))], N);
+        let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
+        for hz in [0.0, 1.0, 8.0] {
+            let w = thd_n_db_notch(&x, FS, 997.0, 20.0, 20_000.0, hz);
+            assert_eq!(v, w, "{hz}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "notch width")]
+    fn negative_notch_panics() {
+        thd_n_db_notch(&sine(FS, 997.0, 0.5, N), FS, 997.0, 20.0, 20_000.0, -1.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "notch width")]
+    fn nan_notch_panics() {
+        thd_n_db_notch(
+            &sine(FS, 997.0, 0.5, N),
+            FS,
+            997.0,
+            20.0,
+            20_000.0,
+            f64::NAN,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "f0 must be within")]
+    fn notch_f0_out_of_band_panics() {
+        thd_n_db_notch(
+            &sine(FS, 21_000.0, 0.5, N),
+            FS,
+            21_000.0,
+            20.0,
+            20_000.0,
+            2.0,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "f0 must be within")]
+    fn close_in_f0_out_of_band_panics() {
+        close_in_dbc(&sine(FS, 10.0, 0.5, N), FS, 10.0, 20.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not reach past")]
+    fn close_in_empty_band_panics() {
+        // 2 Hz is inside the 12-bin (8.8 Hz) notch at 2^16.
+        close_in_dbc(&sine(FS, 997.0, 0.5, N), FS, 997.0, 2.0);
+    }
+
+    #[test]
+    fn sine_fit_recovers_amplitude_phase_offset() {
+        let fs = 44_100.0;
+        for (f, amp, ph, dc) in [
+            (20.0, 0.9, 0.3, 0.0),
+            (997.0, 1e-3, -2.0, 0.1),
+            (19_953.0, 0.5, 1.0, -0.2),
+        ] {
+            let x: Vec<f64> = (0..48_000)
+                .map(|i| amp * (2.0 * PI * f * i as f64 / fs + ph).sin() + dc)
+                .collect();
+            let fit = sine_fit(&x, fs, f);
+            assert!((fit.amplitude - amp).abs() < 1e-10, "{f}: {fit:?}");
+            assert!((fit.phase - ph).abs() < 1e-9, "{f}: {fit:?}");
+            assert!((fit.offset - dc).abs() < 1e-10, "{f}: {fit:?}");
+            assert!(fit.peak_residual < 1e-10, "{f}: {fit:?}");
+        }
+    }
+
+    #[test]
+    fn sine_fit_residual_shows_a_click() {
+        let mut x = sine(FS, 997.0, 0.5, 8192);
+        x[4000] += 1e-6;
+        let fit = sine_fit(&x, FS, 997.0);
+        assert!((fit.peak_residual - 1e-6).abs() < 1e-8, "{fit:?}");
+        assert!((fit.amplitude - 0.5).abs() < 1e-9, "{fit:?}");
+    }
+
+    #[test]
+    #[should_panic(expected = "0 < f < fs/2")]
+    fn sine_fit_bad_frequency_panics() {
+        sine_fit(&sine(FS, 997.0, 0.5, 64), FS, 24_000.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "at least 3")]
+    fn sine_fit_short_panics() {
+        sine_fit(&[0.0, 1.0], FS, 997.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "not finite")]
+    fn sine_fit_nan_panics() {
+        let mut x = sine(FS, 997.0, 0.5, 64);
+        x[3] = f64::NAN;
+        sine_fit(&x, FS, 997.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "singular")]
+    fn sine_fit_singular_panics() {
+        // At a near-zero frequency the sine column vanishes and the cosine
+        // column equals the DC column, so the normal equations are singular.
+        sine_fit(&[0.0, 0.0, 0.0], FS, 1e-12);
     }
 }
