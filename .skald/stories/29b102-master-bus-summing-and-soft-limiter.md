@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "d24d2d"]
 assignee: "opus-limiter"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T16:59:11Z"
+updated_at: "2026-12-01T17:04:55Z"
 ---
 ## Requirements
 
@@ -17,15 +17,15 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] |out| ≤ `10^(C/20)` every sample for: 8 summed 0 dBFS sines, ±4.0 steps, `f32::MAX`, ±Inf, NaN, and a seeded random loop at 44.1/48/192 kHz; output always finite, gain state never NaN/Inf
-- [ ] Static curve matches §5.9 (f64 reference) within 0.01 dB, swept C−6..C+40 dB in 0.1 dB steps (first-frame output, fresh limiter); zero peak gives 0 dB reduction
-- [ ] Transparency at C = −0.3, master 0 dB: 997 Hz sine at −6.00 dBFS peak, N = 2^16, bit-exact in/out, and `analysis::tone_level_db` difference ≤ 0.01 dB; after a +18 dBFS burst, the same tone is within 0.01 dB by 1.0 s
-- [ ] Release: reduction falls to 1/e (±2 %) in `0.1·fs` frames; attack in the same frame
-- [ ] Stereo link: L hot, R at −20 dBFS → `out_R/in_R == out_L/in_L` every frame (pre-clamp, within 1e-6)
-- [ ] Denormals (CI): after a burst, 30 s of zeros in 1-frame blocks; every frame the state is `0.0` or `is_normal()`, exactly `0.0` by 3 s; output exactly 0
-- [ ] Denormals (timed, `#[ignore]`): tail seconds 5–25 vs. same length on a fresh limiter, best of 5 with `std::time::Instant`, ratio ≤ 2; numbers in the handoff note
-- [ ] `assert_no_alloc` around `mix_into` + `process` in three states (limiting, releasing, idle) in `tests/no_alloc_limiter.rs`
-- [ ] No manifest or `Cargo.lock` change; fmt, clippy -D warnings, test, doc pass with `--locked`
+- [x] |out| ≤ `10^(C/20)` every sample for: 8 summed 0 dBFS sines, ±4.0 steps, `f32::MAX`, ±Inf, NaN, and a seeded random loop at 44.1/48/192 kHz; output always finite, gain state never NaN/Inf
+- [x] Static curve matches §5.9 (f64 reference) within 0.01 dB, swept C−6..C+40 dB in 0.1 dB steps (first-frame output, fresh limiter); zero peak gives 0 dB reduction
+- [x] Transparency at C = −0.3, master 0 dB: 997 Hz sine at −6.00 dBFS peak, N = 2^16, bit-exact in/out, and `analysis::tone_level_db` difference ≤ 0.01 dB; after a +18 dBFS burst, the same tone is within 0.01 dB by 1.0 s
+- [x] Release: reduction falls to 1/e (±2 %) in `0.1·fs` frames; attack in the same frame
+- [x] Stereo link: L hot, R at −20 dBFS → `out_R/in_R == out_L/in_L` every frame (pre-clamp, within 1e-6)
+- [x] Denormals (CI): after a burst, 30 s of zeros in 1-frame blocks; every frame the state is `0.0` or `is_normal()`, exactly `0.0` by 3 s; output exactly 0
+- [x] Denormals (timed, `#[ignore]`): tail seconds 5–25 vs. same length on a fresh limiter, best of 5 with `std::time::Instant`, ratio ≤ 2; numbers in the handoff note
+- [x] `assert_no_alloc` around `mix_into` + `process` in three states (limiting, releasing, idle) in `tests/no_alloc_limiter.rs`
+- [x] No manifest or `Cargo.lock` change; fmt, clippy -D warnings, test, doc pass with `--locked`
 
 ## Gate 1 decisions (Fable)
 
