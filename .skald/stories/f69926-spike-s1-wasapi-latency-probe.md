@@ -1,12 +1,12 @@
 ---
 title: "Spike S1: WASAPI latency probe"
-status: "review"
-rank: 10
+status: "done"
+rank: 60
 tags: ["epic:spikes", "hw:win-a", "model:opus", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "opus-s1"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T16:17:08Z"
+updated_at: "2026-12-01T16:23:24Z"
 ---
 ## Requirements
 
@@ -442,3 +442,6 @@ Not done / caveats
 - Loopback silent cell on the DAC itself not measurable (human audio playing); the silent cell came from the idle onboard endpoint instead. All loopback data on A is non-authoritative for §6.2.
 - Ctrl+C path not exercised interactively (no console in this session); streams are released through Drop guards.
 - Next: 9ccfe2 (human runs C), then 29fca1 folds the decision note into SPEC.
+
+## [fable] 2026-12-01 16:23 UTC · decision
+Gate 2 (Fable): APPROVE. Safety rules verified in code (shared mode only, read-only volume, SILENT flag, tone guards, runtime bounds, COM balance); N arithmetic recomputed. Pre-C-run fixes filed as b09243 (blocks 9ccfe2); margin caveats noted on 29fca1.

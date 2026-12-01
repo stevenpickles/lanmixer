@@ -3,9 +3,9 @@ title: "Run the S1 probe on Computer C and paste the report"
 status: "ready"
 rank: 480
 tags: ["epic:spikes", "hw:win-c", "owner:human", "release:0.1.0"]
-blocked_by: ["f69926"]
+blocked_by: ["b09243", "f69926"]
 created_at: "2026-12-01T15:53:38Z"
-updated_at: "2026-12-01T15:53:38Z"
+updated_at: "2026-12-01T16:23:21Z"
 ---
 ## Requirements
 
