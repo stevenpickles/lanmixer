@@ -268,6 +268,9 @@ required.
 | `client.mock.block_frames` | int | `480` | 16–4096, and `block_frames / sample_rate ≤ 40 ms` (≤ 1764 at 44.1 kHz, ≤ 1920 at 48 kHz) | opt | client | Mock capture block size. |
 | `client.mock.drift_ppm` | float | `0.0` | −1000.0–+1000.0 | opt | client | Mock clock error relative to the wall clock. |
 
+When `capture_mode = "mock"`, an omitted `[client.mock]` table means all
+defaults.
+
 **Client-name rule:** 1–32 characters from `[A-Za-z0-9._-]`. Names are
 case-sensitive.
 
@@ -382,18 +385,33 @@ bytes.
 * Messages are **internally tagged**: each object has a `"type"` string
   whose value is the snake_case message name. Field names are snake_case.
 * **Unknown fields are ignored.** This allows forward-compatible
-  additions.
+  additions. A field is *unknown* when it is not in the field table of
+  the message's `type` (§4.A.3). An unknown field's value MUST be
+  syntactically valid JSON; receivers need not validate it further.
+  Whether an out-of-range number (`1e999`) or a lone surrogate escape
+  inside an unknown field is accepted is implementation-defined; senders
+  MUST NOT send either. There is no nesting-depth limit beyond the
+  4096 B cap (§4.A.1); decoders MUST skip unknown values without
+  unbounded recursion.
 * A known message with a missing required field, a field of the wrong JSON
-  type, an integer out of range for its declared type, or a duplicate key
-  is a `protocol_error`. An integer field MUST be a JSON integer with no
-  fraction or exponent.
+  type, an integer out of range for its declared type, or a duplicate of
+  a field declared for that message type is a `protocol_error`. Duplicate
+  unknown keys are accepted and ignored. An integer field MUST be a JSON
+  integer with no fraction or exponent.
+* `null` is not "absent". An optional field (`ping.last_rtt_us`,
+  `goodbye.session_id`, `goodbye.message`) present with `null` is a
+  wrong-type `protocol_error`.
 * An **unknown `type`** is a `protocol_error`.
 * **Version first.** The receiver of `client_hello` (the server) or of
   `server_welcome` (the client) first decodes only `type` and
-  `protocol_version`. If `protocol_version ≠ 1`, the result is
-  `version_mismatch`, even when other fields are missing or malformed,
-  because a future version may change them. The full decode, and any
-  `protocol_error`, happens only for version 1.
+  `protocol_version`. The result is `version_mismatch` only when
+  `protocol_version` is a JSON integer in 0–2⁶⁴−1 other than 1, including
+  values above the `u32` range (an explicit exception to the range rule
+  below), and even when other fields are missing or malformed, because a
+  future version may change them. A `protocol_version` that is missing,
+  duplicated, not a number, negative, written with a fraction or
+  exponent, or ≥ 2⁶⁴ is a `protocol_error`. The full decode, and any
+  other `protocol_error`, happens only for version 1.
 * Integer types: `u8` 0–255, `u16` 0–65535, `u32` 0–4294967295, and `u64`
   0–2⁶⁴−1. Field tables may narrow these ranges.
 
@@ -472,7 +490,7 @@ connection.
 
 | Reason code | Sent by | When |
 | :--- | :--- | :--- |
-| `version_mismatch` | either | `protocol_version ≠ 1` in hello or welcome |
+| `version_mismatch` | either | `protocol_version` in hello or welcome is a JSON integer in 0–2⁶⁴−1 other than 1 (§4.A.2); any other invalid `protocol_version` is a `protocol_error` |
 | `server_full` | server | No free slot (all slots are Active or Releasing) |
 | `bad_format` | server | `sample_rate`, `channels` or `sample_format` is outside §4.C |
 | `timeout` | either | Hello deadline, heartbeat loss, partial-frame deadline, or a 3 s data-plane stall (§5.3.4) |
@@ -622,6 +640,11 @@ The decoder MUST NOT panic on any input. It rejects (drops and counts as
    `sample_format ≠ 0`, `channels ∉ {1, 2}`, `reserved ≠ 0`,
    `frame_count = 0`, or `session_id = 0`;
 3. the length ≠ `24 + frame_count × channels × 4`.
+
+The checks run in this order and the first failure is reported: length
+< 24, length > 1400, `magic`, `version`, `flags`, `sample_format`,
+`channels`, `reserved`, `frame_count`, `session_id`, length mismatch. The
+order matters only for diagnostics; every failure counts as `malformed`.
 
 The receive buffer MUST be at least 1500 bytes. A datagram truncated by
 the OS fails check 3. Session-level checks (slot, session, source IP,
@@ -841,6 +864,11 @@ every 5 s without connecting.
   receive with a **5 ms** read timeout, so it services stall timers and
   slot commands even when no traffic arrives. It timestamps each datagram
   with the monotonic clock right after the receive returns.
+* **Time base.** The monotonic clock is `lanmixer_audio::monotonic_ns()`:
+  process-wide, `Instant`-based, with its base captured at the first call.
+  The process primes it once at startup. Render and capture block
+  timestamps (`BlockInfo::timestamp_ns`) use the same base. OS-reported
+  timestamps are not mixed in while OI-3 is open.
 * Client: see §6.5.
 * mDNS record format (M5, story `e3cfe2`). *Placeholder:* not specified in
   v1. mDNS MUST bind only to `bind_ip`'s interface.
@@ -895,7 +923,8 @@ capture event loops on clients, and the client sender thread. On them:
   (x86-64: MXCSR bits 15 and 6; aarch64: FPCR.FZ). The audio backend module
   that owns the thread does this (§2).
 * All DSP runs in `f32`, except clock-recovery and phase accumulators,
-  which use `f64` (cumulative frame counters are `u64`).
+  which use `f64` (cumulative frame counters are `u64`). One more
+  exception: the meter sum of squares Σx² (§5.8) accumulates in `f64`.
 
 ### 5.3 Slots and slot lifecycle (amendment 8)
 
@@ -929,8 +958,21 @@ they can never tear. A suggested packing:
 | `stalled_since: AtomicU64` | `0` = not stalled. Otherwise it is **generation-tagged**: bits 63–32 hold the generation and bits 31–0 hold the time of the last accepted datagram, as monotonic ms since server start, wrapping u32 (§5.3.4) | network thread; zeroed by the control thread on Free → Active | control thread |
 | `restart_request: AtomicU32` | `0` = none. Otherwise it holds the generation for which the render thread entered Stalled and asks the network thread to start a new timeline (§5.5.2) | render thread (set); network thread (take with `swap(0)`) | network thread |
 | `render_ack: AtomicU32` | the last generation for which the render thread finished a release | render thread | control thread |
-| strip command words | gain, mute and pan targets, each tagged with the generation | control thread / API | render thread |
+| strip command words | gain, mute and pan targets, each tagged with the generation (layout below) | control thread / API | render thread |
 | telemetry words | §5.12 | network / render | telemetry reader |
+
+A suggested packing for the strip row is one `AtomicU64`:
+
+| Bits | Field |
+| :--- | :--- |
+| 63–32 | generation (u32) |
+| 31–16 | pan, Q15 `i16`: `round(pan × 32767)` |
+| 15–1 | gain, centi-dB, 15-bit two's complement |
+| 0 | mute |
+
+Gain is quantised to 0.01 dB and pan to 1/32767. Callers validate the
+range before publishing. As a safety net the cell clamps, and encodes a
+non-finite value as 0 dB (gain) or centre (pan).
 
 The control thread increments the **generation** on every transition into
 Active. Generations start at 0 for a never-used slot, so every Active
@@ -1233,9 +1275,11 @@ what guarantees a full 2 ms fade.
 
 #### 5.5.4 Gain ramps
 
-Strip gain and mute changes ramp linearly over `round(fs_out × 0.005)`
-output frames (5 ms; 240 at 48 kHz). If a new target arrives mid-ramp, a
-new 5 ms ramp starts from the current value. Mute is a ramp to 0.
+The strip ramps the total per-channel gain (`lin(gain_db) × pan gain`, 0
+when muted), so gain, mute and pan changes all ramp linearly over
+`round(fs_out × 0.005)` output frames (5 ms; 240 at 48 kHz). If a new
+target arrives mid-ramp, a new 5 ms ramp starts from the current value.
+Mute is a ramp to 0.
 
 ### 5.6 Clock recovery (amendment 3)
 
@@ -1361,14 +1405,21 @@ Per slot, at `fs_out`, after the ASRC and the fades:
 * **Pan / balance law** (*Ruled (Q2)*). For `p ∈ [−1, 1]`:
   `gL = min(1, 1 − p)` and `gR = min(1, 1 + p)`. At the center both are
   unity, so a mono source (already `L = R`) reaches both outputs at
-  unity. At `p = −1`, the right channel is 0.
+  unity. At `p = −1`, the right channel is 0. Pan changes are ramped
+  (§5.5.4).
 * **Meters**, post-strip and per channel: `peak` = max |x| and `rms` =
-  sqrt(Σx² / n) since the reader's last read. The render thread
-  accumulates them, and the reader takes and resets them atomically.
+  sqrt(Σx² / n) over the reading window (Σx² in `f64`, §5.2). Reading
+  uses request/ack semantics. The first read only arms a request. The
+  render thread publishes at a block end when a request is pending. A
+  reading spans from the previous answered request to that block end.
+  There is no hold or decay; an empty window reads 0.
 
 ### 5.9 Master bus and limiter (amendment 10)
 
-1. Sum all slots in f32 into a stereo bus, then apply `master_gain_db`.
+1. Sum all slots in f32 into a stereo bus. Bound each bus sample: NaN
+   becomes 0, and any other value is clamped to ±32768 (defence in depth
+   beyond §5.2; this bounds ±Inf and overflowed sums). Then apply
+   `master_gain_db`. The master gain is fixed at start, with no ramp.
 2. **Limiter:** sample-peak, stereo-linked, zero look-ahead, instant
    attack, release time constant 100 ms. For each frame:
    * `x_dB = 20·log10(max(|L|, |R|))`. Let `C = limiter_ceiling_db` and
@@ -1384,15 +1435,19 @@ Per slot, at `fs_out`, after the ASRC and the fades:
      peak against `10^((C − K/2)/20)` before taking a logarithm).
      Otherwise `g_t = y − x` (≤ 0 dB). If `g_t < g`, set
      `g = g_t` at once (attack). Otherwise
-     `g = g_t + (g − g_t)·exp(−1 / (0.1 · fs_out))` (release). Apply the
-     same `g` to both channels.
+     `g = g_t + (g − g_t)·exp(−1 / (0.1 · fs_out))` (release; `fs_out`
+     per §4.C). During release, when `g_t = 0 dB` and `g > −1e-6 dB`,
+     `g` snaps to exactly 0 dB. Apply the same `g` to both channels.
    * An equivalent linear-domain implementation is acceptable if it
      matches this curve within 0.01 dB.
 3. **Final hard clamp** of every sample to `±10^(C/20)`.
 
 Consequences, tested in story `29b102`: for any finite input,
 |out| ≤ ceiling; signals at or below −6 dBFS pass within 0.01 dB (the knee
-starts at C − 2 dB = −2.3 dBFS with the default ceiling).
+starts at C − 2 dB = −2.3 dBFS with the default ceiling). The −6 dBFS
+claim holds only for C > −4 dB, a master gain of 0 dB and a limiter at
+rest. Gain-reduction telemetry (§5.12) is the maximum reduction over each
+processed block.
 
 ### 5.10 Output mapping
 
@@ -1674,7 +1729,8 @@ criteria**. PLAN §5 adds the process rules.
   linked dynamically. macOS: `objc2` / `coreaudio-sys`, or a minimal C or
   Swift shim, per spike S2.
 * **Discovery (M5):** `mdns-sd`.
-* **Testing:** `proptest`, `cargo-fuzz`, `loom` (slot state machine).
+* **Testing:** seeded in-test PRNG loops (SplitMix64; no property-test
+  dependency), `cargo-fuzz`, `loom` (slot state machine).
 
 ---
 
@@ -1728,6 +1784,9 @@ update.
 | Adaptive target cap on `plan_ms` | 100 ms | §5.6.4 |
 | Connections in AwaitHello at once | 4 | §4.A.6 |
 | Limiter knee width | 4 dB | §5.9 |
+| Limiter release snap threshold | 1e-6 dB | §5.9 |
+| Bus sample bound before master gain | ±32768 | §5.9 |
+| Strip command quantisation | gain 0.01 dB; pan 1/32767 | §5.3.2 |
 | Slot ring capacity | 38,400 frames (200 ms at 192 kHz) | §5.3.1 |
 | Slot event queue capacity | 256 entries | §5.3.1 |
 | `client_hello.capture_block_frames` (burst seed) | u32, `0` = unknown | §4.A.3, §5.6.4 |
