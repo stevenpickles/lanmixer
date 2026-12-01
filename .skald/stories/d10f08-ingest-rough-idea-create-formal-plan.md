@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "release:0.1.0"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-01T14:45:46Z"
-updated_at: "2026-12-01T15:10:13Z"
+updated_at: "2026-12-01T15:11:04Z"
 ---
 ## Requirements
 
@@ -325,3 +325,6 @@ Per human: MIT LICENSE and .gitignore added; PLAN.md updated with decisions (orc
 
 ## [claude] 2026-12-01 15:10 UTC
 Gate 2 round 1 (Fable): CHANGES REQUIRED. Fixed B1 (stale pre-decision wording in PLAN.md and 16 coarse stories, 3c3e92 conditional) and B2 (added 2c441c deps to 8edbf8/f504a9/842a4d; 749c91 +7793e1). Also fixed non-blocking 1,4-12 (scoped *.wav, fuzz seeds, slew after lock, v0.1 release exclusion, 24cc33 deps, 6dedfe hw tags, d28b0b epoch/SILENCE reconciliation, PLAN wording). Accepted as-is: pre-plan commits lacking trailers and branch name feature/1 (predate plan).
+
+## [fable] 2026-12-01 15:11 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Merging PR #1 into dev.
