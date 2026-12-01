@@ -66,7 +66,7 @@ jitter 0.1 ms p99, 96 scenarios of 60 s each)
 | TH-12 | **pass** 96/96 | 0 | fails only at 3 ms + 3 ms jitter with C 1024 (2 underruns) |
 | TH-15 | **pass** | 0.02 s, no clamp | against the effective target. 17.5 s against raw `target_ms`, for the same reason as TH-10 |
 
-**Proposed threshold revisions** (§7.9): TH-4 measured in band; TH-6 lock
+**Proposed threshold revisions** (§8.9): TH-4 measured in band; TH-6 lock
 ≤ 20 s at ≤ 1 ms p99 arrival jitter; TH-7 ≤ 20 ppm peak and ≤ 10 ppm rms;
 TH-10 and TH-15 against the effective target; the loop-driven TH-1 with a
 ±2 Hz notch and the close-in level reported. The alternative to revising
@@ -88,10 +88,13 @@ cargo clippy --release --all-targets -- -D warnings
 cargo run --release -- one 48000 480 480 100 0 1.0 0.1
 cargo run --release -- one 48000 480 480 100 0 1.0 0.1 200
 
-# Licence check (cargo-deny is not installed on the Windows host; Linux container):
+# Licence check (cargo-deny is not installed on the Windows host; Linux container).
+# cargo-deny 0.22 has no --config option. Run from the crate directory, it walks
+# up and uses the repository root deny.toml (its output cites /w/deny.toml).
 docker run --rm -v "<repo>:/src:ro" rust:1.100 bash -c \
   'cp -r /src /w && cd /w/spikes/s4-clock-asrc && cargo install cargo-deny --locked \
-   && cargo deny check --config ../../deny.toml licenses'
+   && cargo deny -L info check licenses'
+# -> "licenses ok: 0 errors, 4 warnings" (the warnings are root allowances not used here)
 ```
 
 * The crate is standalone. It has its own `[workspace]` table and its own
@@ -277,7 +280,7 @@ then gives A = 8 + 14.36·N·(4/48), which is 84.6 dB at N = 64 and 103.7 dB at
 N = 80. So the literal reading **cannot be met at 64 taps without moving
 the passband edge below 20 kHz**. TH-1 and TH-2 measure 20 Hz–20 kHz, and
 products in 20–24 kHz are inaudible, so this note proposes reading TH-4 in
-band (§7.9). The option of meeting the literal wording instead is to use
+band (§8.9). The option of meeting the literal wording instead is to use
 N = 80 with f_stop = fs_out/2 for conversions where fs_in > fs_out. That
 adds 0.17 ms and 25 % more MACs, but only for downsampling streams. With
 fs_out = 44.1 kHz the literal reading is out of reach at any practical
@@ -724,29 +727,41 @@ the DLL rate only seeds the integrator at the blend. With a
 ±2 Hz notch, which at N = 2^20 still counts the 4.8 Hz ASRC products,
 everything passes with 12 dB of margin. Sidebands within 2 Hz of a tone are
 "wow", not harmonic distortion. They are masked, and conventional
-measurement treats them separately. §7.9 proposes measuring the
+measurement treats them separately. §8.9 proposes measuring the
 loop-driven TH-1 with a ±2 Hz notch and reporting the 0.55–2 Hz level
 separately (currently −85 dB).
 
-## 7. Proposed SPEC changes
+## 7. Open points handed on
+
+* S1 must measure the arrival-path jitter (capture callback + sender +
+  receive wake) and the render wake jitter. TH-6/TH-7 feasibility depends
+  on them (§4.6, §6.3).
+* Real jitter may be bursty or correlated. The sim draws it i.i.d. per
+  block. The M2 soak should log the DLL residuals and `σ_r`.
+* §5.6.4's 10 s maximum is a noisy statistic. The effective target makes
+  the loop tolerate it. A smoother estimator (a longer window, or a high
+  quantile plus margin) would also make `target_ms` itself stable. That is
+  left for the fold story.
+
+## 8. Proposed SPEC changes
 
 The fold story applies the replacement text below. Each block replaces the
 named section or row entirely. Text in [brackets] is an editorial note, not
 SPEC text.
 
-### 7.1 Appendix B, OI-4
+### 8.1 Appendix B, OI-4
 
 ```text
 | OI-4 | DLL bandwidths and coefficients (§5.6.2) | Decided by S4 (`f5826f`, docs/design/clock-asrc.md): 0.02 Hz, ζ 0.7, least-squares start-up, burst merge 0.5 ms |
 ```
 
-### 7.2 Appendix B, OI-5
+### 8.2 Appendix B, OI-5
 
 ```text
 | OI-5 | PI gains, lock criterion, acquisition → tracking switch, slew-limit values (§5.6.3) | Decided by S4 (`f5826f`): acquisition 1 Hz / ζ 0.8; tracking design 0.065 Hz / ζ 1.2 with a 1 s error low-pass (measured 0.085 Hz, ζ 0.91); slew 20000 / 8 ppm/s; lock on DLL rate s.e. ≤ 3 ppm; 3 s blend |
 ```
 
-### 7.3 Appendix B, OI-6
+### 8.3 Appendix B, OI-6
 
 ```text
 | OI-6 | `rubato` vs custom; phases, Kaiser β, transition band, tap count, look-ahead `H` (§5.5.1, §5.7) | Decided by S4 (`f5826f`): custom; N = 64, L = 256, β and cutoff per §5.7 (β 14.47 at 48 kHz, 9.34 at 44.1 kHz), H = ceil(N·max(1, fs_in/fs_out)/2) = 32 for fs_in ≤ fs_out |
@@ -755,7 +770,7 @@ SPEC text.
 [Also suggested for OI-3: "S4: render-timestamp jitter up to 1 ms p99 is
 tolerated; device-clock position preferred; the final choice is S1's".]
 
-### 7.4 §5.5.1 Low watermark
+### 8.4 §5.5.1 Low watermark
 
 ````text
 #### 5.5.1 Low watermark
@@ -794,7 +809,7 @@ waiting for frames.
 [Companion edit to §5.6.4: replace `H` with 32 in the worked-example table:
 1047 (23.74 ms), 1136 (23.67 ms), 432 (9.00 ms), and max(480, 432) = 480.]
 
-### 7.5 §5.6.2 Two DLLs and fill at a common instant
+### 8.5 §5.6.2 Two DLLs and fill at a common instant
 
 ```text
 #### 5.6.2 Two DLLs and fill at a common instant
@@ -844,7 +859,7 @@ waiting for frames.
   with `/ fs_in × 1000`.
 ```
 
-### 7.6 §5.6.3 PI controller
+### 8.6 §5.6.3 PI controller
 
 ```text
 #### 5.6.3 PI controller
@@ -894,7 +909,7 @@ waiting for frames.
 * Each block, `ρ` is computed in f64 and handed to the ASRC.
 ```
 
-### 7.7 §5.7 ASRC
+### 8.7 §5.7 ASRC
 
 ```text
 ### 5.7 ASRC (amendment 6)
@@ -944,7 +959,7 @@ waiting for frames.
   −∞ dB.
 ```
 
-### 7.8 Companion edits (outside the required list, recommended)
+### 8.8 Companion edits (outside the required list, recommended)
 
 * **§5.3.4, Priming row, Exit column:** "When available frames ≥ target
   frames (§5.6.4): Streaming, with a 2 ms fade-in, after discarding the
@@ -956,7 +971,7 @@ waiting for frames.
 * **§5.4 step 5:** when a timeline starts with a known frame-index jump,
   shift the arrival DLL by `−fd` (§5.6.2).
 
-### 7.9 Threshold revisions (§5.11)
+### 8.9 Threshold revisions (§5.11)
 
 | ID | Current | Proposed | Justification |
 | :--- | :--- | :--- | :--- |
@@ -971,15 +986,3 @@ If TH-6 and TH-7 are to stay as written, the alternative is a jitter
 budget. With 10 ms bursts both pass at an arrival jitter of 0.1 ms p99
 (lock 5.3 s, 2.9 ppm). The budget for TH-6 is about 0.66 ms p99 (§4.6), to
 be checked against spike S1's measurements.
-
-## 8. Open points handed on
-
-* S1 must measure the arrival-path jitter (capture callback + sender +
-  receive wake) and the render wake jitter. TH-6/TH-7 feasibility depends
-  on them (§4.6, §6.3).
-* Real jitter may be bursty or correlated. The sim draws it i.i.d. per
-  block. The M2 soak should log the DLL residuals and `σ_r`.
-* §5.6.4's 10 s maximum is a noisy statistic. The effective target makes
-  the loop tolerate it. A smoother estimator (a longer window, or a high
-  quantile plus margin) would also make `target_ms` itself stable. That is
-  left for the fold story.
