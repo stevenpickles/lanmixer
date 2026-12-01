@@ -1,11 +1,12 @@
 ---
 title: "SPEC follow-ups from clock core review (ρ lag, reopen, fs_in change, hint rounding)"
-status: "ready"
-rank: 600
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-spec2"
 created_at: "2026-12-01T21:08:16Z"
-updated_at: "2026-12-01T21:08:16Z"
+updated_at: "2026-12-01T21:11:57Z"
 ---
 ## Requirements
 
@@ -22,3 +23,6 @@ SPEC changes from PR #50 (a24577, clock core) Gate 2, Fable:
 ## Acceptance
 
 - [ ] Items 1-7 applied; §4.D/§5.4/§5.8 untouched; notes added on aa635f/6e253b where wording changes their contract
+
+## [claude] 2026-12-01 21:11 UTC · decision
+Gate 1: Fable-authored follow-up from PR #50 Gate 2; treated as pre-reviewed (PLAN §3).
