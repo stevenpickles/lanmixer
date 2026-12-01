@@ -1,0 +1,300 @@
+use lanmixer_dsp::channel::{
+    ChannelStrip, MeterReader, MeterReading, StripCommand, StripCommandCell, StripParams,
+    db_to_lin, lin_to_db, pan_gains, ramp_frames,
+};
+
+const FS: u32 = 48_000;
+
+fn params(gain_db: f32, pan: f32, muted: bool) -> StripParams {
+    StripParams {
+        gain_db,
+        pan,
+        muted,
+    }
+}
+
+fn ones(n: usize) -> Vec<[f32; 2]> {
+    vec![[1.0, 1.0]; n]
+}
+
+#[test]
+fn ramp_lengths() {
+    assert_eq!(ramp_frames(44_100), 221);
+    assert_eq!(ramp_frames(48_000), 240);
+    assert_eq!(ramp_frames(96_000), 480);
+    assert_eq!(ramp_frames(192_000), 960);
+}
+
+#[test]
+fn ramp_is_exact_linear_monotonic_and_lands() {
+    for fs in [44_100, 48_000, 96_000, 192_000] {
+        let n = ramp_frames(fs) as usize;
+        let mut s = ChannelStrip::new(fs);
+        assert_eq!(s.ramp_frames() as usize, n);
+        s.set_params(params(-20.0, 0.0, false));
+        let target = db_to_lin(-20.0);
+        let mut b = ones(n + 50);
+        s.process(&mut b);
+        // Strictly decreasing for n-1 frames, landing exactly on frame n.
+        let mut prev = 1.0f32;
+        for (i, f) in b.iter().enumerate() {
+            if i < n - 1 {
+                assert!(f[0] < prev, "fs {fs} frame {i}");
+                assert!(f[0] > target);
+            } else {
+                assert_eq!(f[0].to_bits(), target.to_bits(), "fs {fs} frame {i}");
+            }
+            assert_eq!(f[0].to_bits(), f[1].to_bits());
+            prev = f[0];
+        }
+        // Linear: equal steps within float error.
+        let d0 = b[0][0] - 1.0;
+        let d1 = b[n / 2][0] - b[n / 2 - 1][0];
+        assert!((d0 - d1).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn ramp_across_block_boundaries_matches_single_block() {
+    let n = ramp_frames(FS) as usize;
+    let mut a = ChannelStrip::new(FS);
+    let mut b = ChannelStrip::new(FS);
+    a.set_params(params(6.0, 0.3, false));
+    b.set_params(params(6.0, 0.3, false));
+    let mut x = ones(n + 10);
+    a.process(&mut x);
+    let mut y = ones(n + 10);
+    for chunk in y.chunks_mut(7) {
+        b.process(chunk);
+    }
+    assert_eq!(x, y);
+}
+
+#[test]
+fn retarget_mid_ramp_starts_full_new_ramp() {
+    let n = ramp_frames(FS) as usize;
+    let mut s = ChannelStrip::new(FS);
+    s.set_params(params(-60.0, 0.0, false));
+    let mut b = ones(n / 2);
+    s.process(&mut b);
+    let mid = s.current_gain()[0];
+    assert!(mid < 1.0 && mid > db_to_lin(-60.0));
+    // Same target again: no restart.
+    s.set_params(params(-60.0, 0.0, false));
+    let mut b = ones(1);
+    s.process(&mut b);
+    assert!(b[0][0] < mid);
+    let cur = s.current_gain()[0];
+    // New target: full ramp from the current value.
+    s.set_params(params(6.0, 0.0, false));
+    let t = db_to_lin(6.0);
+    let mut b = ones(n);
+    s.process(&mut b);
+    for f in &b[..n - 1] {
+        assert!(f[0] > cur && f[0] < t);
+    }
+    assert_eq!(b[n - 1][0].to_bits(), t.to_bits());
+    assert!(b[0][0] > cur);
+}
+
+#[test]
+fn mute_and_unmute_are_ramps() {
+    let n = ramp_frames(FS) as usize;
+    let mut s = ChannelStrip::new(FS);
+    s.set_params(params(0.0, 0.0, true));
+    let mut b = ones(n + 2);
+    s.process(&mut b);
+    assert!(b[0][0] < 1.0 && b[0][0] > 0.0);
+    assert_eq!(b[n - 1], [0.0, 0.0]);
+    assert_eq!(b[n + 1], [0.0, 0.0]);
+    s.set_params(params(0.0, 0.0, false));
+    let mut b = ones(n + 2);
+    s.process(&mut b);
+    assert!(b[0][0] > 0.0 && b[0][0] < 1.0);
+    assert!(b[n - 2][0] < 1.0);
+    assert_eq!(b[n - 1], [1.0, 1.0]);
+    for w in b[..n].windows(2) {
+        assert!(w[1][0] > w[0][0]);
+    }
+}
+
+#[test]
+fn pan_law_values() {
+    for (p, l, r) in [
+        (-1.0, 1.0, 0.0),
+        (-0.5, 1.0, 0.5),
+        (0.0, 1.0, 1.0),
+        (0.5, 0.5, 1.0),
+        (1.0, 0.0, 1.0),
+    ] {
+        assert_eq!(pan_gains(p), (l, r), "pan {p}");
+        let mut s = ChannelStrip::new(FS);
+        s.reset_to(params(0.0, p, false));
+        let mut b = ones(4);
+        s.process(&mut b);
+        assert_eq!(b[3], [l, r], "pan {p}");
+    }
+}
+
+#[test]
+fn clamps_and_non_finite() {
+    let mut s = ChannelStrip::new(FS);
+    s.set_params(params(100.0, 5.0, false));
+    assert_eq!(s.params().gain_db, 12.0);
+    assert_eq!(s.params().pan, 1.0);
+    s.set_params(params(-500.0, -5.0, false));
+    assert_eq!(s.params().gain_db, -60.0);
+    assert_eq!(s.params().pan, -1.0);
+    let before = s.target_gain();
+    s.set_params(params(f32::NAN, f32::INFINITY, false));
+    assert_eq!(s.target_gain(), before);
+    assert_eq!(s.params().gain_db, -60.0);
+    assert_eq!(s.params().pan, -1.0);
+}
+
+#[test]
+fn db_helpers() {
+    assert_eq!(lin_to_db(0.0), f32::NEG_INFINITY);
+    assert_eq!(lin_to_db(1.0), 0.0);
+    assert!((lin_to_db(0.5) + 6.0206).abs() < 1e-3);
+    assert!((db_to_lin(-6.0206) - 0.5).abs() < 1e-4);
+    assert_eq!(db_to_lin(0.0), 1.0);
+    for db in [-60.0f32, -12.0, 0.0, 12.0] {
+        assert!((lin_to_db(db_to_lin(db)) - db).abs() < 1e-3);
+    }
+}
+
+fn db_err(a: f32, b: f32) -> f32 {
+    (lin_to_db(a) - lin_to_db(b)).abs()
+}
+
+fn read_window(s: &mut ChannelStrip, r: &mut MeterReader, block: &mut [[f32; 2]]) -> MeterReading {
+    // Arm a request (a pending answer from an earlier window may be
+    // returned here; it is discarded), then process and read the answer.
+    let _ = r.read();
+    s.process(block);
+    r.read().expect("published")
+}
+
+#[test]
+fn meters_sine_dc_square_per_channel() {
+    let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    let a = 0.5f32;
+    // L: 1 kHz sine (48 samples/cycle, 10 cycles); R: DC.
+    let mut b: Vec<[f32; 2]> = (0..480)
+        .map(|i| {
+            let ph = 2.0 * std::f32::consts::PI * (i % 48) as f32 / 48.0;
+            [a * ph.sin(), 0.25]
+        })
+        .collect();
+    let m = read_window(&mut s, &mut r, &mut b);
+    assert!(db_err(m.peak[0], a) < 0.1, "{m:?}");
+    assert!(db_err(m.rms[0], a / 2f32.sqrt()) < 0.1, "{m:?}");
+    assert!(db_err(m.peak[1], 0.25) < 0.1);
+    assert!(db_err(m.rms[1], 0.25) < 0.1);
+    // L: square, R: negative DC.
+    let mut b: Vec<[f32; 2]> = (0..480)
+        .map(|i| [if i % 20 < 10 { 0.4 } else { -0.4 }, -0.1])
+        .collect();
+    let m = read_window(&mut s, &mut r, &mut b);
+    assert!(db_err(m.peak[0], 0.4) < 0.1);
+    assert!(db_err(m.rms[0], 0.4) < 0.1);
+    assert!(db_err(m.peak[1], 0.1) < 0.1);
+    assert!(db_err(m.rms[1], 0.1) < 0.1);
+}
+
+#[test]
+fn meters_are_post_strip() {
+    let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    s.reset_to(params(-6.0, 1.0, false));
+    let mut b = vec![[1.0f32, 1.0]; 100];
+    let m = read_window(&mut s, &mut r, &mut b);
+    assert!(db_err(m.peak[1], db_to_lin(-6.0)) < 0.01);
+    assert_eq!(m.peak[0], 0.0);
+    assert_eq!(m.rms[0], 0.0);
+}
+
+#[test]
+fn meter_window_resets_and_empty_reads_zero() {
+    let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    assert!(r.read().is_none()); // first call only arms
+    let mut b = vec![[0.8f32, 0.8]; 64];
+    s.process(&mut b);
+    let m = r.read().expect("published");
+    assert!(m.peak[0] > 0.79);
+    // Silence window: peak and rms back to 0 (no hold).
+    let mut b = vec![[0.0f32, 0.0]; 64];
+    s.process(&mut b);
+    let m = r.read().expect("published");
+    assert_eq!(m.peak, [0.0, 0.0]);
+    assert_eq!(m.rms, [0.0, 0.0]);
+    // Empty window.
+    s.process(&mut []);
+    let m = r.read().expect("published");
+    assert_eq!(m.peak, [0.0, 0.0]);
+    assert_eq!(m.rms, [0.0, 0.0]);
+    // Unanswered request: nothing new.
+    assert!(r.read().is_none());
+}
+
+#[test]
+fn meter_thread_smoke() {
+    let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    std::thread::scope(|sc| {
+        let h = sc.spawn(move || {
+            for _ in 0..200_000 {
+                s.process(&mut [[0.5, -0.5]; 16]);
+            }
+        });
+        while !h.is_finished() {
+            if let Some(m) = r.read() {
+                // Windows either hold whole blocks of the constant signal or
+                // are empty; a torn read would mix the two words.
+                assert!(m.peak == [0.5, 0.5] || m.peak == [0.0, 0.0]);
+                assert!((m.rms[0] - m.peak[0]).abs() < 1e-6);
+            }
+        }
+    });
+}
+
+#[test]
+fn command_word_round_trips() {
+    let cell = StripCommandCell::new();
+    let c0 = cell.load();
+    assert_eq!(c0.generation, 0);
+    assert_eq!(c0.params, StripParams::default());
+    for gen_id in [1u32, 0x8000_0001, u32::MAX] {
+        for muted in [false, true] {
+            for gain in [-60.0f32, -12.34, 0.0, 0.01, 12.0] {
+                for pan in [-1.0f32, -0.5, 0.0, 0.123, 1.0] {
+                    let cmd = StripCommand {
+                        generation: gen_id,
+                        params: params(gain, pan, muted),
+                    };
+                    cell.publish(&cmd);
+                    let got = cell.load();
+                    assert_eq!(got.generation, gen_id);
+                    assert_eq!(got.params.muted, muted);
+                    assert!((got.params.gain_db - gain).abs() <= 0.005 + 1e-4);
+                    assert!((got.params.pan - pan).abs() <= 1.0 / 65534.0 + 1e-6);
+                }
+            }
+        }
+    }
+    // Extremes are exact; out-of-range input is clamped; non-finite -> neutral.
+    cell.publish(&StripCommand {
+        generation: 7,
+        params: params(-60.0, -1.0, true),
+    });
+    assert_eq!(cell.load().params, params(-60.0, -1.0, true));
+    cell.publish(&StripCommand {
+        generation: 7,
+        params: params(99.0, -9.0, false),
+    });
+    assert_eq!(cell.load().params, params(12.0, -1.0, false));
+    cell.publish(&StripCommand {
+        generation: 8,
+        params: params(f32::NAN, f32::NAN, false),
+    });
+    assert_eq!(cell.load().params, params(0.0, 0.0, false));
+}

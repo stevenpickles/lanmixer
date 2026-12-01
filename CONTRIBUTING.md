@@ -54,22 +54,94 @@ push into an SPSC ring, and a separate sender thread does `sendto`. The
 network receive thread is in the latency path and gets elevated
 priority. See [docs/PLAN.md](docs/PLAN.md) section 6, item 11.
 
+Tests for DSP, ingest, mixer and codec hot paths must wrap the per-block
+call in `lanmixer_testkit::no_alloc::assert_no_alloc(|| ...)`, with
+`lanmixer-testkit` as a dev-dependency. It panics if the current thread
+allocates, reallocates or deallocates inside the closure; return values
+out of the closure so their drop happens outside it. `count_allocs`
+returns the counts instead. Limits: counting is per thread (threads
+spawned inside are not covered), `println!` and panic formatting
+allocate, and locks and syscalls are not detected, so review still
+checks them. Binaries linking the testkit cannot define their own global
+allocator.
+
 Every `unsafe` block needs a `// SAFETY:` comment explaining why it is
 sound.
 
+## Signal analysis
+
+Quality claims (THD+N, level, alias products) are measured with
+`lanmixer_testkit::analysis`, never with ad-hoc FFT code. Method: `f64`
+radix-2 FFT, 7-term Blackman-Harris window, fundamental taken as the peak
+bin near the nominal frequency, a notch of +/-12 bins around it, and
+THD+N = power in 20 Hz-20 kHz outside the notch divided by power inside it.
+Use a record of at least N = 2^16 samples (a power of two; shorter records
+raise the floor and widen the bins). Levels are dBFS with a full-scale
+sine at 0 dB; `tone_level_db` sums the window main lobe, so it is accurate
+to far better than 0.01 dB wherever the tone falls between bins.
+
+Blind zone: the notch hides everything within 12 bins (12 * fs / N Hz,
+8.8 Hz at fs 48 kHz and N = 2^16) of the fundamental, and the window main
+lobe is +/-7 bins wide, so a product closer than 19 bins to f0 is counted
+as signal and reads optimistic; `max_spur_db` cannot see it either. Rule:
+choose N so that expected products sit at least 19 bins from f0. A 48 kHz
++100 ppm to 48 kHz resampler makes images at f0 +/- k * 4.8 Hz, which needs
+N >= 2^18; use 2^20. (A linear resampler's 997 Hz reads 12 dB too good at
+2^16.) The self-tests pin this: a +5 Hz, -40 dBc spur measures -40 dB at
+2^20 and is hidden (about -133 dB) at 2^16. The measurement functions
+panic below N = 2^16, on a non-finite or non-positive fs, and on a band that
+is swapped, empty or above Nyquist. Band edges are inclusive and DC is
+excluded; a component exactly at a band edge reads about 3.6 dB low.
+An all-zero record or a band left empty by the notch or exclusions
+panics, so dead output cannot pass a threshold. If f0 is within 19 bins of
+DC, DC leakage lands in the notch and reads optimistic: remove DC before
+measuring low-frequency tones.
+`tone_level_db` needs tones at least 11 bins apart and at least 8 bins from
+DC and Nyquist; `band_power_db` halves DC and Nyquist bin power.
+`max_spur_db` returns absolute dBFS, so TH-4 callers subtract the tone
+level.
+
+Noise floors: an `f64` 997 Hz sine at -1 dBFS measures about -165 dB. The
+same sine rounded to `f32` measures about -153 dB (f32 input noise floor),
+so f32 storage alone is far below the -100 dB TH thresholds; anything
+worse than that comes from the processing under test.
+
+The analysis helpers allocate. Never call them inside `assert_no_alloc`;
+capture the output first, then analyse it after the closure returns.
+
 ## Local checks
 
-Once the Cargo workspace exists, run these before opening a PR:
+Run these before opening a PR; they mirror CI exactly:
 
 ```
 cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo deny check
 ```
+
+On Windows PowerShell, set the doc flag with
+`$env:RUSTDOCFLAGS = "-D warnings"` first. The toolchain version comes from
+`rust-toolchain.toml`. On Linux, building needs `libpipewire-0.3-dev` and
+`clang`.
 
 ## CI checks
 
-Not set up yet. This section is filled in by story 01a000.
+Workflow `.github/workflows/ci.yml` (name `CI`) runs on pull requests and
+pushes to `dev` and `main`:
+
+* `check`: on `windows-latest`, `macos-latest` and `ubuntu-latest`, runs
+  `cargo fmt --check`, clippy, tests and `cargo doc` with warnings denied.
+* `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
+* `ci-ok`: succeeds only if `check` and `deny` both succeeded. **`ci-ok` is
+  the single required check** for merging.
+
+Typical run time with a warm `Swatinem/rust-cache` (PR #18, run 46694102020,
+2026-12-01): `check` takes about 36 s on macos-latest, 52 s on windows-latest
+and 60 s on ubuntu-latest; `deny` about 33 s. Time spent waiting for a runner
+is not included: the macOS runner has queued for over 15 minutes before. A
+cold cache (first run for a new `Cargo.lock`) takes longer.
 
 ## Release process
 
