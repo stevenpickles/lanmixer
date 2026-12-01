@@ -1,12 +1,12 @@
 ---
 title: "Raise slot ring to 57,600 frames (Priming fit at 192 kHz)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-ring"
 created_at: "2026-12-01T19:28:19Z"
-updated_at: "2026-12-01T19:55:36Z"
+updated_at: "2026-12-01T19:57:31Z"
 ---
 ## Requirements
 
@@ -24,7 +24,15 @@ Must land before 6e253b wires the ring.
 
 - [x] `SLOT_RING_FRAMES == 57_600`; tests updated; no stale literal in `crates/`
 - [x] SPEC §5.3.1, §5.6.4, Appendix and B.1 updated; fit margins stated for 10/20/40 ms at 192 kHz → 44.1 kHz
-- [ ] fmt, clippy -D warnings, test (debug+release), doc -D warnings with `--locked`; CI green
+- [x] fmt, clippy -D warnings, test (debug+release), doc -D warnings with `--locked`; CI green
 
 ## [claude] 2026-12-01 19:52 UTC · decision
 Gate 1: Fable-authored follow-up from PR #44 targeted check; treated as pre-reviewed (PLAN §3).
+
+## [sonnet-ring] 2026-12-01 19:57 UTC · handoff
+PR #47 (draft), CI green (ci-ok, ubuntu, windows, deny). fmt, clippy -D warnings, test debug+release, doc -D warnings all pass with --locked.
+
+Literals changed: SLOT_RING_FRAMES 38_400 -> 57_600 and its doc comment (200 ms -> 300 ms at 192 kHz) in crates/lanmixer-dsp/src/ringbuf.rs; tests/ring.rs capacity_is_exact (all 38_400 -> 57_600). No other 38400/derived literal in crates/, docs/ or fuzz/ (ingest.rs uses the constant). Left unchanged: SPEC 200 ms admission deferral (unrelated), clock-asrc.md 200 ms dropout (unrelated). SPEC: 5.3.1 (57,600 frames, about 461 KB = 57,600 x 8 B), 5.6.4 Streaming fit sentence (margin 25,204 vs 32,396), Priming fit bullets replaced by a margin table, Appendix capacity row, B.1 render-period row marked resolved.
+
+Arithmetic (scratchpad s4ring2.py; bound target + 2 bursts + one render period; 192 kHz in, 44.1 kHz out, 50 ms bursts): 10 ms 38,156 (margin 19,444); 20 ms 41,996 (15,604); 40 ms 49,676 (7,924). fs_in <= 96 kHz at 40 ms: 24,838. Streaming steady worst at 40 ms: 32,396.
+Note: a periods above 40 ms (WASAPI not bounded by SPEC) would need a new fit check.
