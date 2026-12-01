@@ -5,7 +5,7 @@ rank: 50
 tags: ["epic:m0-project", "owner:human", "release:0.1.0"]
 blocked_by: ["01a000"]
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:06:42Z"
+updated_at: "2026-12-01T15:15:14Z"
 ---
 ## Requirements
 
@@ -19,3 +19,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] dev and main protected with required CI checks
 - [ ] Squash and rebase merge disabled in repo settings
 - [ ] Default branch is dev
+
+## [claude] 2026-12-01 15:15 UTC
+Also enable GitHub private vulnerability reporting (Settings > Security); SECURITY.md from 47cbe8 points to it.

@@ -21,5 +21,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] [workspace.dependencies] and [workspace.lints] in root; crates inherit them
 - [ ] unsafe_code = "forbid" in lanmixer-protocol and lanmixer-dsp
 - [ ] rust-toolchain.toml channel matches workspace.package.rust-version
+- [ ] workspace.package license = "MIT" inherited by all crates
 - [ ] cargo deny check passes; panic = "abort" in release profile
 - [ ] cargo fmt --check and clippy -D warnings clean
