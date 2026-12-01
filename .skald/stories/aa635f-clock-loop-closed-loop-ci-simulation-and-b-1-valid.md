@@ -5,7 +5,7 @@ rank: 590
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["68b97d", "88fc99", "a24577"]
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-01T21:08:16Z"
+updated_at: "2026-12-01T21:18:39Z"
 ---
 ## Requirements
 
@@ -44,3 +44,10 @@ From PR #48 (68b97d) Gate 2 and human decision 2026-12-01 (60 s post-re-phase TH
 
 ## [claude] 2026-12-01 21:08 UTC · context
 From PR #50 Gate 2 (Fable): model the one-block ρ lag (post_block output applies next block); probe TH-15 with long outages (10–30 s) since k2 = K2·Δt is unbounded; confirm SPEC 'locked in this generation' (§5.6.3) does not force acquisition after a pause. From PR #48 round 2: rewrite the validation context from current SPEC §5.11/§7 M1 (pause/resume ≥ 120 s, TH-7/TH-10 from window end, report-and-stop at window end); the old 68b97d note on a24577 is superseded. Note: on x86-64 CI a Relaxed-only seqlock is indistinguishable; ordering correctness rests on review.
+
+## [opus-spec2] 2026-12-01 21:18 UTC
+From 070a65 (SPEC clock follow-ups), wording changes for the simulation. Lines are on branch feature/070a65/spec-clock-followups.
+- §5.5 "One-block ρ lag" (~1276-1290): the simulation MUST model it. The ρ from block j's PI update drives block j+1. The PI error is at the post-skip, post-discard read position.
+- §5.6.2 "Long gaps" (~1545-1556) and the new B.1 row "DLL gain k2 = K2·Δt after a long gap" (~2716): k2 is unbounded. One point moves r by K2·Δt·(e/r), about 7 ppm per second of gap at 0.3 ms error. Please probe TH-15 with shifted outages from about 3 s (the §5.3.4 stall release bounds production at about 3.1 s) up to 10-30 s (the review's case, which needs a harness that skips the release). Report the rate jump, the peak |δ − d| and the TH-15 recovery, so that a k2 bound can be decided. Add the result to that B.1 row.
+- §5.6.2 device (re)open (~1740-1760): slots re-prime, the loop restarts as a first Streaming, and fs_out may change. That B.1 row stays provisional and is unsimulated; it is not in your matrix unless Gate 1 adds it.
+- §5.6.4 fs_in change within a generation (~2048): the target state is cleared and the lock is kept. That matters only if a format-change scenario is simulated.
