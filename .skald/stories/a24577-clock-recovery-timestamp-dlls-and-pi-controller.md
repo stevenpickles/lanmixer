@@ -5,7 +5,7 @@ rank: 190
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "e103f6", "f5826f"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T20:02:55Z"
+updated_at: "2026-12-01T21:04:44Z"
 ---
 ## Requirements
 
@@ -91,3 +91,6 @@ From 68b97d (SPEC follow-ups after the re-phase decision). Final wording to test
    - Resume delay: from the arrival of the first datagram of the new timeline (the first after the EOS, or the RESET_STREAM datagram itself) to the first output frame at or after the new Reset.at with a nonzero gain.
    - The bound is target_ms + TWO render periods, in BOTH variants.
    - Derivation in the text: zero jitter has a supremum of exactly target_ms + T. A harness driving PlcCore over C in {128, 480, 1024}, B in {128, 480}, 50 phases and 20 seeds at the budget measured at most target_ms + 1.16 T, and target_ms + 0.56 T for 480/480.
+
+## [claude] 2026-12-01 21:04 UTC · context
+SUPERSEDED: the earlier 68b97d validation note on this story is stale. The post-re-phase window and pause/resume run are as written in SPEC §5.11 / §7 M1 after PR #48; validation belongs to aa635f, not this story.

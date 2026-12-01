@@ -1,12 +1,12 @@
 ---
 title: "SPEC follow-ups: post-re-phase TH-7/TH-10 exclusion, pause/resume bound"
-status: "review"
-rank: 10
+status: "done"
+rank: 170
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec"
 created_at: "2026-12-01T19:28:19Z"
-updated_at: "2026-12-01T21:00:24Z"
+updated_at: "2026-12-01T21:04:48Z"
 ---
 ## Requirements
 
@@ -103,3 +103,6 @@ Stories
 - New 00a8b9, "Absorb re-phase correction outside the PI loop (fill offset)": backlog, epic:m1-core and model:opus, no release tag. Its blocker aa635f is named in the body, because `skald block` rejects it on this branch.
 - Two human decision notes are recorded here (--as steven).
 - The a24577 validation note is left for the orchestrator to move to aa635f.
+
+## [fable] 2026-12-01 21:04 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. All round-1 items resolved; timeline fits (window ends ~90.2 s, ~30 s asserted in a 120 s run); no contradictions. Non-blocking: ba6bfb; aa635f items (rewrite validation note from current SPEC; confirm 'locked in this generation' does not force acquisition after a pause) to be added once aa635f is on dev.
