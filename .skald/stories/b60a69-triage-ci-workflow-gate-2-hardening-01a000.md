@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-citriage"
 created_at: "2026-12-01T16:09:38Z"
-updated_at: "2026-12-01T16:43:52Z"
+updated_at: "2026-12-01T16:54:24Z"
 ---
 ## Requirements
 
@@ -18,7 +18,7 @@ Non-blocking findings from the Gate 2 review of PR #6 (CI, story 01a000).
 
 ## Acceptance
 
-- [ ] Items 1–2 applied; a PR run and the post-merge push run on dev are green on all three OS
+- [x] Items 1–2 applied; a PR run and the post-merge push run on dev are green on all three OS
 - [x] Warm-cache timing recorded
 
 ## [claude] 2026-12-01 16:24 UTC · decision
@@ -32,3 +32,6 @@ NOT verified: acceptance 1 also asks for the post-merge push run on dev; that ca
 
 ## [fable] 2026-12-01 16:43 UTC · decision
 Gate 2 (Fable): APPROVE (conditional on ci-ok green for HEAD). Concurrency semantics, persist-credentials, pins and warm-cache timing note verified. Acceptance item 1 (post-merge push run on dev) to be ticked by the orchestrator after merge, linking that run.
+
+## [claude] 2026-12-01 16:54 UTC
+Acceptance 1 closed: post-merge push run on dev for the #18 merge commit aa85a90 is green on all three OS + ci-ok: https://github.com/stevenpickles/lanmixer/actions/runs/46695059757
