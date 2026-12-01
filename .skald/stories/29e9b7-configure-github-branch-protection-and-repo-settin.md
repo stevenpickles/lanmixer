@@ -5,7 +5,7 @@ rank: 50
 tags: ["epic:m0-project", "owner:human", "release:0.1.0"]
 blocked_by: ["01a000"]
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:15:14Z"
+updated_at: "2026-12-01T19:46:38Z"
 ---
 ## Requirements
 
@@ -23,3 +23,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## [claude] 2026-12-01 15:15 UTC
 Also enable GitHub private vulnerability reporting (Settings > Security); SECURITY.md from 47cbe8 points to it.
+
+## [claude] 2026-12-01 19:46 UTC · context
+When configuring branch protection, require ONLY the `ci-ok` status check. Do not require `check (macos-latest)`: since bde7e5 it runs only nightly/on demand and never reports on PRs.

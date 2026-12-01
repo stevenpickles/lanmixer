@@ -1,7 +1,7 @@
 //! `FrameDecoder` must give the same messages and error however the byte
 //! stream is split. Input layout: byte 0 low nibble `n` = number of chunk-size
 //! bytes that follow (0 = feed everything at once); then `n` size bytes
-//! (`1 + b % 64`, used cyclically); the rest is the stream.
+//! (`b % 65`, used cyclically; 0 feeds an empty slice); the rest is the stream.
 
 #![no_main]
 
@@ -20,7 +20,10 @@ fn feed(
     loop {
         match dec.decode(&mut input) {
             Ok(Some(m)) => msgs.push(m),
-            Ok(None) => return None,
+            Ok(None) => {
+                assert!(input.is_empty(), "decoder returned None with input left");
+                return None;
+            }
             Err(e) => return Some(e),
         }
     }
@@ -52,11 +55,13 @@ fuzz_target!(|data: &[u8]| {
     let mut chunked = Outcome::default();
     let mut pos = 0;
     let mut i = 0;
+    // All-zero sizes would never advance: feed in one piece instead.
+    let all_zero = sizes.iter().all(|b| b % 65 == 0);
     while pos < stream.len() && chunked.1.is_none() {
-        let size = if sizes.is_empty() {
+        let size = if sizes.is_empty() || all_zero {
             stream.len()
         } else {
-            1 + usize::from(sizes[i % sizes.len()]) % 64
+            usize::from(sizes[i % sizes.len()]) % 65
         };
         i += 1;
         let end = (pos + size).min(stream.len());

@@ -137,14 +137,22 @@ On Windows PowerShell, set the doc flag with
 Workflow `.github/workflows/ci.yml` (name `CI`) runs on pull requests and
 pushes to `dev` and `main`:
 
-* `check`: on `windows-latest`, `macos-latest` and `ubuntu-latest`, runs
+* `check`: on `windows-latest` and `ubuntu-latest`, runs
   `cargo fmt --check`, clippy, tests and `cargo doc` with warnings denied.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
 * `ci-ok`: succeeds only if `check` and `deny` both succeeded. **`ci-ok` is
   the single required check** for merging.
 
+macOS is not part of the PR checks for now: GitHub's macOS runner queue added
+15 to 45 minutes and manual reruns to merges, and no macOS-specific code
+exists yet. Instead, `.github/workflows/macos-nightly.yml` (name `macOS
+nightly`) runs the same fmt, clippy, test and doc steps on `macos-latest`
+nightly and on demand (`workflow_dispatch`); it is not part of `ci-ok`.
+`macos-latest` becomes a required PR check again (in `ci.yml` and `ci-ok`)
+when the M4 epic (macOS backend, stories 7fcbfa and af9a82) starts.
+
 Typical run time with a warm `Swatinem/rust-cache` (PR #18, run 46694102020,
-2026-12-01): `check` takes about 36 s on macos-latest, 52 s on windows-latest
+2026-12-01): `check` took about 36 s on macos-latest, 52 s on windows-latest
 and 60 s on ubuntu-latest; `deny` about 33 s. Time spent waiting for a runner
 is not included: the macOS runner has queued for over 15 minutes before. A
 cold cache (first run for a new `Cargo.lock`) takes longer.
@@ -160,18 +168,31 @@ trip). Seeds live in `fuzz/seeds/<target>/`; `fuzz/corpus/` and
 `fuzz/artifacts/` are gitignored.
 
 Fuzzing needs a Linux nightly toolchain; do not try it with MSVC on Windows.
-Run it in Docker, with the target directory inside the container
-(`rust-toolchain.toml` pins stable, so `RUSTUP_TOOLCHAIN` selects nightly):
+Run it in Docker, with the target directory inside the container. The image
+is pinned by digest for reproducibility, but its default nightly is not the
+one CI uses: `nightly-2026-11-30` (`FUZZ_NIGHTLY` in
+`.github/workflows/fuzz.yml`) is installed explicitly and selected through
+`RUSTUP_TOOLCHAIN`, and cargo-fuzz is `0.13.2` as in CI. Bump the toolchain
+and cargo-fuzz versions here and in the workflow together.
+`rust-toolchain.toml` pins stable, which is why `RUSTUP_TOOLCHAIN` is needed.
 
 ```
 docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work \
-  -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly \
-  rustlang/rust:nightly sleep infinity
-docker exec lanmixer-fuzz cargo install cargo-fuzz --locked
+  -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly-2026-11-30 \
+  rustlang/rust:nightly@sha256:270d50d82026a9c5254059823901e47b9afb9b96898c646718b103a69079da97 \
+  sleep infinity
+docker exec lanmixer-fuzz rustup toolchain install nightly-2026-11-30 --profile minimal
+docker exec lanmixer-fuzz cargo install cargo-fuzz --locked --version 0.13.2
 docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode &&
   cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
 docker rm -f lanmixer-fuzz
 ```
+
+On Windows, run these from PowerShell (use `${PWD}` for `$PWD`, and a
+backtick instead of the trailing `\` to continue lines), or from Git Bash with
+`MSYS_NO_PATHCONV=1` set so it does not rewrite `/work` and `/tmp/target`
+into Windows paths. Git Bash also needs the mount source as a Windows path
+when the repository is under a temp or symlinked directory (`$(pwd -W)`).
 
 Pass the corpus directory first (libFuzzer writes new inputs into the first
 directory, and it must exist) and the committed seeds second. Substitute
@@ -182,11 +203,12 @@ directory, and it must exist) and the committed seeds second. Substitute
 Seeds are generated from the codec, not hand-made. After a codec change,
 regenerate them with
 `LANMIXER_REGEN_FUZZ_SEEDS=1 cargo test -p lanmixer-protocol --test fuzz_seeds`;
-without the variable the same test fails if a committed seed is stale.
+with the variable unset (only the exact value `1` regenerates) the same test fails if a committed seed is stale.
 
 `.github/workflows/fuzz.yml` runs each target for 60 s on pull requests that
 touch `crates/lanmixer-protocol/**` or `fuzz/**`, on a pinned dated nightly.
-It is advisory and not part of `ci-ok`.
+It also runs `cargo fmt --check` and `cargo clippy` for `fuzz/`. It is
+advisory and not part of `ci-ok`.
 
 `libfuzzer-sys` is licensed `(MIT OR Apache-2.0) AND NCSA`. NCSA is not in the
 `deny.toml` allow list and is not added: `fuzz/` is unshipped tooling, outside
