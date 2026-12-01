@@ -1,11 +1,12 @@
 ---
 title: "Triage: config Gate 2 non-blocking fixes (f504a9)"
-status: "ready"
-rank: 480
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-cfgtriage"
 created_at: "2026-12-01T16:07:33Z"
-updated_at: "2026-12-01T16:07:33Z"
+updated_at: "2026-12-01T16:23:53Z"
 ---
 ## Requirements
 
@@ -22,3 +23,6 @@ Non-blocking findings from the Gate 2 review of PR #12 (config, story f504a9). L
 
 - [ ] Items 1–6 fixed with tests for each
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`; no manifest/lock changes
+
+## [claude] 2026-12-01 16:23 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
