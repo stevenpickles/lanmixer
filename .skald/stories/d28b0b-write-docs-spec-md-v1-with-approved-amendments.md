@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:12:18Z"
+updated_at: "2026-12-01T15:13:56Z"
 ---
 ## Requirements
 
@@ -24,3 +24,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] Numeric thresholds from PLAN.md §6 appear as testable requirements in §5/§7
 - [ ] FormatUpdate.stream_epoch reconciled with the u8 header epoch; SILENCE flag and silence_gate_db removed per amendment 5
 - [ ] Fable review recorded as a decision note
+
+## [fable] 2026-12-01 15:13 UTC · decision
+Gate 1: APPROVE WITH CHANGES. Acceptance replaced; decisions and out-of-scope recorded in story body.
