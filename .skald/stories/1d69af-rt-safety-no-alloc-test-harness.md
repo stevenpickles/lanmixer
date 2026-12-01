@@ -1,12 +1,12 @@
 ---
 title: "RT-safety no-alloc test harness"
-status: "review"
-rank: 10
+status: "done"
+rank: 40
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-noalloc"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:51:24Z"
+updated_at: "2026-12-01T15:54:25Z"
 ---
 ## Requirements
 
@@ -55,3 +55,6 @@ Note: a dropped Box in-scope counts as dealloc (documented); assert_no_alloc for
 
 ## [sonnet-noalloc] 2026-12-01 15:51 UTC
 Gate 2 fixes: B1 release-proof self-tests (black_box on boxes and &mut v), N1-N8 applied (docs limits, __scope_depth assertions, rewritten nested test, thread handshake, full should_panic strings, wrapping_add, must_use). Native: fmt, clippy -D warnings, test debug x3 and --release x3 (10/10 each), doc -D warnings, all --locked. Linux rust:1.100: test debug x2 and --release x2 green.
+
+## [fable] 2026-12-01 15:54 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 and N1-N8 resolved; debug/release/fat-LTO test runs green. Cosmetic NB1-NB2 accepted.
