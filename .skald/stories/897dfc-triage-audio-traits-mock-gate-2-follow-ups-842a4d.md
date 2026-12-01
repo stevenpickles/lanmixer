@@ -1,11 +1,12 @@
 ---
 title: "Triage: audio traits/mock Gate 2 follow-ups (842a4d)"
-status: "ready"
-rank: 490
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-traitsfix"
 created_at: "2026-12-01T16:17:19Z"
-updated_at: "2026-12-01T16:17:19Z"
+updated_at: "2026-12-01T17:12:51Z"
 ---
 ## Requirements
 
@@ -24,3 +25,6 @@ Non-blocking findings from the Gate 2 review of PR #15 (audio traits + mock, sto
 
 - [ ] Items 1–8 done with tests where applicable
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
+
+## [claude] 2026-12-01 17:12 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
