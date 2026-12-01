@@ -137,14 +137,22 @@ On Windows PowerShell, set the doc flag with
 Workflow `.github/workflows/ci.yml` (name `CI`) runs on pull requests and
 pushes to `dev` and `main`:
 
-* `check`: on `windows-latest`, `macos-latest` and `ubuntu-latest`, runs
+* `check`: on `windows-latest` and `ubuntu-latest`, runs
   `cargo fmt --check`, clippy, tests and `cargo doc` with warnings denied.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
 * `ci-ok`: succeeds only if `check` and `deny` both succeeded. **`ci-ok` is
   the single required check** for merging.
 
+macOS is not part of the PR checks for now: GitHub's macOS runner queue added
+15 to 45 minutes and manual reruns to merges, and no macOS-specific code
+exists yet. Instead, `.github/workflows/macos-nightly.yml` (name `macOS
+nightly`) runs the same fmt, clippy, test and doc steps on `macos-latest`
+nightly and on demand (`workflow_dispatch`); it is not part of `ci-ok`.
+`macos-latest` becomes a required PR check again (in `ci.yml` and `ci-ok`)
+when the M4 epic (macOS backend, stories 7fcbfa and af9a82) starts.
+
 Typical run time with a warm `Swatinem/rust-cache` (PR #18, run 46694102020,
-2026-12-01): `check` takes about 36 s on macos-latest, 52 s on windows-latest
+2026-12-01): `check` took about 36 s on macos-latest, 52 s on windows-latest
 and 60 s on ubuntu-latest; `deny` about 33 s. Time spent waiting for a runner
 is not included: the macOS runner has queued for over 15 minutes before. A
 cold cache (first run for a new `Cargo.lock`) takes longer.
