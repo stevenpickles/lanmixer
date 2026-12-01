@@ -1,12 +1,12 @@
 ---
 title: "PLC core: play out a final segment from a re-buffered Priming"
-status: "review"
-rank: 20
+status: "done"
+rank: 220
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["68b97d"]
 assignee: "opus-plc2"
 created_at: "2026-12-01T20:02:43Z"
-updated_at: "2026-12-01T22:13:34Z"
+updated_at: "2026-12-01T22:30:58Z"
 ---
 ## Requirements
 
@@ -82,3 +82,6 @@ Verification (--locked): fmt; clippy -D warnings; workspace tests in debug and r
 SPEC notes (no edits)
 - SPEC 5.6.2 says slots already in Priming "keep their state". `on_device_open` also turns a re-buffered Priming into an ordinary one, because the held tail is a stale backlog after the reopen. This follows the coordinator's instruction and the "ordinary Priming" wording, but the SPEC does not state it for a slot that was already in Priming. Worth one sentence in the SPEC.
 - SPEC 5.5.3 does not say which cause a final segment reports when it ends inside its entry block. The core reports the last change (EndOfStream or Reset), as for every other multi-change block.
+
+## [fable] 2026-12-01 22:30 UTC · decision
+Gate 2 (Fable): APPROVE. Every path traced; flag set/cleared exactly; silent_exit change correct; clock stays frozen; TH-14 holds; 6/6 mutants killed. Non-blocking items added to 5e4660.
