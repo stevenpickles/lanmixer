@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-analysis"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T16:18:19Z"
+updated_at: "2026-12-01T16:23:58Z"
 ---
 ## Requirements
 
@@ -49,3 +49,6 @@ Timings (analysis tests only): debug 3.8 s, release 0.9 s; full workspace debug 
 
 ## [sonnet-analysis] 2026-12-01 16:18 UTC
 Gate 2 fixes: blind-zone docs + 2^20 pinned spur test (+5 Hz -40 dBc: -40.0000 dB at 2^20, hidden at -133.2 dB at 2^16; max_spur -41.0000 dBFS); asserts for fs, band, N>=2^16, tone 8 bins from DC/Nyquist (should_panic tests); max_spur sums full lobe; docs for band edges/DC/Nyquist; tightened tests (floor <=-155, harmonics 0.01 dB, tone level 1e-6 dB, DC-offset case -165.0 dB). Debug analysis tests 3.6 s.
+
+## [sonnet-analysis] 2026-12-01 16:23 UTC
+Gate 2 round 2: empty band after notch/exclusions now panics (thd_n_db, max_spur_db) with should_panic tests; all-zero record panics in all four measurement fns (test added); DC/low-f0 limit documented; new test pins NOTCH_BINS (-40 dBc spur 19 bins from peak at 2^16 reads -40.0000 dB). Mutation check: NOTCH_BINS=40 -> spur_19_bins test fails (1 failed); NOTCH_BINS=6 -> 7 tests fail; reverted to 12.

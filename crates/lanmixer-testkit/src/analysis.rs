@@ -29,6 +29,14 @@
 //!   tones must be at least 11 bins apart.
 //! - **Band power.** [`band_power_db`] counts the DC and Nyquist bins at half
 //!   weight relative to a tone, i.e. it halves their power.
+//! - **Silence.** An all-zero record panics (no signal to measure against),
+//!   so dead output cannot pass an absolute threshold.
+//! - **DC and low f0.** If `f0` is within 19 bins of DC (about 14 Hz at
+//!   fs 48 kHz, N = 2^16), DC leakage lands in the notch and inflates the
+//!   signal power, so THD+N reads optimistic. Remove DC before measuring
+//!   low-frequency tones.
+//! - **Empty bands.** A band with no bins left after the notch (or the
+//!   `max_spur_db` exclusions) panics instead of returning `-inf`.
 //! - Invalid input (non-finite or non-positive `fs`, a band that is swapped,
 //!   empty or above Nyquist) panics rather than returning `-inf`.
 
@@ -197,7 +205,12 @@ impl Spectrum {
             "analysis needs N >= 2^16 samples, got {}",
             signal.len()
         );
-        Self::new(signal, fs)
+        let s = Self::new(signal, fs);
+        assert!(
+            s.power.iter().any(|&p| p > 0.0),
+            "record is all zeros: nothing to measure"
+        );
+        s
     }
 
     /// Bin spacing in Hz.
@@ -271,12 +284,16 @@ pub fn thd_n_db(signal: &[f64], fs: f64, f0: f64, f_lo: f64, f_hi: f64) -> f64 {
     let n_hi = (pk + NOTCH_BINS).min(s.len() - 1);
     let (lo, hi) = s.band_bins(f_lo, f_hi);
     let notch = s.sum(n_lo, n_hi);
-    let below = if n_lo == 0 {
-        0.0
-    } else {
-        s.sum(lo, hi.min(n_lo - 1))
-    };
-    let above = s.sum(lo.max(n_hi + 1), hi);
+    let below_hi = hi.min(n_lo.wrapping_sub(1));
+    let has_below = n_lo > 0 && lo <= below_hi;
+    let above_lo = lo.max(n_hi + 1);
+    let has_above = above_lo <= hi;
+    assert!(
+        has_below || has_above,
+        "no bins left in {f_lo}..{f_hi} Hz outside the notch around {f0} Hz"
+    );
+    let below = if has_below { s.sum(lo, below_hi) } else { 0.0 };
+    let above = if has_above { s.sum(above_lo, hi) } else { 0.0 };
     10.0 * ((below + above) / notch).log10()
 }
 
@@ -311,18 +328,16 @@ pub fn band_power_db(signal: &[f64], fs: f64, f_lo: f64, f_hi: f64) -> f64 {
 /// or inside an exclusion zone, so it errs pessimistic. Intended for tonal
 /// spurs; on a noise floor it over-reads by roughly the lobe's noise
 /// bandwidth. Cannot see spurs within the close-in blind zone (module docs).
-/// Returns `f64::NEG_INFINITY` for silence or if no bin is eligible.
+/// Panics on an all-zero record or if the exclusions leave no bin.
 pub fn max_spur_db(signal: &[f64], fs: f64, f_lo: f64, f_hi: f64, exclude: &[f64]) -> f64 {
     let s = Spectrum::measure(signal, fs);
     let (lo, hi) = s.band_bins(f_lo, f_hi);
     let excl: Vec<usize> = exclude.iter().map(|&f| s.peak_bin(f)).collect();
     let eligible = |k: usize| excl.iter().all(|&e| k.abs_diff(e) > NOTCH_BINS);
-    let Some(pk) = (lo..=hi)
+    let pk = (lo..=hi)
         .filter(|&k| eligible(k))
         .max_by(|&a, &b| s.power[a].total_cmp(&s.power[b]))
-    else {
-        return f64::NEG_INFINITY;
-    };
+        .expect("no bins left in the band after the exclusion zones");
     let sum: f64 = (pk.saturating_sub(LOBE_BINS)..=(pk + LOBE_BINS).min(s.len() - 1))
         .map(|k| s.power[k])
         .sum();
@@ -493,6 +508,44 @@ mod tests {
         assert!((sp - (-41.0)).abs() < 0.01, "{sp}");
         let t = tone_level_db(&x, FS, 997.0);
         assert!((t + 1.0).abs() < 1e-6, "{t}");
+    }
+
+    #[test]
+    fn spur_19_bins_from_f0_is_measured_at_2_16() {
+        // Pins NOTCH_BINS: a -40 dBc spur 19 bins from the peak bin must count.
+        let df = FS / N as f64;
+        let pk = (997.0 / df).round();
+        let a = lin(-1.0);
+        let x = multi_tone(FS, &[(997.0, a), ((pk + 19.0) * df, a * lin(-40.0))], N);
+        let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
+        println!("spur 19 bins from f0 @2^16 thd+n = {v:.4} dB");
+        assert!((v + 40.0).abs() < 0.01, "{v}");
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the notch")]
+    fn thd_n_band_inside_notch_panics() {
+        thd_n_db(&sine(FS, 997.0, 0.5, N), FS, 997.0, 992.0, 1002.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "exclusion zones")]
+    fn max_spur_all_excluded_panics() {
+        max_spur_db(&sine(FS, 997.0, 0.5, N), FS, 992.0, 1002.0, &[997.0]);
+    }
+
+    #[test]
+    fn silence_panics_in_every_measurement() {
+        use std::panic::catch_unwind;
+        let z = vec![0.0; N];
+        let r = catch_unwind(|| thd_n_db(&z, FS, 997.0, 20.0, 20_000.0));
+        assert!(r.is_err(), "thd_n_db did not panic on silence");
+        let r = catch_unwind(|| max_spur_db(&z, FS, 20.0, 20_000.0, &[997.0]));
+        assert!(r.is_err(), "max_spur_db did not panic on silence");
+        let r = catch_unwind(|| band_power_db(&z, FS, 20.0, 20_000.0));
+        assert!(r.is_err(), "band_power_db did not panic on silence");
+        let r = catch_unwind(|| tone_level_db(&z, FS, 997.0));
+        assert!(r.is_err(), "tone_level_db did not panic on silence");
     }
 
     #[test]

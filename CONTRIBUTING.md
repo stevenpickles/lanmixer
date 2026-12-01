@@ -92,6 +92,10 @@ N >= 2^18; use 2^20. (A linear resampler's 997 Hz reads 12 dB too good at
 panic below N = 2^16, on a non-finite or non-positive fs, and on a band that
 is swapped, empty or above Nyquist. Band edges are inclusive and DC is
 excluded; a component exactly at a band edge reads about 3.6 dB low.
+An all-zero record or a band left empty by the notch or exclusions
+panics, so dead output cannot pass a threshold. If f0 is within 19 bins of
+DC, DC leakage lands in the notch and reads optimistic: remove DC before
+measuring low-frequency tones.
 `tone_level_db` needs tones at least 11 bins apart and at least 8 bins from
 DC and Nyquist; `band_power_db` halves DC and Nyquist bin power.
 `max_spur_db` returns absolute dBFS, so TH-4 callers subtract the tone
