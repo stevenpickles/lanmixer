@@ -160,18 +160,27 @@ trip). Seeds live in `fuzz/seeds/<target>/`; `fuzz/corpus/` and
 `fuzz/artifacts/` are gitignored.
 
 Fuzzing needs a Linux nightly toolchain; do not try it with MSVC on Windows.
-Run it in Docker, with the target directory inside the container
-(`rust-toolchain.toml` pins stable, so `RUSTUP_TOOLCHAIN` selects nightly):
+Run it in Docker, with the target directory inside the container. The image
+and toolchain match `.github/workflows/fuzz.yml`: the image is pinned by
+digest (it ships a nightly of the same date as `FUZZ_NIGHTLY` in the
+workflow; bump both together), `nightly-2026-11-30` is installed explicitly
+so a newer image still gives the CI toolchain, and cargo-fuzz is `0.13.2`.
+`rust-toolchain.toml` pins stable, so `RUSTUP_TOOLCHAIN` selects the nightly.
 
 ```
-docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work \
-  -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly \
-  rustlang/rust:nightly sleep infinity
-docker exec lanmixer-fuzz cargo install cargo-fuzz --locked
+docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work   -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly-2026-11-30   rustlang/rust:nightly@sha256:270d50d82026a9c5254059823901e47b9afb9b96898c646718b103a69079da97   sleep infinity
+docker exec lanmixer-fuzz rustup toolchain install nightly-2026-11-30 --profile minimal
+docker exec lanmixer-fuzz cargo install cargo-fuzz --locked --version 0.13.2
 docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode &&
   cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
 docker rm -f lanmixer-fuzz
 ```
+
+On Windows, run these from PowerShell (use `${PWD}` for `$PWD`, and a
+backtick instead of the trailing backslash to continue lines), or from Git Bash with
+`MSYS_NO_PATHCONV=1` set so it does not rewrite `/work` and `/tmp/target`
+into Windows paths. Git Bash also needs the mount source as a Windows path
+when the repository is under a temp or symlinked directory (`$(pwd -W)`).
 
 Pass the corpus directory first (libFuzzer writes new inputs into the first
 directory, and it must exist) and the committed seeds second. Substitute
@@ -182,11 +191,12 @@ directory, and it must exist) and the committed seeds second. Substitute
 Seeds are generated from the codec, not hand-made. After a codec change,
 regenerate them with
 `LANMIXER_REGEN_FUZZ_SEEDS=1 cargo test -p lanmixer-protocol --test fuzz_seeds`;
-without the variable the same test fails if a committed seed is stale.
+with the variable unset (only the exact value `1` regenerates) the same test fails if a committed seed is stale.
 
 `.github/workflows/fuzz.yml` runs each target for 60 s on pull requests that
 touch `crates/lanmixer-protocol/**` or `fuzz/**`, on a pinned dated nightly.
-It is advisory and not part of `ci-ok`.
+It also runs `cargo fmt --check` and `cargo clippy` for `fuzz/`. It is
+advisory and not part of `ci-ok`.
 
 `libfuzzer-sys` is licensed `(MIT OR Apache-2.0) AND NCSA`. NCSA is not in the
 `deny.toml` allow list and is not added: `fuzz/` is unshipped tooling, outside

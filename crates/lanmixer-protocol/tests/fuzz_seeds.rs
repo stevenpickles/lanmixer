@@ -295,7 +295,7 @@ fn committed_seeds_match_generated() {
         check_decodes(s);
     }
     let dir = seeds_dir();
-    if std::env::var_os("LANMIXER_REGEN_FUZZ_SEEDS").is_some() {
+    if std::env::var("LANMIXER_REGEN_FUZZ_SEEDS").is_ok_and(|v| v == "1") {
         for t in TARGETS {
             let d = dir.join(t);
             if d.exists() {
