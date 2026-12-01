@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["68b97d", "88fc99", "a24577"]
 assignee: "opus-sim"
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-01T21:16:41Z"
+updated_at: "2026-12-01T21:40:00Z"
 ---
 ## Requirements
 
@@ -18,26 +18,26 @@ Human stop rule (e103f6): if TH-6/TH-7 fail on the full matrix, report worst cas
 
 Re-checked at Gate 1 (Fable, after a24577/68b97d/88fc99 merged); this list replaces the earlier one. Seeds 1..=20, each XOR FNV-1a(scenario name). Runs last 60 s, except pause/resume (120 s).
 
-- [ ] Harness in `crates/lanmixer-dsp/tests/clock_sim/` wires the real `SlotIngest` (+ `poll`), `ArrivalClock::hook`, `ClockShared`, `RenderDll`, `SlotClock` and `PlcCore` exactly as `tests/clock_ingest.rs` does; only the ASRC is modelled (`R + φ` advances by `plan.rho × render_frames`)
-- [ ] One-block ρ lag modelled: `post_block`'s ρ is fed to the NEXT block's `BlockInput::rho`; a test fails if the same-block ρ is used
+- [x] Harness in `crates/lanmixer-dsp/tests/clock_sim/` wires the real `SlotIngest` (+ `poll`), `ArrivalClock::hook`, `ClockShared`, `RenderDll`, `SlotClock` and `PlcCore` exactly as `tests/clock_ingest.rs` does; only the ASRC is modelled (`R + φ` advances by `plan.rho × render_frames`)
+- [x] One-block ρ lag modelled: `post_block`'s ρ is fed to the NEXT block's `BlockInput::rho`; a test fails if the same-block ρ is used
 - [ ] Loss-free matrix: 5 scenarios × capture {48,128,480,1024} × render {48,128,480,1024} = 80 cells. Per run: TH-6 lock ≤ 15 s from the first Primed block; TH-7 peak ≤ 8 ppm and rms ≤ 3 ppm (ramp: peak ≤ 10 ppm only); TH-8 ≤ 10 ppm/s from the block after a lock; TH-9 every block; TH-10 ≤ 0.5 ms; TH-11 `W − (R+φ) ≥ ρ·B` at each Streaming block start and occupancy < `SLOT_RING_FRAMES`; TH-12 zero underruns/overruns after 10 s; `rebuffers == 0`; `reacquires == 0`
-- [ ] "After lock" = Streaming, tracking, at/after the lock block, less the three §5.11 exclusions and the post-re-phase window
-- [ ] Burst-step (capture 480→1024 at 30 s, render 480): `rebuffers == 1`, TH-9; provisional: ≤ 1 underrun after the step, tracking within 15 s
-- [ ] Pause/resume, 120 s, 480/480, +100 ppm, two variants (EOS at 25 s + resume at 30 s; RESET_STREAM at 25 s with no pause): `last_timeline_action() == Rephase`; `reacquires == 0`; `rebuffers == 0`; zero underruns over the whole run; resumes in Tracking; TH-8 across the resume; TH-9
-- [ ] Pause/resume: `target_frames` and the burst word are identical before the pause and at the first block after resume (pause freeze)
-- [ ] Pause/resume: TH-7 and TH-10 asserted from lock to the EOS/RESET datagram, and from the window end to the run end. Window end = 60 s of summed `T_block` over PI-updating blocks, counted from the first block that reads the overwritten DLL; assert it falls before 100 s
-- [ ] Pause/resume: resume delay ≤ `target_ms` + 2·T. Start = arrival `t_k` of the first datagram of the new timeline. End = `t_j + k/fs_out` of the first output frame with canonical position `R + φ + ρ·k ≥ Reset.at` and `BlockPlan::gain(k) > 0`
-- [ ] Pause/resume report per seed: overwrite step (ms), peak `δ − d`, time back within ±8 ppm, time `e_f` back within ±0.5 ms
-- [ ] 200 ms dropout at 30 s (sender keeps capturing): `Shift(fd)`, TH-15 (fill within ±0.5 ms within 5 s of the first accepted datagram, staying there; δ below the clamp), `reacquires == 0`
-- [ ] Implausible jump at 30 s (`frame_index += fs_in`, no time gap): `Reinit`, resumes in Tracking; TH-15 asserted as provisional
+- [x] "After lock" = Streaming, tracking, at/after the lock block, less the three §5.11 exclusions and the post-re-phase window
+- [x] Burst-step (capture 480→1024 at 30 s, render 480): `rebuffers == 1`, TH-9; provisional: ≤ 1 underrun after the step, tracking within 15 s
+- [x] Pause/resume, 120 s, 480/480, +100 ppm, two variants (EOS at 25 s + resume at 30 s; RESET_STREAM at 25 s with no pause): `last_timeline_action() == Rephase`; `reacquires == 0`; `rebuffers == 0`; zero underruns over the whole run; resumes in Tracking; TH-8 across the resume; TH-9
+- [x] Pause/resume: `target_frames` and the burst word are identical before the pause and at the first block after resume (pause freeze)
+- [x] Pause/resume: TH-7 and TH-10 asserted from lock to the EOS/RESET datagram, and from the window end to the run end. Window end = 60 s of summed `T_block` over PI-updating blocks, counted from the first block that reads the overwritten DLL; assert it falls before 100 s
+- [x] Pause/resume: resume delay ≤ `target_ms` + 2·T. Start = arrival `t_k` of the first datagram of the new timeline. End = `t_j + k/fs_out` of the first output frame with canonical position `R + φ + ρ·k ≥ Reset.at` and `BlockPlan::gain(k) > 0`
+- [x] Pause/resume report per seed: overwrite step (ms), peak `δ − d`, time back within ±8 ppm, time `e_f` back within ±0.5 ms
+- [x] 200 ms dropout at 30 s (sender keeps capturing): `Shift(fd)`, TH-15 (fill within ±0.5 ms within 5 s of the first accepted datagram, staying there; δ below the clamp), `reacquires == 0`
+- [x] Implausible jump at 30 s (`frame_index += fs_in`, no time gap): `Reinit`, resumes in Tracking; TH-15 asserted as provisional
 - [ ] Long-outage probe, report-only (asserts TH-9 and finite state only): shift outages of 2.9, 10, 20, 30 s with no slot release modelled, plus a 30 s EOS pause. Report arrival-DLL `Δr` (ppm) at the first step, peak `δ − d`, TH-15 recovery time. Post the table as a note on 070a65 (item 7), stating which cases §5.3.4's 3 s release makes unreachable
-- [ ] Determinism: two same-platform runs give byte-identical report text; single thread per run, no wall clock, no `HashMap` iteration
-- [ ] CI default (debug `cargo test`): seed 1 over the 80 cells, one `#[test]` per scenario; seeds 1..=2 for burst-step, both pause/resume variants (120 s), dropout and jump. Whole binary ≤ 60 s wall in debug, measured and stated in the handoff. If over, default drops to the 30 cells with capture == render plus (48,1024) and (1024,48)
+- [x] Determinism: two same-platform runs give byte-identical report text; single thread per run, no wall clock, no `HashMap` iteration
+- [x] CI default (debug `cargo test`): seed 1 over the 80 cells, one `#[test]` per scenario; seeds 1..=2 for burst-step, both pause/resume variants (120 s), dropout and jump. Whole binary ≤ 60 s wall in debug, measured and stated in the handoff. If over, default drops to the 30 cells with capture == render plus (48,1024) and (1024,48)
 - [ ] Full set: 20 seeds × everything, `#[ignore]`d, run by a new `clock-sim` job in `ci.yml` (windows-latest, ubuntu-latest) in release, added to `ci-ok`'s `needs`; results table from both OSes in the handoff
 - [ ] B.1 note (validated, or the measured failure) on each row: re-buffer predicate; arrival DLL at a timeline start; post-re-phase window; resume in tracking after re-init/re-phase; pause freeze; burst-step extras. No other SPEC edits
 - [ ] Stop rule: on any TH-6/TH-7 failure in the 20-seed matrix, or any seed with `δ` outside ±8 ppm or `e_f` outside ±0.5 ms at the window end, or any post-window TH-7/TH-10 miss: post a `--kind question` note and stop unmerged. No seed swapping, retuning, window or threshold edits
-- [ ] Stop-rule note holds: passes/20 per scenario × capture × render; worst lock time, TH-7 peak and rms, TH-10; every failing (scenario, blocks, seed, TH, measured, limit); the five thinnest passing margins; for window failures the step size, peak and settle time
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`; no new dependencies
+- [x] Stop-rule note holds: passes/20 per scenario × capture × render; worst lock time, TH-7 peak and rms, TH-10; every failing (scenario, blocks, seed, TH, measured, limit); the five thinnest passing margins; for window failures the step size, peak and settle time
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`; no new dependencies
 
 ## Gate 1 decisions (Fable, re-check — supersede the earlier list)
 
@@ -66,3 +66,91 @@ From PR #50 Gate 2 (Fable): model the one-block ρ lag (post_block output applie
 
 ## [fable] 2026-12-01 21:16 UTC · decision
 Gate 1 re-check (Fable): READY. Acceptance and decisions 1-12 replace the earlier list; real SlotIngest instead of a model ingest; CI default is seed 1 (fallback subset if > 60 s debug), full 20-seed set as an ignored release job.
+
+## [opus-sim] 2026-12-01 21:39 UTC · decision
+Harness decisions and harness validation (all fixed before the full 20-seed results were read, except item 9, which is a harness bug found and fixed after the first full run; see below).
+
+Decisions
+1. Seed. The run seed is `seed ^ FNV-1a(name)`, where the name names the cell: "48k +100ppm C480 B480". So each of the 80 cells gets its own jitter streams, as in the spike, where the name includes C and B. Event runs use the event name, e.g. "pause/resume EOS".
+2. Network thread. `SlotIngest::poll` runs after every datagram and on a 5 ms grid (the receive timeout). The consumer stores `plan.restart_request` with `StreamShared::request_restart`. This is a documented consumer step (plc.rs module docs, step 5) that clock_ingest.rs does not need. Everything else is wired line for line as in clock_ingest.rs.
+3. Datagrams. Stereo, built as a `Header` directly, with one static zero payload. Split per §4.B.6 with P = min(round(fs_in/1000), 172). Arrivals follow the spike: t + 0.3 ms + exp(0.6/ln100 ms) per capture block + i·5 µs, monotonic, rounded to ns.
+   - Lost datagrams (dropout) still advance seq and frame_index.
+   - EOS variant: the capture block completing at ≥ 25 s carries END_OF_STREAM on its last datagram. Then come 3 identical 1-frame markers (same seq), and nothing until the first block completing at ≥ 30 s, which restarts frame_index at 0 without RESET_STREAM (the Idle path). A sanity check asserts ingest drops exactly 2 duplicates.
+4. TH-8 is |δ_j − δ_{j−1}|/(B/fs_out) over "after lock" blocks. It skips the lock-switch block and every Primed (Start of Streaming) block, because §5.6.3 measures TH-8 "from the next block" after both. Across the pause, δ is held in frozen blocks, so the pair (Primed, Primed+1) is the first one measured after the resume.
+5. TH-11. The raw-fill check runs at Streaming block starts with no known final segment pending: the low watermark does not apply to a final segment (Q3, §5.5.1). Occupancy is the ring occupancy right after each write. Overruns count `Overrun` and `EventOverflow` outcomes.
+6. TH-15 for the dropout and the jump. Measured over Streaming blocks from the first accepted datagram after the event, on `fill_ms() − target_ms()`. "Staying there" means through the end of the run. δ below the clamp means |δ| < its mode's clamp from that datagram on.
+7. Resume delay, EOS variant. It starts at the first datagram of the resumed audio (30 s), not at the EOS marker's 1-frame timeline.
+8. Window. It starts at the resume datagram's re-phase; the marker's re-phase is replaced, per §5.11. The 60 s count is in output frames (B per PI-updating block, ≥ 60·fs_out), from the first block whose timestamp is ≥ the overwrite datagram's arrival.
+9. HARNESS BUG FIXED: pause-freeze measurement point. The first full run failed "pause freeze" on EOS seed 12. The burst word loaded by the first block after the resume differed in `period` (9948737 → 9939362 ns). Trace: the resume datagram arrived at 30.000731 s and published the unchanged word. The first render block came at 30.010612 s, after the second resumed burst had arrived with a valid ~10 ms interval. That interval enters the median legitimately, because the stream is no longer Idle. The check now compares:
+   - the burst word published by the EOS datagram with the word published by the resume datagram;
+   - `target_frames` at the last non-Idle block with `target_frames` at the first block after the resume (unchanged definition).
+   It passes 20/20.
+
+Harness validation against the spike (instruction: rule out harness bugs). The spike's sim.rs was run, unmodified apart from a driver subcommand in a scratch copy outside the repo, with the SAME names and seeds over all 1600 matrix runs. Its RNG stream order is identical (capture phase, client, render, offset), so the jitter draws match exactly.
+- Median |Δ lock time| was 0.010 s and median |Δ TH-7 peak| 0.007 ppm. The residual differences come from ns rounding, f64-seconds vs ns time, and the production versus spike lock-statistic details.
+- The one TH-7 failure is reproduced by the spike: 48k +100ppm C1024 B1024 seed 17 gives 8.245 ppm in the spike and 8.2465 ppm here.
+- The 5 loss-free re-acquire runs are exactly the 5 runs where the spike re-buffers once (rebuffers = 1, relocks = 0). The spike applies its old "rise > 2 ms incl. head" rule (B.1 records that mismatch); production re-acquires instead. No other spike run re-locks or re-buffers.
+- Windows and Linux (Docker rust:1.100) give byte-identical tables.
+
+## [opus-sim] 2026-12-01 21:39 UTC · question
+STOP RULE (e103f6, acceptance item 18, decision 11): the 20-seed loss-free matrix has 1 TH-7 failure and 5 runs with `reacquires == 1`. Neither is traceable to a harness bug: the spike reproduces all six on the same seeds (see the decision note). Windows and Linux (Docker rust:1.100) give byte-identical results. Seeds, loop, windows and thresholds are untouched. The story stays in progress, unmerged. Everything else passes 20/20: burst-step, both pause/resume variants (window included), dropout, jump and the long-outage probe.
+
+Passes/20 per scenario × capture (rows) × render (columns 48 / 128 / 480 / 1024)
+- 48k +100ppm: C48 20 20 20 20 | C128 20 20 19 20 | C480 20 20 19 20 | C1024 20 20 20 19
+- 48k -100ppm: C48 20 20 20 20 | C128 20 20 20 20 | C480 20 19 20 20 | C1024 20 20 20 20
+- 48k -30ppm+0.3ppm/s: C48 20 20 20 20 | C128 20 20 20 20 | C480 20 20 20 19 | C1024 20 20 20 20
+- 44.1k +100ppm: C48 20 20 20 20 | C128 20 19 20 20 | C480 20 20 20 20 | C1024 20 20 20 20
+- 96k +100ppm: 20/20 in all 16 cells
+- Total 1594/1600.
+
+Worst over 20 seeds × 16 cells (lock s | TH-7 peak ppm | TH-7 rms ppm | TH-10 fill ms | TH-10 e_f ms)
+- 48k +100ppm: 11.41 | 8.25 | 1.73 | 0.0348 | 0.0307
+- 48k -100ppm: 10.13 | 6.59 | 1.80 | 0.0269 | 0.0231
+- 48k ramp: 10.05 | 5.39 (limit 10) | 1.79 | 0.0243 | 0.0223
+- 44.1k +100ppm: 11.75 | 6.29 | 1.82 | 0.0332 | 0.0277
+- 96k +100ppm: 10.67 | 5.56 | 1.04 | 0.0174 | 0.0162
+- TH-8 worst 6.40 ppm/s; TH-11 min raw − ρB 0.785 ms; TH-12 0 underruns / 0 overruns; rebuffers 0 everywhere. TH-10's two measures never disagree.
+
+Every failure (scenario, C/B, seed, TH, measured, limit)
+1. 48k +100ppm, 1024/1024, seed 17, TH-7 peak, 8.2465 ppm, ≤ 8 ppm.
+   - Lock switch at 6.814 s (δ = I = d̂); δ − d peaks two blocks (43 ms) later. It is the DLL rate-ratio error at the lock switch (lock statistic ≤ 2.5 ppm).
+   - Spike, same seed: 8.245 ppm.
+2. 48k +100ppm, 128/480, seed 5, reacquires, 1, = 0.
+3. 48k +100ppm, 480/480, seed 4, reacquires, 1, = 0.
+4. 48k -100ppm, 480/128, seed 6, reacquires, 1, = 0.
+5. 48k -30ppm+0.3ppm/s, 480/1024, seed 9, reacquires, 1, = 0.
+6. 44.1k +100ppm, 128/128, seed 10, reacquires, 1, = 0.
+
+Mechanism of the 5 re-acquires
+- In each, one large arrival interval after lock lifts `observed_burst` by 0.8-1.3 ms. `required_frames` then exceeds `target_frames`; the head held since before lock is about 1 ms.
+- The target rises by 2.5-3.3 ms. `fill − burst_frames ≥ W_low`, so the §5.5.2 predicate does not re-buffer, and the loop re-acquires. It re-locks 3.5-3.9 s later.
+- Each case: time, observed_burst ms, target frames, re-lock time.
+  - #2: 35.41 s, 3.75→4.53 ms, 860→1018, 39.28 s
+  - #3: 12.34 s, 10.73→11.53 ms, 1208→1330, 15.77 s
+  - #4: 19.69 s, 10.57→11.60 ms, 859→981, 23.22 s
+  - #5: 31.29 s, 10.96→11.80 ms, 1755→1899, 35.08 s
+  - #6: 8.29 s, 3.83→4.61 ms, 478→608, 11.93 s
+- The spike re-buffers (rebuffers = 1) on exactly these 5 runs, under its old "rise > 2 ms" rule.
+
+Five thinnest passing margins (matrix)
+- 48k +100ppm 1024/1024 s18: TH-7 peak 6.6323 ≤ 8 (17.1 %)
+- 48k -100ppm 1024/480 s19: TH-7 peak 6.5895 ≤ 8 (17.6 %)
+- 48k +100ppm 480/48 s15: TH-7 peak 6.4169 ≤ 8 (19.8 %)
+- 44.1k +100ppm 1024/48 s20: TH-7 peak 6.2875 ≤ 8 (21.4 %)
+- 44.1k +100ppm 480/480 s14: TH-6 lock 11.75 ≤ 15 s (21.7 %)
+
+Window failures: none.
+- All 40 pause/resume runs are within limits at the window end: worst |δ − d| 0.93 ppm (RESET seed 9), worst |e_f| 0.0031 ms.
+- Window end is 90.1 s (EOS) and 85.1 s (RESET), < 100 s.
+- No post-window TH-7/TH-10 miss.
+- Largest overwrite step 0.658 ms (RESET seed 1): peak δ − d +87.6 ppm, back within ±8 ppm after 41.6 s, e_f within ±0.5 ms after 7.0 s. This matches the 68b97d model (0.6 ms: +84 ppm, 39 s, 5.8 s).
+
+Question for the human: how should aa635f proceed? Options the data supports, with no choice made here:
+- (a) Accept TH-7 for 0.1.0 at the measured worst; the excursion is at the lock switch and lasts a few blocks.
+- (b) A loop change in a new story: for example a tighter lock statistic, or measuring TH-7 from a settle after the switch. This needs a SPEC change.
+- (c) For `reacquires == 0` in loss-free runs, one of:
+  - allow rare post-lock re-acquires (for example ≤ 1 per run, with TH-7 still excluded during it);
+  - re-buffer instead (the spike rule);
+  - a larger or growing post-lock head (§5.6.4).
+- (d) Something else.
+The `clock-sim` CI job is added and will fail on `full_matrix` as committed. Nothing is pushed. The debug default run (seed 1) passes.

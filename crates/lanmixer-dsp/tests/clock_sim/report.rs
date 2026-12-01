@@ -1,0 +1,322 @@
+//! Fixed-width text tables (aa635f decision 9): fixed decimals and a
+//! deterministic row order, printed to stdout under `--nocapture`.
+
+use std::fmt::Write as _;
+
+use crate::scenarios::{BLOCKS, Check, Drift, EventRun, RunResult};
+
+/// A text table with right-aligned columns.
+struct Table {
+    head: Vec<String>,
+    rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    fn new(head: &[&str]) -> Self {
+        Self {
+            head: head.iter().map(|s| (*s).to_string()).collect(),
+            rows: Vec::new(),
+        }
+    }
+
+    fn row(&mut self, r: Vec<String>) {
+        self.rows.push(r);
+    }
+
+    fn render(&self, out: &mut String) {
+        let n = self.head.len();
+        let mut w = vec![0usize; n];
+        for r in std::iter::once(&self.head).chain(&self.rows) {
+            for (i, c) in r.iter().enumerate().take(n) {
+                w[i] = w[i].max(c.chars().count());
+            }
+        }
+        let line = |out: &mut String, r: &[String]| {
+            let cells: Vec<String> = (0..n)
+                .map(|i| {
+                    let c = r.get(i).map_or("", String::as_str);
+                    format!("{c:>width$}", width = w[i])
+                })
+                .collect();
+            let _ = writeln!(out, "| {} |", cells.join(" | "));
+        };
+        line(out, &self.head);
+        let _ = writeln!(
+            out,
+            "|{}|",
+            w.iter()
+                .map(|x| "-".repeat(x + 2))
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        for r in &self.rows {
+            line(out, r);
+        }
+    }
+}
+
+fn f(x: f64, p: usize) -> String {
+    if x.is_finite() {
+        format!("{x:.p$}")
+    } else if x.is_nan() {
+        "nan".into()
+    } else if x > 0.0 {
+        "inf".into()
+    } else {
+        "-inf".into()
+    }
+}
+
+/// One matrix scenario: a row per (capture, render) over all seeds.
+pub fn matrix_table(d: Drift, results: &[RunResult], out: &mut String) {
+    let _ = writeln!(out, "\n## Loss-free matrix: {}\n", d.name());
+    let mut t = Table::new(&[
+        "C",
+        "B",
+        "pass",
+        "lock max s",
+        "TH-7 peak",
+        "TH-7 rms",
+        "TH-8 ppm/s",
+        "TH-10 fill ms",
+        "TH-10 e_f ms",
+        "TH-11 min ms",
+        "occ max",
+        "UR/OR",
+        "rebuf/reacq",
+    ]);
+    for &c in &BLOCKS {
+        for &b in &BLOCKS {
+            let rs: Vec<&RunResult> = results
+                .iter()
+                .filter(|r| r.capture == c && r.render == b)
+                .collect();
+            if rs.is_empty() {
+                continue;
+            }
+            let max = |g: &dyn Fn(&RunResult) -> f64| {
+                rs.iter().map(|r| g(r)).fold(f64::NEG_INFINITY, f64::max)
+            };
+            let min = |g: &dyn Fn(&RunResult) -> f64| {
+                rs.iter().map(|r| g(r)).fold(f64::INFINITY, f64::min)
+            };
+            let pass = rs.iter().filter(|r| r.passed()).count();
+            let ur: u32 = rs.iter().map(|r| r.stats.underruns_warm).sum();
+            let or: u32 = rs.iter().map(|r| r.stats.overruns_warm).sum();
+            let rb: u32 = rs.iter().map(|r| r.stats.rebuffers).sum();
+            let rq: u64 = rs.iter().map(|r| r.stats.reacquires).sum();
+            t.row(vec![
+                c.to_string(),
+                b.to_string(),
+                format!("{pass}/{}", rs.len()),
+                f(max(&|r| r.stats.lock_s.unwrap_or(f64::INFINITY)), 2),
+                f(max(&|r| r.stats.th7_peak), 2),
+                f(max(&|r| r.stats.th7_rms), 2),
+                f(max(&|r| r.stats.th8_max), 2),
+                f(max(&|r| r.stats.th10_fill), 4),
+                f(max(&|r| r.stats.th10_ef), 4),
+                f(min(&|r| r.stats.th11_min_ms), 3),
+                f(max(&|r| r.stats.max_occupancy as f64), 0),
+                format!("{ur}/{or}"),
+                format!("{rb}/{rq}"),
+            ]);
+        }
+    }
+    t.render(out);
+}
+
+/// Worst values over a whole matrix run set.
+pub fn matrix_worst(all: &[(Drift, Vec<RunResult>)], out: &mut String) {
+    let _ = writeln!(out, "\n## Matrix worst cases\n");
+    let mut t = Table::new(&[
+        "scenario",
+        "lock s",
+        "TH-7 peak",
+        "TH-7 rms",
+        "TH-10 fill ms",
+        "TH-10 e_f ms",
+    ]);
+    for (d, rs) in all {
+        let max =
+            |g: &dyn Fn(&RunResult) -> f64| rs.iter().map(g).fold(f64::NEG_INFINITY, f64::max);
+        t.row(vec![
+            d.name().into(),
+            f(max(&|r| r.stats.lock_s.unwrap_or(f64::INFINITY)), 2),
+            f(max(&|r| r.stats.th7_peak), 2),
+            f(max(&|r| r.stats.th7_rms), 2),
+            f(max(&|r| r.stats.th10_fill), 4),
+            f(max(&|r| r.stats.th10_ef), 4),
+        ]);
+    }
+    t.render(out);
+}
+
+fn check_row(r: &RunResult, c: &Check) -> Vec<String> {
+    vec![
+        r.label.clone(),
+        r.capture.to_string(),
+        r.render.to_string(),
+        r.seed.to_string(),
+        format!("{}{}", c.th, if c.provisional { " (prov.)" } else { "" }),
+        f(c.measured, 4),
+        format!("{}{}", if c.upper { "<= " } else { ">= " }, f(c.limit, 4)),
+    ]
+}
+
+/// Every failing check, then the five thinnest passing margins.
+pub fn failures_and_margins(results: &[&RunResult], out: &mut String) {
+    let _ = writeln!(out, "\n## Failures\n");
+    let mut t = Table::new(&["scenario", "C", "B", "seed", "TH", "measured", "limit"]);
+    let mut any = false;
+    for r in results {
+        for c in r.failures() {
+            any = true;
+            t.row(check_row(r, c));
+        }
+        if r.th10_disagree {
+            any = true;
+            t.row(vec![
+                r.label.clone(),
+                r.capture.to_string(),
+                r.render.to_string(),
+                r.seed.to_string(),
+                "TH-10 measures disagree".into(),
+                "-".into(),
+                "-".into(),
+            ]);
+        }
+    }
+    if any {
+        t.render(out);
+    } else {
+        let _ = writeln!(out, "none");
+    }
+    let _ = writeln!(out, "\n## Five thinnest passing margins\n");
+    let mut m: Vec<(f64, &RunResult, &Check)> = results
+        .iter()
+        .flat_map(|r| {
+            r.checks
+                .iter()
+                .filter(|c| c.pass())
+                .filter_map(move |c| c.margin().map(|x| (x, *r, c)))
+        })
+        .collect();
+    m.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut t = Table::new(&[
+        "scenario", "C", "B", "seed", "TH", "measured", "limit", "margin",
+    ]);
+    for (x, r, c) in m.iter().take(5) {
+        let mut row = check_row(r, c);
+        row.push(format!("{:.1} %", x * 100.0));
+        t.row(row);
+    }
+    t.render(out);
+}
+
+/// One event run kind: a row per seed with its report values.
+pub fn event_table(title: &str, results: &[RunResult], out: &mut String) {
+    let _ = writeln!(out, "\n## {title}\n");
+    let Some(first) = results.first() else {
+        let _ = writeln!(out, "no runs");
+        return;
+    };
+    let mut head: Vec<&str> = vec!["seed", "pass"];
+    head.extend(first.info.iter().map(|(k, _)| *k));
+    let mut t = Table::new(&head);
+    for r in results {
+        let mut row = vec![
+            r.seed.to_string(),
+            if r.passed() { "pass" } else { "FAIL" }.to_string(),
+        ];
+        row.extend(r.info.iter().map(|(_, v)| v.clone()));
+        t.row(row);
+    }
+    t.render(out);
+}
+
+fn info_num(r: &RunResult, key: &str) -> f64 {
+    r.info
+        .iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, v)| v.parse::<f64>().ok())
+        .unwrap_or(f64::NAN)
+}
+
+/// Long-outage probe summary over seeds: worst values per case.
+pub fn outage_summary(all: &[(EventRun, Vec<RunResult>)], out: &mut String) {
+    let _ = writeln!(out, "\n## Long-outage probe summary (worst over seeds)\n");
+    let mut t = Table::new(&[
+        "case",
+        "seeds",
+        "actions",
+        "max |dr| ppm",
+        "dt s",
+        "peak |delta-d| ppm",
+        "TH-15 rec. worst s",
+        "TH-15 not settled",
+        "max |delta|/clamp",
+        "reacq",
+    ]);
+    for (e, rs) in all {
+        let mut actions: Vec<String> = rs
+            .iter()
+            .filter_map(|r| {
+                r.info
+                    .iter()
+                    .find(|(k, _)| *k == "action")
+                    .map(|(_, v)| v.clone())
+            })
+            .map(|a| {
+                if a.starts_with("Shift") {
+                    "Shift".to_string()
+                } else {
+                    a
+                }
+            })
+            .collect();
+        actions.sort();
+        actions.dedup();
+        let dr = rs
+            .iter()
+            .map(|r| {
+                (
+                    info_num(r, "max |dr| step (ppm)"),
+                    info_num(r, "its dt (s)"),
+                )
+            })
+            .filter(|(x, _)| x.is_finite())
+            .max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+        let peak = rs
+            .iter()
+            .map(|r| info_num(r, "peak delta-d after (ppm)").abs())
+            .fold(0.0, f64::max);
+        let recs: Vec<f64> = rs
+            .iter()
+            .map(|r| info_num(r, "TH-15 recovery (s)"))
+            .collect();
+        let worst = recs
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .fold(0.0, f64::max);
+        let unsettled = recs.iter().filter(|x| !x.is_finite()).count();
+        let clamp = rs
+            .iter()
+            .map(|r| info_num(r, "max |delta| after / clamp"))
+            .fold(0.0, f64::max);
+        let rq: u64 = rs.iter().map(|r| r.stats.reacquires).sum();
+        t.row(vec![
+            e.name(),
+            rs.len().to_string(),
+            actions.join(","),
+            dr.map_or_else(|| "none".into(), |d| f(d.0, 1)),
+            dr.map_or_else(|| "none".into(), |d| f(d.1, 3)),
+            f(peak, 1),
+            f(worst, 2),
+            unsettled.to_string(),
+            f(clamp, 3),
+            rq.to_string(),
+        ]);
+    }
+    t.render(out);
+}
