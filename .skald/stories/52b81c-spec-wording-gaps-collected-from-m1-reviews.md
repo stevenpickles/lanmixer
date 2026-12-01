@@ -5,7 +5,7 @@ rank: 520
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 created_at: "2026-12-01T16:54:25Z"
-updated_at: "2026-12-01T16:59:12Z"
+updated_at: "2026-12-01T17:11:36Z"
 ---
 ## Requirements
 
@@ -47,3 +47,6 @@ From PR #23 Gate 2: items 7 and 8 rest on notes in PRs #13/#15 — fold after th
 
 ## [fable] 2026-12-01 16:59 UTC · decision
 Gate 2 for PR #23 (Fable): APPROVE.
+
+## [claude] 2026-12-01 17:11 UTC
+Add to SPEC gaps (from 29b102 Gate 2): upper bound on fs_out for the limiter release coefficient (f32 release_a rounds to 1.0 above ~3e8 Hz). Also the limiter's own SPEC gaps listed in 29b102's handoff note: release snap threshold, ±32768 bus bound, bus non-finite rule, 'transparent <= -6 dBFS' holds only for C > -4 dB.
