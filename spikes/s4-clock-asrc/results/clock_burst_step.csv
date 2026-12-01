@@ -1,0 +1,9 @@
+Step (frames),Policy,target_ms before -> end (ms),First target change after step (s),Back in tracking after step (s),Underruns after step,Re-locks / re-buffers,Max |delta-d| in tracking (ppm),Max |fill-target_ms| in tracking (ms)
+480 -> 1024 (+11.33 ms),as written,24.79 -> 36.35,none,0.06,1,0 / 1,126.1,1.190
+480 -> 1024 (+11.33 ms),hysteresis (proposed),26.83 -> 36.38,0.04,3.46,1,1 / 1,9.0,0.024
+1024 -> 480 (-11.33 ms),as written,36.17 -> 24.92,none,none,0,0 / 0,392.7,11.127
+1024 -> 480 (-11.33 ms),hysteresis (proposed),38.46 -> 27.38,30.00,38.06,0,1 / 0,13.2,0.033
+480 -> 528 (+1.00 ms),as written,25.04 -> 26.04,none,none,0,0 / 0,155.3,1.993
+480 -> 528 (+1.00 ms),hysteresis (proposed),27.71 -> 27.71,none,none,0,0 / 0,3.4,0.013
+528 -> 480 (-1.00 ms),as written,25.94 -> 25.62,none,none,0,0 / 0,128.1,1.367
+528 -> 480 (-1.00 ms),hysteresis (proposed),28.19 -> 28.19,none,none,0,0 / 0,2.8,0.014

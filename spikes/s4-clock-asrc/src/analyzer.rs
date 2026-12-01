@@ -1,6 +1,9 @@
 //! THD+N and band-power analyzer (Gate 1 decision 4).
 //!
-//! * f64 real FFT of length `n` (2^16 by default).
+//! * f64 real FFT of length `n`. The spike uses N = 2^20 for every THD+N
+//!   figure. Rule for the fold: N >= 2^18 (2^20 recommended) whenever the
+//!   ratio is near unity (products at f0 +- k |rho - 1| fs_in, 4.8 Hz for
+//!   100 ppm), because the blind zone is +-(12 + 7) fs/N around f0.
 //! * 7-term Blackman-Harris window, periodic (DFT-even) form. Its highest
 //!   sidelobe is about -180 dB, well below the -120 dB the gate requires;
 //!   `window_sidelobe_db` measures it.
@@ -115,9 +118,12 @@ impl Analyzer {
             "invalid THD+N setup"
         );
         self.compute(x);
+        // Search +-(3 bins + 1000 ppm of f0): a loop-driven tone sits up to a
+        // few hundred ppm off its nominal frequency (41 bins at 19 kHz, 2^20).
         let expect = self.bin_of(f0, fs).round() as usize;
-        let lo = expect.saturating_sub(3);
-        let hi = (expect + 3).min(self.n / 2);
+        let span = 3 + self.bin_of(f0 * 1e-3, fs).ceil() as usize;
+        let lo = expect.saturating_sub(span);
+        let hi = (expect + span).min(self.n / 2);
         let mut k0 = lo;
         for k in lo..=hi {
             if self.power[k] > self.power[k0] {

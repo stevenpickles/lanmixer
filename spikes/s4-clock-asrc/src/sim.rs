@@ -20,9 +20,14 @@ pub const WARMUP_S: f64 = 10.0;
 pub enum TargetPolicy {
     /// SPEC 5.6.4 as written: the PI error uses target_ms directly.
     Immediate,
-    /// Proposed: after lock the PI error uses a target that moves toward
-    /// target_ms at most `rate` ms/s (rises and falls).
+    /// First S4 draft (rejected at Gate 2): after lock the PI error uses an
+    /// effective target that moves toward target_ms at most `rate` ms/s.
     Slewed,
+    /// Proposed: target_ms itself has hysteresis. It rises at once to the
+    /// SPEC 5.6.4 requirement plus `hyst_head_ms`, and falls (to requirement
+    /// plus head) only after the requirement has been more than two heads
+    /// below it for `hyst_fall_s`. Any change after lock re-acquires.
+    Hysteresis,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -40,9 +45,17 @@ pub struct LoopCfg {
     /// Proposed: on a timeline reset with a known frame_index jump, shift the
     /// arrival DLL instead of re-seeding it.
     pub dll_shift_on_reset: bool,
-    /// After lock, a target rise larger than this (ms) above the effective
+    /// Slewed policy: a target rise larger than this (ms) above the effective
     /// target sends the loop back to acquisition.
     pub relock_ms: f64,
+    /// Hysteresis policy: headroom (ms) and fall hold time (s).
+    pub hyst_head_ms: f64,
+    pub hyst_fall_s: f64,
+    /// Headroom is max(hyst_head_ms, hyst_k * (observed_burst - capture block
+    /// period)): proportional to the observed arrival jitter.
+    pub hyst_k: f64,
+    /// A target rise above this (ms) re-buffers (back to Priming).
+    pub rebuffer_ms: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +72,8 @@ pub struct Scenario {
     pub duration_s: f64,
     /// (start s, duration ms) of a network dropout.
     pub loss: Option<(f64, f64)>,
+    /// (time s, new capture block frames): the client changes its burst size.
+    pub capture_step: Option<(f64, usize)>,
     pub h: usize,
     pub seed: u64,
     pub cfg: LoopCfg,
@@ -108,6 +123,23 @@ pub struct Metrics {
     pub stalls: u32,
     pub reprimes: u32,
     pub relocks: u32,
+    pub rebuffers: u32,
+    /// Acquisition (before first lock): rms of delta - d, and fraction of
+    /// blocks at the clamp.
+    pub acq_rms_ppm: f64,
+    pub acq_clamp_frac: f64,
+    /// Target changes after the first lock.
+    pub target_changes_after_lock: u32,
+    /// Burst-step scenario: target (ms) just before the step and at the end,
+    /// time from the step to the first target change, and from the step
+    /// until the loop is back in tracking after the last change.
+    pub step_target_before: f64,
+    pub step_target_after: f64,
+    pub step_change_after_s: Option<f64>,
+    pub step_relocked_after_s: Option<f64>,
+    pub step_underruns: u32,
+    /// Largest |fill - target_ms as written in SPEC 5.6.4| after lock.
+    pub max_fill_err_aswritten_ms: f64,
     pub trace: Trace,
 }
 
@@ -116,6 +148,8 @@ pub struct Metrics {
 struct Client {
     fs: f64,
     c: usize,
+    step: Option<(f64, usize)>,
+    cum: u64,
     p: usize,
     d0: f64,
     a: f64,
@@ -136,7 +170,14 @@ impl Client {
     }
 
     fn next_block(&mut self) {
-        let target = ((self.k + 1) * self.c as u64) as f64;
+        if let Some((ts, c2)) = self.step
+            && self.t_prev >= ts
+        {
+            self.c = c2;
+            self.step = None;
+        }
+        self.cum += self.c as u64;
+        let target = self.cum as f64;
         let mut t = self.t_prev + self.c as f64 / self.fs;
         for _ in 0..3 {
             let fx = self.frames_at(t) - target;
@@ -179,10 +220,17 @@ struct BurstEst {
     slot: [i64; 100],
     first: Option<f64>,
     hint_ms: f64,
+    /// Last 32 inter-burst intervals (>= 0.5 ms), for the median burst period.
+    recent: [f64; 32],
+    n_recent: usize,
 }
 
 impl BurstEst {
     fn record(&mut self, t: f64, ms: f64) {
+        if ms >= 0.5 {
+            self.recent[self.n_recent % 32] = ms;
+            self.n_recent += 1;
+        }
         let s = (t / 0.1).floor() as i64;
         let i = s.rem_euclid(100) as usize;
         if self.slot[i] != s {
@@ -191,6 +239,18 @@ impl BurstEst {
         }
         self.max_ms[i] = self.max_ms[i].max(ms);
     }
+    /// Median of the recent inter-burst intervals (the burst period), ms.
+    fn period(&self) -> Option<f64> {
+        let n = self.n_recent.min(32);
+        if n < 8 {
+            return None;
+        }
+        let mut v = [0.0f64; 32];
+        v[..n].copy_from_slice(&self.recent[..n]);
+        v[..n].sort_by(f64::total_cmp);
+        Some(v[n / 2])
+    }
+
     fn observed(&self, t: f64) -> f64 {
         let s = (t / 0.1).floor() as i64;
         let mut m: f64 = 0.0;
@@ -231,6 +291,8 @@ pub fn run(sc: &Scenario) -> Metrics {
     let mut client = Client {
         fs: fs_in,
         c: sc.capture,
+        step: sc.capture_step,
+        cum: 0,
         p: ((sc.fs_in as usize) + 500) / 1000,
         d0: sc.drift_ppm * 1e-6,
         a: sc.ramp_ppm_s * 1e-6,
@@ -265,6 +327,8 @@ pub fn run(sc: &Scenario) -> Metrics {
         slot: [i64::MIN; 100],
         first: None,
         hint_ms: sc.capture as f64 / fs_in * 1000.0,
+        recent: [0.0; 32],
+        n_recent: 0,
     };
     let mut resets: VecDeque<(f64, u64)> = VecDeque::new();
 
@@ -277,6 +341,15 @@ pub fn run(sc: &Scenario) -> Metrics {
     let mut lp = ClockLoop::new(sc.cfg.pi);
     let mut ever_streamed = false;
     let mut target_eff: Option<f64> = None;
+    let mut hyst: Option<f64> = None;
+    let mut last_req: Option<f64> = None;
+    let mut fall_timer = 0.0;
+    let mut rise_frames = 0.0;
+    let mut head_hold: f64 = 0.0;
+    let mut relocking = false;
+    let mut acq_sq = 0.0;
+    let mut acq_n = 0u64;
+    let mut acq_clamp = 0u64;
     let mut last_wake = 0.0;
     let mut prev_delta: Option<f64> = None;
     let mut lock_time: Option<f64> = None;
@@ -377,8 +450,113 @@ pub fn run(sc: &Scenario) -> Metrics {
         let plan_frames = (plan_ms.min(100.0) * fs_in / 1000.0).ceil();
         let burst_frames = (obs * fs_in / 1000.0).ceil();
         let floor_frames = burst_frames + w_low + (fs_in / 1000.0).round();
-        let target_frames = plan_frames.max(floor_frames);
+        let required_frames = plan_frames.max(floor_frames);
+        let required_ms = required_frames / fs_in * 1000.0;
+        let mut target_changed = false;
+        let target_frames = if sc.cfg.target == TargetPolicy::Hysteresis {
+            let period_ms = burst.period().unwrap_or(sc.capture as f64 / fs_in * 1000.0);
+            // Jitter excess of the interval maximum over the burst period. A max
+            // above 1.5 periods and 5 ms over it is a burst-size change (the
+            // median lags it), not jitter.
+            let size_change = obs > 1.5 * period_ms && obs - period_ms > 5.0;
+            let excess = if size_change {
+                0.0
+            } else {
+                (obs - period_ms).max(0.0)
+            };
+            // Quantised to 0.25 ms so estimator noise does not move the target.
+            let head_ms = (sc.cfg.hyst_head_ms.max(sc.cfg.hyst_k * excess) * 4.0).ceil() / 4.0;
+            let fresh = (head_ms * fs_in / 1000.0).ceil();
+            let free = lock_time.is_none() && lp.mode() == Mode::Acquisition;
+            // Before the first lock the head only grows, so the free target
+            // cannot flip between quantisation steps.
+            if free {
+                head_hold = head_hold.max(fresh);
+            }
+            // A rise keeps the larger of the held and fresh head (jitter only
+            // grows the head), except across a burst-size change.
+            let rise_head = if size_change {
+                fresh
+            } else {
+                head_hold.max(fresh)
+            };
+            let head = if free { head_hold } else { rise_head };
+            match hyst {
+                _ if free => {
+                    if hyst != Some(required_frames + head) {
+                        lp.target_moved();
+                    }
+                    hyst = Some(required_frames + head);
+                    fall_timer = 0.0;
+                }
+                Some(h) if required_frames <= h => {
+                    if h - required_frames > 2.0 * head_hold.max(fresh) {
+                        fall_timer += tb;
+                        if fall_timer >= sc.cfg.hyst_fall_s {
+                            head_hold = fresh;
+                            hyst = Some(required_frames + fresh);
+                            fall_timer = 0.0;
+                            target_changed = true;
+                        }
+                    } else {
+                        fall_timer = 0.0;
+                    }
+                }
+                _ => {
+                    target_changed = hyst.is_some();
+                    if let Some(h) = hyst {
+                        rise_frames = required_frames + head - h;
+                    }
+                    head_hold = head;
+                    hyst = Some(required_frames + head);
+                    fall_timer = 0.0;
+                }
+            }
+            hyst.unwrap_or(required_frames)
+        } else {
+            required_frames
+        };
+        if sc.cfg.target != TargetPolicy::Hysteresis && Some(required_frames) != last_req {
+            lp.target_moved();
+            if let Some(l) = last_req {
+                rise_frames = required_frames - l;
+            }
+        }
+        last_req = Some(required_frames);
         let target_ms = target_frames / fs_in * 1000.0;
+        if let Some((ts, _)) = sc.capture_step {
+            if t_w < ts {
+                m.step_target_before = target_ms;
+            }
+            m.step_target_after = target_ms;
+            if target_changed && t_w >= ts && m.step_change_after_s.is_none() {
+                m.step_change_after_s = Some(t_w - ts);
+            }
+        }
+        // Re-buffer: a target rise larger than the rebuffer threshold cannot
+        // be filled by the trim (2000 ppm moves 2 ms/s) without repeated
+        // concealment, so go back to Priming (one clean gap) instead.
+        if rise_frames > sc.cfg.rebuffer_ms * fs_in / 1000.0
+            && matches!(state, State::Streaming | State::Concealing)
+        {
+            state = State::Priming;
+            debt = 0.0;
+            m.rebuffers += 1;
+            if lock_time.is_some() {
+                relocking = true;
+            }
+        }
+        rise_frames = 0.0;
+        if target_changed && lp.mode() != Mode::Acquisition && state == State::Streaming {
+            lp.reacquire();
+            if lock_time.is_some() {
+                m.relocks += 1;
+                relocking = true;
+            }
+        }
+        if target_changed && lock_time.is_some() {
+            m.target_changes_after_lock += 1;
+        }
 
         // Events.
         while let Some(&(t_ev, at)) = resets.front() {
@@ -399,7 +577,11 @@ pub fn run(sc: &Scenario) -> Metrics {
             |p: f64, rho: f64| -> f64 { adll.eval(t_w) - (p + rho * (rdll.eval(t_w) - y_j)) };
         let d_true = sc.drift_ppm * 1e-6 + sc.ramp_ppm_s * 1e-6 * t_w;
 
-        if state == State::Priming && w_f - p_read.floor() >= target_frames {
+        if state == State::Priming
+            && adll.is_init()
+            && rdll.is_init()
+            && w_f - p_read.floor() >= target_frames
+        {
             if sc.cfg.align_on_prime && adll.is_init() {
                 let excess = fill_at(p_read, rho) - target_frames;
                 let room = w_f - p_read.floor() - w_low;
@@ -433,6 +615,9 @@ pub fn run(sc: &Scenario) -> Metrics {
                 m.underruns_total += 1;
                 if t_w >= WARMUP_S {
                     m.underruns_after_warmup += 1;
+                }
+                if sc.capture_step.is_some_and(|(ts, _)| t_w >= ts) {
+                    m.step_underruns += 1;
                 }
             }
         }
@@ -478,7 +663,13 @@ pub fn run(sc: &Scenario) -> Metrics {
             let e = fill_ms - teff;
             let d_hat = (adll.rate() / fs_in) / (rdll.rate() / fs_out) - 1.0;
             let sig = adll.rate_sigma().hypot(rdll.rate_sigma());
+            let mode_was = lp.mode();
             let delta = lp.update(e, tb, (d_hat, sig));
+            if lp.mode() == Mode::Tracking && mode_was != Mode::Tracking {
+                // The lock switch steps the trim on purpose; slew is measured
+                // from the first block after it.
+                prev_delta = None;
+            }
             if sc.cfg.target == TargetPolicy::Slewed
                 && mode_before == Mode::Acquisition
                 && lp.mode() != Mode::Acquisition
@@ -508,8 +699,24 @@ pub fn run(sc: &Scenario) -> Metrics {
                 lock_time = Some(t_w);
                 m.lock_after_s = Some(t_w - m.stream_start);
             }
+            if lock_time.is_none() && lp.mode() == Mode::Acquisition {
+                let er = (delta - d_true) * 1e6;
+                acq_sq += er * er;
+                acq_n += 1;
+                if delta.abs() >= sc.cfg.pi.clamp_acq * (1.0 - 1e-9) {
+                    acq_clamp += 1;
+                }
+            }
+            if relocking && lp.mode() == Mode::Tracking {
+                relocking = false;
+                if let Some((ts, _)) = sc.capture_step
+                    && t_w >= ts
+                {
+                    m.step_relocked_after_s = Some(t_w - ts);
+                }
+            }
             let in_loss = sc.loss.is_some_and(|(s, _)| t_w >= s);
-            if lock_time.is_some() && !in_loss {
+            if lock_time.is_some() && !in_loss && !relocking && lp.mode() == Mode::Tracking {
                 let err = (delta - d_true).abs() * 1e6;
                 m.max_trim_err_ppm = m.max_trim_err_ppm.max(err);
                 sq_err += err * err;
@@ -521,6 +728,9 @@ pub fn run(sc: &Scenario) -> Metrics {
                 m.max_fill_err_raw_target_ms = m
                     .max_fill_err_raw_target_ms
                     .max((fill_ms - target_ms).abs());
+                m.max_fill_err_aswritten_ms = m
+                    .max_fill_err_aswritten_ms
+                    .max((fill_ms - required_ms).abs());
                 if sc.record && lp.mode() == Mode::Tracking {
                     m.trace.rho_locked.push(rho);
                 }
@@ -579,6 +789,16 @@ pub fn run(sc: &Scenario) -> Metrics {
         (sq_err / n_err as f64).sqrt()
     } else {
         f64::NAN
+    };
+    m.acq_rms_ppm = if acq_n > 0 {
+        (acq_sq / acq_n as f64).sqrt()
+    } else {
+        f64::NAN
+    };
+    m.acq_clamp_frac = if acq_n > 0 {
+        acq_clamp as f64 / acq_n as f64
+    } else {
+        0.0
     };
     m.target_ms_mean = if tn > 0 { tsum / tn as f64 } else { f64::NAN };
     if let (Some(le), Some(rc)) = (m.loss_end, recover_candidate) {

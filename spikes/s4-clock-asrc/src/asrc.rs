@@ -196,7 +196,7 @@ impl Asrc {
             design: design.clone(),
             poly,
             flat,
-            coef: vec![0.0; 2 * ka],
+            coef: vec![0.0; if design.scale >= 1.0 { n } else { 2 * ka }],
             buf: vec![[0.0; 2]; cap],
             fill: 0,
             pos: 0.0,
@@ -269,14 +269,14 @@ impl Asrc {
 
         let pos0 = self.pos;
         if self.design.scale >= 1.0 {
-            self.run_poly(pos0, rho, output);
+            self.run_poly(pos0, rho, output)?;
         } else {
-            self.run_flat(pos0, rho, output);
+            self.run_flat(pos0, rho, output)?;
         }
         self.pos = pos0 + rho * output.len() as f64;
 
         // Rebase: keep kb frames before the playhead.
-        let keep_from = self.pos.floor() as usize - self.kb;
+        let keep_from = (self.pos.floor() as usize).saturating_sub(self.kb);
         if keep_from > 0 {
             self.buf.copy_within(keep_from..self.fill, 0);
             self.fill -= keep_from;
@@ -286,7 +286,7 @@ impl Asrc {
         Ok(())
     }
 
-    fn run_poly(&mut self, pos0: f64, rho: f64, output: &mut [Frame]) {
+    fn run_poly(&mut self, pos0: f64, rho: f64, output: &mut [Frame]) -> Result<(), AsrcError> {
         let n = self.design.taps;
         let l = self.design.phases;
         let half = n / 2;
@@ -297,42 +297,55 @@ impl Asrc {
             let q0 = (q.floor() as usize).min(l - 1);
             let a = (q - q0 as f64) as f32;
             let i = i as usize;
-            let row0 = &self.poly[q0 * n..q0 * n + n];
-            let row1 = &self.poly[(q0 + 1) * n..(q0 + 1) * n + n];
-            let coef = &mut self.coef[..n];
-            for ((c, r0), r1) in coef.iter_mut().zip(row0).zip(row1) {
+            let first = (i + 1).checked_sub(half).ok_or(AsrcError::Capacity)?;
+            let (Some(row0), Some(row1), Some(x)) = (
+                self.poly.get(q0 * n..q0 * n + n),
+                self.poly.get((q0 + 1) * n..(q0 + 2) * n),
+                self.buf.get(first..first + n),
+            ) else {
+                return Err(AsrcError::Capacity);
+            };
+            for ((c, r0), r1) in self.coef.iter_mut().zip(row0).zip(row1) {
                 *c = r0 + a * (r1 - r0);
             }
-            let x = &self.buf[i + 1 - half..=i + half];
-            *out = dot2(x, coef);
+            *out = dot2(x, &self.coef);
         }
+        Ok(())
     }
 
-    fn run_flat(&mut self, pos0: f64, rho: f64, output: &mut [Frame]) {
+    fn run_flat(&mut self, pos0: f64, rho: f64, output: &mut [Frame]) -> Result<(), AsrcError> {
         let n = self.design.taps as f64;
         let l = self.design.phases as f64;
         let s = self.design.scale;
         let span = self.ka + self.kb + 1;
-        let top = self.flat.len() - 2;
+        let top = (self.flat.len() - 2) as f64;
         for (k, out) in output.iter_mut().enumerate() {
             let p = pos0 + rho * k as f64;
             let i = p.floor() as usize;
-            let first = i - self.kb;
-            for (j, c) in self.coef[..span].iter_mut().enumerate() {
+            let first = i.checked_sub(self.kb).ok_or(AsrcError::Capacity)?;
+            let coef = self.coef.get_mut(..span).ok_or(AsrcError::Capacity)?;
+            for (j, c) in coef.iter_mut().enumerate() {
+                // Per-tap position in the prototype table: f64 floor and lerp.
                 let t = ((first + j) as f64 - p) * s;
                 let u = (t + n / 2.0) * l;
-                *c = if u <= 0.0 || u >= top as f64 {
+                *c = if u <= 0.0 || u >= top {
                     0.0
                 } else {
                     let u0 = u.floor() as usize;
                     let a = (u - u0 as f64) as f32;
-                    let f0 = self.flat[u0];
-                    (f0 + a * (self.flat[u0 + 1] - f0)) * s as f32
+                    match self.flat.get(u0..u0 + 2) {
+                        Some([f0, f1]) => (f0 + a * (f1 - f0)) * s as f32,
+                        _ => 0.0,
+                    }
                 };
             }
-            let x = &self.buf[first..first + span];
-            *out = dot2(x, &self.coef[..span]);
+            let x = self
+                .buf
+                .get(first..first + span)
+                .ok_or(AsrcError::Capacity)?;
+            *out = dot2(x, coef);
         }
+        Ok(())
     }
 }
 

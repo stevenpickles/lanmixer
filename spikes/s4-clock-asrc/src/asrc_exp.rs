@@ -381,6 +381,7 @@ pub fn alias_table(kinds: &[Kind], an: &mut Analyzer) -> Table {
             "Input tone (kHz)",
             "Alias at (kHz)",
             "Output power 20 Hz-20 kHz (dB)",
+            "Output power 20-24 kHz (dB)",
             "Output power 0-24 kHz (dB)",
             "TH-4 in-band (<= -90)",
             "TH-4 strict (<= -90)",
@@ -390,6 +391,7 @@ pub fn alias_table(kinds: &[Kind], an: &mut Analyzer) -> Table {
     for k in kinds {
         let mut worst_in = f64::NEG_INFINITY;
         let mut worst_all = f64::NEG_INFINITY;
+        let mut worst_ult = f64::NEG_INFINITY;
         for &ft in &tones {
             let mut drv = k.build(&conv, BLOCK);
             let rho = conv.fs_in_true / conv.fs_out;
@@ -405,8 +407,11 @@ pub fn alias_table(kinds: &[Kind], an: &mut Analyzer) -> Table {
             let ref_ms = AMP * AMP / 2.0;
             let pin = an.band_power(seg, conv.fs_out, 20.0, 20_000.0);
             let pall = an.band_power(seg, conv.fs_out, 0.0, 24_000.0);
-            let din = 10.0 * (pin.max(1e-300) / ref_ms).log10();
-            let dall = 10.0 * (pall.max(1e-300) / ref_ms).log10();
+            let pult = an.band_power(seg, conv.fs_out, 20_000.0, 24_000.0);
+            let dult = 10.0 * (pult.max(1e-20 * ref_ms) / ref_ms).log10();
+            worst_ult = worst_ult.max(dult);
+            let din = 10.0 * (pin.max(1e-20 * ref_ms) / ref_ms).log10();
+            let dall = 10.0 * (pall.max(1e-20 * ref_ms) / ref_ms).log10();
             worst_in = worst_in.max(din);
             worst_all = worst_all.max(dall);
             t.row(vec![
@@ -414,6 +419,7 @@ pub fn alias_table(kinds: &[Kind], an: &mut Analyzer) -> Table {
                 f(ft / 1000.0, 1),
                 f((conv.fs_out - ft).abs() / 1000.0, 1),
                 f(din, 1),
+                f(dult, 1),
                 f(dall, 1),
                 pass(din <= -90.0),
                 pass(dall <= -90.0),
@@ -424,11 +430,13 @@ pub fn alias_table(kinds: &[Kind], an: &mut Analyzer) -> Table {
             "".into(),
             "".into(),
             f(worst_in, 1),
+            f(worst_ult, 1),
             f(worst_all, 1),
             pass(worst_in <= -90.0),
             pass(worst_all <= -90.0),
         ]);
     }
+    t.note("Band levels are floored at -200 dB: a band with no product (for example 20-24 kHz when the alias lands in band) shows -200.0.");
     t
 }
 
@@ -713,20 +721,92 @@ pub fn design_table() -> Table {
 /// THD+N of a 997 Hz tone with the per-block ratio sequence `rhos` (from
 /// the clock simulation after lock). Returns dB.
 /// Uses the last blocks of `rhos` (steady tracking). Returns THD+N with the
-/// standard +-12-bin notch and with a +-2 Hz notch.
-pub fn locked_thdn(kind: &Kind, conv: &Conv, rhos: &[f64], an: &mut Analyzer) -> (f64, f64) {
+/// standard +-12-bin notch, with a +-2 Hz notch, and the close-in level
+/// (0.55-2 Hz from the tone) in dBc.
+pub fn locked_thdn(
+    kind: &Kind,
+    conv: &Conv,
+    rhos: &[f64],
+    f0: f64,
+    an: &mut Analyzer,
+) -> (f64, f64, f64) {
     let mut drv = kind.build(conv, BLOCK);
     let need_blocks = (SETTLE + FFT_N).div_ceil(BLOCK);
     assert!(rhos.len() >= need_blocks, "not enough locked blocks");
     let out = run_tone(
         drv.as_mut(),
-        997.0 / conv.fs_in,
+        f0 / conv.fs_in,
         AMP,
         SETTLE + FFT_N,
         BLOCK,
         |b| rhos[rhos.len() - need_blocks + b],
     );
-    let a = an.thdn(&out.y[SETTLE..], conv.fs_out, 997.0).db;
-    let b = an.thdn_notch(&out.y[SETTLE..], conv.fs_out, 997.0, 2.0).db;
-    (a, b)
+    let a = an.thdn(&out.y[SETTLE..], conv.fs_out, f0).db;
+    let b = an.thdn_notch(&out.y[SETTLE..], conv.fs_out, f0, 2.0).db;
+    // Power between the +-12-bin and the +-2 Hz notch edges (close-in FM).
+    let close = 10.0
+        * (10f64.powf(a / 10.0) - 10f64.powf(b / 10.0))
+            .max(1e-30)
+            .log10();
+    (a, b, close)
+}
+
+pub const CONV_192: Conv = Conv {
+    label: "192k->48k",
+    fs_in: 192_000.0,
+    fs_in_true: 192_000.0,
+    fs_out: 48_000.0,
+};
+
+/// Throughput benchmark (wall clock, machine-dependent, not part of the
+/// committed tables): ns per stereo output frame, 10 s of output in blocks
+/// of 480, best of 3.
+pub fn bench() -> Table {
+    let mut t = Table::new(
+        "asrc_bench",
+        "ASRC throughput (release build, this machine; wall clock, best of 3)",
+        &[
+            "Resampler",
+            "Conversion",
+            "Taps per output",
+            "ns per stereo output frame",
+            "CPU % of one core per 48 kHz stream",
+        ],
+    );
+    let cases: Vec<(Kind, Conv, usize)> = vec![
+        (custom_default(), CONV_48P, 64),
+        (custom_default(), CONV_44, 64),
+        (custom_default(), CONV_96, 128),
+        (custom_default(), CONV_192, 256),
+        (rubato_kinds()[0], CONV_48P, 64),
+        (rubato_kinds()[2], CONV_48P, 256),
+        (rubato_kinds()[0], CONV_96, 64),
+    ];
+    let n_out = 480_000usize;
+    for (k, conv, taps) in cases {
+        let mut best = f64::INFINITY;
+        for _ in 0..3 {
+            let mut drv = k.build(&conv, BLOCK);
+            let rho = conv.fs_in_true / conv.fs_out;
+            let mut inbuf = vec![[0.25f32, -0.25]; 8 * BLOCK + 4096];
+            let mut outbuf = vec![[0.0f32; 2]; BLOCK];
+            let t0 = std::time::Instant::now();
+            for b in 0..n_out / BLOCK {
+                let need = drv.prepare(rho, BLOCK);
+                inbuf[0][0] = b as f32 * 1e-6;
+                drv.process(&inbuf[..need], &mut outbuf);
+            }
+            std::hint::black_box(&outbuf);
+            best = best.min(t0.elapsed().as_secs_f64());
+        }
+        let ns = best / n_out as f64 * 1e9;
+        t.row(vec![
+            k.label(),
+            conv.label.into(),
+            taps.to_string(),
+            f(ns, 1),
+            f(ns * conv.fs_out * 1e-9 * 100.0, 2),
+        ]);
+    }
+    t
 }

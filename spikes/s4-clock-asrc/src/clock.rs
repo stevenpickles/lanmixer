@@ -21,19 +21,25 @@ pub fn omega_for(f3db: f64, zeta: f64) -> f64 {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DllParams {
-    /// Closed-loop -3 dB bandwidth at age 0, Hz.
-    pub f_start: f64,
-    /// Final bandwidth, Hz.
-    pub f_end: f64,
-    /// Geometric glide time from f_start to f_end, s.
-    pub glide_s: f64,
+    /// Steady-state closed-loop -3 dB bandwidth, Hz.
+    pub f3db: f64,
     pub zeta: f64,
     /// Updates closer than this to the previous one belong to the same
-    /// burst; the burst's update is redone with the latest point, so the
-    /// DLL tracks the write index after each burst (0 disables).
+    /// burst; only the burst's last point (the write index after the
+    /// burst) is used (0 disables).
     pub burst_eps_s: f64,
-    /// Use least-squares (growing-memory) gains at start-up.
+    /// Use least-squares (growing-memory) gains at start-up ...
     pub least_squares_start: bool,
+    /// ... but for at most this long (s). Growing memory lags a drift ramp
+    /// by a growing amount, so it must end.
+    pub ls_max_s: f64,
+    /// Min-delay prefilter: of the points in each window of this length
+    /// (s), only the earliest-arriving one (largest `w - r t`) reaches the
+    /// loop (0 disables). Relies on the delay being one-sided.
+    pub min_window_s: f64,
+    /// If > 0, the window is this many mean burst periods instead (capped
+    /// at min_window_s when that is > 0).
+    pub min_window_bursts: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -49,16 +55,21 @@ struct DllState {
 
 /// Second-order DLL over (time, cumulative frames) pairs with irregular
 /// update spacing: gains are per unit time (K1 = 2 zeta w, K2 = w^2) and
-/// are multiplied by the elapsed time at each update.
+/// are multiplied by the elapsed time at each update. Points pass through
+/// a burst merge and an optional min-delay window before the loop.
 #[derive(Clone, Debug)]
 pub struct Dll {
     prm: DllParams,
     st: DllState,
-    pre_burst: DllState,
-    last_t: f64,
     init: bool,
-    seed_burst: bool,
     nominal: f64,
+    last_t: f64,
+    burst: Option<(f64, f64)>,
+    win_start: f64,
+    best: Option<(f64, f64)>,
+    /// Mean spacing of burst points (EMA), s.
+    spacing: f64,
+    last_pt: f64,
 }
 
 impl Dll {
@@ -66,11 +77,14 @@ impl Dll {
         Self {
             prm,
             st: DllState::default(),
-            pre_burst: DllState::default(),
-            last_t: 0.0,
             init: false,
-            seed_burst: false,
             nominal: nominal_rate,
+            last_t: f64::NEG_INFINITY,
+            burst: None,
+            win_start: 0.0,
+            best: None,
+            spacing: 0.0,
+            last_pt: f64::NEG_INFINITY,
         }
     }
 
@@ -92,25 +106,30 @@ impl Dll {
     }
 
     /// Re-seed the phase at (t, w), keeping the rate estimate and age if
-    /// the DLL was running (same clock pair).
+    /// the DLL was running (same clock pair). Pending points are dropped.
     pub fn reseed(&mut self, t: f64, w: f64) {
+        self.burst = None;
+        self.best = None;
         if !self.init {
-            self.st = DllState {
-                p: w,
-                r: self.nominal,
-                t,
-                age: 0.0,
-                n: 1.0,
-                var: 0.0,
-            };
-            self.init = true;
-            self.seed_burst = true;
+            self.seed(t, w);
         } else {
             self.st.p = w;
             self.st.t = t;
         }
-        self.pre_burst = self.st;
         self.last_t = t;
+    }
+
+    fn seed(&mut self, t: f64, w: f64) {
+        self.st = DllState {
+            p: w,
+            r: self.nominal,
+            t,
+            age: 0.0,
+            n: 1.0,
+            var: 0.0,
+        };
+        self.init = true;
+        self.win_start = t;
     }
 
     /// Shift the tracked position by `dw` frames (frames of the source
@@ -118,47 +137,95 @@ impl Dll {
     /// new ring timeline).
     pub fn shift(&mut self, dw: f64) {
         self.st.p += dw;
-        self.pre_burst.p += dw;
+        if let Some(b) = &mut self.burst {
+            b.1 += dw;
+        }
+        if let Some(b) = &mut self.best {
+            b.1 += dw;
+        }
     }
 
+    /// One measurement (arrival time, write index after the write).
     pub fn update(&mut self, t: f64, w: f64) {
-        if !self.init {
-            self.reseed(t, w);
-            return;
-        }
-        let coalesce = self.prm.burst_eps_s > 0.0 && t - self.last_t < self.prm.burst_eps_s;
-        if coalesce {
-            self.st = self.pre_burst;
-        } else {
-            self.pre_burst = self.st;
-        }
+        let same_burst = self.prm.burst_eps_s > 0.0 && t - self.last_t < self.prm.burst_eps_s;
         self.last_t = t;
-        if !coalesce {
-            self.seed_burst = false;
-        }
-        if coalesce && self.seed_burst {
-            // Still inside the first burst: move the seed to its end.
-            self.st.p = w;
-            self.st.t = t;
-            self.pre_burst = self.st;
+        if same_burst {
+            self.burst = Some((t, w));
             return;
         }
+        if let Some(b) = self.burst.take() {
+            self.offer(b);
+        }
+        if self.prm.burst_eps_s > 0.0 {
+            self.burst = Some((t, w));
+        } else {
+            self.offer((t, w));
+        }
+    }
+
+    fn window(&self) -> f64 {
+        if self.prm.min_window_bursts > 0.0 {
+            let w = self.prm.min_window_bursts * self.spacing;
+            if self.prm.min_window_s > 0.0 {
+                w.min(self.prm.min_window_s)
+            } else {
+                w
+            }
+        } else {
+            self.prm.min_window_s
+        }
+    }
+
+    fn offer(&mut self, pt: (f64, f64)) {
+        if self.last_pt.is_finite() {
+            let d = pt.0 - self.last_pt;
+            self.spacing = if self.spacing == 0.0 {
+                d
+            } else {
+                self.spacing + 0.05 * (d - self.spacing)
+            };
+        }
+        self.last_pt = pt.0;
+        if !self.init {
+            self.seed(pt.0, pt.1);
+            return;
+        }
+        let win = self.window();
+        if win <= 0.0 {
+            self.step(pt.0, pt.1);
+            return;
+        }
+        if pt.0 - self.win_start >= win {
+            if let Some(b) = self.best.take() {
+                self.step(b.0, b.1);
+            }
+            self.win_start = pt.0;
+        }
+        let r = self.st.r;
+        let better = self.best.is_none_or(|b| pt.1 - r * pt.0 > b.1 - r * b.0);
+        if better {
+            self.best = Some(pt);
+        }
+    }
+
+    fn step(&mut self, t: f64, w: f64) {
         let dt = (t - self.st.t).max(0.0);
-        let x = (self.st.age / self.prm.glide_s).clamp(0.0, 1.0);
-        let f3 = self.prm.f_start * (self.prm.f_end / self.prm.f_start).powf(x);
-        let w0 = omega_for(f3, self.prm.zeta);
+        let w0 = omega_for(self.prm.f3db, self.prm.zeta);
         let pred = self.st.p + self.st.r * dt;
         let e = w - pred;
         self.st.n += 1.0;
         self.st.age += dt;
-        // Growing-memory least-squares gains (alpha-beta form) until they
-        // fall below the steady-state gains: removes the start-up transient.
+        // Growing-memory least-squares gains (alpha-beta form) while they
+        // exceed the steady-state gains and the age is below ls_max_s:
+        // removes the start-up transient without a long ramp lag.
         let n = self.st.n;
         let t_avg = (self.st.age / (n - 1.0)).max(1e-6);
         let k1_ls = 2.0 * (2.0 * n - 1.0) / (n * (n + 1.0));
         let k2_ls = 6.0 / (n * (n + 1.0) * t_avg);
         let k1_ss = (2.0 * self.prm.zeta * w0 * dt).min(1.0);
-        let (k1, k2) = if self.prm.least_squares_start && k1_ls > k1_ss {
+        let use_ls =
+            self.prm.least_squares_start && self.st.age < self.prm.ls_max_s && k1_ls > k1_ss;
+        let (k1, k2) = if use_ls {
             (k1_ls, k2_ls)
         } else {
             (k1_ss, w0 * w0 * dt)
@@ -220,6 +287,10 @@ pub struct PiParams {
     /// the proportional path, so the trim is smooth and the slew limiter
     /// does not chatter.
     pub err_lp_s: f64,
+    /// Same in acquisition (s).
+    pub acq_err_lp_s: f64,
+    /// Adjust I on gain changes so Kp e + I is continuous (first draft).
+    pub bumpless: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -317,6 +388,12 @@ impl ClockLoop {
         self.hold = 0.0;
     }
 
+    /// The target moved: restart the lock hold (and the error average).
+    pub fn target_moved(&mut self) {
+        self.hold = 0.0;
+        self.e_avg = f64::INFINITY;
+    }
+
     /// Back to acquisition (large target change after lock). The integrator
     /// is kept.
     pub fn reacquire(&mut self) {
@@ -334,7 +411,7 @@ impl ClockLoop {
     pub fn update(&mut self, e: f64, dt: f64, rate: (f64, f64)) -> f64 {
         self.t_mode += dt;
         let tau = match self.mode {
-            Mode::Acquisition => 0.0,
+            Mode::Acquisition => self.prm.acq_err_lp_s,
             Mode::Blend => self.prm.err_lp_s * (self.t_mode / self.prm.blend_s).clamp(0.0, 1.0),
             Mode::Tracking => self.prm.err_lp_s,
         };
@@ -342,8 +419,13 @@ impl ClockLoop {
         let e_raw = e;
         let e = self.e_f;
         let g = self.gains_for(self.mode, self.t_mode);
-        // Bumpless gain change: keep Kp e + I continuous.
-        self.integ += (self.kp_prev - g.kp) * e;
+        // No bumpless correction of I on gain changes: with the integrator
+        // seeded from the DLL rate it would add (Kp_old - Kp_new) e, i.e.
+        // acquisition-gain times fill noise, to I. The slew limit keeps delta
+        // continuous instead.
+        if self.prm.bumpless {
+            self.integ += (self.kp_prev - g.kp) * e;
+        }
         self.kp_prev = g.kp;
         if self.mode != Mode::Acquisition && self.prm.rate_ff && rate.0.is_finite() {
             let tf = self.prm.err_lp_s;
@@ -361,7 +443,11 @@ impl ClockLoop {
 
         // Mode logic.
         let a = (dt / 0.5).min(1.0);
-        self.e_avg += a * (e_raw - self.e_avg);
+        if self.e_avg.is_finite() {
+            self.e_avg += a * (e_raw - self.e_avg);
+        } else {
+            self.e_avg = e_raw;
+        }
         match self.mode {
             Mode::Acquisition => {
                 if self.t_mode >= self.prm.lock_min_s
@@ -373,11 +459,25 @@ impl ClockLoop {
                     self.hold = 0.0;
                 }
                 if self.hold >= self.prm.lock_hold_s {
-                    self.mode = Mode::Blend;
                     self.t_mode = 0.0;
-                    if self.prm.seed_from_dll {
-                        self.ff = rate.0;
-                        self.integ = 0.0;
+                    if self.prm.blend_s <= 0.0 {
+                        // Direct switch: the trim jumps to the DLL rate ratio
+                        // (a block-boundary ratio step, click-free in the
+                        // ASRC), discarding the acquisition noise, and the
+                        // tracking error filter starts from zero.
+                        let d = rate.0.clamp(-self.prm.clamp_trk, self.prm.clamp_trk);
+                        self.mode = Mode::Tracking;
+                        self.ff = 0.0;
+                        self.integ = d;
+                        self.delta = d;
+                        self.e_f = 0.0;
+                        self.kp_prev = self.gains_for(Mode::Tracking, 0.0).kp;
+                    } else {
+                        self.mode = Mode::Blend;
+                        if self.prm.seed_from_dll {
+                            self.ff = rate.0;
+                            self.integ = 0.0;
+                        }
                     }
                 }
             }

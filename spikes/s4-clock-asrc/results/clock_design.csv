@@ -8,12 +8,13 @@ Tracking f3dB / fn / wn,0.065 Hz / 0.0231 Hz / 0.1454 rad/s,
 Tracking Kp,349.02 ppm per ms,2 zeta wn / 1000
 Tracking Ki,21.149 ppm per ms.s,wn^2 / 1000
 Clamp acq / trk,2000 / 500 ppm,SPEC 5.6.3
-Tracking error low-pass,1.00 s (glides in during the blend),keeps DLL noise out of Kp
+Tracking error low-pass,1.00 s (starts from 0 at lock),keeps DLL noise out of Kp
 Slew acq / trk,20000 / 8 ppm/s,trk <= 10 (TH-8)
-Lock criterion,>= 1.0 s in acq; |e| (0.5 s avg) <= 0.050 ms; DLL rate s.e. <= 3.0 ppm; held 0.5 s,
-Blend,"3.0 s, wn and slew geometric, integrator seeded from DLL rate ratio",lock = end of blend
-Target after lock,"starts at the fill at lock, slews <= 0.002 ms/s; re-acquire if target_ms rises > 2.0 ms above it",
-DLL f3dB / zeta,0.020 Hz / 0.70,both DLLs
-DLL K1 / K2,0.08586 1/s / 0.003761 1/s^2,"per unit time, times dt"
-DLL start-up,"least-squares gains k1=2(2n-1)/(n(n+1)), k2=6/(n(n+1)Tavg) until below K1 dt",
+Lock criterion,>= 0.5 s in acq; |e| (0.5 s avg) <= 0.010 ms; DLL rate s.e. <= 2.5 ppm; held 0.5 s,
+Lock switch,"delta := I := d_hat (DLL rate ratio), tracking gains and limits at once, error low-pass restarts from 0",no blend; lock = switch
+target_ms (proposed 5.6.4),"requirement + head, head = max(1.0 ms, 1.5 x (observed_burst - capture period)); rise at once; fall to requirement + head after the requirement is > 2 heads below for 20 s; free before first lock; any change after leaving acquisition re-acquires",
+DLL f3dB / zeta,0.050 Hz / 0.70,both DLLs
+DLL K1 / K2,0.21466 1/s / 0.023509 1/s^2,"per unit time, times dt"
+DLL start-up,"least-squares gains k1=2(2n-1)/(n(n+1)), k2=6/(n(n+1)Tavg) while above K1 dt (ends at age about 4/K1 = 18.6 s)",ramp lag bounded by a T/2
+Min-delay prefilter,"arrival and render: per window of min(16 bursts, 0.10 s), only the point with the largest w - r t (earliest) updates the DLL",assumes one-sided delay
 Arrival burst merge,0.50 ms,tracks W after each burst

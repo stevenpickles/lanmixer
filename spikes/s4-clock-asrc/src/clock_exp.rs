@@ -26,17 +26,20 @@ fn env_or(key: &str, d: f64) -> f64 {
 
 pub fn default_cfg() -> LoopCfg {
     let dll = DllParams {
-        f_start: env_or("S4_DLL", 0.02),
-        f_end: env_or("S4_DLL", 0.02),
-        glide_s: 1.0,
+        f3db: env_or("S4_DLL", 0.05),
         zeta: 0.7,
         burst_eps_s: 0.0005,
         least_squares_start: true,
+        ls_max_s: env_or("S4_LSMAX", 1e9),
+        min_window_s: env_or("S4_MW", 0.1),
+        min_window_bursts: env_or("S4_MWB", 16.0),
     };
     LoopCfg {
         arr_dll: dll,
         ren_dll: DllParams {
             burst_eps_s: 0.0,
+            min_window_s: env_or("S4_RMW", 0.1),
+            min_window_bursts: env_or("S4_RMWB", 16.0),
             ..dll
         },
         pi: PiParams {
@@ -48,21 +51,31 @@ pub fn default_cfg() -> LoopCfg {
             clamp_trk: 500e-6,
             slew_acq: 20_000e-6,
             slew_trk: 8e-6,
-            lock_min_s: 1.0,
-            lock_err_ms: 0.05,
-            lock_hold_s: 0.5,
-            lock_sigma: 3e-6,
+            lock_min_s: env_or("S4_LMIN", 0.5),
+            lock_err_ms: env_or("S4_LERR", 0.01),
+            lock_hold_s: env_or("S4_HOLD", 0.5),
+            lock_sigma: env_or("S4_LSIG", 2.5) * 1e-6,
             seed_from_dll: true,
             rate_ff: env_or("S4_FF", 0.0) > 0.0,
-            blend_s: 3.0,
+            blend_s: env_or("S4_BLEND", 0.0),
             err_lp_s: env_or("S4_ELP", 1.0),
+            acq_err_lp_s: env_or("S4_AELP", 0.0),
+            bumpless: env_or("S4_BUMP", 0.0) > 0.0,
         },
-        target: TargetPolicy::Slewed,
+        target: match env_or("S4_TP", 2.0) as i32 {
+            0 => TargetPolicy::Immediate,
+            1 => TargetPolicy::Slewed,
+            _ => TargetPolicy::Hysteresis,
+        },
         target_rate_ms_s: 0.002,
         align_on_prime: true,
         reprime_tracking: true,
         dll_shift_on_reset: true,
         relock_ms: 2.0,
+        hyst_head_ms: env_or("S4_HEAD", 1.0),
+        hyst_fall_s: env_or("S4_FALL", 20.0),
+        hyst_k: env_or("S4_HK", 1.5),
+        rebuffer_ms: env_or("S4_REBUF", 2.0),
     }
 }
 
@@ -94,6 +107,7 @@ pub fn scenario(
         jit_ren_p99_ms: jr,
         duration_s: 60.0,
         loss,
+        capture_step: None,
         h: H,
         seed: BASE_SEED,
         cfg,
@@ -186,7 +200,7 @@ pub fn design_table(cfg: &LoopCfg) -> Table {
     row(
         &mut t,
         "Tracking error low-pass",
-        format!("{} s (glides in during the blend)", f(p.err_lp_s, 2)),
+        format!("{} s (starts from 0 at lock)", f(p.err_lp_s, 2)),
         "keeps DLL noise out of Kp",
     );
     row(
@@ -213,29 +227,27 @@ pub fn design_table(cfg: &LoopCfg) -> Table {
     );
     row(
         &mut t,
-        "Blend",
-        format!(
-            "{} s, wn and slew geometric, integrator seeded from DLL rate ratio",
-            f(p.blend_s, 1)
-        ),
-        "lock = end of blend",
+        "Lock switch",
+        "delta := I := d_hat (DLL rate ratio), tracking gains and limits at once, error low-pass restarts from 0".into(),
+        "no blend; lock = switch",
     );
     row(
         &mut t,
-        "Target after lock",
+        "target_ms (proposed 5.6.4)",
         format!(
-            "starts at the fill at lock, slews <= {} ms/s; re-acquire if target_ms rises > {} ms above it",
-            f(cfg.target_rate_ms_s, 3),
-            f(cfg.relock_ms, 1)
+            "requirement + head, head = max({} ms, {} x (observed_burst - capture period)); rise at once; fall to requirement + head after the requirement is > 2 heads below for {} s; free before first lock; any change after leaving acquisition re-acquires",
+            f(cfg.hyst_head_ms, 1),
+            f(cfg.hyst_k, 1),
+            f(cfg.hyst_fall_s, 0)
         ),
         "",
     );
     let d = &cfg.arr_dll;
-    let wd = omega_for(d.f_end, d.zeta);
+    let wd = omega_for(d.f3db, d.zeta);
     row(
         &mut t,
         "DLL f3dB / zeta",
-        format!("{} Hz / {}", f(d.f_end, 3), f(d.zeta, 2)),
+        format!("{} Hz / {}", f(d.f3db, 3), f(d.zeta, 2)),
         "both DLLs",
     );
     row(
@@ -247,8 +259,26 @@ pub fn design_table(cfg: &LoopCfg) -> Table {
     row(
         &mut t,
         "DLL start-up",
-        "least-squares gains k1=2(2n-1)/(n(n+1)), k2=6/(n(n+1)Tavg) until below K1 dt".into(),
-        "",
+        format!(
+            "least-squares gains k1=2(2n-1)/(n(n+1)), k2=6/(n(n+1)Tavg) while above K1 dt (ends at age about 4/K1 = {} s{})",
+            f(4.0 / (2.0 * d.zeta * wd), 1),
+            if d.ls_max_s < 1e8 {
+                format!(", capped at {} s", f(d.ls_max_s, 0))
+            } else {
+                String::new()
+            }
+        ),
+        "ramp lag bounded by a T/2",
+    );
+    row(
+        &mut t,
+        "Min-delay prefilter",
+        format!(
+            "arrival and render: per window of min({} bursts, {} s), only the point with the largest w - r t (earliest) updates the DLL",
+            f(d.min_window_bursts, 0),
+            f(d.min_window_s, 2)
+        ),
+        "assumes one-sided delay",
     );
     row(
         &mut t,
@@ -469,20 +499,68 @@ fn opt(x: Option<f64>, p: usize) -> String {
     x.map_or("none".into(), |v| f(v, p))
 }
 
-pub fn matrix_rows(cfg: &LoopCfg) -> Vec<Row> {
+fn pair(fs: u32) -> &'static str {
+    if fs == 48_000 { "48->48" } else { "44.1->48" }
+}
+
+fn drift_label(sc: &Scenario) -> String {
+    if sc.ramp_ppm_s != 0.0 {
+        format!("{}+{}/s", sc.drift_ppm, sc.ramp_ppm_s)
+    } else {
+        format!("{}", sc.drift_ppm)
+    }
+}
+
+fn fails(m: &Metrics) -> String {
+    let names = ["6", "7", "8", "9", "10", "11", "12"];
+    let v: Vec<&str> = names
+        .iter()
+        .zip(th_pass(m).iter())
+        .filter(|(_, ok)| !**ok)
+        .map(|(n, _)| *n)
+        .collect();
+    if v.is_empty() {
+        "-".into()
+    } else {
+        format!("**TH-{}**", v.join(","))
+    }
+}
+
+/// The design submitted to the first Gate 2 (for comparison only): mean
+/// DLL at 0.02 Hz with uncapped least squares, 3 s blend with bumpless
+/// gain transfer, slewed effective target.
+pub fn first_draft_cfg() -> LoopCfg {
+    let mut c = default_cfg();
+    for d in [&mut c.arr_dll, &mut c.ren_dll] {
+        d.f3db = 0.02;
+        d.ls_max_s = 1e9;
+        d.min_window_s = 0.0;
+        d.min_window_bursts = 0.0;
+    }
+    c.pi.lock_min_s = 1.0;
+    c.pi.lock_err_ms = 0.05;
+    c.pi.blend_s = 3.0;
+    c.pi.bumpless = true;
+    c.target = TargetPolicy::Slewed;
+    c
+}
+
+const DRIFTS: [(f64, f64); 6] = [
+    (0.0, 0.0),
+    (100.0, 0.0),
+    (-100.0, 0.0),
+    (300.0, 0.0),
+    (-300.0, 0.0),
+    (-30.0, 1.0),
+];
+
+pub fn matrix_rows(cfg: &LoopCfg, ja: f64, jr: f64) -> Vec<Row> {
     let mut rows = Vec::new();
     for fs_in in [48_000u32, 44_100] {
         for b in [128usize, 480] {
             for c in [48usize, 128, 480, 1024] {
-                for (d, r) in [
-                    (0.0, 0.0),
-                    (100.0, 0.0),
-                    (-100.0, 0.0),
-                    (300.0, 0.0),
-                    (-300.0, 0.0),
-                    (-30.0, 1.0),
-                ] {
-                    let sc = scenario(fs_in, c, b, d, r, JIT_ARR_MS, JIT_REN_MS, None, *cfg);
+                for (d, r) in DRIFTS {
+                    let sc = scenario(fs_in, c, b, d, r, ja, jr, None, *cfg);
                     let m = sim::run(&sc);
                     rows.push(Row { sc, m });
                 }
@@ -492,11 +570,11 @@ pub fn matrix_rows(cfg: &LoopCfg) -> Vec<Row> {
     rows
 }
 
-pub fn matrix_table(rows: &[Row]) -> Table {
+pub fn matrix_table(rows: &[Row], ja: f64, jr: f64, name: &str) -> Table {
     let mut t = Table::new(
-        "clock_matrix",
+        name,
         &format!(
-            "Scenario matrix, 60 s each, arrival jitter {JIT_ARR_MS} ms p99, render jitter {JIT_REN_MS} ms p99 (TH-6..TH-12)"
+            "Scenario matrix, 60 s each, arrival jitter {ja} ms p99, render jitter {jr} ms p99 (TH-6..TH-12)"
         ),
         &[
             "Pair",
@@ -508,38 +586,22 @@ pub fn matrix_table(rows: &[Row]) -> Table {
             "rms (ppm)",
             "TH-8 max slew (ppm/s)",
             "TH-9 max |delta| acq/trk (ppm)",
-            "TH-10 max |fill-teff| (ms)",
-            "vs target_ms (ms)",
+            "TH-10 max |fill-target_ms| (ms)",
             "TH-11 min raw - block (frames)",
             "TH-12 underruns/overruns",
-            "Target mean (ms)",
+            "Acq rms |delta-d| (ppm) / at clamp",
+            "Re-locks",
+            "target_ms mean (ms)",
             "Fails",
         ],
     );
     for r in rows {
         let m = &r.m;
-        let p = th_pass(m);
-        let names = ["6", "7", "8", "9", "10", "11", "12"];
-        let fails: Vec<&str> = names
-            .iter()
-            .zip(p.iter())
-            .filter(|(_, ok)| !**ok)
-            .map(|(n, _)| *n)
-            .collect();
-        let drift = if r.sc.ramp_ppm_s != 0.0 {
-            format!("{}+{}/s", r.sc.drift_ppm, r.sc.ramp_ppm_s)
-        } else {
-            format!("{}", r.sc.drift_ppm)
-        };
         t.row(vec![
-            if r.sc.fs_in == 48_000 {
-                "48->48".into()
-            } else {
-                "44.1->48".into()
-            },
+            pair(r.sc.fs_in).into(),
             r.sc.capture.to_string(),
             r.sc.render.to_string(),
-            drift,
+            drift_label(&r.sc),
             opt(m.lock_after_s, 1),
             f(m.max_trim_err_ppm, 1),
             f(m.rms_trim_err_ppm, 1),
@@ -550,114 +612,296 @@ pub fn matrix_table(rows: &[Row]) -> Table {
                 f(m.max_abs_trim_trk_ppm, 0)
             ),
             f(m.max_fill_err_ms, 3),
-            f(m.max_fill_err_raw_target_ms, 3),
             f(m.min_raw_minus_block, 0),
             format!("{}/{}", m.underruns_after_warmup, m.overruns),
+            format!(
+                "{} / {:.0} %",
+                f(m.acq_rms_ppm, 0),
+                m.acq_clamp_frac * 100.0
+            ),
+            m.relocks.to_string(),
             f(m.target_ms_mean, 2),
-            if fails.is_empty() {
-                "-".into()
-            } else {
-                format!("**TH-{}**", fails.join(","))
-            },
+            fails(m),
         ]);
     }
     t
 }
 
-pub fn summary_table(rows: &[Row], title: &str, name: &str) -> Table {
-    let mut t = Table::new(
-        name,
-        title,
-        &["Threshold", "Scenarios passing", "Worst value", "Limit"],
-    );
-    let n = rows.len();
-    let cnt = |i: usize| rows.iter().filter(|r| th_pass(&r.m)[i]).count();
-    let maxf = |g: &dyn Fn(&Metrics) -> f64| {
-        rows.iter()
-            .map(|r| g(&r.m))
-            .fold(f64::NEG_INFINITY, f64::max)
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    if v.is_empty() {
+        f64::NAN
+    } else {
+        v[v.len() / 2]
+    }
+}
+
+/// One summary column per (label, rows) set.
+pub fn summary_table(sets: &[(&str, &[Row])], name: &str, title: &str) -> Table {
+    let mut headers = vec!["Threshold / statistic".to_string()];
+    headers.extend(sets.iter().map(|(l, _)| l.to_string()));
+    let hdr: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let mut t = Table::new(name, title, &hdr);
+    let cnt = |rows: &[Row], i: usize| {
+        format!(
+            "{}/{}",
+            rows.iter().filter(|r| th_pass(&r.m)[i]).count(),
+            rows.len()
+        )
     };
-    let minf =
-        |g: &dyn Fn(&Metrics) -> f64| rows.iter().map(|r| g(&r.m)).fold(f64::INFINITY, f64::min);
-    let lock_worst = rows
-        .iter()
-        .map(|r| r.m.lock_after_s.unwrap_or(f64::INFINITY))
-        .fold(0.0, f64::max);
-    t.row(vec![
-        "TH-6 lock".into(),
-        format!("{}/{n}", cnt(0)),
-        format!("{} s", f(lock_worst, 1)),
-        "<= 10 s".into(),
-    ]);
-    t.row(vec![
-        "TH-7 trim error".into(),
-        format!("{}/{n}", cnt(1)),
-        format!("{} ppm", f(maxf(&|m| m.max_trim_err_ppm), 1)),
-        "<= 5 ppm".into(),
-    ]);
-    t.row(vec![
-        "TH-8 slew".into(),
-        format!("{}/{n}", cnt(2)),
-        format!("{} ppm/s", f(maxf(&|m| m.max_slew_ppm_s), 2)),
-        "<= 10 ppm/s".into(),
-    ]);
-    t.row(vec![
-        "TH-9 clamp".into(),
-        format!("{}/{n}", cnt(3)),
-        format!(
-            "{} / {} ppm",
-            f(maxf(&|m| m.max_abs_trim_acq_ppm), 0),
-            f(maxf(&|m| m.max_abs_trim_trk_ppm), 0)
+    let maxf = |rows: &[Row], g: &dyn Fn(&Row) -> Option<f64>| {
+        rows.iter().filter_map(g).fold(f64::NEG_INFINITY, f64::max)
+    };
+    type StatFn<'a> = Box<dyn Fn(&[Row]) -> String + 'a>;
+    let lines: Vec<(&str, StatFn)> = vec![
+        ("TH-6 lock <= 10 s", Box::new(move |r: &[Row]| cnt(r, 0))),
+        (
+            "  worst / median lock (s)",
+            Box::new(move |r: &[Row]| {
+                format!(
+                    "{} / {}",
+                    f(maxf(r, &|x| Some(x.m.lock_after_s.unwrap_or(99.0))), 1),
+                    f(
+                        median(r.iter().map(|x| x.m.lock_after_s.unwrap_or(99.0)).collect()),
+                        1
+                    )
+                )
+            }),
         ),
-        "2000 / 500 ppm".into(),
-    ]);
-    t.row(vec![
-        "TH-10 fill vs loop target".into(),
-        format!("{}/{n}", cnt(4)),
-        format!(
-            "{} ms (vs target_ms: {} ms)",
-            f(maxf(&|m| m.max_fill_err_ms), 3),
-            f(maxf(&|m| m.max_fill_err_raw_target_ms), 3)
+        (
+            "TH-7 |delta-d| <= 5 ppm",
+            Box::new(move |r: &[Row]| cnt(r, 1)),
         ),
-        "<= 0.5 ms".into(),
-    ]);
-    t.row(vec![
-        "TH-11 raw fill".into(),
-        format!("{}/{n}", cnt(5)),
-        format!(
-            "{} frames above one block",
-            f(minf(&|m| m.min_raw_minus_block), 0)
+        (
+            "  constant drift only",
+            Box::new(|r: &[Row]| {
+                let c: Vec<&Row> = r.iter().filter(|x| x.sc.ramp_ppm_s == 0.0).collect();
+                format!(
+                    "{}/{} (worst {} ppm)",
+                    c.iter().filter(|x| th_pass(&x.m)[1]).count(),
+                    c.len(),
+                    f(
+                        c.iter().map(|x| x.m.max_trim_err_ppm).fold(0.0, f64::max),
+                        1
+                    )
+                )
+            }),
         ),
-        ">= 0".into(),
-    ]);
-    t.row(vec![
-        "TH-12 underruns".into(),
-        format!("{}/{n}", cnt(6)),
-        format!(
-            "{} underruns",
-            rows.iter()
-                .map(|r| r.m.underruns_after_warmup)
-                .max()
-                .unwrap_or(0)
+        (
+            "  1 ppm/s ramp only: worst peak / rms (ppm)",
+            Box::new(|r: &[Row]| {
+                let c: Vec<&Row> = r.iter().filter(|x| x.sc.ramp_ppm_s != 0.0).collect();
+                format!(
+                    "{} / {}",
+                    f(
+                        c.iter().map(|x| x.m.max_trim_err_ppm).fold(0.0, f64::max),
+                        1
+                    ),
+                    f(
+                        c.iter().map(|x| x.m.rms_trim_err_ppm).fold(0.0, f64::max),
+                        1
+                    )
+                )
+            }),
         ),
-        "0 after 10 s".into(),
-    ]);
+        ("TH-8 slew", Box::new(move |r: &[Row]| cnt(r, 2))),
+        ("TH-9 clamp", Box::new(move |r: &[Row]| cnt(r, 3))),
+        (
+            "TH-10 |fill - target_ms| <= 0.5 ms",
+            Box::new(move |r: &[Row]| {
+                format!(
+                    "{} (worst {} ms)",
+                    cnt(r, 4),
+                    f(maxf(r, &|x| Some(x.m.max_fill_err_ms)), 3)
+                )
+            }),
+        ),
+        ("TH-11 raw fill", Box::new(move |r: &[Row]| cnt(r, 5))),
+        ("TH-12 no underruns", Box::new(move |r: &[Row]| cnt(r, 6))),
+        (
+            "Acquisition rms |delta-d| worst / median (ppm)",
+            Box::new(|r: &[Row]| {
+                format!(
+                    "{} / {}",
+                    f(r.iter().map(|x| x.m.acq_rms_ppm).fold(0.0, f64::max), 0),
+                    f(median(r.iter().map(|x| x.m.acq_rms_ppm).collect()), 0)
+                )
+            }),
+        ),
+        (
+            "Acquisition blocks at clamp, worst / median",
+            Box::new(|r: &[Row]| {
+                format!(
+                    "{:.0} % / {:.0} %",
+                    r.iter().map(|x| x.m.acq_clamp_frac).fold(0.0, f64::max) * 100.0,
+                    median(r.iter().map(|x| x.m.acq_clamp_frac).collect()) * 100.0
+                )
+            }),
+        ),
+        (
+            "Re-locks after lock (total)",
+            Box::new(|r: &[Row]| r.iter().map(|x| x.m.relocks).sum::<u32>().to_string()),
+        ),
+        (
+            "target_ms above the as-written requirement, worst (ms)",
+            Box::new(|r: &[Row]| {
+                f(
+                    r.iter()
+                        .map(|x| x.m.max_fill_err_aswritten_ms)
+                        .fold(0.0, f64::max),
+                    2,
+                )
+            }),
+        ),
+    ];
+    for (label, g) in &lines {
+        let mut row = vec![label.to_string()];
+        row.extend(sets.iter().map(|(_, rows)| g(rows)));
+        t.row(row);
+    }
     t
 }
 
-/// TH-6 and TH-7 with the proposed revised limits (lock <= 20 s, peak
-/// trim error <= 20 ppm, rms <= 10 ppm).
-pub fn revised_counts(rows: &[Row]) -> (usize, usize, usize) {
-    let l = rows
-        .iter()
-        .filter(|r| r.m.lock_after_s.is_some_and(|x| x <= 20.0))
-        .count();
-    let p = rows
-        .iter()
-        .filter(|r| r.m.max_trim_err_ppm <= 20.0 && r.m.lock_after_s.is_some())
-        .count();
-    let s = rows.iter().filter(|r| r.m.rms_trim_err_ppm <= 10.0).count();
-    (l, p, s)
+/// Ablation: each change against the first draft, over the full matrix.
+pub fn ablation_table(cfg: &LoopCfg) -> Table {
+    let mut t = Table::new(
+        "clock_ablation",
+        "Estimator and lock ablation over the 96-scenario matrix (render jitter 0.1 ms p99)",
+        &[
+            "Configuration",
+            "Arrival p99 (ms)",
+            "TH-6 pass",
+            "Worst lock (s)",
+            "TH-7 pass",
+            "TH-7 constant drift",
+            "Worst const (ppm)",
+            "Worst ramp peak / rms (ppm)",
+            "Underruns",
+        ],
+    );
+    let mut no_min = *cfg;
+    for d in [&mut no_min.arr_dll, &mut no_min.ren_dll] {
+        d.min_window_s = 0.0;
+        d.min_window_bursts = 0.0;
+    }
+    let mut no_cap = *cfg;
+    no_cap.arr_dll.ls_max_s = 10.0;
+    no_cap.ren_dll.ls_max_s = 10.0;
+    let mut blend = *cfg;
+    blend.pi.blend_s = 3.0;
+    let mut no_ren_min = *cfg;
+    no_ren_min.ren_dll.min_window_s = 0.0;
+    no_ren_min.ren_dll.min_window_bursts = 0.0;
+    let configs: [(&str, LoopCfg); 6] = [
+        ("first draft (Gate 2 round 1)", first_draft_cfg()),
+        ("proposed", *cfg),
+        ("proposed, no min-delay prefilter", no_min),
+        ("proposed, min-delay on arrival only", no_ren_min),
+        ("proposed, least squares capped at 10 s", no_cap),
+        ("proposed, 3 s blend instead of switch", blend),
+    ];
+    for ja in [1.0, 0.6] {
+        for (label, c) in &configs {
+            let rows = matrix_rows(c, ja, JIT_REN_MS);
+            let cst: Vec<&Row> = rows.iter().filter(|x| x.sc.ramp_ppm_s == 0.0).collect();
+            let rmp: Vec<&Row> = rows.iter().filter(|x| x.sc.ramp_ppm_s != 0.0).collect();
+            t.row(vec![
+                (*label).into(),
+                f(ja, 1),
+                format!("{}/96", rows.iter().filter(|r| th_pass(&r.m)[0]).count()),
+                f(
+                    rows.iter()
+                        .map(|r| r.m.lock_after_s.unwrap_or(99.0))
+                        .fold(0.0, f64::max),
+                    1,
+                ),
+                format!("{}/96", rows.iter().filter(|r| th_pass(&r.m)[1]).count()),
+                format!(
+                    "{}/{}",
+                    cst.iter().filter(|r| th_pass(&r.m)[1]).count(),
+                    cst.len()
+                ),
+                f(
+                    cst.iter().map(|r| r.m.max_trim_err_ppm).fold(0.0, f64::max),
+                    1,
+                ),
+                format!(
+                    "{} / {}",
+                    f(
+                        rmp.iter().map(|r| r.m.max_trim_err_ppm).fold(0.0, f64::max),
+                        1
+                    ),
+                    f(
+                        rmp.iter().map(|r| r.m.rms_trim_err_ppm).fold(0.0, f64::max),
+                        1
+                    )
+                ),
+                rows.iter()
+                    .map(|r| r.m.underruns_after_warmup)
+                    .sum::<u32>()
+                    .to_string(),
+            ]);
+        }
+    }
+    t
+}
+
+/// Separate ramp-tracking lag from jitter noise.
+pub fn ramp_table(cfg: &LoopCfg) -> Table {
+    let mut t = Table::new(
+        "clock_ramp",
+        "Ramp lag against jitter noise: 48->48, C 480, B 480; -30 ppm + 1 ppm/s ramp vs constant +100 ppm",
+        &[
+            "Configuration",
+            "Arrival / render p99 (ms)",
+            "Ramp: lock (s)",
+            "Ramp: peak / rms |delta-d| (ppm)",
+            "Constant: lock (s)",
+            "Constant: peak / rms (ppm)",
+        ],
+    );
+    let mut cap5 = *cfg;
+    cap5.arr_dll.ls_max_s = 5.0;
+    cap5.ren_dll.ls_max_s = 5.0;
+    let mut cap10 = *cfg;
+    cap10.arr_dll.ls_max_s = 10.0;
+    cap10.ren_dll.ls_max_s = 10.0;
+    let mut slow = *cfg;
+    slow.arr_dll.f3db = 0.02;
+    slow.ren_dll.f3db = 0.02;
+    let configs: [(&str, LoopCfg); 5] = [
+        ("first draft", first_draft_cfg()),
+        ("proposed with 0.02 Hz DLLs (LS phase about 46 s)", slow),
+        (
+            "proposed (0.05 Hz, LS ends at about 2/(zeta w) = 18.6 s)",
+            *cfg,
+        ),
+        ("proposed, LS capped at 10 s", cap10),
+        ("proposed, LS capped at 5 s", cap5),
+    ];
+    for (label, c) in &configs {
+        for (ja, jr) in [(0.01, 0.01), (0.6, 0.1), (1.0, 0.1)] {
+            let mr = sim::run(&scenario(48_000, 480, 480, -30.0, 1.0, ja, jr, None, *c));
+            let mc = sim::run(&scenario(48_000, 480, 480, 100.0, 0.0, ja, jr, None, *c));
+            t.row(vec![
+                (*label).into(),
+                format!("{ja} / {jr}"),
+                opt(mr.lock_after_s, 1),
+                format!(
+                    "{} / {}",
+                    f(mr.max_trim_err_ppm, 1),
+                    f(mr.rms_trim_err_ppm, 1)
+                ),
+                opt(mc.lock_after_s, 1),
+                format!(
+                    "{} / {}",
+                    f(mc.max_trim_err_ppm, 1),
+                    f(mc.rms_trim_err_ppm, 1)
+                ),
+            ]);
+        }
+    }
+    t
 }
 
 // ------------------------------------------------------------ jitter
@@ -665,13 +909,15 @@ pub fn revised_counts(rows: &[Row]) -> (usize, usize, usize) {
 pub fn jitter_rows(cfg: &LoopCfg) -> Vec<Row> {
     let mut rows = Vec::new();
     let bases = [
-        (48_000u32, 480usize, 480usize, 100.0),
-        (44_100, 1024, 128, -100.0),
+        (48_000u32, 480usize, 480usize, 100.0, 0.0),
+        (48_000, 480, 480, -30.0, 1.0),
+        (48_000, 336, 336, 100.0, 0.0),
+        (44_100, 1024, 128, -100.0, 0.0),
     ];
-    for (fs, c, b, d) in bases {
-        for ja in [0.1, 1.0, 3.0] {
+    for (fs, c, b, d, r) in bases {
+        for ja in [0.1, 0.6, 1.0, 3.0] {
             for jr in [0.1, 1.0, 3.0] {
-                let sc = scenario(fs, c, b, d, 0.0, ja, jr, None, *cfg);
+                let sc = scenario(fs, c, b, d, r, ja, jr, None, *cfg);
                 let m = sim::run(&sc);
                 rows.push(Row { sc, m });
             }
@@ -691,34 +937,23 @@ pub fn jitter_table(rows: &[Row]) -> Table {
             "Lock (s)",
             "Max |delta-d| (ppm)",
             "rms (ppm)",
-            "Max |fill-teff| (ms)",
-            "Target mean (ms)",
+            "Max |fill-target_ms| (ms)",
+            "target_ms mean (ms)",
             "Min avail - W_low (frames)",
             "Underruns",
+            "Re-locks",
             "Fails (TH-6..12)",
         ],
     );
     for r in rows {
         let m = &r.m;
-        let p = th_pass(m);
-        let names = ["6", "7", "8", "9", "10", "11", "12"];
-        let fails: Vec<&str> = names
-            .iter()
-            .zip(p.iter())
-            .filter(|(_, ok)| !**ok)
-            .map(|(n, _)| *n)
-            .collect();
         t.row(vec![
             format!(
                 "{} / {} / {} / {}",
-                if r.sc.fs_in == 48_000 {
-                    "48->48"
-                } else {
-                    "44.1->48"
-                },
+                pair(r.sc.fs_in),
                 r.sc.capture,
                 r.sc.render,
-                r.sc.drift_ppm
+                drift_label(&r.sc)
             ),
             f(r.sc.jit_arr_p99_ms, 1),
             f(r.sc.jit_ren_p99_ms, 1),
@@ -729,17 +964,51 @@ pub fn jitter_table(rows: &[Row]) -> Table {
             f(m.target_ms_mean, 2),
             f(m.min_avail_minus_wlow, 0),
             m.underruns_after_warmup.to_string(),
-            if fails.is_empty() {
-                "-".into()
-            } else {
-                format!("**TH-{}**", fails.join(","))
-            },
+            m.relocks.to_string(),
+            fails(m),
         ]);
     }
     t
 }
 
-/// Render-jitter tolerance for OI-3: arrival jitter fixed at the baseline.
+/// The deployed configuration measured by S1 on A: 7 ms bursts (336
+/// frames at 48 kHz) in and out.
+pub fn deployed_table(cfg: &LoopCfg) -> Table {
+    let mut t = Table::new(
+        "clock_deployed",
+        "Deployed configuration (S1 on A): 48->48, C 336, B 336 (7 ms), 60 s",
+        &[
+            "Drift (ppm)",
+            "Arrival / render p99 (ms)",
+            "Lock (s)",
+            "Max |delta-d| (ppm)",
+            "rms (ppm)",
+            "Max |fill-target_ms| (ms)",
+            "target_ms mean (ms)",
+            "Underruns",
+            "Fails (TH-6..12)",
+        ],
+    );
+    for (ja, jr) in [(0.6, 0.1), (0.6, 0.6), (1.0, 0.1)] {
+        for (d, r) in DRIFTS {
+            let sc = scenario(48_000, 336, 336, d, r, ja, jr, None, *cfg);
+            let m = sim::run(&sc);
+            t.row(vec![
+                drift_label(&sc),
+                format!("{ja} / {jr}"),
+                opt(m.lock_after_s, 1),
+                f(m.max_trim_err_ppm, 1),
+                f(m.rms_trim_err_ppm, 1),
+                f(m.max_fill_err_ms, 3),
+                f(m.target_ms_mean, 2),
+                m.underruns_after_warmup.to_string(),
+                fails(&m),
+            ]);
+        }
+    }
+    t
+}
+
 pub fn render_tolerance_table(cfg: &LoopCfg) -> Table {
     let mut t = Table::new(
         "clock_render_jitter",
@@ -752,7 +1021,7 @@ pub fn render_tolerance_table(cfg: &LoopCfg) -> Table {
             "Lock (s)",
             "Max |delta-d| (ppm)",
             "rms (ppm)",
-            "Max |fill-teff| (ms)",
+            "Max |fill-target_ms| (ms)",
             "Underruns",
         ],
     );
@@ -774,6 +1043,112 @@ pub fn render_tolerance_table(cfg: &LoopCfg) -> Table {
     t
 }
 
+// ------------------------------------------------------------ target
+
+/// SPEC 5.6.4 as written, the first-draft slewed effective target, and the
+/// proposed hysteresis target_ms.
+pub fn target_policy_table(cfg: &LoopCfg) -> Table {
+    let mut t = Table::new(
+        "clock_target_policy",
+        "target_ms policy (baseline jitter, 60 s): as written in SPEC 5.6.4, first-draft slewed effective target, proposed hysteresis",
+        &[
+            "Pair / C / B / drift",
+            "Policy",
+            "Lock (s)",
+            "Max |delta-d| (ppm)",
+            "rms (ppm)",
+            "Max |fill - target_ms| (ms)",
+            "target_ms min..max (ms)",
+            "Above as-written requirement, worst (ms)",
+            "Re-locks",
+        ],
+    );
+    let cases = [
+        (48_000u32, 480usize, 480usize, 100.0, 0.0),
+        (44_100, 1024, 128, -100.0, 0.0),
+        (48_000, 128, 128, 300.0, 0.0),
+        (48_000, 480, 480, -30.0, 1.0),
+    ];
+    for (fs, c, b, d, r) in cases {
+        for (label, pol) in [
+            ("as written", TargetPolicy::Immediate),
+            ("slewed effective target (draft 1)", TargetPolicy::Slewed),
+            ("hysteresis (proposed)", TargetPolicy::Hysteresis),
+        ] {
+            let v = LoopCfg {
+                target: pol,
+                ..*cfg
+            };
+            let sc = scenario(fs, c, b, d, r, JIT_ARR_MS, JIT_REN_MS, None, v);
+            let m = sim::run(&sc);
+            t.row(vec![
+                format!("{} / {c} / {b} / {}", pair(fs), drift_label(&sc)),
+                label.into(),
+                opt(m.lock_after_s, 1),
+                f(m.max_trim_err_ppm, 1),
+                f(m.rms_trim_err_ppm, 1),
+                f(m.max_fill_err_raw_target_ms, 3),
+                format!("{}..{}", f(m.target_ms_min, 2), f(m.target_ms_max, 2)),
+                f(m.max_fill_err_aswritten_ms, 2),
+                m.relocks.to_string(),
+            ]);
+        }
+    }
+    t
+}
+
+/// Burst-size steps at t = 30 s (90 s runs).
+pub fn burst_step_table(cfg: &LoopCfg) -> Table {
+    let mut t = Table::new(
+        "clock_burst_step",
+        "Capture-block (burst) steps at t = 30 s, 48->48 +100 ppm, B 480, baseline jitter, 90 s",
+        &[
+            "Step (frames)",
+            "Policy",
+            "target_ms before -> end (ms)",
+            "First target change after step (s)",
+            "Back in tracking after step (s)",
+            "Underruns after step",
+            "Re-locks / re-buffers",
+            "Max |delta-d| in tracking (ppm)",
+            "Max |fill-target_ms| in tracking (ms)",
+        ],
+    );
+    for (c1, c2) in [(480usize, 1024usize), (1024, 480), (480, 528), (528, 480)] {
+        for (label, pol) in [
+            ("as written", TargetPolicy::Immediate),
+            ("hysteresis (proposed)", TargetPolicy::Hysteresis),
+        ] {
+            let v = LoopCfg {
+                target: pol,
+                ..*cfg
+            };
+            let mut sc = scenario(48_000, c1, 480, 100.0, 0.0, JIT_ARR_MS, JIT_REN_MS, None, v);
+            sc.name.push_str(&format!(" step{c2}"));
+            sc.capture_step = Some((30.0, c2));
+            sc.duration_s = 90.0;
+            let m = sim::run(&sc);
+            t.row(vec![
+                format!("{c1} -> {c2} ({:+.2} ms)", (c2 as f64 - c1 as f64) / 48.0),
+                label.into(),
+                format!(
+                    "{} -> {}",
+                    f(m.step_target_before, 2),
+                    f(m.step_target_after, 2)
+                ),
+                opt(m.step_change_after_s, 2),
+                opt(m.step_relocked_after_s, 2),
+                m.step_underruns.to_string(),
+                format!("{} / {}", m.relocks, m.rebuffers),
+                f(m.max_trim_err_ppm, 1),
+                f(m.max_fill_err_ms, 3),
+            ]);
+        }
+    }
+    t.note("For the as-written policy target changes go straight into the PI (no re-lock); `Back in tracking` then stays `none`.");
+    t
+}
+
 // ------------------------------------------------------------ loss
 
 pub fn loss_table(cfg: &LoopCfg) -> Table {
@@ -785,7 +1160,6 @@ pub fn loss_table(cfg: &LoopCfg) -> Table {
             "Variant",
             "Stalls / re-primes",
             "Underruns (concealing entries)",
-            "Fill within +-0.5 ms of loop target after (s)",
             "Fill within +-0.5 ms of target_ms after (s)",
             "Max |delta| after (ppm)",
             "Clamp reached",
@@ -795,7 +1169,7 @@ pub fn loss_table(cfg: &LoopCfg) -> Table {
     let variants: [(&str, LoopCfg); 3] = [
         ("proposed (DLL shift, resume tracking, align)", *cfg),
         (
-            "re-prime in acquisition (SPEC 5.3.4 as written)",
+            "re-prime in acquisition",
             LoopCfg {
                 reprime_tracking: false,
                 ..*cfg
@@ -823,13 +1197,12 @@ pub fn loss_table(cfg: &LoopCfg) -> Table {
                 *v,
             );
             let m = sim::run(&sc);
-            let ok = m.recover_s.is_some_and(|r| r <= 5.0) && !m.loss_clamp_hit;
+            let ok = m.recover_raw_s.is_some_and(|r| r <= 5.0) && !m.loss_clamp_hit;
             t.row(vec![
                 format!("{dur} ms"),
                 (*label).into(),
                 format!("{} / {}", m.stalls, m.reprimes),
                 m.underruns_total.to_string(),
-                opt(m.recover_s, 2),
                 opt(m.recover_raw_s, 2),
                 f(m.loss_max_trim_ppm, 1),
                 if m.loss_clamp_hit {
@@ -844,7 +1217,7 @@ pub fn loss_table(cfg: &LoopCfg) -> Table {
     t
 }
 
-/// The rho sequence of a locked 60 s run (B = 480) for the loop-driven TH-1.
+/// The rho sequence of a locked 90 s run (B = 480) for the loop-driven TH-1.
 pub fn locked_rhos(fs_in: u32, drift: f64, cfg: &LoopCfg) -> (Vec<f64>, Option<f64>) {
     let mut sc = scenario(
         fs_in, 480, 480, drift, 0.0, JIT_ARR_MS, JIT_REN_MS, None, *cfg,
@@ -882,60 +1255,43 @@ pub fn w_low_table() -> Table {
     t
 }
 
-/// SPEC 5.6.4 as written (PI follows target_ms at once) versus the
-/// proposed effective target (bumpless at lock, slewed after it).
-pub fn target_policy_table(cfg: &LoopCfg) -> Table {
-    let mut t = Table::new(
-        "clock_target_policy",
-        "PI target: target_ms directly (SPEC 5.6.4 as written) vs proposed slewed effective target (baseline jitter, 60 s)",
-        &[
-            "Pair / C / B / drift",
-            "Policy",
-            "Lock (s)",
-            "Max |delta-d| (ppm)",
-            "rms (ppm)",
-            "Max slew (ppm/s)",
-            "Max |fill - loop target| (ms)",
-            "Max |fill - target_ms| (ms)",
-            "Underruns",
-        ],
-    );
-    let cases = [
-        (48_000u32, 480usize, 480usize, 100.0, 0.0),
-        (44_100, 1024, 128, -100.0, 0.0),
-        (48_000, 128, 128, 300.0, 0.0),
-        (48_000, 480, 480, -30.0, 1.0),
-    ];
-    for (fs, c, b, d, r) in cases {
-        for (label, pol) in [
-            ("target_ms (as written)", TargetPolicy::Immediate),
-            ("slewed effective target", TargetPolicy::Slewed),
-        ] {
-            let v = LoopCfg {
-                target: pol,
-                ..*cfg
-            };
-            let m = sim::run(&scenario(fs, c, b, d, r, JIT_ARR_MS, JIT_REN_MS, None, v));
-            t.row(vec![
-                format!(
-                    "{} / {c} / {b} / {}",
-                    if fs == 48_000 { "48->48" } else { "44.1->48" },
-                    if r != 0.0 {
-                        format!("{d}+{r}/s")
-                    } else {
-                        format!("{d}")
-                    }
-                ),
-                label.into(),
-                opt(m.lock_after_s, 1),
-                f(m.max_trim_err_ppm, 1),
-                f(m.rms_trim_err_ppm, 1),
-                f(m.max_slew_ppm_s, 2),
-                f(m.max_fill_err_ms, 3),
-                f(m.max_fill_err_raw_target_ms, 3),
-                m.underruns_after_warmup.to_string(),
-            ]);
-        }
-    }
-    t
+pub fn brief(rows: &[Row]) -> String {
+    let n = rows.len();
+    let p = |i: usize| rows.iter().filter(|r| th_pass(&r.m)[i]).count();
+    let lock = |f: &dyn Fn(&Row) -> bool| {
+        rows.iter()
+            .filter(|r| f(r))
+            .map(|r| r.m.lock_after_s.unwrap_or(99.0))
+            .fold(0.0, f64::max)
+    };
+    let err = |f: &dyn Fn(&Row) -> bool| {
+        rows.iter()
+            .filter(|r| f(r))
+            .map(|r| r.m.max_trim_err_ppm)
+            .fold(0.0, f64::max)
+    };
+    let ramp = |r: &Row| r.sc.ramp_ppm_s != 0.0;
+    let cst = |r: &Row| r.sc.ramp_ppm_s == 0.0;
+    format!(
+        "TH6 {}/{n} TH7 {}/{n} TH10 {}/{n} TH12 {}/{n} | lock worst {:.1} (C48 {:.1}) | err const {:.1} ramp {:.1} | TH7 const {}/{} | acq rms max {:.0} clamp {:.2} | relocks {} tchg {} | fill-as-written {:.2}",
+        p(0),
+        p(1),
+        p(4),
+        p(6),
+        lock(&|_| true),
+        lock(&|r| r.sc.capture == 48),
+        err(&cst),
+        err(&ramp),
+        rows.iter().filter(|r| cst(r) && th_pass(&r.m)[1]).count(),
+        rows.iter().filter(|r| cst(r)).count(),
+        rows.iter().map(|r| r.m.acq_rms_ppm).fold(0.0, f64::max),
+        rows.iter().map(|r| r.m.acq_clamp_frac).fold(0.0, f64::max),
+        rows.iter().map(|r| r.m.relocks).sum::<u32>(),
+        rows.iter()
+            .map(|r| r.m.target_changes_after_lock)
+            .sum::<u32>(),
+        rows.iter()
+            .map(|r| r.m.max_fill_err_aswritten_ms)
+            .fold(0.0, f64::max),
+    )
 }

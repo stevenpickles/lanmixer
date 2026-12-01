@@ -10,83 +10,114 @@ All numbers below come from the committed tables in
 `spikes/s4-clock-asrc/results/` (`asrc.md`, `clock.md`, one CSV per table).
 The commands in §1 regenerate them from fixed seeds.
 
+**Revision 2** answers Gate 2 round 1 (CHANGES REQUIRED). The ASRC and
+the analyzer were accepted and are unchanged, apart from the TH-4 20–24 kHz
+column, checked indexing and a throughput benchmark. The clock-recovery
+part is reworked:
+
+* **B1.** The round-1 "information limit" was the Gaussian least-squares
+  bound. The simulated jitter is one-sided, and a min-delay estimator beats
+  that bound. This revision adds a min-delay prefilter to both DLLs. It
+  separates ramp lag from jitter noise, replaces the 3 s blend with a direct
+  switch at lock, adds ramp rows and the deployed C336/B336 configuration to
+  the jitter grid, and reports the acquisition wobble.
+* **B2.** The round-1 "effective target" is withdrawn. `target_ms` itself
+  gets hysteresis (§4.8): a fast rise, a bounded-time fall, and headroom
+  scaled to the observed jitter. TH-10 and TH-15 are measured against
+  `target_ms`. Burst-size step scenarios are added.
+
 ## 0. Summary
 
 **Decisions**
 
 * **ASRC: custom polyphase windowed-sinc, not rubato.** N = 64 taps per
-  phase, L = 256 phases, linear interpolation between adjacent phases, Kaiser
-  window. β and cutoff follow from a stopband rule (§3.2). Look-ahead
+  phase, L = 256 phases with linear interpolation between them, Kaiser
+  window. β and the cutoff follow from a stopband rule (§3.2). Look-ahead
   `H = ceil(N · max(1, fs_in/fs_out) / 2)`, which is 32 input frames for
-  every fs_in ≤ fs_out (0.67 ms at 48 kHz). rubato 5.1.0 is allocation-free
-  and clean. It cannot expose the fractional phase φ, though, and Gate 1
-  decision 5 makes that decisive. It also has no Kaiser window, and at
-  64 taps it fails TH-3 by up to 45 dB.
-* **DLLs:** a second-order DLL on each side. Gains are per unit time
-  (`K1 = 2ζω`, `K2 = ω²`, multiplied by the update interval). Closed-loop
-  −3 dB bandwidth is 0.02 Hz with ζ = 0.7. They start on least-squares
-  (growing-memory) gains, so the start-up transient is gone. The arrival
-  DLL merges each burst (updates < 0.5 ms apart) into one point, the write
-  index after the burst. After a loss that starts a new timeline, it is
-  **shifted** by the frame-index jump, not re-seeded.
-* **PI:** acquisition is f₃dB 1.0 Hz with ζ 0.8 (Kp 4603 ppm/ms, Ki 8277
-  ppm/(ms·s)). Tracking uses a design of f₃dB 0.065 Hz, ζ 1.2 (Kp 349 ppm/ms,
-  Ki 21.1 ppm/(ms·s)), plus a 1 s first-order low-pass on the error. With
-  the low-pass in place it measures 0.085 Hz and an equivalent ζ of 0.91.
-  The clamps are 2000 and 500 ppm. Slew is 20000 ppm/s in acquisition and
-  8 ppm/s in tracking. The lock criterion uses the DLLs' own rate standard
-  error (≤ 3 ppm). A 3 s blend follows, with the integrator seeded from the
-  DLL rate ratio. **Lock is the end of the blend.**
-* **Effective target:** after lock, the PI follows an effective target. It
-  starts at the fill at lock and moves toward `target_ms` at ≤ 0.002 ms/s.
-  A rise of more than 2 ms above it triggers re-acquisition. Without this,
-  jitter-driven jumps of `target_ms` (±0.7 ms) push the trim up to
-  135 ppm off the true drift (§5.6).
-* **Priming exit** discards the excess above target, so the loop starts at
-  e ≈ 0. A re-prime within a locked session resumes in tracking with the
-  last locked trim.
+  fs_in ≤ fs_out. rubato cannot expose φ (decisive under Gate 1 decision 5),
+  has no Kaiser window, and fails TH-3 at 64 taps.
+* **DLLs** (both sides, per-unit-time 2nd order, f3dB 0.05 Hz, ζ 0.7):
+  * least-squares start-up gains, which end by themselves at about
+    4/K1 = 18.6 s;
+  * a 0.5 ms burst merge on the arrival side;
+  * a **min-delay prefilter**: in each window of min(16 bursts, 0.1 s), only
+    the earliest point updates the DLL;
+  * a shift (not a re-seed) after a timeline reset.
+* **PI.** Acquisition: f3dB 1.0 Hz, ζ 0.8. Tracking: designed at 0.065 Hz,
+  ζ 1.2, with a 1 s error low-pass; measured, 0.085 Hz and an equivalent
+  ζ of 0.91. Clamps 2000 / 500 ppm, slew 20000 / 8 ppm/s.
+* **Lock.** At least 0.5 s in acquisition, |e| ≤ 0.01 ms (0.5 s average),
+  and DLL rate standard error ≤ 2.5 ppm, all held for 0.5 s. At lock, the
+  trim switches straight to the DLL rate ratio, with no blend.
+* **`target_ms`** (proposed §5.6.4): the §5.6.4 requirement plus a headroom
+  of max(1 ms, 1.5 × jitter excess). It rises at once and falls after
+  20 s below twice the headroom. Any change after lock re-acquires, and a
+  rise over 2 ms re-buffers.
+* **Jitter budget** (§4.7): arrival ≤ 0.6 ms p99 (from S1's 115–125 µs rms
+  wake residual on A; the arrival path through C is still unmeasured, story
+  `9ccfe2`), and render timestamps ≤ 0.1 ms p99 (the device clock
+  position). 1.0 ms p99 arrival is the conservative case.
 
-**Threshold results** (baseline: arrival jitter 1 ms p99, render-timestamp
-jitter 0.1 ms p99, 96 scenarios of 60 s each)
+**Threshold results**
 
-| ID | Result | Worst | Notes |
+All matrix figures are over 96 scenarios of 60 s with render jitter
+0.1 ms p99.
+
+| ID | At budget (arrival 0.6 ms p99) | Conservative (arrival 1.0 ms p99) | Notes |
 | :--- | :--- | :--- | :--- |
-| TH-1 | **pass** (fixed ratio, N = 2^20) | −118.9 dB (44.1k) | 48k+100 ppm: −141.5 dB |
-| TH-1, loop-driven | **fail** with the ±12-bin notch (±0.55 Hz): −84.7 dB. **Pass** with a ±2 Hz notch: −112.5 dB | | Close-in FM from trim noise at 0.55–2 Hz. Identical for rubato, so it is not the resampler (§6.7) |
-| TH-2 | **pass** | −106.2 dB (44.1k) | |
-| TH-3 | **pass** | 0.0003 dB | rubato at 64 taps: 44.75 dB |
-| TH-4 | **pass in band** (aliases landing in 20 Hz–20 kHz ≤ −139.9 dB). **Fail as literally worded** (tones at 24.5–26 kHz alias to 22–23.5 kHz at −18 dB) | | N = 80 with an output-Nyquist stopband passes the literal reading at −110.6 dB (§3.5) |
-| TH-5 | **pass** | acq 1.03 Hz / ζ 0.79; trk 0.085 Hz / ζ 0.91 | |
-| TH-6 | **fail** 49/96 | 17.7 s | Information limit of 1 ms p99 jitter (§4.6). All 96 lock within 20 s |
-| TH-7 | **fail** 59/96 | 18.5 ppm peak, ≤ 8.8 ppm rms | Same cause. All 96 are within 20 ppm peak and 10 ppm rms |
-| TH-8 | **pass** | 8.0 ppm/s | the slew limit |
-| TH-9 | **pass** | 2000 / 310 ppm | |
-| TH-10 | **pass** against the loop's effective target (0.127 ms). **Fail** against `target_ms` as written (1.23 ms) | | `target_ms` itself jumps with jitter (§4.9) |
-| TH-11 | **pass** | 136 frames above one block | |
-| TH-12 | **pass** 96/96 | 0 | fails only at 3 ms + 3 ms jitter with C 1024 (2 underruns) |
-| TH-15 | **pass** | 0.02 s, no clamp | against the effective target. 17.5 s against raw `target_ms`, for the same reason as TH-10 |
+| TH-1 | **pass**, −118.9 dB worst (fixed ratio, N = 2^20) | same | |
+| TH-1, loop-driven | **pass** with a ±2 Hz notch (−116.1 dB worst at 997 Hz). Close-in level (0.55–2 Hz): −87.8 dBc | | With the ±12-bin notch: −87.8 dB, which is **fail** as written (§6.8) |
+| TH-2 | **pass**, −106.2 dB (fixed). Loop-driven with ±2 Hz notch: −93.0 dB | | Loop-driven close-in at 19 kHz: −62.0 dBc |
+| TH-3 | **pass**, 0.0003 dB | | |
+| TH-4 | **pass in band** (−139.9 dB). 20–24 kHz: −18.2 dB | | **fail** as literally worded. N = 80 meets that wording (−110.6 dB) |
+| TH-5 | **pass**: acq 1.03 Hz / ζ 0.79; trk 0.085 Hz / ζ 0.91 | | |
+| TH-6 | **96/96**, worst 9.9 s, median 5.7 s | 91/96, worst 11.7 s | first draft: 32/96 at 1.0 ms |
+| TH-7, constant drift | **80/80**, worst 4.8 ppm (thin margin) | 76/80, worst 7.4 ppm | |
+| TH-7, 1 ppm/s ramp | 11/16; worst 7.0 ppm peak, 3.1 rms | worst 9.5 / 3.3 | bound a·T_h/2 = 9.3 ppm (§4.5) |
+| TH-8, 9, 11, 12 | 96/96 | 96/96 | |
+| TH-10 (against `target_ms`) | **96/96**, worst 0.055 ms | 96/96, 0.060 ms | `target_ms` is the proposed hysteresis target |
+| TH-15 | **pass**: 0.02 s, no clamp | | 200 ms dropout, measured against `target_ms` |
+| Deployed C336/B336 | **all pass** (6 drifts, including the ramp) | all pass | §6.4 |
 
-**Proposed threshold revisions** (§8.9): TH-4 measured in band; TH-6 lock
-≤ 20 s at ≤ 1 ms p99 arrival jitter; TH-7 ≤ 20 ppm peak and ≤ 10 ppm rms;
-TH-10 and TH-15 against the effective target; the loop-driven TH-1 with a
-±2 Hz notch and the close-in level reported. The alternative to revising
-TH-6 and TH-7 is a stated jitter budget: ≤ 0.5 ms p99 arrival jitter for
-10 ms bursts (§4.6).
+**Costs and open points**
+* Latency: the hysteresis headroom keeps the fill up to 3.9 ms (budget) or
+  5.0 ms (conservative) above the as-written §5.6.4 requirement.
+* Acquisition trim wobble: rms |δ − d| before lock has a median of 483 ppm
+  and a worst case of 1279 ppm. The worst scenario sits at the clamp for
+  26 % of its acquisition blocks (§6.3). That is up to ±3.5 cents of pitch
+  movement for the first ≈ 6 s of a stream.
 
+## 0.1 Proposed threshold changes (detail in §8.10)
+
+| ID | Proposal | One-line justification |
+| :--- | :--- | :--- |
+| TH-1 | Add: loop-driven THD+N at N = 2^20 with a ±2 Hz notch ≤ −100 dB, and close-in level (0.55–2 Hz) ≤ −80 dBc at 997 Hz | The ±0.55 Hz notch counts loop wow (−87.8 dBc). ±2 Hz still sees the 4.8 Hz ASRC products |
+| TH-2 | Add the loop-driven run with a ±2 Hz notch ≤ −90 dB. Close-in ≤ −54 dBc at 19 kHz | FM sidebands scale with f0: 20·log10(19000/997) = 25.6 dB above the 997 Hz limit; measured −62.0 dBc |
+| TH-4 | Measure aliases landing in 20 Hz–20 kHz (≤ −90 dB) and report the 20–24 kHz level | 64 taps cannot meet the literal wording. Option: N = 80 when downsampling |
+| TH-6 | 10 s at the stated jitter budget (arrival ≤ 0.6 ms p99, render ≤ 0.1 ms p99). Degraded bound: 20 s up to 3 ms p99 | 96/96 at budget. Every jitter-grid row ≤ 3 ms locks within 18.5 s |
+| TH-7 | ±5 ppm for constant drift at the budget jitter. For drift ramps ≤ 1 ppm/s: ±10 ppm | 80/80 constant at budget. Ramp lag is bounded by a·T_h/2 = 9.3 ppm |
+| TH-10, TH-15 | Unchanged wording; `target_ms` redefined in §5.6.4 (hysteresis) | 96/96 at 0.055 ms worst; TH-15 0.02 s |
 ## 1. Reproduction
 
 ```sh
 cd spikes/s4-clock-asrc
-cargo run --release -- all        # about 35 s; rewrites results/*.md and results/*.csv
+cargo run --release -- all        # about 50 s; rewrites results/*.md and results/*.csv
 git diff --exit-code results/     # the committed tables are reproduced exactly
 cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
 
 # One scenario, printing metrics (arguments: fs_in C B drift_ppm ramp_ppm_s
 # arrival_p99_ms render_p99_ms [dropout_ms at t = 30 s]); S4_TRACE=1 prints
-# a 0.5 s trace of trim, fill and target.
-cargo run --release -- one 48000 480 480 100 0 1.0 0.1
-cargo run --release -- one 48000 480 480 100 0 1.0 0.1 200
+# a 0.5 s trace of trim, fill and target; S4_STEP=<frames> steps the
+# capture block at t = 30 s (90 s run).
+cargo run --release -- one 48000 480 480 100 0 0.6 0.1
+cargo run --release -- one 48000 480 480 100 0 0.6 0.1 200
+
+# One-line matrix summary (S4_JA / S4_JR set the jitter; S4_DUMP=1 lists rows).
+cargo run --release -- msum
+
+# ASRC throughput (wall clock, machine-dependent, not in results/).
+cargo run --release -- bench
 
 # Licence check (cargo-deny is not installed on the Windows host; Linux container).
 # cargo-deny 0.22 has no --config option. Run from the crate directory, it walks
@@ -103,17 +134,19 @@ docker run --rm -v "<repo>:/src:ro" rust:1.100 bash -c \
   pinned exactly: `rubato =5.1.0`, `realfft =3.5.1`, and
   `audioadapter-buffers =5.2.0` (rubato 5 takes its buffers through these
   adapters). The PRNG is a 40-line xoshiro256** in `src/rng.rs`.
-* Runtime: about 31 s for the whole set (release, Windows, x86-64). The
-  96-scenario clock matrix is under 2 s. The 2^20-point THD+N runs take
-  most of the time.
+* Runtime: about 50 s for the whole set (release, Windows, x86-64), well
+  inside the 5 minute budget. One 96-scenario matrix takes under 1 s; the
+  2^20-point THD+N runs and the eight matrix runs of the ablation take most
+  of the time.
 * Reproducibility: two runs on Windows produce byte-identical tables. A
   Linux run (`rust:1.100` container) matches every table except two rubato
   `len=256` THD+N cells, which differ by 0.1 dB. rubato picks its SIMD
   kernel at run time. Every custom-ASRC and clock-simulation number is
   identical across the two platforms.
-* Exploration overrides: `S4_DLL` (DLL f3dB), `S4_ELP` (tracking error
-  low-pass), `S4_ZT` and `S4_FT` (tracking ζ and f3dB), `S4_FF` (1 = continuous
-  DLL-rate feed-forward) and `S4_OUT` (output directory). The committed
+* Exploration overrides (all `S4_*`, see `default_cfg` in
+  `src/clock_exp.rs`): DLL bandwidth, least-squares cap, min-delay windows,
+  lock parameters, blend, target policy and headroom, and `S4_OUT` (output
+  directory). The committed
   tables are produced with all of them unset. `cargo run --release -- locked`
   prints only the loop-driven TH-1 table.
 * Seeds: each scenario's PRNG is seeded from a base seed XOR an FNV-1a hash
@@ -265,13 +298,17 @@ octave off steeply, so it fails TH-3 unless `sinc_len` is 256. That costs a
 
 | Resampler | Worst in band (20 Hz–20 kHz) | Worst anywhere 0–24 kHz |
 | :--- | :--- | :--- |
-| custom N=64 (in-band rule) | **−139.9 dB** | −18.2 dB (24.5 kHz tone → 23.5 kHz) |
+| custom N=64 (in-band rule) | **−139.9 dB** | −18.2 dB (24.5 kHz tone → 23.5 kHz; all of it in 20–24 kHz) |
 | custom N=64, f_stop = fs_out/2 | −95.4 dB | −86.6 dB |
 | custom N=80, f_stop = fs_out/2 | −111.6 dB | **−110.6 dB** |
 | rubato len=64 / 128 / 256 | −107.4 / −138.5 / −135.7 dB | −43.6 / −49.6 / −64.3 dB |
 
 Levels are dB relative to the −1 dBFS input tone, for tones at 24.5, 25, 26,
 28, 30, 34, 40 and 47 kHz.
+
+The results table also reports the 20–24 kHz band separately: for the
+in-band design every alias above −90 dB lies there (worst −18.2 dB, from a
+24.5 kHz tone), and nothing reaches 0–20 kHz above −139.9 dB.
 
 TH-4 says "alias products of input tones above 24 kHz ≤ −90 dB". Read
 literally, a 24.5 kHz tone must not appear at 23.5 kHz above −90 dB. With
@@ -280,9 +317,10 @@ then gives A = 8 + 14.36·N·(4/48), which is 84.6 dB at N = 64 and 103.7 dB at
 N = 80. So the literal reading **cannot be met at 64 taps without moving
 the passband edge below 20 kHz**. TH-1 and TH-2 measure 20 Hz–20 kHz, and
 products in 20–24 kHz are inaudible, so this note proposes reading TH-4 in
-band (§8.9). The option of meeting the literal wording instead is to use
-N = 80 with f_stop = fs_out/2 for conversions where fs_in > fs_out. That
-adds 0.17 ms and 25 % more MACs, but only for downsampling streams. With
+band and reporting the 20–24 kHz level (§8.10). The option of meeting the
+literal wording instead is N = 80 with f_stop = fs_out/2 for conversions
+where fs_in > fs_out: +0.17 ms of look-ahead and 25 % more MACs, only for
+downsampling streams. With
 fs_out = 44.1 kHz the literal reading is out of reach at any practical
 length: the transition would be 2.05 kHz.
 
@@ -340,17 +378,39 @@ Blackman, Blackman-Harris and Hann (plus their squares). It fails TH-3 at
 index and the ASRC playhead would drift apart by an amount only rubato
 knows. **The custom resampler is chosen.** `src/asrc.rs` is written to be
 lifted by story `0b18ec`: f32 I/O, f64 phase and ratio, φ exposed, no
-allocation in `process`. Its indexing is proven in bounds but still uses
-`[]`; the production port should use checked slices (§5.1).
+allocation in `process`.
+
+### 3.9 Notes for the port (story `0b18ec`)
+
+* **Indexing:** the hot loops use checked slices (`get`, `checked_sub`) and
+  return `AsrcError::Capacity` instead of panicking (§5.1). The rebase
+  `copy_within` is the only remaining range operation; its bounds follow
+  from `kb <= floor(pos) <= fill`.
+* **Input copy:** `process` copies the block's input frames into the
+  ASRC's own history buffer (`kb + ka + ceil(rho_max·B) + 4` frames) and
+  rebases it with `copy_within` each block. In production the slot ring
+  could be read in place instead, but the ring's wrap-around makes that
+  a second code path; the copy is about 2·ρB frames per block.
+* **Throughput** (`cargo run --release -- bench`, this machine, ns per
+  stereo output frame): polyphase path 31 ns (64 taps, 0.15 % of a core
+  per 48 kHz stream); `run_flat` 533 ns at 96 → 48 kHz (128 taps) and
+  1062 ns at 192 → 48 kHz (256 taps, 5.1 % of a core). rubato len 64: 65 ns,
+  len 256: 92 ns. `run_flat` is about 8x slower per tap than the polyphase
+  path, because every tap does an f64 position, `floor` and lerp. The port
+  should step the table position by the constant `s·L` per tap (one
+  `floor` per output frame), or precompute a polyphase table at the scaled
+  cutoff for each downsampling ratio in use (6 input rates, so at most 4
+  such tables).
+
 
 ## 4. Clock recovery
 
 ### 4.1 Plant
 
 With ρ = (fs_in/fs_out)(1 + δ) and a client clock that runs at
-fs_in·(1 + d) in server time, the fill F (in input frames) obeys
-`dF/dt = fs_in·(d − δ)`. In ms, `dF_ms/dt = 1000·(d − δ)`. A trim error of
-1 ppm moves the fill by 1 µs per second. A PI controller
+fs_in·(1 + d) in server time, the fill F (input frames) obeys
+`dF/dt = fs_in·(d − δ)`. In ms, `dF_ms/dt = 1000·(d − δ)`, so 1 ppm of trim
+error moves the fill by 1 µs per second. A PI controller
 `δ = Kp·e + Ki∫e dt` on e = F_ms − target_ms closes a type-2 loop:
 
 ```text
@@ -358,64 +418,88 @@ s² + 1000·Kp·s + 1000·Ki = 0   =>   ωn² = 1000·Ki,   2ζωn = 1000·Kp
 Kp = 2ζωn / 1000   [per ms of error],   Ki = ωn² / 1000   [per ms·s]
 ```
 
-**Bandwidth** in this note means the −3 dB frequency of the closed loop
-`H(s) = (2ζωn s + ωn²)/(s² + 2ζωn s + ωn²)` (target → fill, which is also
-client phase → read position). It is `f3dB = κ(ζ)·fn` with
-`κ(ζ) = √(1 + 2ζ² + √((1 + 2ζ²)² + 1))`. For example κ(0.8) = 2.184.
+Bandwidth means the −3 dB frequency of the closed loop
+`(2ζωn s + ωn²)/(s² + 2ζωn s + ωn²)` (target → fill, equally client phase →
+read position): `f3dB = κ(ζ)·fn`, `κ(ζ) = √(1 + 2ζ² + √((1 + 2ζ²)² + 1))`.
 
 ### 4.2 Timestamp DLLs (OI-4)
 
 Each DLL tracks a line `X̂(t) = p + r·(t − t_p)` through (time, cumulative
-frames) pairs. The arrival DLL uses `(t_k, W_k)`. The render DLL uses
-`(t_j, Y_j)`. On an update at time t with value X:
+frames) points: the arrival DLL through `(t_k, W_k)`, the render DLL
+through `(t_j, Y_j)`. For a point (t, X) that reaches the loop:
 
 ```text
 e  = X − (p + r·(t − t_p))
-p ← p + r·(t − t_p) + k1·e
-r ← r + k2·e,   t_p ← t
-steady state:   k1 = min(K1·Δt, 1), k2 = K2·Δt,  K1 = 2ζω, K2 = ω²
-start-up (n = update count, T̄ = mean update spacing):
-                k1 = 2(2n − 1)/(n(n + 1)),  k2 = 6/(n(n + 1)·T̄)
+p ← p + r·(t − t_p) + k1·e,   r ← r + k2·e,   t_p ← t
+steady state:   k1 = min(K1·Δt, 1), k2 = K2·Δt,   K1 = 2ζω, K2 = ω²
+start-up (n = point count, T̄ = mean spacing):
+                k1 = 2(2n − 1)/(n(n + 1)),  k2 = 6/(n(n + 1)·T̄)    while above K1·Δt
 ```
 
-* **Per-unit-time gains.** Updates arrive irregularly (datagrams in
-  bursts, render wakes that vary). Scaling the gains by the elapsed Δt keeps
-  the loop bandwidth independent of the update rate.
-* **Least-squares start-up.** The start-up pair above is the growing-memory
-  least-squares line fit in α-β form. It is used while k1 exceeds the
-  steady-state k1, then hands over. The first version used a geometric
-  bandwidth glide (2 Hz → 0.02 Hz over 8 s) instead. It narrowed faster
-  than the initial 100 ppm rate error decayed, and left a −27 ppm rate
-  error at lock that took 30 s to decay (first spike runs). Least squares
-  removes the initial condition exactly.
-* **Burst merge (arrival only).** The client sends each capture block as
-  back-to-back datagrams. Updates closer than 0.5 ms to the previous one
-  belong to the same burst. The DLL restores its pre-burst state and redoes
-  the update with the latest (t, W). It therefore tracks the write index
-  **after** each burst, which is the assumption §5.6.4's floor relies on.
-  It also counts one point per burst, not per datagram.
-* **Bandwidth 0.02 Hz, ζ 0.7** (K1 = 0.0859 s⁻¹, K2 = 0.00376 s⁻²). DLL
-  phase noise inside the tracking bandwidth is differentiated into trim
-  noise. With τ_e = 2 s, 0.05 Hz against 0.02 Hz gave 8/96 against 15/96
-  passes of the strict ±5 ppm TH-7, and loop-driven close-in levels of
-  −83 against −91 dB. Narrower than 0.02 Hz makes no difference within
-  60 s, because the DLLs are still on least-squares gains. Under a 1 ppm/s ramp, a type-2 DLL lags in phase
-  by a/ω² = 0.048 frames/s² ÷ 0.00376 s⁻² ≈ 13 frames (0.27 ms) and has no
-  rate error. That phase lag lowers the true fill relative to the
-  estimate, and it is far inside the 1 ms floor margin of §5.6.4.
-* **Rate and standard error.** Both DLLs report the rate r and an estimate
-  of its standard error, `σ_r = σ_e·√(12/(n·T²))/r`. Here σ_e is the RMS
-  prediction error and T the DLL age. This is the least-squares slope
-  error for n evenly spaced points over T. The ratio
-  `d̂ = (r_W/fs_in)/(r_Y/fs_out) − 1` estimates the drift directly.
-* **Timeline resets.** When a loss starts a new timeline (gap > 50 ms), the
-  frame-index jump fd is known. Those frames never enter W, so the arrival
-  DLL is shifted by −fd and keeps its rate, age and gains. Re-seeding it
-  instead loses the phase to the jitter of one datagram, and in the 200 ms
-  dropout the fill then never returns within ±0.5 ms (§6.5). A new session,
-  epoch or format re-initialises the DLL.
+f3dB = 0.05 Hz and ζ = 0.7, so K1 = 0.2147 s⁻¹ and K2 = 0.02351 s⁻². The
+least-squares (growing-memory) start-up removes the initial condition
+exactly. It hands over by itself when 4/n falls below K1·Δt, that is at an
+age of about T_h = 4/K1 = 2/(ζω) = 18.6 s, whatever the point rate.
 
-### 4.3 Fill at a common instant
+Points pass two stages before the loop:
+
+1. **Burst merge** (arrival only): measurements less than 0.5 ms apart form
+   one burst, and only its last point (the write index after the burst) is
+   used. That is the assumption §5.6.4's floor relies on. One burst point
+   is emitted when the next burst starts.
+2. **Min-delay prefilter** (both DLLs): burst points are grouped into
+   windows of min(16 mean burst periods, 0.1 s). Of each window only the
+   point with the largest `X − r·t` reaches the loop: the earliest arrival
+   relative to the current rate, or the earliest render wake. The window
+   length follows the burst rate. It is 16 ms for 1 ms bursts, so the C48
+   lock does not slow down, and a fixed 0.1 s window for 10–21 ms bursts.
+
+Rate and standard error: each DLL reports r and
+`σ_r = σ_e·√(12/(n·T²)) / r`, with σ_e the RMS prediction error of the
+points that reach the loop. `d̂ = (r_W/fs_in)/(r_Y/fs_out) − 1` estimates
+the drift, and `√(σ_r,W² + σ_r,Y²)` is its standard error. With min-delay
+points this σ is a calibrated lock statistic, not a strict standard error:
+the residuals of minima are not Gaussian. The 2.5 ppm threshold was chosen
+on the matrix (§6.2), not from theory.
+
+Timeline resets: a loss that starts a new timeline with a known frame-index
+jump fd shifts the arrival DLL (p ← p − fd, and the pending points too), so
+rate, age and gains survive. A new session, epoch or format re-initialises
+the DLL.
+
+### 4.3 Why min-delay, and when it applies
+
+The round-1 note derived σ_r = σ_t·√(12·T_b)/T^1.5 and called it a limit.
+That is the bound for an estimator that averages timestamps with Gaussian
+(or any symmetric) noise. The jitter in the model is a one-sided
+exponential delay, and for one-sided noise the minimum of k samples
+converges much faster: the k-sample minimum of an exponential has mean
+and standard deviation σ_t/k, not σ_t/√k. With 10 ms bursts a 0.1 s window
+holds 10 points, so each point that reaches the loop has about 1/10 of the
+delay spread, at 1/10 of the point rate. That is about √10 ≈ 3× less rate
+error for the same averaging time. The ablation (§6.2) measures the gain:
+without the prefilter, TH-6 drops from 96/96 to 90/96 at 0.6 ms and from
+91/96 to 51/96 at 1.0 ms.
+
+**It relies on the delay being one-sided above a stable floor.** On a LAN
+the arrival delay is the sum of the capture-callback latency, the sender
+wake, switch and NIC queuing, and the receive-thread wake. Each is ≥ 0 over
+a fixed minimum, and none can make a datagram early. Render wakes behave the
+same way: a wake can be late, never early. The estimator follows the floor,
+so it fails gracefully in two cases:
+
+* If the floor itself moves (a persistent queue, a different scheduling
+  regime), the DLL sees a phase step. It follows it within its 0.05 Hz
+  bandwidth, like a burst-size change.
+* If delays are in fact symmetric, the minimum gives no gain over the mean,
+  but no rate bias either (a constant offset is absorbed into the fill).
+
+A sender timestamp per datagram would let the server separate the capture
+clock from network delay directly. The v1 header (§4.B.1) has no such field.
+Adding one is a protocol change, and it is not proposed; the receive-side
+min-delay filter gets most of the benefit without it.
+
+### 4.4 Fill at a common instant
 
 At render wake t_j, before the block is processed:
 
@@ -423,178 +507,174 @@ At render wake t_j, before the block is processed:
 fill(t_j) = Ŵ(t_j) − ( R + φ + ρ·(Ŷ(t_j) − Y_j) )        [input frames]
 ```
 
-ρ is the ratio of the previous block. Ŷ(t_j) − Y_j is how far the device
-has run past the start of this block at t_j. Scaling it by ρ projects the
-playhead to the same instant at which Ŵ is evaluated. Wake jitter
-therefore cancels to first order (§6.4).
+ρ is the previous block's ratio. Render-wake jitter cancels to first order,
+because Ŷ projects the playhead to the same instant at which Ŵ is
+evaluated.
 
-### 4.4 PI controller (OI-5)
+### 4.5 Ramp lag, separated from jitter
+
+The round-1 ramp errors (all 16 ramp rows failed, peaks up to 19.3 ppm, and
+8.1 ppm even at 0.01 ms jitter) were tracking lag, not noise. A
+least-squares fit over a growing window of age T estimates the slope at the
+window's middle, so under a constant acceleration a (1 ppm/s) its rate lags
+by about a·T/2. The round-1 0.02 Hz DLL stayed on growing-memory gains for
+4/K1 ≈ 46 s, so the lag grew to tens of ppm before it handed over.
+
+The ramp table (`results/clock.md`, "Ramp lag against jitter noise") runs
+C 480 / B 480 with −30 ppm + 1 ppm/s against a constant +100 ppm, at 0.01,
+0.6 and 1.0 ms:
+
+| Configuration | Ramp peak / rms, 0.01 ms | Ramp, 0.6 ms | Constant, 0.6 ms |
+| :--- | :--- | :--- | :--- |
+| first draft (0.02 Hz, blend) | 8.1 / 5.5 ppm | 11.3 / 8.2 | 4.3 / 2.3 |
+| proposed with 0.02 Hz DLLs (LS phase ≈ 46 s) | 7.2 / 5.3 | 6.4 / 5.3 | 3.7 / 0.9 |
+| **proposed (0.05 Hz, LS ends at ≈ 18.6 s)** | **3.8 / 2.2** | 6.4 / 2.5 | 3.7 / 1.0 |
+| proposed, LS capped at 10 s | 4.7 / 2.3 | 6.4 / 2.6 | 3.7 / 1.1 |
+| proposed, LS capped at 5 s | 5.0 / 2.4 | 9.3 / 2.9 | 9.8 / 2.9 |
+
+At 0.01 ms jitter the rms ramp error halves when T_h drops from 46 s to
+18.6 s. Capping the least-squares phase earlier does not help: the
+hand-over transient and the extra noise cost more than the shorter lag. So
+the **bound is a·T_h/2 = a/(ζω) = 9.3 ppm for a 1 ppm/s ramp**. The matrix
+worst is 7.0 ppm at budget jitter and 9.5 ppm at 1.0 ms. After the
+hand-over, a type-2 DLL followed by a type-2 PI tracks a constant
+acceleration with zero rate error (constant phase lag a/ω², 2 frames), and
+the error decays to 0 by about 35 s (trace in
+`cargo run --release -- one 48000 480 480 -30 1 0.01 0.01` with
+`S4_TRACE=1`). A 1 ppm/s ramp is an extreme thermal transient. Real
+crystals drift at about 0.01–0.1 ppm/s, where the bound is 0.1–1 ppm.
+
+### 4.6 PI controller and lock (OI-5)
 
 | Item | Acquisition | Tracking |
 | :--- | :--- | :--- |
 | Design f3dB / ζ | 1.0 Hz / 0.8 | 0.065 Hz / 1.2 |
-| fn, ωn | 0.458 Hz, 2.877 rad/s | 0.0231 Hz, 0.1454 rad/s |
 | Kp | 4603 ppm per ms | 349.0 ppm per ms |
 | Ki | 8277 ppm per ms·s | 21.15 ppm per ms·s |
-| Error low-pass τ_e | none | 1.0 s |
-| Measured f3dB / equivalent ζ (B 480) | 1.028 Hz / 0.794 | 0.0847 Hz / 0.910 |
-| Clamp | ±2000 ppm | ±500 ppm |
-| Slew limit | 20 000 ppm/s | 8 ppm/s |
+| Error low-pass | none | first order, τ = 1 s (starts from 0 at lock) |
+| Measured f3dB / equivalent ζ | 1.028 Hz / 0.794 | 0.0847 Hz / 0.910 |
+| Clamp / slew | ±2000 ppm / 20 000 ppm/s | ±500 ppm / 8 ppm/s |
 
-* **Tracking error low-pass.** Without it, block-to-block DLL noise
-  passes through Kp. With a 0.05 Hz DLL, the 8 ppm/s slew limiter then
-  clamps 74 % of tracking blocks (bang-bang chatter). With the chosen
-  0.02 Hz DLL and no low-pass, the loop-driven THD+N is −72 dB with a
-  ±0.55 Hz notch. With τ_e = 1 s the limiter never clamps and that figure
-  improves to −85 dB. The low-pass lowers the loop's damping, so the
-  tracking design uses ζ = 1.2 and f3dB = 0.065 Hz. The measured loop
-  (the actual `ClockLoop` code, sinusoidal target modulation) then has
-  f3dB = 0.085 Hz and a 15.3 % step overshoot. That is the overshoot of a
-  pure PI loop with ζ = 0.91.
-* **Lock criterion.** All of the following, held for 0.5 s: at least 1 s in
-  acquisition; |e| averaged over 0.5 s ≤ 0.05 ms; and the combined DLL rate
-  standard error `√(σ_r,W² + σ_r,Y²)` ≤ 3 ppm. The third condition is the
-  one that matters. It ties lock to the information actually available
-  (§4.6), not to a timer.
-* **Blend.** When the criterion is met, the integrator is set to d̂ (the DLL
-  rate ratio). Over 3 s, ωn, ζ and the slew limit glide geometrically (ζ
-  linearly) from their acquisition to their tracking values, and τ_e
-  glides in from 0. Gain changes are bumpless: the integrator absorbs
-  (Kp_old − Kp_new)·e. The clamp stays at 2000 ppm during the blend.
-  **Lock is declared at the end of the blend.** TH-6 is measured to that
-  point, and TH-7 to TH-10 apply from it.
-* **Anti-windup**, as in SPEC: the integrator does not accumulate in a
-  block where δ is at the clamp or at the slew limit.
-* **Effective target.** In acquisition the PI error uses target_ms. At lock
-  the effective target is set to the current filtered fill, so e = 0 and
-  δ does not step. After that it moves toward target_ms at ≤ 0.002 ms/s.
-  If target_ms rises more than 2 ms above it, the loop re-acquires (back
-  to acquisition, integrator kept, effective target = target_ms). §4.9
-  explains why.
-* **Priming exit.** When available ≥ target_frames, the render thread
-  advances the playhead by `max(0, min(fill − target_frames,
-  available − W_low))` and sets φ to the fractional part, then starts the
-  loop. Without this, the fill at the start of Streaming is up to one burst
-  above target (21 ms for a 1024-frame quantum), and the 2000 ppm clamp
-  needs 10 s to work it off.
-* **Re-prime within a session** (after a stall): if the loop had locked, it
-  resumes in tracking with the last locked trim. Otherwise it starts in
-  acquisition. With the DLL shift and the priming alignment, both work for
-  a 200 ms dropout (§6.5). Tracking avoids the acquisition noise.
+* **Lock criterion:** ≥ 0.5 s in acquisition; |e| averaged over 0.5 s
+  ≤ 0.01 ms; combined DLL rate s.e. ≤ 2.5 ppm; all held for 0.5 s. Any
+  change of `target_ms` during acquisition restarts the hold.
+* **Lock switch (replaces the round-1 3 s blend):** at lock, δ := I := d̂
+  (clamped to ±500 ppm), the tracking gains, clamp and slew apply at once,
+  and the error low-pass restarts from 0.
+  * The jump in δ is a ratio step at a block boundary, which the ASRC
+    passes without a click (§3.6).
+  * TH-8's slew window starts with the next block.
+  * **Why not a blend:** acquisition trim noise is several hundred ppm
+    (§6.3), and every blend variant tried carried it into tracking. With
+    round 1's bumpless term, which adds Σ(Kp_old − Kp_new)·e to the
+    integrator, a 1 s blend ended up to 285 ppm off d. Without the term,
+    1–3 s blends still ended 29–62 ppm off.
+  * The ablation: a 3 s blend costs 21 points of TH-6 at budget jitter
+    (75/96 against 96/96) for no TH-7 gain.
+* **Design overhead in lock time:** 0.5 s minimum + 0.5 s hold, against
+  4.5 s in round 1. The rest is DLL convergence to σ ≤ 2.5 ppm. Median lock
+  is 5.7 s at budget and 6.5 s at 1.0 ms (round 1: 12.6 s).
+* **Anti-windup** as SPEC: no integration while δ is at the clamp or the
+  slew limit.
+* **Priming exit** discards the excess over target (the loop starts at
+  e ≈ 0). A re-prime within a locked session resumes in tracking with the
+  last locked trim.
 
-### 4.5 Discrete-time check
+### 4.7 Jitter budget
 
-The loop runs once per render block (T = B/fs_out). The z-domain closed
-loop is `F[j+1] = F[j] − 1000·T·δ[j]` with
-`C(z) = Kp + Ki·T·z/(z − 1)`. Its characteristic polynomial is
-`z² + (−2 + 1000T·Kp + 1000Ki·T²)·z + (1 − 1000T·Kp)`. For acquisition at
-B = 480 (T = 10 ms): f3dB = 1.028 Hz, fn = 0.463 Hz, ζ = 0.809. At B = 128:
-1.007 Hz and 0.802. These agree with the continuous design. ωn·T ≤ 0.03,
-so block sampling does not matter.
+The jitter model is one exponential delay per capture block (arrival) and
+per render wake (render). p99 = σ·ln 100 = 4.6σ.
 
-### 4.6 What limits lock time and trim accuracy
+* **Render:** S1 measured the wake-to-QPC residual on A at 115–125 µs rms.
+  An exponential with σ = 0.12 ms has a p99 of 0.55 ms. Device-clock
+  timestamps (`IAudioClock::GetPosition` with QPC) are far tighter. The
+  budget takes **render ≤ 0.1 ms p99** (device position). Wake timestamps
+  up to 3 ms p99 are tolerated, at some cost (§6.6).
+* **Arrival:** this path (capture callback on C, sender wake, network,
+  receive wake on A) is still unmeasured (story `9ccfe2`). Assuming it is
+  dominated by a wake residual like the one S1 measured gives **arrival
+  ≤ 0.6 ms p99**. 1.0 ms p99 (σ = 0.217 ms) is therefore conservative by
+  about 1.3–2× and is kept as the degraded case.
 
-The trim after lock can be no better than the DLLs' estimate of the
-fs_in/fs_out ratio. For a least-squares line through n points spread
-evenly over T seconds, with independent timing noise σ_t, the slope error
-is
+Round 1 quoted both 0.66 ms (§4.6 there) and 0.5 ms (§0 and §8.9 there)
+for the TH-6 budget. Both are superseded: **the budget is arrival 0.6 ms p99
+and render 0.1 ms p99**, at which the full matrix passes TH-6 (96/96).
 
-```text
-σ_r = σ_t · √(12 / (n·T²)) = σ_t · √(12·T_b) / T^1.5        (T_b = burst period)
-```
-
-For a one-sided exponential delay with p99 = 1 ms, σ_t = 1/ln(100) ms =
-0.217 ms. With 10 ms bursts: σ_r = 2.4 ppm at T = 10 s, and 3 ppm is
-reached at T = 8.6 s. Add the 1 s minimum, the 0.5 s hold and the 3 s
-blend, and lock comes at about 12 s, as measured (11.4–12.5 s for C = 480).
-For a 1024-frame quantum (T_b = 21.3 ms) 3 ppm takes 11 s, so lock is at
-about 14.5 s (measured 13.4–17.7 s). For 1 ms bursts it takes 4 s (lock
-6.7–7.2 s).
-
-So **TH-6 (≤ 10 s) and TH-7 (±5 ppm) cannot both be met at 1 ms p99
-arrival jitter with 10–21 ms bursts**, by any estimator that averages
-timestamps. To reach 3 ppm by 6.5 s (lock at 10 s) with 10 ms bursts needs
-σ_t ≤ 0.14 ms, which is about 0.66 ms p99. The jitter table agrees: with
-0.1 ms arrival jitter, C 480 locks in 5.3 s with a 2.9 ppm peak error.
-
-One option was tried and dropped: weighting "late" errors down to follow
-the low-delay edge of a one-sided delay distribution. At a weight of 0.3
-it improved the peak error from 6.4 to 3.9 ppm. At 0.1 it was worse, and at
-0.03 the loop never locked. It also breaks the least-squares start-up. Its
-benefit depends on the delay distribution really being one-sided, so it
-was not adopted.
-
-### 4.7 W_low and H (§5.5.1)
-
-With N = 64: `H = ceil(N·max(1, fs_in/fs_out)/2)`. That is 32 for fs_in ≤
-fs_out, 35 for 48k → 44.1k, 64 for 96k → 48k and 128 for 192k → 48k.
-
-| fs_in | B @ 48k | H | W_low (frames) | W_low (ms) |
-| :--- | :--- | :--- | :--- | :--- |
-| 44 100 | 128 | 32 | 238 | 5.397 |
-| 44 100 | 480 | 32 | 562 | 12.744 |
-| 48 000 | 128 | 32 | 256 | 5.333 |
-| 48 000 | 480 | 32 | 608 | 12.667 |
-| 96 000 | 128 | 64 | 512 | 5.333 |
-| 96 000 | 480 | 64 | 1216 | 12.667 |
-
-The §5.6.4 worked examples become: 1015 + 32 = **1047** frames (23.74 ms),
-1104 + 32 = **1136** (23.67 ms), 400 + 32 = **432** (9.00 ms), and for the
-`target_latency_ms = 10.0` row max(480, 432) = **480**.
-
-### 4.8 Slew values
-
-Tracking 8 ppm/s gives TH-8 (≤ 10 ppm/s) a 20 % margin. It is also well
-above the 1 ppm/s ramp the loop must follow. Acquisition 20 000 ppm/s
-(200 ppm per 10 ms block) only stops single-block jumps. A 1000 ppm/s
-acquisition slew was tried first. It throttled a 1 Hz loop into a ±1200 ppm
-limit cycle.
-
-### 4.9 Why the effective target
+### 4.8 `target_ms` with hysteresis (B2)
 
 §5.6.4 sets `observed_burst_ms` as the largest inter-arrival interval in a
-trailing 10 s window. With 1 ms p99 jitter, the maximum of about 1000
-exponential samples moves by several tenths of a millisecond each time an
-extreme sample enters or leaves the window. In the runs, target_ms steps
-by up to 0.79 ms (24.0–25.3 ms for 48k/480/480). But a 1 ms fill change
-needs ∫(δ − d)dt = 1 ms. At the ±5 ppm TH-7 allows, that takes 200 s.
-Feeding target_ms straight to the PI therefore makes the trim chase the
-burst estimator. Measured with that policy, the peak trim error is 60–135 ppm
-(§6.6). The effective target keeps the trim on the drift, and its 0.002 ms/s
-rate costs at most 2 ppm. A real increase in burst size (> 2 ms) still
-re-acquires at once. The price is that the filtered fill can sit up to 2 ms
-below a newly risen target_ms, and in the matrix it is within 1.23 ms. That
-fill is still above the floor, because the rise came from jitter the floor
-already budgets 1 ms for. The matrix shows 0 underruns.
+trailing 10 s window: an extreme-value statistic of the jitter. Its 10 s
+maximum moves by 0.5–1.3 ms as samples enter and leave the window
+(24.3–25.6 ms for 48k/480/480; 9.4–11.5 ms for 48k/128/128). A PI tracking
+that setpoint correctly turns each step into trim: 0.79 ms × Kp 349 ppm/ms
+is 276 ppm before the slew limit. As-written runs reach 68–136 ppm peak
+trim error (§6.5). The round-1 fix (a slewed "effective target" inside the
+PI) hid this. It also left about 11 ms of excess latency for about 90 min
+after a burst-size drop, and up to 16 min to follow a rise. It is withdrawn.
+
+Proposed definition (§5.6.4), computed on the render thread each block:
+
+```text
+required_frames = max(plan_frames, floor_frames)          (§5.6.4 as written)
+period_ms       = median of the last 32 inter-burst intervals (≥ 0.5 ms)
+size_change     = observed_burst_ms > 1.5·period_ms  and  > period_ms + 5 ms
+excess_ms       = 0 if size_change, else max(0, observed_burst_ms − period_ms)
+head_ms         = ceil4(max(1.0, 1.5 · excess_ms))        (ceil to 0.25 ms)
+rise:  if required_frames > target_frames:
+           target_frames = required_frames + head (head never shrinks on a rise
+                           unless size_change)
+fall:  if target_frames − required_frames > 2·head for 20 s continuously:
+           target_frames = required_frames + head
+before the first lock (acquisition): target_frames = required_frames + head,
+                           with the head non-decreasing
+```
+
+* **Fast rise:** immediate. A rise of more than 2 ms **re-buffers**: the slot
+  goes back to Priming, with one fade-out and a silent gap of about the
+  rise, and rejoins through the aligned priming exit. Without this, a burst
+  increase (480 → 1024 frames) is never absorbed under either policy.
+  Concealing discards the debt at every resume, so the fill cannot grow
+  faster than the trim allows (2 ms/s at 2000 ppm). Without re-buffering,
+  the simulation showed 1229 underruns in the 60 s after the step. With re-buffering: 1 underrun, back in tracking
+  3.5 s after the step.
+* **Bounded fall:** at most 10 s (window) + 20 s (hold) after a burst
+  decrease, then a re-lock. Measured: target change 30.0 s after a
+  1024 → 480 step, back in tracking at 38.1 s.
+* **Headroom from jitter:** the maximum of n exponential samples grows like
+  σ·ln n. The excess (max − period) over 10 s is about σ·ln(1000). With
+  1.5× that as headroom, a later outlier must exceed the window maximum by
+  half again before it raises the target. Re-locks after lock: 0 in all
+  192 matrix runs. The cost is latency: target_ms sits up to 3.9 ms
+  (budget) or 5.0 ms (1.0 ms) above the as-written requirement.
+* **Re-lock:** any change of target_ms after lock (rise ≤ 2 ms, or fall)
+  returns the PI to acquisition, so the fill moves at up to 2 ms/s, then
+  re-locks.
+* TH-10 and TH-15 are now measured against this `target_ms`, with no
+  separate loop target.
+
+### 4.9 W_low and H (§5.5.1)
+
+Unchanged from round 1: `H = ceil(N·max(1, fs_in/fs_out)/2)` with N = 64.
+W_low = 608 / 256 frames (48k, B 480 / 128), 562 / 238 (44.1k), 1216 / 512
+(96k). The §5.6.4 worked examples become 1047, 1136, 432 and 480 frames
+(round 1, §4.7).
 
 ## 5. Simulation model (`src/sim.rs`)
 
-* **Client:** the capture clock runs at fs_in·(1 + d(t)), with
-  d(t) = d0 + ramp·t. Capture block k completes when the clock reaches
-  (k + 1)·C frames, solved by Newton iteration. Each block is split by the
-  §4.B.6 packetizer (m = 1). The block's datagrams leave at
-  `t_k + 0.3 ms + J + i·5 µs`, where J is one exponential delay per block
-  with the stated p99. J lumps together the capture callback, sender wake,
-  network and receive-thread wake. Arrivals are clamped to be
-  non-decreasing (FIFO; the SPSC ring cannot reorder).
-* **Network thread:** §5.4 reduced to what clock recovery sees: seq and
-  frame continuity, gap fill (≤ 50 ms), timeline reset (> 50 ms, or the 50 ms
-  inter-arrival timer, or a render restart request), the overrun check, the
-  burst estimator in 100 fixed 100 ms buckets, and the arrival DLL.
-* **Render thread:** device block j is due at `t0 + j·B/fs_out`. The server
-  DAC is the reference clock. It wakes at due + exponential jitter, clamped
-  non-decreasing. States are Priming, Streaming, Concealing (with debt) and
-  Stalled, following §5.3.4 and §5.5.2. The low watermark is checked at
-  block start, and an underrun means an entry into Concealing. The adaptive
-  target follows §5.6.4. The playhead advances by ρ·B per block, which is
-  exactly what `asrc.rs` does. No audio is computed in the clock matrix.
-* **Not modelled:** reordering, the OS scheduler's correlated wake
-  patterns, device-period changes, and fades. The fades do not move the
-  read position. Jitter is i.i.d. per block, which is optimistic if real
-  jitter is bursty.
-* **Metrics:** "after lock" starts at the end of the blend. TH-7 uses the
-  true d(t), not the DLL's. TH-11 checks the raw fill W − P at each
-  Streaming block start against ρ·B. Warm-up is 10 s.
+As in round 1, with these additions:
+
+* The client can change its capture block mid-run (`capture_step`).
+* The target policy is one of: as written, round-1 slewed effective target,
+  or proposed hysteresis.
+* Re-buffering on a target rise > 2 ms.
+* Priming exit waits until both DLLs have a point.
+* Acquisition metrics: rms |δ − d| and the fraction of blocks at the clamp
+  before the first lock.
+* After-lock metrics count only tracking blocks outside re-lock periods.
+  Re-locks and re-buffers are counted separately.
+
+Jitter is i.i.d. exponential per block, which is optimistic if real
+jitter is correlated.
 
 ## 6. Results
 
@@ -607,170 +687,249 @@ already budgets 1 ms for. The matrix shows 0 underruns.
 | tracking | 128 | 0.065 | 0.065 | 0.0847 | 15.3 % | 0.911 | pass |
 | tracking | 480 | 0.065 | 0.065 | 0.0847 | 15.3 % | 0.910 | pass |
 
-"Discrete" is the z-domain PI alone. "Measured" runs the actual `ClockLoop`
-code, which includes the tracking error low-pass. The pass bands used are
-0.7–1.4 Hz, 0.05–0.1 Hz and ζ 0.7–1.0.
+"Measured" runs the actual `ClockLoop` code, including the tracking error
+low-pass. Equivalent ζ is the ζ of a pure PI loop with the same overshoot.
 
-### 6.2 Scenario matrix
+### 6.2 Scenario matrix and ablation
 
-96 scenarios: 48k → 48k and 44.1k → 48k; render B 128 and 480; capture
-C 48, 128, 480 and 1024; drift 0, ±100 and ±300 ppm, plus −30 ppm with a
-1 ppm/s ramp. Each runs 60 s with 1 ms p99 arrival jitter and 0.1 ms p99
-render-timestamp jitter. Every row is in `results/clock.md`
-(`clock_matrix.csv`).
+The matrix is 96 scenarios: 48k → 48k and 44.1k → 48k; B 128 and 480;
+C 48, 128, 480 and 1024; drift 0, ±100, ±300 ppm and −30 ppm + 1 ppm/s;
+60 s each; render jitter 0.1 ms p99. All rows are in
+`clock_matrix_06.csv` (0.6 ms arrival) and `clock_matrix.csv` (1.0 ms).
 
-| Threshold | Passing | Worst | Limit |
+| Threshold / statistic | Proposed, 0.6 ms | Proposed, 1.0 ms | First draft, 1.0 ms |
 | :--- | :--- | :--- | :--- |
-| TH-6 lock | 47/96 | 17.7 s | ≤ 10 s |
-| TH-7 trim error | 37/96 | 18.5 ppm | ≤ 5 ppm |
-| TH-8 slew | 96/96 | 8.00 ppm/s | ≤ 10 ppm/s |
-| TH-9 clamp | 96/96 | 2000 / 310 ppm | 2000 / 500 ppm |
-| TH-10 fill | 96/96 | 0.127 ms (1.232 ms against target_ms) | ≤ 0.5 ms |
-| TH-11 raw fill | 96/96 | 136 frames above one block | ≥ 0 |
-| TH-12 underruns | 96/96 | 0 | 0 after 10 s |
+| TH-6 lock ≤ 10 s | **96/96** | 91/96 | 32/96 |
+| worst / median lock (s) | 9.9 / 5.7 | 11.7 / 6.5 | 18.4 / 12.6 |
+| TH-7 ≤ 5 ppm | 91/96 | 83/96 | 39/96 |
+| constant drift only | **80/80** (worst 4.8) | 76/80 (worst 7.4) | 39/80 (worst 12.9) |
+| 1 ppm/s ramp: worst peak / rms | 7.0 / 3.1 ppm | 9.5 / 3.3 | 20.8 / 8.6 |
+| TH-8, TH-9, TH-11, TH-12 | 96/96 each | 96/96 each | 96/96 each |
+| TH-10, \|fill − target_ms\| ≤ 0.5 ms | 96/96 (worst 0.055 ms) | 96/96 (0.060) | n/a (draft 1 used a loop target) |
+| Re-locks after lock | 0 | 0 | 0 |
+| target_ms above as-written requirement, worst | 3.88 ms | 4.98 ms | 1.22 ms |
 
-With the proposed limits, lock ≤ 20 s in 96/96, peak trim error ≤ 20 ppm
-in 96/96, and rms ≤ 10 ppm in 96/96.
+The first-draft TH-10 cell is n/a because its 96/96 was measured against
+its own effective target. Against `target_ms` it failed with 1.23 ms.
 
-The TH-6 failures are exactly the C 480 and C 1024 rows, plus one C 128 row
-at 10.4 s (§4.6). The TH-7 failures with a peak above 10 ppm are mostly the
-1 ppm/s ramp (rms 4.4–8.8 ppm) and C 1024 rows. The worst is 18.5 ppm
-(48k, C 480, B 128, ramp).
+The ablation is over the full matrix (`clock_ablation.csv`). Format: TH-6
+pass, worst lock, TH-7 pass, worst ramp peak.
 
-### 6.3 Jitter sensitivity
+| Configuration | 0.6 ms | 1.0 ms |
+| :--- | :--- | :--- |
+| first draft | 48/96, 13.4 s, 52/96, 11.3 ppm | 32/96, 18.4 s, 39/96, 20.8 |
+| **proposed** | **96/96, 9.9 s, 91/96, 7.0** | 91/96, 11.7 s, 83/96, 9.5 |
+| no min-delay prefilter | 90/96, 11.0 s, 72/96, 9.4 | 51/96, 15.8 s, 52/96, 16.3 |
+| min-delay on arrival only | 96/96, 9.9 s, 90/96, 7.0 | 91/96, 11.7 s, 82/96, 9.9 |
+| least squares capped at 10 s | 96/96, 9.9 s, 84/96, 7.9 | 91/96, 11.7 s, 81/96, 9.5 |
+| 3 s blend instead of switch | 75/96, 12.9 s, 89/96, 7.4 | 59/96, 14.7 s, 83/96, 7.3 |
 
-The full grid (`clock_jitter.csv`) varies arrival and render p99 over
-{0.1, 1, 3} ms for 48k/C480/B480/+100 ppm and 44.1k/C1024/B128/−100 ppm.
-Main points:
+* The min-delay prefilter accounts for most of the gain. On the render side
+  it matters only when render jitter is large: with 1 ms render jitter it
+  raised TH-7 for constant drift from 41/80 to 73/80 during tuning.
+* The direct switch is what makes TH-6 achievable at 10 s.
+* The TH-7 constant-drift margin at budget is thin (worst 4.8 ppm against 5),
+  and the lock threshold of 2.5 ppm was chosen on this matrix. The jitter
+  grid (§6.6) is the out-of-sample check.
 
-* **Arrival 0.1 ms, render 0.1 ms:** lock 5.3 s, peak 2.9 ppm (C 480). All
-  of TH-6 to TH-12 pass. The C 1024 case fails TH-7 by 0.04 ppm (5.04 ppm).
-* **Arrival 1 ms:** lock 11.4–15.7 s, peak 3.1–7.6 ppm.
-* **Arrival 3 ms:** lock 21–29 s, peak 11–17.5 ppm, and the target rises by
-  3 ms (28.1 ms against 25.0 ms for C 480). With 3 ms render jitter as well
-  and C 1024 / B 128, there are 2 underruns: the 1 ms floor margin is
-  exceeded by jitter outliers that the 10 s burst window has not seen yet.
+### 6.3 Acquisition wobble
 
-### 6.4 Render-timestamp jitter (OI-3)
+Before lock, the 1 Hz loop chases the early DLL estimates and the target
+steps of the free (pre-lock) target. Measured over the matrix:
 
-48k/C480/+100 ppm with 1 ms arrival jitter:
+| | 0.6 ms | 1.0 ms |
+| :--- | :--- | :--- |
+| rms \|δ − d\| in acquisition, worst / median | 1279 / 483 ppm | 1391 / 791 ppm |
+| acquisition blocks at the ±2000 ppm clamp, worst / median | 26 % / 1 % | 45 % / 10 % |
+
+A trace (C 1024 / B 480, 1 ms) shows the two sources:
+* In the first ≈ 1.5 s the arrival DLL has only a handful of min-delay
+  points, and its rate is off by up to 435 ppm.
+* At 1.4 s a free-target rise of 1.4 ms drives the loop to the clamp for
+  about 0.7 s while it moves the fill.
+
+Neither an acquisition error low-pass (τ 0.03–0.1 s) nor holding the trim
+until the DLL σ < 20–200 ppm reduced it (the sweeps changed the worst case
+by under 10 %). This wobble is TH-9-compliant, ends at lock (median 5.7 s),
+and is discarded by the lock switch. It is still up to ±3.5 cents of pitch
+movement at stream start. Reducing it means lowering the acquisition
+bandwidth below "about 1 Hz" (TH-5). That is left as an open point (§7)
+rather than traded against TH-5 here.
+
+### 6.4 Deployed configuration (C336 / B336)
+
+S1 measured 7 ms bursts (336 frames at 48 kHz) on A. 48k → 48k, C 336,
+B 336, six drifts × three jitter settings (`clock_deployed.csv`):
+
+| Arrival / render p99 | Lock range | Worst \|δ − d\| | Worst \|fill − target_ms\| | target_ms mean | Fails |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 0.6 / 0.1 ms | 3.9–7.0 s | 4.7 ppm (ramp) | 0.049 ms | 19.3–20.3 ms | none |
+| 0.6 / 0.6 ms | 3.8–7.8 s | 4.4 ppm (ramp) | 0.051 ms | 19.6–20.7 ms | none |
+| 1.0 / 0.1 ms | 4.5–9.4 s | 4.6 ppm (ramp) | 0.050 ms | 20.9–22.4 ms | none |
+
+The reviewer's independent run (lock 9.0 s, 3.2 ppm peak at 0.6 ms) is
+consistent with these.
+
+### 6.5 target_ms policies and burst-size steps
+
+Same seeds, 1.0 ms arrival (`clock_target_policy.csv`):
+
+| Case | As written: peak / rms, max \|fill − target_ms\| | Draft-1 slewed loop target | Proposed hysteresis |
+| :--- | :--- | :--- | :--- |
+| 48k/480/480/+100 | 68.5 / 27.5 ppm, 0.644 ms | 3.7 / 2.1, 0.644 | **1.5 / 0.7, 0.007** |
+| 44.1k/1024/128/−100 | 91.4 / 35.6, 0.470 | 6.4 / 2.6, 0.393 | **4.7 / 1.8, 0.021** |
+| 48k/128/128/+300 | 135.9 / 73.3, 1.370 | 2.9 / 2.1, 1.252 | **1.0 / 0.3, 0.006** |
+| 48k/480/480/ramp | 78.0 / 33.9, 1.097 | 7.1 / 3.0, 0.900 | **4.9 / 2.5, 0.055** |
+
+Burst-size steps at t = 30 s, 48k +100 ppm, B 480, 90 s runs
+(`clock_burst_step.csv`):
+
+| Step | Policy | target_ms before → after | Target change after | Back in tracking after | Underruns | Re-locks / re-buffers | Peak \|δ − d\| in tracking |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 480 → 1024 (+11.3 ms) | as written | 24.79 → 36.35 | (continuous) | — | 1 | 0 / 1 | 126.1 ppm |
+| | hysteresis | 26.83 → 36.38 | 0.04 s | 3.46 s | 1 | 1 / 1 | 9.0 ppm |
+| 1024 → 480 (−11.3 ms) | as written | 36.17 → 24.92 | (continuous) | — | 0 | 0 / 0 | 392.7 ppm |
+| | hysteresis | 38.46 → 27.38 | 30.0 s | 38.06 s | 0 | 1 / 0 | 13.2 ppm |
+| 480 → 528 (+1 ms) | as written | 25.04 → 26.04 | (continuous) | — | 0 | 0 / 0 | 155.3 ppm |
+| | hysteresis | 27.71 → 27.71 | none (inside the head) | — | 0 | 0 / 0 | 3.4 ppm |
+| 528 → 480 (−1 ms) | as written | 25.94 → 25.62 | (continuous) | — | 0 | 0 / 0 | 128.1 ppm |
+| | hysteresis | 28.19 → 28.19 | none (inside 2 heads) | — | 0 | 0 / 0 | 2.8 ppm |
+
+Notes on the step table:
+* The single underrun on the up-step is the first 21 ms gap after the step,
+  before any estimator can know.
+* Small steps stay inside the hysteresis. After the 1 ms decrease, the fill
+  stays 1 ms higher than needed until a later fall.
+* The 13.2 ppm peak on the down-step comes from the re-lock transient.
+* The as-written policy also re-buffers on the up-step (the re-buffer rule
+  applies to both).
+
+### 6.6 Jitter sensitivity and render tolerance (OI-3)
+
+The grid is arrival {0.1, 0.6, 1, 3} × render {0.1, 1, 3} ms p99 for four
+bases: 48k C480/B480 +100 ppm, the same with a 1 ppm/s ramp, the deployed
+C336/B336 +100 ppm, and 44.1k C1024/B128 −100 ppm. 48 runs, all in
+`clock_jitter.csv`.
+
+* Zero underruns everywhere.
+* Worst lock: 18.5 s at 1.0 / 3.0 ms (ramp row).
+* At budget (0.6 / 0.1): every base locks within 9.9 s.
+  * Constant drift: all within 3.7 ppm.
+  * Ramp: 6.4 ppm (fails TH-7 at 5 ppm, within the proposed 10 ppm).
+* Render jitter at 1 ms costs TH-7 margin on ramps (up to 7.5 ppm).
+  * Ramp rows at 3 ms render: 7.3–12.1 ppm.
+  * Constant-drift rows at 3 ms render: ≤ 10.3 ppm (≤ 6.1 ppm except
+    44.1k / C1024 at 3 ms arrival).
+* At 3 ms arrival jitter: lock 10.3–16.1 s, constant-drift peaks
+  3.6–12.0 ppm (rms ≤ 4.1), and `target_ms` about 9–10 ms above its
+  budget-jitter value.
+
+Render-timestamp tolerance (48k C480 +100 ppm, 1 ms arrival,
+`clock_render_jitter.csv`):
 
 | Render p99 | 0.03 | 0.1 | 0.3 | 1.0 | 2.0 | 3.0 | 5.0 ms |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Lock (s), B 480 | 13.0 | 11.4 | 12.1 | 14.4 | 18.4 | 23.8 | 31.2 |
-| Peak trim error (ppm), B 480 | 8.6 | 3.1 | 4.5 | 5.3 | 14.2 | 13.1 | 16.6 |
-| Lock (s), B 128 | 12.8 | 12.4 | 12.5 | 13.8 | 16.8 | 18.2 | 28.1 |
-| Peak trim error (ppm), B 128 | 4.3 | 3.8 | 9.5 | 4.8 | 8.8 | 14.7 | 26.5 |
+| B 480: lock / peak | 6.2 s / 3.1 | 8.0 / 1.5 | 7.8 / 3.0 | 10.2 / 2.5 | 10.4 / 4.1 | 10.7 / 5.0 | 12.4 / 8.7 |
+| B 128: lock / peak | 6.3 / 1.4 | 6.7 / 2.5 | 6.4 / 2.2 | 6.3 / 3.0 | 10.0 / 5.1 | 7.0 / 2.1 | **40.1 / 176.5, 1113 underruns** |
 
-No underruns at any setting. Up to 1 ms p99, render jitter costs little
-next to 1 ms arrival jitter. Above 2 ms it dominates. **Tolerable render
-timestamp jitter for OI-3: ≤ 1 ms p99.** The device-clock position
-(`IAudioClock::GetPosition` with its QPC timestamp), with jitter far below
-0.1 ms, is preferred. The wake time is acceptable if spike S1 measures it
-at ≤ 1 ms p99.
+**OI-3: render-timestamp jitter must stay below the render period.** At
+5 ms p99 with a 2.67 ms period (B 128), the late wakes exceed the period,
+the render DLL loses the device timeline, and the slot fails. Up to 1 ms p99
+costs little. Up to 3 ms p99 it works but adds lock time. Device-clock
+positions are recommended. Wake timestamps are acceptable at S1's measured
+0.12 ms rms.
 
-### 6.5 Loss (TH-15)
+### 6.7 Loss (TH-15)
 
-48k/C480/B480/+100 ppm, with a dropout at t = 30 s:
+200 ms and 20 ms dropouts at t = 30 s (48k C480/B480 +100 ppm, 1.0 ms
+arrival), measured against `target_ms`:
 
-| Dropout | Variant | Stalls / re-primes | Back within ±0.5 ms of loop target | Against target_ms | Max \|δ\| | Clamp |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 200 ms | proposed | 1 / 1 | **0.02 s** | 17.5 s | 102.8 ppm | no |
-| 200 ms | re-prime in acquisition | 1 / 1 | 0.02 s | 17.5 s | 107.7 ppm | no |
-| 200 ms | DLL re-seeded, not shifted | 1 / 1 | **never** | never | 320.5 ppm | no |
-| 20 ms | all variants | 0 / 0 | 0.01 s | 0.01 s | 101.7 ppm | no |
-
-A 200 ms dropout runs Concealing → Stalled (debt > 50 ms) → restart request
-→ Reset → Priming → aligned Streaming. **TH-15 passes**, measured against
-the loop's effective target. The 17.5 s against raw target_ms is not loss
-recovery: target_ms jumps by 0.73 ms at t = 38 s from jitter (§4.9).
-Shifting the arrival DLL is essential.
-
-### 6.6 Effective target against target_ms
-
-| Case | Policy | Peak \|δ − d\| | rms | Max \|fill − target_ms\| |
+| Dropout | Variant | Back within ±0.5 ms | Max \|δ\| after | Clamp |
 | :--- | :--- | :--- | :--- | :--- |
-| 48k/480/480/+100 | target_ms (as written) | 60.0 ppm | 26.3 | 0.790 ms |
-| | effective target | **3.1 ppm** | 1.7 | 0.592 ms |
-| 44.1k/1024/128/−100 | target_ms | 88.4 ppm | 37.4 | 0.558 ms |
-| | effective target | **7.3 ppm** | 3.5 | 0.425 ms |
-| 48k/128/128/+300 | target_ms | 134.8 ppm | 76.8 | 1.445 ms |
-| | effective target | **4.0 ppm** | 2.6 | 1.196 ms |
-| 48k/480/480/ramp | target_ms | 77.6 ppm | 34.0 | 0.981 ms |
-| | effective target | **10.7 ppm** | 6.9 | 0.931 ms |
+| 200 ms | proposed (DLL shift, resume tracking, aligned priming) | **0.02 s** | 101.1 ppm | no |
+| 200 ms | re-prime in acquisition | 0.02 s | 104.8 ppm | no |
+| 200 ms | arrival DLL re-seeded instead of shifted | never | 303.2 ppm | no |
+| 20 ms | all variants | 0.01 s | 103.6 ppm | no |
 
-Neither policy keeps the fill within ±0.5 ms of target_ms, because
-target_ms moves faster than any loop allowed by TH-7 and TH-8 can follow.
+TH-15 passes. The round-1 "17.5 s against raw target_ms" came from target
+jitter, which the hysteresis now removes.
 
-### 6.7 TH-1 with ρ from the locked loop
+### 6.8 TH-1 / TH-2 with ρ from the locked loop
 
-The ρ sequence of a 90 s run (C 480, B 480, baseline jitter) drives the
-ASRC with a 997 Hz tone. THD+N uses N = 2^20 over the last 22 s.
+90 s runs (C480/B480, 1.0 ms arrival). THD+N is taken at N = 2^20 over the
+last 22 s, with the ρ sequence applied to the ASRC.
 
-| Conversion | ρ spread after lock | ±12 bins (±0.55 Hz) | ±2 Hz notch |
-| :--- | :--- | :--- | :--- |
-| 48k+100 ppm → 48k, custom | 6.25 ppm p-p | **−84.7 dB** | −114.8 dB |
-| same, rubato len 64 | | −84.7 dB | −114.8 dB |
-| 44.1k−100 ppm → 48k, custom | 9.51 ppm p-p | **−87.6 dB** | −112.5 dB |
-| same, rubato len 64 | | −87.6 dB | −113.6 dB |
+| Conversion | Tone | ±12-bin (±0.55 Hz) notch | ±2 Hz notch | Close-in 0.55–2 Hz |
+| :--- | :--- | :--- | :--- | :--- |
+| 48k+100 ppm → 48k | 997 Hz | −87.8 dB | **−118.7 dB** | −87.8 dBc |
+| | 19 kHz | −62.0 dB | **−93.0 dB** | −62.0 dBc |
+| 44.1k−100 ppm → 48k | 997 Hz | −92.7 dB | **−116.1 dB** | −92.7 dBc |
+| | 19 kHz | −67.1 dB | **−93.6 dB** | −67.1 dBc |
 
-**TH-1 fails with the standard notch when ρ comes from the loop.** Both
-resamplers read the same, so the cause is not the resampler. It is close-in
-FM: trim noise at 0.5–2 Hz modulates the output phase. For −100 dB at
-997 Hz, the output phase noise above 0.55 Hz must stay below 10⁻⁵ rad rms.
-That is 1.6 ns of read-position jitter. Every step of trim smoothing helped. With the 0.02 Hz DLL, no error
-low-pass gives −72 dB and τ_e = 1 s gives −85 dB. τ_e = 5 s gives −90 dB
-at a 21 ppm ρ spread, and τ_e = 10 s gives −96 dB, but the loop then rings
-(47 ppm spread). A continuous DLL-rate feed-forward was also tried. It
-passed DLL rate bias straight into δ and made the peak error worse, so
-the DLL rate only seeds the integrator at the blend. With a
-±2 Hz notch, which at N = 2^20 still counts the 4.8 Hz ASRC products,
-everything passes with 12 dB of margin. Sidebands within 2 Hz of a tone are
-"wow", not harmonic distortion. They are masked, and conventional
-measurement treats them separately. §8.9 proposes measuring the
-loop-driven TH-1 with a ±2 Hz notch and reporting the 0.55–2 Hz level
-separately (currently −85 dB).
+* rubato reads the same as the custom ASRC with the ±12-bin notch (to
+  0.1 dB), which confirms that this is loop FM, not resampler error.
+  With the ±2 Hz notch the two differ by up to 3.1 dB, which is resampler
+  floor.
+* At 19 kHz the close-in level is 25.7 dB worse than at 997 Hz, which is the
+  FM scaling 20·log10(19000/997) = 25.6 dB.
+* Equivalent playhead jitter in 0.55–2 Hz at 997 Hz: 10^(−87.8/20)·√2 /
+  (2π·997) ≈ 9 ns rms.
+* With a ±2 Hz notch, which at N = 2^20 still counts the 4.8 Hz ASRC
+  products, TH-1 has 16 dB of margin and TH-2 has 3 dB.
 
 ## 7. Open points handed on
 
-* S1 must measure the arrival-path jitter (capture callback + sender +
-  receive wake) and the render wake jitter. TH-6/TH-7 feasibility depends
-  on them (§4.6, §6.3).
-* Real jitter may be bursty or correlated. The sim draws it i.i.d. per
-  block. The M2 soak should log the DLL residuals and `σ_r`.
-* §5.6.4's 10 s maximum is a noisy statistic. The effective target makes
-  the loop tolerate it. A smoother estimator (a longer window, or a high
-  quantile plus margin) would also make `target_ms` itself stable. That is
-  left for the fold story.
+* Story `9ccfe2` must measure the arrival-path jitter (capture on C, sender,
+  network, receive wake on A). The TH-6 budget assumes ≤ 0.6 ms p99, and the
+  matrix shows what 1.0 ms costs.
+* Real jitter may be bursty or correlated, while the simulation draws it
+  i.i.d. The M2 soak should log the DLL residuals, σ_r, re-locks and
+  `target_ms` changes.
+* The acquisition wobble (§6.3) reaches the clamp. Reducing it means a lower
+  acquisition bandwidth or a lock-in that starts from d̂ once σ is moderate.
+  That is a TH-5 trade-off for the fold story.
+* The TH-7 constant-drift margin at budget is 0.2 ppm. The lock threshold
+  (2.5 ppm) was tuned on this matrix.
+* `run_flat` per-tap cost (§3.9) should be fixed in the port.
 
 ## 8. Proposed SPEC changes
 
-The fold story applies the replacement text below. Each block replaces the
-named section or row entirely. Text in [brackets] is an editorial note, not
-SPEC text.
+The fold story applies the replacement text below; the human decides each
+change. Every block replaces the named section or row entirely and carries
+a one-line justification. Text in [brackets] is an editorial note, not SPEC
+text. Only changes the data in this note supports are listed.
 
 ### 8.1 Appendix B, OI-4
 
+[Justification: §4.2–§4.3; ablation in §6.2.]
+
 ```text
-| OI-4 | DLL bandwidths and coefficients (§5.6.2) | Decided by S4 (`f5826f`, docs/design/clock-asrc.md): 0.02 Hz, ζ 0.7, least-squares start-up, burst merge 0.5 ms |
+| OI-4 | DLL bandwidths and coefficients (§5.6.2) | Decided by S4 (`f5826f`): 0.05 Hz, ζ 0.7, least-squares start-up, 0.5 ms burst merge, min-delay prefilter (min(16 bursts, 0.1 s)) on both DLLs |
 ```
 
 ### 8.2 Appendix B, OI-5
 
+[Justification: §4.6 and §6.1–§6.2.]
+
 ```text
-| OI-5 | PI gains, lock criterion, acquisition → tracking switch, slew-limit values (§5.6.3) | Decided by S4 (`f5826f`): acquisition 1 Hz / ζ 0.8; tracking design 0.065 Hz / ζ 1.2 with a 1 s error low-pass (measured 0.085 Hz, ζ 0.91); slew 20000 / 8 ppm/s; lock on DLL rate s.e. ≤ 3 ppm; 3 s blend |
+| OI-5 | PI gains, lock criterion, acquisition → tracking switch, slew-limit values (§5.6.3) | Decided by S4 (`f5826f`): acquisition 1 Hz / ζ 0.8; tracking design 0.065 Hz / ζ 1.2 with a 1 s error low-pass (measured 0.085 Hz, ζ 0.91); slew 20000 / 8 ppm/s; lock on |e| ≤ 0.01 ms and DLL rate s.e. ≤ 2.5 ppm; direct switch to the DLL rate ratio at lock |
 ```
 
 ### 8.3 Appendix B, OI-6
+
+[Justification: §3.]
 
 ```text
 | OI-6 | `rubato` vs custom; phases, Kaiser β, transition band, tap count, look-ahead `H` (§5.5.1, §5.7) | Decided by S4 (`f5826f`): custom; N = 64, L = 256, β and cutoff per §5.7 (β 14.47 at 48 kHz, 9.34 at 44.1 kHz), H = ceil(N·max(1, fs_in/fs_out)/2) = 32 for fs_in ≤ fs_out |
 ```
 
-[Also suggested for OI-3: "S4: render-timestamp jitter up to 1 ms p99 is
-tolerated; device-clock position preferred; the final choice is S1's".]
+[Also suggested for OI-3: "S4: render-timestamp jitter must stay below the
+render period; ≤ 1 ms p99 costs little; the device-clock position is
+preferred."]
 
 ### 8.4 §5.5.1 Low watermark
+
+[Justification: H from §3.1. The formula and the exemption are unchanged.]
 
 ````text
 #### 5.5.1 Low watermark
@@ -806,110 +965,145 @@ ASRC look-ahead window extends past `at`, it reads zeros instead of
 waiting for frames.
 ````
 
-[Companion edit to §5.6.4: replace `H` with 32 in the worked-example table:
-1047 (23.74 ms), 1136 (23.67 ms), 432 (9.00 ms), and max(480, 432) = 480.]
 
 ### 8.5 §5.6.2 Two DLLs and fill at a common instant
+
+[Justification: §4.2–§4.4. Without the min-delay prefilter TH-6 drops to
+90/96 (0.6 ms) and 51/96 (1.0 ms). Re-seeding instead of shifting fails
+TH-15.]
 
 ```text
 #### 5.6.2 Two DLLs and fill at a common instant
 
 * **DLL form** (both DLLs). A second-order DLL tracks a line
-  `X̂(t) = p + r·(t − t_p)` through (time, cumulative frames) pairs. On an
-  update at time `t` with value `X`: `e = X − X̂(t)`,
-  `p ← X̂(t) + k1·e`, `r ← r + k2·e`, `t_p ← t`. The gains are per unit
-  time: `k1 = min(K1·Δt, 1)` and `k2 = K2·Δt`, with `Δt` the time since the
-  previous update, `K1 = 2ζω` and `K2 = ω²`. `ω = 2π·f3dB / κ(ζ)` with
-  `κ(ζ) = √(1 + 2ζ² + √((1 + 2ζ²)² + 1))`. Values: **f3dB = 0.02 Hz,
-  ζ = 0.7** (K1 = 0.0859 s⁻¹, K2 = 0.00376 s⁻²). All state is f64.
-* **Start-up.** For the n-th update (n ≥ 2) the DLL uses the least-squares
-  gains `k1 = 2(2n − 1)/(n(n + 1))` and `k2 = 6/(n(n + 1)·T̄)`, where `T̄`
-  is the mean update spacing so far, while this `k1` exceeds `K1·Δt`. It
-  then uses the steady-state gains. The DLL is seeded at its first update
-  with `p = X` and `r` = the nominal rate.
-* **Rate and standard error.** Each DLL publishes `r` and
-  `σ_r = σ_e·√(12/(n·T²)) / r`. `σ_e` is the RMS of `e` over the last
-  2 s (exponential average) and `T` is the time since seeding.
-  `d̂ = (r_W / fs_in) / (r_Y / fs_out) − 1` is the DLL estimate of the
-  clock drift, with standard error `√(σ_r,W² + σ_r,Y²)` (§5.6.3).
-* **Arrival DLL** (network thread) over `(t_k, W_k)`. `t_k` is the
-  datagram arrival time (monotonic clock) and `W_k` the write index after
-  the write. **Burst merge:** an update less than 0.5 ms after the previous
-  one belongs to the same burst. The DLL restores the state it had before
-  the burst's first update and applies one update with the latest
-  `(t_k, W_k)`, so it tracks the write index after each burst. Inside the
-  seeding burst, the seed moves to the latest point. The DLL is updated
-  only when frames were written (§5.4 step 8). When an accepted datagram
-  starts a new timeline and the frame-index jump `fd` from `next_frame` is
-  known, the DLL is shifted by `−fd` (`p ← p − fd`), keeping its rate,
-  gains and age. A new session, epoch or format re-initialises it. It is
-  published to the render thread lock-free (seqlock or triple buffer of
-  atomics: `p`, `r`, `t_p`, `σ_r`).
-* **Render DLL** (render thread) over `(t_j, Y_j)`. `t_j` is the
-  render-block timestamp and `Y_j` the cumulative output frames. Same
-  parameters, no burst merge. The timestamp source SHOULD be the device
-  clock position (WASAPI `IAudioClock::GetPosition` with its QPC
-  timestamp). A wake-up timestamp is acceptable if its jitter is ≤ 1 ms p99
-  (spike S4; source confirmed by S1).
+  `X̂(t) = p + r·(t − t_p)` through (time, cumulative frames) points. For a
+  point `(t, X)` that reaches the loop: `e = X − X̂(t)`,
+  `p ← X̂(t) + k1·e`, `r ← r + k2·e`, `t_p ← t`. Steady-state gains are per
+  unit time: `k1 = min(K1·Δt, 1)`, `k2 = K2·Δt`, with `Δt` the time since the
+  previous point, `K1 = 2ζω`, `K2 = ω²`, `ω = 2π·f3dB/κ(ζ)` and
+  `κ(ζ) = √(1 + 2ζ² + √((1 + 2ζ²)² + 1))`. Values: **f3dB = 0.05 Hz,
+  ζ = 0.7** (K1 = 0.2147 s⁻¹, K2 = 0.02351 s⁻²). All state is f64.
+* **Start-up.** For the n-th point (n ≥ 2) the DLL uses the least-squares
+  gains `k1 = 2(2n − 1)/(n(n + 1))`, `k2 = 6/(n(n + 1)·T̄)`, where `T̄` is the
+  mean point spacing so far, while this `k1` exceeds `K1·Δt`; this ends by
+  itself at an age of about `4/K1` (18.6 s). The first point seeds `p = X`
+  and `r` = the nominal rate.
+* **Burst merge** (arrival only). Measurements less than 0.5 ms after the
+  previous one belong to the same burst; only the burst's last
+  measurement (the write index after the burst) becomes a point, emitted
+  when the next burst starts.
+* **Min-delay prefilter** (both DLLs). Points are grouped into windows of
+  `min(16 × mean point spacing, 0.1 s)`; of each window only the point with
+  the largest `X − r·t` (the earliest arrival or wake relative to the
+  current rate) reaches the loop. This relies on the delays being one-sided
+  (they can make a point late, never early).
+* **Rate and lock statistic.** Each DLL publishes `r` and
+  `σ_r = σ_e·√(12/(n·T²)) / r`: `σ_e` is the RMS of `e` over the last 2 s
+  (exponential average), `n` the points used and `T` the time since
+  seeding. `d̂ = (r_W / fs_in) / (r_Y / fs_out) − 1` estimates the drift;
+  `√(σ_r,W² + σ_r,Y²)` is the lock statistic of §5.6.3.
+* **Arrival DLL** (network thread) over `(t_k, W_k)`: `t_k` is the datagram
+  arrival time (monotonic clock), `W_k` the write index after the write;
+  updated only when frames were written (§5.4 step 8). When an accepted
+  datagram starts a new timeline and the frame-index jump `fd` from
+  `next_frame` is known, the DLL is shifted by `−fd` (`p` and pending points),
+  keeping rate, gains and age. A new session, epoch or format re-initialises
+  it. It is published to the render thread lock-free (seqlock or triple
+  buffer of atomics: `p`, `r`, `t_p`, `σ_r`).
+* **Render DLL** (render thread) over `(t_j, Y_j)`: `t_j` is the
+  render-block timestamp and `Y_j` the cumulative output frames; same
+  parameters, no burst merge. The timestamp SHOULD be the device clock
+  position (WASAPI `IAudioClock::GetPosition` with its QPC timestamp); a
+  wake-up timestamp is acceptable while its jitter stays well below the
+  render period (≤ 1 ms p99 recommended).
 * **Fill** at the render block's instant `t = t_j`, before the block is
-  processed:
-  `fill(t) = Ŵ(t) − (R + φ + ρ·(Ŷ(t) − Y_j))`, in input frames. `φ` is the
-  ASRC fractional read phase and `ρ` the ratio of the previous block. Both
-  DLLs are evaluated at the **same instant `t`**. Fill is converted to ms
-  with `/ fs_in × 1000`.
+  processed: `fill(t) = Ŵ(t) − (R + φ + ρ·(Ŷ(t) − Y_j))`, in input frames,
+  with `φ` the ASRC fractional read phase and `ρ` the previous block's ratio.
+  Both DLLs are evaluated at the **same instant `t`**. Fill is converted to
+  ms with `/ fs_in × 1000`.
 ```
 
 ### 8.6 §5.6.3 PI controller
+
+[Justification: §4.6; the direct switch is worth 21 points of TH-6 at the
+budget (§6.2); TH-5 in §6.1.]
 
 ```text
 #### 5.6.3 PI controller
 
 * **Plant and gains.** `d(fill_ms)/dt = 1000·(d − δ)` for a client clock
-  drift `d`. The controller is
-  `δ = clamp(Kp·e_f + I, −δ_max, +δ_max)`, slew-limited, with
-  `I ← I + Ki·e_f·T_block`. `e = fill_ms − target_eff_ms` and `e_f` is `e`
-  through the mode's error low-pass. `Kp = 2ζω/1000` (per ms of error) and
-  `Ki = ω²/1000`, with `ω = 2π·f3dB/κ(ζ)` (§5.6.2).
+  drift `d`. `δ = clamp(Kp·e_f + I, −δ_max, +δ_max)`, slew-limited, with
+  `I ← I + Ki·e_f·T_block`; `e = fill_ms − target_ms` (§5.6.4) and `e_f` is
+  `e` through the mode's error low-pass. `Kp = 2ζω/1000` (per ms of error),
+  `Ki = ω²/1000`, `ω = 2π·f3dB/κ(ζ)` (§5.6.2).
 
   | Mode | f3dB | ζ (design) | Kp (ppm/ms) | Ki (ppm/(ms·s)) | Error low-pass | Clamp δ_max | Slew |
   | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
   | Acquisition | 1.0 Hz | 0.8 | 4603 | 8277 | none | 2000 ppm | 20000 ppm/s |
   | Tracking | 0.065 Hz | 1.2 | 349.0 | 21.15 | first order, τ = 1.0 s | 500 ppm | 8 ppm/s |
 
-  With the low-pass, the tracking loop measures f3dB = 0.085 Hz, with a
-  15 % step overshoot (the overshoot of a pure PI loop with ζ = 0.91), so it
-  meets TH-5.
+  With the low-pass the tracking loop measures f3dB = 0.085 Hz with a 15 %
+  step overshoot (that of a pure PI loop with ζ = 0.91), meeting TH-5.
 * **Anti-windup:** `I` does not accumulate in a block where `δ` is at the
   clamp or at the slew limit.
-* **Lock criterion** (acquisition → blend). All of the following, held
-  continuously for 0.5 s: at least 1 s in acquisition; the error averaged
-  over 0.5 s is within ±0.05 ms; and the DLLs' combined rate standard
-  error (§5.6.2) is ≤ 3 ppm.
-* **Blend.** When the criterion is met, set `I = d̂` (§5.6.2). Over 3 s, ω
-  and the slew limit glide geometrically from their acquisition to their
-  tracking values, ζ glides linearly, and the error low-pass time
-  constant glides linearly from 0 to 1 s. At each gain change, add
-  `(Kp_old − Kp_new)·e_f` to `I`, so `δ` stays continuous. The clamp stays
-  at 2000 ppm. **The loop is locked when the blend ends** (TH-6 to TH-10).
-* **Effective target.** In acquisition, `target_eff_ms = target_ms`
-  (§5.6.4). When the blend starts, `target_eff_ms` is set to the current
-  fill. After that, at each block it moves toward `target_ms` by at most
-  `0.002 ms/s × T_block`. If `target_ms − target_eff_ms > 2 ms`, the loop
-  returns to acquisition (with `I` kept and `target_eff_ms = target_ms`).
+* **Lock criterion** (acquisition → tracking), all held continuously for
+  0.5 s: at least 0.5 s in acquisition; the error averaged over 0.5 s within
+  ±0.01 ms; the DLL lock statistic (§5.6.2) ≤ 2.5 ppm. A change of
+  `target_ms` restarts the hold.
+* **Lock switch.** When the criterion is met: `δ = I = d̂` (§5.6.2, clamped
+  to ±500 ppm), the tracking gains, clamp and slew apply at once, and the
+  tracking error low-pass starts from 0. The loop is **locked** from that
+  block (TH-6 to TH-10; TH-8 is measured from the next block).
+* **Target changes after lock.** Any change of `target_ms` (§5.6.4) returns
+  the loop to acquisition with `I` kept; it locks again by the same
+  criterion.
 * **Start of Streaming.** On Priming → Streaming, the render thread
   advances the read position by
-  `max(0, min(fill − target_frames, (W − R) − W_low))` frames, the integer
-  part discarded from the ring and the fraction set as `φ`, so the loop
-  starts with zero error. The first Streaming of a session starts in
-  acquisition with `I = 0`. A re-prime within the same session (after a
-  stall, gap reset or EndOfStream) resumes in tracking with `I` = the last
-  locked trim if the loop had locked, and otherwise starts in acquisition
-  with that seed. Either way, `target_eff_ms = target_ms`.
+  `max(0, min(fill − target_frames, (W − R) − W_low))` frames (integer part
+  discarded from the ring, fraction into `φ`), so the loop starts with zero
+  error. The first Streaming of a session starts in acquisition with
+  `I = 0`. A re-prime within the same session resumes in tracking with
+  `δ = I` = the last locked trim if the loop had locked, otherwise in
+  acquisition with that seed.
 * Frozen (no update) in Priming, Concealing, Stalled and Idle.
 * Each block, `ρ` is computed in f64 and handed to the ASRC.
 ```
 
-### 8.7 §5.7 ASRC
+### 8.7 §5.6.4 Adaptive buffer target (additional; replaces the bullets after the worked examples' formula block)
+
+[Justification: §4.8, §6.5. As written, `target_ms` steps by 0.5–1.3 ms
+with 1 ms jitter and drives the trim 68–136 ppm off the drift; the
+hysteresis version passes TH-7/TH-10 against `target_ms` itself, re-buffers
+a burst increase in 3.5 s, falls within 30 s after a burst decrease, and
+never re-locked in 192 matrix runs. Cost: up to 3.9 ms (0.6 ms jitter) or
+5.0 ms (1.0 ms) above the as-written value.]
+
+```text
+`required_frames` is the `target_frames` of the formula above.
+`target_frames` (and `target_ms`) used by priming and the PI follow it with
+hysteresis:
+
+* `period_ms` is the median of the last 32 inter-arrival intervals of at
+  least 0.5 ms (the burst period). A burst-size change is assumed when
+  `observed_burst_ms > 1.5 × period_ms` and `> period_ms + 5`.
+* `head_ms = max(1.0, 1.5 × (observed_burst_ms − period_ms))`, or 1.0 during
+  a burst-size change, rounded up to a multiple of 0.25 ms; `head` is in
+  `fs_in` frames, rounded up.
+* **Rise (immediate):** if `required_frames > target_frames`,
+  `target_frames = required_frames + head`, where `head` is never smaller
+  than the head of the previous rise unless a burst-size change is
+  assumed. A rise of more than 2 ms re-buffers (§5.5.2).
+* **Fall (bounded):** if `target_frames − required_frames > 2 × head` holds
+  continuously for 20 s, `target_frames = required_frames + head`.
+* Until the clock loop first locks, `target_frames = required_frames + head`
+  with `head` non-decreasing.
+* `target_ms = target_frames / fs_in × 1000`. The PI uses it directly.
+```
+
+### 8.8 §5.7 ASRC
+
+[Justification: §3; unchanged from round 1 apart from the measurement
+bullet's 20–24 kHz report and the port notes.]
 
 ```text
 ### 5.7 ASRC (amendment 6)
@@ -956,33 +1150,45 @@ waiting for frames.
   `±(12 + 7)·fs/N` (±13.9 Hz at 2^16, ±0.87 Hz at 2^20). 44.1 kHz → 48 kHz
   products are 300 Hz apart, so 2^16 is enough there. Band and notch
   arguments are validated: an empty or invalid band is an error, never
-  −∞ dB.
+  −∞ dB. TH-4 reports the 20–24 kHz alias level next to the in-band
+  figure. With `ρ` driven by the clock loop, TH-1/TH-2 use a ±2 Hz notch at
+  N = 2^20 and the 0.55–2 Hz level is reported separately (§5.11).
 ```
 
-### 8.8 Companion edits (outside the required list, recommended)
 
+### 8.9 Companion edits (outside the required list)
+
+* **§5.5.2 (new bullet, re-buffer).** "When `target_ms` rises by more than
+  2 ms (§5.6.4) in Streaming or Concealing, the render thread fades out
+  over `F` frames and returns to Priming without discarding frames; the
+  read position is kept. It leaves Priming as in §5.6.3 (Start of
+  Streaming)." [Justification: without it, a burst increase from 480 to
+  1024 frames produced 1229 underruns in 60 s under either target policy
+  (§4.8). With it: 1 underrun, back in tracking after 3.5 s.]
 * **§5.3.4, Priming row, Exit column:** "When available frames ≥ target
-  frames (§5.6.4): Streaming, with a 2 ms fade-in, after discarding the
-  excess above target (§5.6.3); clock loop as in §5.6.3 (acquisition, or
-  tracking on a locked re-prime)."
+  frames (§5.6.4) and both DLLs have a point: Streaming, with a 2 ms
+  fade-in, after discarding the excess above target (§5.6.3); clock loop
+  as in §5.6.3." [Justification: the loop starts at e ≈ 0 (§4.6).]
 * **§5.5.3, last bullet:** "On a re-prime within the same session, the
-  clock loop resumes as in §5.6.3 (tracking with the last locked trim if
-  it had locked)."
-* **§5.4 step 5:** when a timeline starts with a known frame-index jump,
-  shift the arrival DLL by `−fd` (§5.6.2).
+  clock loop resumes as in §5.6.3." [Justification: TH-15 (§6.7).]
+* **§5.4 step 5:** shift the arrival DLL by `−fd` when a timeline starts
+  with a known frame-index jump (§5.6.2). [Justification: re-seeding
+  fails TH-15 (§6.7).]
+* **§5.6.4 worked examples:** replace `H` with 32: 1047 (23.74 ms), 1136
+  (23.67 ms), 432 (9.00 ms), and max(480, 432) = 480. These are
+  `required_frames`; `target_frames` adds the head. [Justification: §4.9.]
 
-### 8.9 Threshold revisions (§5.11)
+### 8.10 Threshold revisions (§5.11)
 
-| ID | Current | Proposed | Justification |
+| ID | Current | Proposed | One-line justification |
 | :--- | :--- | :--- | :--- |
-| TH-1 | measured at a fixed ratio | add: "With `ρ` driven by the locked loop, THD+N ≤ −100 dB with a ±2 Hz notch at N = 2^20; the level of products within 0.55–2 Hz of the tone is reported (−85 dB in S4)" | §6.7: the standard notch counts loop wow. ±2 Hz still sees the 4.8 Hz ASRC products |
-| TH-4 | "alias products of input tones above 24 kHz are ≤ −90 dB" | "...alias products **that land in 20 Hz–20 kHz** are ≤ −90 dB" | Consistent with TH-1/TH-2. The literal reading needs N ≥ 69 (§3.5). Alternative: keep the wording and use N = 80 with f_stop = fs_out/2 when downsampling |
-| TH-6 | lock within 10 s | "lock within 20 s with arrival-timestamp jitter ≤ 1 ms p99 (within 10 s at ≤ 0.5 ms p99)" | §4.6 information limit. 96/96 pass at 20 s |
-| TH-7 | ±5 ppm | "peak ≤ 20 ppm and rms ≤ 10 ppm (60 s scenario after lock)" | 96/96 pass. 20 ppm is 0.035 cents. TH-10 holds the fill regardless |
-| TH-10 | within ±0.5 ms of target_ms | "within ±0.5 ms of the loop's effective target (§5.6.3), which is never more than 2 ms below target_ms" | §4.9 and §6.6: target_ms itself steps by up to 0.8 ms with 1 ms jitter |
-| TH-15 | "fill returns to within ±0.5 ms of target" | "...of the loop's effective target..." | Same as TH-10. The measured return is 0.02 s |
+| TH-1 | fixed ratio only | Add: "With `ρ` driven by the locked loop, THD+N ≤ −100 dB at N = 2^20 with a ±2 Hz notch, and the level within 0.55–2 Hz of the 997 Hz tone ≤ −80 dBc" | Measured −116.1 dB and −87.8 dBc. The standard notch counts loop wow; ±2 Hz still sees the 4.8 Hz ASRC products |
+| TH-2 | fixed ratio only | Add: "Loop-driven THD+N ≤ −90 dB with a ±2 Hz notch, close-in level ≤ −54 dBc at 19 kHz" | Measured −93.0 dB and −62.0 dBc. The FM scaling from 997 Hz is +25.6 dB |
+| TH-4 | "alias products of input tones above 24 kHz are ≤ −90 dB" | "... alias products that land in 20 Hz–20 kHz are ≤ −90 dB; the 20–24 kHz level is reported" | 64 taps give −139.9 dB in band but −18.2 dB at 23.5 kHz. Literal compliance needs N ≈ 80 when downsampling (+0.17 ms) |
+| TH-6 | lock within 10 s | "within 10 s at arrival-timestamp jitter ≤ 0.6 ms p99 and render-timestamp jitter ≤ 0.1 ms p99; within 20 s up to 3 ms p99" | 96/96 at budget (worst 9.9 s). Jitter grid worst 18.5 s at ≤ 3 ms |
+| TH-7 | ±5 ppm | "±5 ppm for constant drift at the TH-6 jitter budget; ±10 ppm while the drift ramps at ≤ 1 ppm/s" | Constant 80/80 at budget (worst 4.8 ppm, thin margin). Ramp worst 7.0 ppm, bound a/(ζω) = 9.3 ppm |
+| TH-10 | ±0.5 ms of `target_ms` | Unchanged wording; `target_ms` per the new §5.6.4 | 96/96, worst 0.055 ms |
+| TH-15 | ±0.5 ms of target within 5 s, no clamp | Unchanged wording; `target_ms` per the new §5.6.4 | 200 ms dropout: 0.02 s, max 101 ppm |
 
-If TH-6 and TH-7 are to stay as written, the alternative is a jitter
-budget. With 10 ms bursts both pass at an arrival jitter of 0.1 ms p99
-(lock 5.3 s, 2.9 ppm). The budget for TH-6 is about 0.66 ms p99 (§4.6), to
-be checked against spike S1's measurements.
+The round-1 proposals TH-6 "20 s at 1 ms", TH-7 "20 ppm peak / 10 ppm rms"
+and "TH-10/TH-15 against the effective target" are withdrawn.

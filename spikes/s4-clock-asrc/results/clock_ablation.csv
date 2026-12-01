@@ -1,0 +1,13 @@
+Configuration,Arrival p99 (ms),TH-6 pass,Worst lock (s),TH-7 pass,TH-7 constant drift,Worst const (ppm),Worst ramp peak / rms (ppm),Underruns
+first draft (Gate 2 round 1),1.0,32/96,18.4,39/96,39/80,12.9,20.8 / 8.6,0
+proposed,1.0,91/96,11.7,83/96,76/80,7.4,9.5 / 3.3,0
+"proposed, no min-delay prefilter",1.0,51/96,15.8,52/96,52/80,11.1,16.3 / 5.0,0
+"proposed, min-delay on arrival only",1.0,91/96,11.7,82/96,75/80,7.8,9.9 / 3.3,0
+"proposed, least squares capped at 10 s",1.0,91/96,11.7,81/96,77/80,7.4,9.5 / 3.3,0
+"proposed, 3 s blend instead of switch",1.0,59/96,14.7,83/96,75/80,8.0,7.3 / 3.2,0
+first draft (Gate 2 round 1),0.6,48/96,13.4,52/96,52/80,18.2,11.3 / 8.2,0
+proposed,0.6,96/96,9.9,91/96,80/80,4.8,7.0 / 3.1,0
+"proposed, no min-delay prefilter",0.6,90/96,11.0,72/96,71/80,7.5,9.4 / 4.2,0
+"proposed, min-delay on arrival only",0.6,96/96,9.9,90/96,79/80,5.6,7.0 / 3.1,0
+"proposed, least squares capped at 10 s",0.6,96/96,9.9,84/96,80/80,4.8,7.9 / 3.1,0
+"proposed, 3 s blend instead of switch",0.6,75/96,12.9,89/96,79/80,5.8,7.4 / 3.1,0
