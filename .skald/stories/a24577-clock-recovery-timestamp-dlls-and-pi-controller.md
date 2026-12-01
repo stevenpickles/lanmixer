@@ -1,0 +1,24 @@
+---
+title: "Clock recovery: timestamp DLLs and PI controller"
+status: "ready"
+rank: 190
+tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
+blocked_by: ["1d69af", "842a4d", "f5826f"]
+created_at: "2026-12-01T15:03:19Z"
+updated_at: "2026-12-01T15:06:49Z"
+---
+## Requirements
+
+Implement the S4 design: DLLs on arrival and render timelines, fill estimate at a common
+instant including ASRC fractional phase, PI controller with acquisition/tracking bandwidths,
+clamp and slew limits.
+
+Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
+
+## Acceptance
+
+- [ ] Lock within 10 s and steady trim within ±5 ppm of true drift under block I/O 48/128/480/1024
+- [ ] Trim clamped (±500 ppm tracking, ±2000 ppm acquisition) and slew ≤ 10 ppm/s after lock
+- [ ] Filtered fill within ±0.5 ms of target after lock
+- [ ] Reset re-primes without NaN
+- [ ] No allocation (harness)
