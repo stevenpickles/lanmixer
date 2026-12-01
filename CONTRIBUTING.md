@@ -68,6 +68,26 @@ allocator.
 Every `unsafe` block needs a `// SAFETY:` comment explaining why it is
 sound.
 
+## Signal analysis
+
+Quality claims (THD+N, level, alias products) are measured with
+`lanmixer_testkit::analysis`, never with ad-hoc FFT code. Method: `f64`
+radix-2 FFT, 7-term Blackman-Harris window, fundamental taken as the peak
+bin near the nominal frequency, a notch of +/-12 bins around it, and
+THD+N = power in 20 Hz-20 kHz outside the notch divided by power inside it.
+Use a record of at least N = 2^16 samples (a power of two; shorter records
+raise the floor and widen the bins). Levels are dBFS with a full-scale
+sine at 0 dB; `tone_level_db` sums the window main lobe, so it is accurate
+to far better than 0.01 dB wherever the tone falls between bins.
+
+Noise floors: an `f64` 997 Hz sine at -1 dBFS measures about -165 dB. The
+same sine rounded to `f32` measures about -153 dB (f32 input noise floor),
+so f32 storage alone is far below the -100 dB TH thresholds; anything
+worse than that comes from the processing under test.
+
+The analysis helpers allocate. Never call them inside `assert_no_alloc`;
+capture the output first, then analyse it after the closure returns.
+
 ## Local checks
 
 Once the Cargo workspace exists, run these before opening a PR:

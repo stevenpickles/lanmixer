@@ -1,12 +1,12 @@
 ---
 title: "Signal-analysis test utilities (FFT, THD+N)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-analysis"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T16:04:42Z"
+updated_at: "2026-12-01T16:09:51Z"
 ---
 ## Requirements
 
@@ -17,12 +17,12 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] THD+N of an f64 997 Hz sine at −1 dBFS, fs 48 kHz, N = 2^16 measures ≤ −140 dB
-- [ ] Sine plus one harmonic at −60, −80, −100 dBc measures within 0.5 dB; sine plus seeded white noise of known in-band power within 0.5 dB
-- [ ] Band limits honoured: a 30 kHz component at fs 96 kHz is excluded from 20 Hz–20 kHz THD+N, and `tone_level_db` reports it within 0.1 dB
-- [ ] `tone_level_db` accurate to ≤ 0.01 dB for non-bin-centred tones 20 Hz–20 kHz (needed for TH-3)
-- [ ] FFT self-test against a naive DFT (N = 64) and Parseval
-- [ ] New "Signal analysis" section in CONTRIBUTING before "Local checks": method, minimum N, f32-input noise floor, and not calling analysis inside `assert_no_alloc`
+- [x] THD+N of an f64 997 Hz sine at −1 dBFS, fs 48 kHz, N = 2^16 measures ≤ −140 dB
+- [x] Sine plus one harmonic at −60, −80, −100 dBc measures within 0.5 dB; sine plus seeded white noise of known in-band power within 0.5 dB
+- [x] Band limits honoured: a 30 kHz component at fs 96 kHz is excluded from 20 Hz–20 kHz THD+N, and `tone_level_db` reports it within 0.1 dB
+- [x] `tone_level_db` accurate to ≤ 0.01 dB for non-bin-centred tones 20 Hz–20 kHz (needed for TH-3)
+- [x] FFT self-test against a naive DFT (N = 64) and Parseval
+- [x] New "Signal analysis" section in CONTRIBUTING before "Local checks": method, minimum N, f32-input noise floor, and not calling analysis inside `assert_no_alloc`
 
 ## Gate 1 decisions (Fable)
 
@@ -38,3 +38,11 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## [fable] 2026-12-01 16:04 UTC · decision
 Gate 1: APPROVE WITH CHANGES. Acceptance, decisions and out-of-scope recorded in story body.
+
+## [sonnet-analysis] 2026-12-01 16:09 UTC · handoff
+Implemented lanmixer_testkit::analysis (crates/lanmixer-testkit/src/analysis.rs); no new deps, Cargo.lock unchanged.
+API: sine(fs,freq,amp,n), multi_tone(fs,&[(f,a)],n), to_f64(&[f32]), white_noise(seed,rms,n) (seeded uniform, splitmix64), fft(re,im), blackman_harris7(n), Spectrum::new(&[f64],fs) (+bin_hz/peak_bin/power), thd_n_db(sig,fs,f0,f_lo,f_hi), tone_level_db(sig,fs,f), band_power_db(sig,fs,f_lo,f_hi), max_spur_db(sig,fs,f_lo,f_hi,exclude). Levels: dBFS, amp 1.0 sine = 0 dB. Length must be a power of two (panics otherwise); use N>=2^16.
+Method per Gate 1: f64 radix-2, periodic BH7 (Albrecht coefficients; a3=0.06592544638803; checked sum=1 and alternating sum ~6e-8), peak bin +-3 of nominal, notch +-12 bins. tone_level_db/max_spur_db sum power over +-5 bins (main lobe +-4) and normalise by N*sum(w^2), so no scalloping error.
+Measured: THD+N floor f64 997 Hz -1 dBFS fs48k N=2^16 = -165.0 dB (f32-rounded input -153.4 dB). Harmonics -60/-80/-100 dBc -> -60.0000/-80.0000/-100.0000 dB. Seeded noise rms 1e-3/1e-4/1e-5 measured -56.807/-76.796/-96.814 vs expected -56.790/-76.790/-96.790 (<=0.025 dB). tone_level_db worst error 1.0e-7 dB over 120 off-bin tones 20 Hz-20 kHz at 48k/96k plus half-bin cases (limit 0.01). 30 kHz at fs 96k excluded from 20-20k THD+N and read within 0.1 dB.
+Caveat: max_spur_db reports a lobe-summed level, so it suits tonal spurs; on a noise floor it over-reads (documented). band_power_db treats DC/Nyquist bins like others (irrelevant in practice).
+Timings (analysis tests only): debug 3.8 s, release 0.9 s; full workspace debug test ~19 s wall including compile. Below the 10 s threshold. fmt/clippy/test (debug+release)/doc all clean with --locked. CONTRIBUTING: new "Signal analysis" section before "Local checks" only.
