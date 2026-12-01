@@ -5,7 +5,7 @@ rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "a24577", "acdf5f"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T19:31:34Z"
+updated_at: "2026-12-01T21:08:49Z"
 ---
 ## Requirements
 
@@ -28,3 +28,12 @@ From e103f6 Gate 2 fix round 1: SPEC §5.5 now has an explicit per-block order: 
 
 ## [claude] 2026-12-01 19:28 UTC · context
 Depends on 88fc99 (slot ring raised to 57,600 frames) landing first.
+
+## [claude] 2026-12-01 19:59 UTC · context
+From 0b18ec Gate 1: AsrcKernel is built off the render thread; 6e253b (with 891428) owns kernel caching. Keep ring read index == Asrc::next_input(); map discard_to/refill_history to Asrc::seek, foreign Reset/format change/Stalled to Asrc::reset; check max_out against WASAPI periods. From a24577 Gate 1: use SlotClock::pre_block/post_block and RenderDll::on_block; ingest gains an ArrivalSink hook.
+
+## [opus-spec] 2026-12-01 20:03 UTC
+From 68b97d: SPEC §5.5.3 'Final segment after a re-buffer' (with the §5.3.4 Priming-row exception) adds a Priming -> Streaming exit after a re-buffer, when an EOS or a same-generation Reset is at the front of the pending list. The PLC change is story ed78ef. On that exit the consumer must NOT apply prime_skip or the Start-of-Streaming loop rules. The loop stays frozen, because a final segment is pending. The §7 M1 pause/resume resume delay is now bounded by target_ms + 2 render periods, measured to the first nonzero-gain frame of the new timeline.
+
+## [claude] 2026-12-01 21:08 UTC · context
+From PR #50 Gate 2 (Fable): (a) ρ returned by SlotClock::post_block applies to the NEXT block (one-block lag). (b) On device reopen, force a re-prime of Streaming slots rather than in-place restart (stale backlog takes ~100 s to burn off at the clamp). (c) Call ArrivalClock::set_capture_block_frames on the network thread before the first datagram of each generation. (d) After a Primed block apply plc::prime_skip and pass the adjusted read position to post_block. (e) Render side must load W and drain events before reading the DLL tuple/burst word. (f) From PR #49: re-read Asrc::next_input() after every process/seek and discard the ring to it; handle/count SeekBackward.

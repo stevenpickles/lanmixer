@@ -30,6 +30,15 @@
 //! 7. `END_OF_STREAM`;
 //! 8. arrival bookkeeping and `W` publication.
 //!
+//! **Clock hook** ([`ArrivalSink`], a24577). For every accepted datagram,
+//! `pre` runs after the classification and the space checks, before
+//! `idle` is cleared and before any push or `W` store, with an
+//! [`ArrivalPre`] (flags, `fd`, `frame_count`); `post` runs with the
+//! [`Arrival`] just before `W` is published. Clock recovery uses `pre` to
+//! shift, re-phase or re-initialise the arrival DLL and publish it before
+//! the `Reset` is pushed, and `post` to update the DLL and the burst
+//! estimator and publish the burst word before `W` (SPEC §5.6.2, §5.6.4).
+//!
 //! Every datagram that passes step 4 is *accepted*: it counts as an arrival
 //! (`idle = false`, `stalled_since = 0`, `last_accept_time`) and returns an
 //! [`Arrival`], even if it is then dropped for overrun or event overflow.
@@ -305,6 +314,67 @@ pub struct Arrival {
     pub interval_valid: bool,
 }
 
+/// Classification of one accepted datagram, handed to
+/// [`ArrivalSink::pre`] (a24577 Gate 1 decision 3). `pre` runs after the
+/// step-5 classification and the step-6 space checks, and before any event
+/// push, frame write, `idle` change or `W` store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrivalPre {
+    /// Arrival time, monotonic ns (the `now_ns` passed in).
+    pub t_ns: u64,
+    /// Slot generation of the tracking record.
+    pub generation: u32,
+    /// Stream epoch of the slot format.
+    pub epoch: u8,
+    /// Stream sample rate of the slot format, Hz.
+    pub fs_in: u32,
+    /// The datagram carries `RESET_STREAM`.
+    pub reset_stream: bool,
+    /// The tracking record had `idle = true` when the datagram arrived.
+    pub idle: bool,
+    /// The sequence check was skipped (`seq_synced = false`): the first
+    /// datagram of a binding, or a baseline after a `late_run` resync.
+    pub resync_baseline: bool,
+    /// This datagram pushes a `Reset` (a timeline start that is carried
+    /// out, not dropped for overrun or event overflow).
+    pub timeline_start: bool,
+    /// Frames are written for this datagram (`false` on an overrun or
+    /// event-overflow drop).
+    pub writes: bool,
+    /// `delta(frame_index, next_frame)` against the tracking record,
+    /// computed for every accepted datagram, also when a timeline start is
+    /// already pending. Meaningless for the first datagram of a binding.
+    pub fd: i32,
+    /// Header `frame_count`.
+    pub frame_count: u32,
+    /// Same as [`Arrival::interval_valid`].
+    pub interval_valid: bool,
+}
+
+/// Clock-recovery hook called by [`SlotIngest::on_datagram`] for every
+/// accepted datagram (a24577 Gate 1 decision 3). Both calls run on the
+/// network thread and must not allocate, lock or block.
+///
+/// * [`pre`](Self::pre) runs before any `Reset` push or `W` store, so state
+///   it publishes (Release) is visible to a render thread that sees the
+///   `Reset`.
+/// * [`post`](Self::post) runs after the frames are written and before `W`
+///   is published (Release), so a word it stores (Release) is visible to a
+///   render thread that sees the new `W`.
+///
+/// `()` is the no-op sink.
+pub trait ArrivalSink {
+    /// Classification of the accepted datagram; see [`ArrivalPre`].
+    fn pre(&mut self, pre: &ArrivalPre);
+    /// The arrival record; called once per accepted datagram, after `pre`.
+    fn post(&mut self, arrival: &Arrival);
+}
+
+impl ArrivalSink for () {
+    fn pre(&mut self, _pre: &ArrivalPre) {}
+    fn post(&mut self, _arrival: &Arrival) {}
+}
+
 /// Why a datagram was dropped before it was accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropReason {
@@ -451,7 +521,10 @@ impl SlotIngest {
 
     /// Ingests one datagram that passed `packet::decode` (SPEC §5.4 steps
     /// 1-8). `src_ip` is the datagram's source address and `now_ns` its
-    /// arrival time (monotonic ns since server start).
+    /// arrival time (monotonic ns since server start). `sink` receives
+    /// [`ArrivalSink::pre`] and [`ArrivalSink::post`] for every accepted
+    /// datagram; pass `&mut ()` for none.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_datagram(
         &mut self,
         shared: &StreamShared,
@@ -460,6 +533,7 @@ impl SlotIngest {
         header: &Header,
         payload: &[u8],
         now_ns: u64,
+        sink: &mut impl ArrivalSink,
     ) -> IngestOutcome {
         // The header is handed in directly, so re-check the decode
         // invariants the rest of this function relies on.
@@ -514,38 +588,32 @@ impl SlotIngest {
         }
 
         // Step 5: classify (no mutation of ring, queue or timeline yet).
+        // `fd` is computed even when a start is pending (clock recovery
+        // needs it for the timeline-start rules, §5.6.2).
         let fc = u64::from(header.frame_count);
         let free = self.frames.free_frames() as u64;
-        let action = if self.t.new_timeline || header.flags & FLAG_RESET_STREAM != 0 {
+        let fd = delta(header.frame_index, self.t.next_frame);
+        let reset_stream = header.flags & FLAG_RESET_STREAM != 0;
+        let action = if self.t.new_timeline || reset_stream {
             Action::Start { forced: false }
-        } else {
-            let fd = delta(header.frame_index, self.t.next_frame);
-            if fd > 0 {
-                let len = fd.unsigned_abs();
-                if len > gap_limit_frames(slot.fs_in) || u64::from(len) + fc > free {
-                    Action::Start { forced: true }
-                } else {
-                    Action::Gap(len)
-                }
-            } else if fd == 0 && ds == 0 {
-                Action::Contiguous
-            } else {
-                // ds > 0 with fd <= 0 (inconsistent), or ds = 0 with fd < 0
-                // (overlap).
+        } else if fd > 0 {
+            let len = fd.unsigned_abs();
+            if len > gap_limit_frames(slot.fs_in) || u64::from(len) + fc > free {
                 Action::Start { forced: true }
+            } else {
+                Action::Gap(len)
             }
+        } else if fd == 0 && ds == 0 {
+            Action::Contiguous
+        } else {
+            // ds > 0 with fd <= 0 (inconsistent), or ds = 0 with fd < 0
+            // (overlap).
+            Action::Start { forced: true }
         };
         let eos = header.flags & FLAG_END_OF_STREAM != 0;
-
-        // Accepted: arrival bookkeeping (steps 5 and 8) happens even if the
-        // datagram is then dropped for space.
-        self.t.idle = false;
-        shared.stalled_since.store(0, Ordering::Release);
         let interval_valid = self.t.has_arrival
             && action == Action::Contiguous
             && now_ns.saturating_sub(self.t.last_accept_ns) < STALL_DETECT_NS;
-        self.t.last_accept_ns = now_ns;
-        self.t.has_arrival = true;
 
         // Space checks before any write (step 6, §5.3.3).
         let events_needed = usize::from(action != Action::Contiguous) + usize::from(eos);
@@ -554,14 +622,40 @@ impl SlotIngest {
             _ => fc,
         };
         let overflow = self.events.free() < events_needed;
-        if overflow || free < frames_needed {
+        let dropped = overflow || free < frames_needed;
+
+        // Clock-recovery hook: before `idle` is cleared and before any push
+        // or `W` store (a24577 decision 3).
+        sink.pre(&ArrivalPre {
+            t_ns: now_ns,
+            generation: self.t.generation,
+            epoch: slot.epoch,
+            fs_in: slot.fs_in,
+            reset_stream,
+            idle: self.t.idle,
+            resync_baseline: !was_synced,
+            timeline_start: !dropped && matches!(action, Action::Start { .. }),
+            writes: !dropped,
+            fd,
+            frame_count: u32::from(header.frame_count),
+            interval_valid,
+        });
+
+        // Accepted: arrival bookkeeping (steps 5 and 8) happens even if the
+        // datagram is then dropped for space.
+        self.t.idle = false;
+        shared.stalled_since.store(0, Ordering::Release);
+        self.t.last_accept_ns = now_ns;
+        self.t.has_arrival = true;
+
+        if dropped {
             // A timeline start requested by RESET_STREAM stays pending, as
             // one from `new_timeline` does, so the next accepted datagram
             // is never spliced onto the old timeline.
-            if header.flags & FLAG_RESET_STREAM != 0 {
+            if reset_stream {
                 self.t.new_timeline = true;
             }
-            let arrival = self.publish(shared, now_ns, 0, interval_valid);
+            let arrival = self.publish(shared, now_ns, 0, interval_valid, sink);
             return if overflow {
                 self.counters.event_overflow = self.counters.event_overflow.wrapping_add(1);
                 IngestOutcome::EventOverflow(arrival)
@@ -627,7 +721,7 @@ impl SlotIngest {
 
         // Step 8.
         let written = self.w.wrapping_sub(w_before);
-        IngestOutcome::Written(self.publish(shared, now_ns, written, interval_valid))
+        IngestOutcome::Written(self.publish(shared, now_ns, written, interval_valid, sink))
     }
 
     /// The network thread's per-pass stall check for this slot (SPEC
@@ -677,21 +771,25 @@ impl SlotIngest {
         reason
     }
 
-    /// Step 8 tail: publish `W` and build the arrival record.
+    /// Step 8 tail: build the arrival record, run the clock hook's `post`,
+    /// then publish `W` (so whatever `post` stores is visible before `W`).
     fn publish(
         &self,
         shared: &StreamShared,
         now_ns: u64,
         frames_written: u64,
         interval_valid: bool,
+        sink: &mut impl ArrivalSink,
     ) -> Arrival {
-        shared.write_index.store(self.w, Ordering::Release);
-        Arrival {
+        let arrival = Arrival {
             t_ns: now_ns,
             w_after: self.w,
             frames_written,
             interval_valid,
-        }
+        };
+        sink.post(&arrival);
+        shared.write_index.store(self.w, Ordering::Release);
+        arrival
     }
 }
 
@@ -826,6 +924,45 @@ mod tests {
         }
     }
 
+    /// What the [`Probe`] sink saw on the last accepted datagram.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Rec {
+        pre: Option<ArrivalPre>,
+        post: Option<Arrival>,
+        /// Queued events and published `W` when `pre` ran.
+        events_at_pre: usize,
+        w_at_pre: u64,
+        /// Queued events and published `W` when `post` ran.
+        events_at_post: usize,
+        w_at_post: u64,
+        calls: u32,
+    }
+
+    /// Records the hook calls together with what the render side could see
+    /// at that moment.
+    struct Probe<'a> {
+        ec: &'a EventConsumer<IngestEvent>,
+        shared: &'a StreamShared,
+        rec: &'a mut Rec,
+    }
+
+    impl ArrivalSink for Probe<'_> {
+        fn pre(&mut self, pre: &ArrivalPre) {
+            assert!(self.rec.calls.is_multiple_of(2), "pre after pre");
+            self.rec.calls += 1;
+            self.rec.pre = Some(*pre);
+            self.rec.events_at_pre = self.ec.len();
+            self.rec.w_at_pre = self.shared.load_write_index();
+        }
+        fn post(&mut self, arrival: &Arrival) {
+            assert!(!self.rec.calls.is_multiple_of(2), "post without pre");
+            self.rec.calls += 1;
+            self.rec.post = Some(*arrival);
+            self.rec.events_at_post = self.ec.len();
+            self.rec.w_at_post = self.shared.load_write_index();
+        }
+    }
+
     struct Rig {
         ing: SlotIngest,
         fc: FrameConsumer,
@@ -833,6 +970,7 @@ mod tests {
         shared: StreamShared,
         slot: SlotSnapshot,
         now: u64,
+        rec: Rec,
     }
 
     impl Rig {
@@ -850,18 +988,31 @@ mod tests {
                 shared: StreamShared::new(),
                 slot,
                 now: 0,
+                rec: Rec::default(),
             }
         }
 
         fn feed_from(&mut self, d: &Dg, ip: Ipv4Addr) -> IngestOutcome {
             let Self {
                 ing,
+                ec,
                 shared,
                 slot,
                 now,
+                rec,
                 ..
             } = self;
-            assert_no_alloc(|| ing.on_datagram(shared, slot, ip, &d.header, &d.payload, *now))
+            *rec = Rec::default();
+            let mut probe = Probe { ec, shared, rec };
+            let o = assert_no_alloc(|| {
+                ing.on_datagram(shared, slot, ip, &d.header, &d.payload, *now, &mut probe)
+            });
+            let accepted = o.arrival().is_some();
+            assert_eq!(self.rec.calls, if accepted { 2 } else { 0 });
+            if let Some(a) = o.arrival() {
+                assert_eq!(self.rec.post, Some(a));
+            }
+            o
         }
 
         fn feed(&mut self, d: &Dg) -> IngestOutcome {
@@ -1885,6 +2036,119 @@ mod tests {
         assert_eq!(IngestOutcome::Overrun(a).arrival(), Some(a));
         assert_eq!(IngestOutcome::EventOverflow(a).arrival(), Some(a));
         assert_eq!(IngestOutcome::Dropped(DropReason::Late).arrival(), None);
+    }
+
+    // ---- Clock-recovery hook (a24577 decision 3) ---------------------------
+
+    fn pre(r: &Rig) -> ArrivalPre {
+        r.rec.pre.expect("pre ran")
+    }
+
+    #[test]
+    fn hook_pre_runs_before_reset_push_and_idle_clear() {
+        let mut r = Rig::new();
+        r.now = 7 * MS;
+        written(r.feed(&dg(0, 0, 48, 0)));
+        let p = pre(&r);
+        assert!(p.idle && p.resync_baseline && p.timeline_start && p.writes);
+        assert!(!p.reset_stream && !p.interval_valid);
+        assert_eq!(
+            (p.t_ns, p.generation, p.epoch, p.fs_in),
+            (7 * MS, 1, 0, 48_000)
+        );
+        assert_eq!(p.frame_count, 48);
+        // `pre` saw no Reset and the old W; `post` saw the Reset but not
+        // the new W (it is published after `post`).
+        assert_eq!((r.rec.events_at_pre, r.rec.w_at_pre), (0, 0));
+        assert_eq!((r.rec.events_at_post, r.rec.w_at_post), (1, 0));
+        assert_eq!(r.rec.post.map(|a| a.w_after), Some(48));
+        assert_eq!(r.shared.load_write_index(), 48);
+        assert!(!r.ing.is_idle());
+
+        r.now = 8 * MS;
+        written(r.feed(&dg(1, 48, 48, 0)));
+        let p = pre(&r);
+        assert!(!p.idle && !p.resync_baseline && !p.timeline_start && p.writes);
+        assert!(p.interval_valid);
+        assert_eq!(p.fd, 0);
+        assert_eq!((r.rec.w_at_pre, r.rec.w_at_post), (48, 48));
+        assert_eq!(r.shared.load_write_index(), 96);
+    }
+
+    #[test]
+    fn hook_fd_is_computed_when_a_start_is_pending() {
+        // After END_OF_STREAM (start pending, idle).
+        let mut r = Rig::new();
+        r.prime(0, 0, 2);
+        written(r.feed(&dg(2, 96, 48, EOS)));
+        assert!(r.ing.is_idle() && r.ing.timeline_pending());
+        r.now = 500 * MS;
+        written(r.feed(&dg(3, 144 + 4800, 48, 0)));
+        let p = pre(&r);
+        assert!(p.idle && p.timeline_start && !p.resync_baseline);
+        assert_eq!(p.fd, 4800);
+
+        // After a stall (start pending, not idle).
+        let mut r = Rig::new();
+        r.prime(0, 0, 2);
+        r.now = 60 * MS;
+        assert!(r.poll());
+        written(r.feed(&dg(2, 96 + 480, 48, 0)));
+        let p = pre(&r);
+        assert!(!p.idle && p.timeline_start && !p.interval_valid);
+        assert_eq!(p.fd, 480);
+
+        // RESET_STREAM with a backwards frame index.
+        let mut r = Rig::new();
+        r.prime(0, 0, 2);
+        written(r.feed(&dg(2, 0, 48, RESET)));
+        let p = pre(&r);
+        assert!(p.reset_stream && p.timeline_start && !p.idle);
+        assert_eq!(p.fd, -96);
+    }
+
+    #[test]
+    fn hook_sees_dropped_starts_as_not_started() {
+        let mut r = Rig::with(slot(48_000, 2), 30, 16);
+        written(r.feed(&dg(0, 0, 20, 0)));
+        assert!(matches!(
+            r.feed(&dg(1, 20, 48, RESET)),
+            IngestOutcome::Overrun(_)
+        ));
+        let p = pre(&r);
+        assert!(p.reset_stream && !p.timeline_start && !p.writes);
+        assert_eq!(r.rec.post.map(|a| a.frames_written), Some(0));
+        // Overrun on a forced start (resync baseline after a new binding):
+        // nothing started, and the next one is still a baseline.
+        let mut r = Rig::with(slot(48_000, 2), 30, 16);
+        assert!(matches!(
+            r.feed(&dg(0, 0, 48, 0)),
+            IngestOutcome::Overrun(_)
+        ));
+        let p = pre(&r);
+        assert!(p.idle && p.resync_baseline && !p.timeline_start && !p.writes);
+        written(r.feed(&dg(5, 0, 20, 0)));
+        let p = pre(&r);
+        assert!(!p.idle && p.resync_baseline && p.timeline_start);
+    }
+
+    #[test]
+    fn hook_unit_sink_is_a_no_op() {
+        let (fp, _fc) = frame_ring(64);
+        let (ep, _ec) = event_queue(4);
+        let mut ing = SlotIngest::new(fp, ep);
+        let shared = StreamShared::new();
+        let d = dg(0, 0, 8, 0);
+        let o = ing.on_datagram(
+            &shared,
+            &slot(48_000, 2),
+            PEER,
+            &d.header,
+            &d.payload,
+            0,
+            &mut (),
+        );
+        assert_eq!(written(o).w_after, 8);
     }
 
     // ---- Seeded randomized test -----------------------------------------------------------

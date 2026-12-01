@@ -484,6 +484,15 @@ impl PlcCore {
         self.dropped
     }
 
+    /// A known final segment is pending: an `EndOfStream` or a
+    /// same-generation `Reset` is at the front of the pending list (SPEC
+    /// §5.5.3). The clock loop is frozen in Streaming while this holds
+    /// (§5.6.3); read it after [`Self::block`].
+    #[must_use]
+    pub fn final_segment_pending(&self) -> bool {
+        !self.rebuffer_allowed()
+    }
+
     /// `W_low` for block size `b` and look-ahead `h` at the bound rate.
     #[must_use]
     pub fn w_low(&self, b: u32, h: u32) -> u64 {
