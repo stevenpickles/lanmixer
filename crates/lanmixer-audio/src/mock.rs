@@ -35,7 +35,13 @@
 //! ```
 //!
 //! computed from `k` on every block, never accumulated, so rounding never
-//! builds up. With `jitter_ns = J > 0`, each block's delivery is delayed by
+//! builds up. With [`BlockSizes::Variable`], the integer frame position
+//! takes the place of `k · B`: a capture block covering frames `[n, n + L)`
+//! is due at `t0 + round((n + L) · 1e9 / …)` and a playback block starting
+//! at frame `n` at `t0 + round(n · 1e9 / …)`. Each block's length `L` is
+//! drawn from the seed before its jitter.
+//!
+//! With `jitter_ns = J > 0`, each block's delivery is delayed by
 //! a seeded uniform `0..=J` ns and clamped to be no earlier than the previous
 //! delivery, so timestamps stay non-decreasing and within `[ideal,
 //! ideal + J]`. Jitter moves delivery timestamps only: frame counts and
@@ -49,10 +55,17 @@
 //!
 //! Steady-state stepping does not allocate: buffers are allocated when a
 //! device is created. The mock does take an internal (uncontended) lock
-//! around each callback so that `stop` can wait for an in-flight callback;
-//! the callback itself must still follow the crate's real-time contract.
-//! The playback output tap and WAV writes run after the render callback
-//! returns, on the same thread, never inside it.
+//! around each callback so that `stop` can wait for an in-flight callback.
+//! That lock is a test-harness exception, not a pattern for real backends
+//! (see the crate docs); the callback itself must still follow the crate's
+//! real-time contract. The playback output tap and WAV writes run after the
+//! render callback returns, on the same thread, never inside it.
+//!
+//! Calling `start`, `stop` or [`MockPlayback::set_output_tap`] on a stream
+//! from inside that stream's own callback or output tap panics with a
+//! message instead of hanging. On the virtual clock the panic propagates
+//! out of [`VirtualClock::run_until`]; on the wall-clock driver it aborts
+//! the process, like any callback panic.
 
 mod engine;
 mod rng;
@@ -82,6 +95,74 @@ pub const MAX_BLOCK_MS: u32 = 40;
 /// Largest allowed `jitter_ns`: 40 ms. Not a SPEC key; chosen to match the
 /// block-duration limit.
 pub const MAX_JITTER_NS: u64 = 40_000_000;
+/// Largest allowed [`BlockSizes::Variable`] `max_frames`: four times
+/// [`MAX_BLOCK_FRAMES`]. Deliberately above the §3.3 block limits, so tests
+/// can deliver over-long blocks.
+pub const MAX_VARIABLE_BLOCK_FRAMES: u32 = 4 * MAX_BLOCK_FRAMES;
+
+/// How long each delivered block is. Test-only; not a SPEC key.
+///
+/// The trait contract lets a backend deliver (capture) or request
+/// (playback) blocks whose length differs from
+/// [`period_frames`](AudioCapture::period_frames) and from block to block,
+/// with no upper bound (WASAPI loopback packets, PipeWire quantum changes).
+/// `Variable` exercises that: runtimes under test must handle short blocks
+/// and over-long blocks (process them in sub-blocks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlockSizes {
+    /// Every block is exactly `block_frames` long.
+    #[default]
+    Fixed,
+    /// Each block's length is a seeded uniform draw from
+    /// `min_frames..=max_frames`, independent of `block_frames` (which stays
+    /// the nominal [`period_frames`](AudioCapture::period_frames)).
+    /// `1 ≤ min_frames ≤ max_frames ≤` [`MAX_VARIABLE_BLOCK_FRAMES`]; neither
+    /// bound is limited to 40 ms.
+    Variable {
+        /// Shortest block, in frames.
+        min_frames: u32,
+        /// Longest block, in frames.
+        max_frames: u32,
+    },
+}
+
+impl BlockSizes {
+    fn validate(self) -> Result<(), AudioError> {
+        match self {
+            Self::Fixed => Ok(()),
+            Self::Variable {
+                min_frames,
+                max_frames,
+            } => {
+                if min_frames == 0
+                    || min_frames > max_frames
+                    || max_frames > MAX_VARIABLE_BLOCK_FRAMES
+                {
+                    Err(invalid(
+                        "block_sizes",
+                        format!(
+                            "Variable {{ min_frames: {min_frames}, max_frames: {max_frames} }} \
+                             needs 1 <= min_frames <= max_frames <= {MAX_VARIABLE_BLOCK_FRAMES}"
+                        ),
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    /// Applies the variable-length option to `timing`.
+    fn apply(self, timing: Timing) -> Timing {
+        match self {
+            Self::Fixed => timing,
+            Self::Variable {
+                min_frames,
+                max_frames,
+            } => timing.with_variable_blocks(min_frames, max_frames),
+        }
+    }
+}
 
 /// Which time base drives a mock stream.
 #[derive(Debug, Clone)]
@@ -103,10 +184,10 @@ impl Pacing {
 }
 
 /// Parameters of a [`MockCapture`]. Ranges follow SPEC §3.3
-/// (`client.mock.*`); `jitter_ns` and `seed` are test-only.
+/// (`client.mock.*`); `jitter_ns`, `block_sizes` and `seed` are test-only.
 ///
 /// `Default` gives the SPEC defaults: 48 kHz stereo, 997 Hz at −20 dBFS,
-/// 480-frame blocks, no drift, no jitter, seed 0.
+/// fixed 480-frame blocks, no drift, no jitter, seed 0.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MockCaptureParams {
     /// Stream rate; one of [`SAMPLE_RATES`].
@@ -119,11 +200,16 @@ pub struct MockCaptureParams {
     pub level_dbfs: f64,
     /// Device clock error, −1000.0–+1000.0 ppm (positive: fast).
     pub drift_ppm: f64,
-    /// Frames per block, 16–4096 and at most 40 ms at `sample_rate`.
+    /// Frames per block, 16–4096 and at most 40 ms at `sample_rate`. The
+    /// nominal [`period_frames`](AudioCapture::period_frames); also the
+    /// length of every block unless `block_sizes` is variable.
     pub block_frames: u32,
+    /// Fixed or seeded variable block lengths.
+    pub block_sizes: BlockSizes,
     /// Maximum extra delivery delay per block, 0–[`MAX_JITTER_NS`].
     pub jitter_ns: u64,
-    /// Seed for the sine's start phase and the jitter sequence.
+    /// Seed for the sine's start phase, the variable block lengths and the
+    /// jitter sequence.
     pub seed: u64,
 }
 
@@ -136,6 +222,7 @@ impl Default for MockCaptureParams {
             level_dbfs: -20.0,
             drift_ppm: 0.0,
             block_frames: 480,
+            block_sizes: BlockSizes::Fixed,
             jitter_ns: 0,
             seed: 0,
         }
@@ -160,13 +247,15 @@ impl MockCaptureParams {
         check_f64("level_dbfs", self.level_dbfs, -120.0, 0.0)?;
         check_f64("drift_ppm", self.drift_ppm, -1000.0, 1000.0)?;
         check_block_frames(self.block_frames, self.sample_rate)?;
+        self.block_sizes.validate()?;
         check_jitter(self.jitter_ns)
     }
 }
 
 /// Parameters of a [`MockPlayback`].
 ///
-/// `Default`: 48 kHz stereo, 480-frame blocks, no drift, no jitter, seed 0.
+/// `Default`: 48 kHz stereo, fixed 480-frame blocks, no drift, no jitter,
+/// seed 0.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MockPlaybackParams {
     /// Device rate; one of [`SAMPLE_RATES`].
@@ -175,11 +264,15 @@ pub struct MockPlaybackParams {
     pub channels: u16,
     /// Device clock error, −1000.0–+1000.0 ppm (positive: fast).
     pub drift_ppm: f64,
-    /// Frames per block, 16–4096 and at most 40 ms at `sample_rate`.
+    /// Frames per block, 16–4096 and at most 40 ms at `sample_rate`. The
+    /// nominal [`period_frames`](AudioPlayback::period_frames); also the
+    /// length of every block unless `block_sizes` is variable.
     pub block_frames: u32,
+    /// Fixed or seeded variable block lengths.
+    pub block_sizes: BlockSizes,
     /// Maximum extra delivery delay per block, 0–[`MAX_JITTER_NS`].
     pub jitter_ns: u64,
-    /// Seed for the jitter sequence.
+    /// Seed for the variable block lengths and the jitter sequence.
     pub seed: u64,
 }
 
@@ -190,6 +283,7 @@ impl Default for MockPlaybackParams {
             channels: 2,
             drift_ppm: 0.0,
             block_frames: 480,
+            block_sizes: BlockSizes::Fixed,
             jitter_ns: 0,
             seed: 0,
         }
@@ -212,6 +306,7 @@ impl MockPlaybackParams {
         }
         check_f64("drift_ppm", self.drift_ppm, -1000.0, 1000.0)?;
         check_block_frames(self.block_frames, self.sample_rate)?;
+        self.block_sizes.validate()?;
         check_jitter(self.jitter_ns)
     }
 }
@@ -293,11 +388,12 @@ fn check_jitter(jitter_ns: u64) -> Result<(), AudioError> {
     Ok(())
 }
 
-/// Mock capture stream: a seeded sine in fixed-size blocks.
+/// Mock capture stream: a seeded sine in fixed-size or variable blocks.
 ///
-/// Every block has exactly `block_frames` frames, so
-/// [`period_frames`](AudioCapture::period_frames) equals the slice length.
-/// See the [module docs](self) for the timing model.
+/// With [`BlockSizes::Fixed`] every block has exactly `block_frames`
+/// frames, so [`period_frames`](AudioCapture::period_frames) equals the
+/// slice length; with [`BlockSizes::Variable`] it does not. See the
+/// [module docs](self) for the timing model.
 pub struct MockCapture {
     stream: Stream,
     format: StreamFormat,
@@ -318,13 +414,13 @@ impl MockCapture {
             cycles_per_frame: params.frequency_hz / f64::from(params.sample_rate),
             phase0: rng.next_f64(),
         };
-        let timing = Timing::new(
+        let timing = params.block_sizes.apply(Timing::new(
             params.sample_rate,
             params.channels,
             params.block_frames,
             params.drift_ppm,
             params.jitter_ns,
-        );
+        ));
         Ok(Self {
             stream: Stream::new(pacing.clock(), timing, Kind::Capture(sine), rng),
             format: StreamFormat {
@@ -363,11 +459,15 @@ impl AudioCapture for MockCapture {
     }
 }
 
-/// Mock playback stream: pulls fixed-size blocks at its own pace.
+/// Mock playback stream: pulls fixed-size or variable blocks at its own
+/// pace.
 ///
-/// The block passed to the render callback is zeroed first (real backends
-/// make no such promise). Rendered audio is discarded unless an
-/// [output tap](Self::set_output_tap) is set.
+/// The contents of the block passed to the render callback are unspecified
+/// by the trait. The mock pre-fills it with **NaN** on the virtual clock, so
+/// a render callback that leaves samples unwritten shows up in the
+/// [output tap](Self::set_output_tap) and fails tests, and with zeros on
+/// the wall-clock driver (silence for a runtime that under-fills). Rendered
+/// audio is discarded unless an output tap is set.
 pub struct MockPlayback {
     stream: Stream,
     format: StreamFormat,
@@ -382,13 +482,13 @@ impl MockPlayback {
     /// [`AudioError::InvalidParameter`] if `params` is out of range.
     pub fn new(params: &MockPlaybackParams, pacing: &Pacing) -> Result<Self, AudioError> {
         params.validate()?;
-        let timing = Timing::new(
+        let timing = params.block_sizes.apply(Timing::new(
             params.sample_rate,
             params.channels,
             params.block_frames,
             params.drift_ppm,
             params.jitter_ns,
-        );
+        ));
         Ok(Self {
             stream: Stream::new(
                 pacing.clock(),
@@ -455,7 +555,8 @@ impl AudioPlayback for MockPlayback {
 /// * [`stop`](AudioPlayback::stop) (and `Drop`, ignoring errors) flushes and
 ///   finalizes the RIFF, `fact` and `data` sizes. A file left by a crash may
 ///   have unfinalized sizes. Write errors are latched and reported by
-///   `stop`.
+///   `stop`, which still patches the sizes (best effort) to cover the
+///   complete frames on disk.
 /// * The data chunk is capped at the WAV 4 GiB limit (about 3 h at 48 kHz);
 ///   later blocks are dropped and `stop` reports it.
 pub struct WavSink {
