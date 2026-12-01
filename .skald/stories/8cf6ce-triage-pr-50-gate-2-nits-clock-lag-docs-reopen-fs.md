@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #50 Gate 2 nits (clock ρ-lag docs, reopen fs_out, mutant tests)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0", "triage"]
 blocked_by: ["070a65"]
 assignee: "opus-clockfix"
 created_at: "2026-12-01T21:08:15Z"
-updated_at: "2026-12-01T21:38:01Z"
+updated_at: "2026-12-01T22:01:24Z"
 ---
 ## Requirements
 
@@ -20,7 +20,7 @@ Non-blocking Gate 2 findings from PR #50 (a24577, clock core), Fable — code si
 
 ## Acceptance
 
-- [ ] Items 1-5 applied with tests; each new test fails against its mutant; checks green
+- [x] Items 1-5 applied with tests; each new test fails against its mutant; checks green
 
 ## [opus-spec2] 2026-12-01 21:18 UTC
 From 070a65 (SPEC clock follow-ups), what the code must change. Line numbers are on branch feature/070a65/spec-clock-followups.
@@ -45,3 +45,27 @@ Also (from PR #51 Gate 2 round 2): fix the PiLoop::target_moved comment — ē r
 
 ## [claude] 2026-12-01 21:38 UTC · decision
 Gate 1: Fable-authored follow-up from PR #50/#51 Gate 2; treated as pre-reviewed (PLAN §3).
+
+## [opus-clockfix] 2026-12-01 22:01 UTC · handoff
+Done: clock code fixes from PR #50/#51 Gate 2 (requirements 1-5 plus the later notes; δ lag, not ρ lag).
+
+API changes (lanmixer_dsp::clock / plc), for 6e253b and aa635f:
+- `PreBlock` gains `pub rho: f64`: the ratio THIS block renders with, ρ_nom(fs_in of this block, current fs_out)·(1+δ_prev). Feed it to `BlockInput::rho`. The consumer no longer carries ρ between blocks.
+- `SlotClock::post_block(&PostBlockInput)` now returns `()` (was `-> f64`, the stale next-block ρ). The δ it leaves is the new `SlotClock::delta() -> f64` (fraction; TH-8/TH-9 are judged on it). `delta_ppm()` is unchanged.
+- `PostBlockInput` gains `pub rebuffer_fade_latched: bool` = `PlcCore::rebuffer_fade_latched()` read after `PlcCore::block`.
+- `SlotClock::rho()` is now the current block's ρ (set by pre_block; ρ_nom with δ = 0 after on_device_open; 1.0 = ρ_nom(fs_out, fs_out) before the first pre_block). Not touched by post_block.
+- `SlotClock::on_device_open()` -> `on_device_open(fs_out: u32)`: fs_out, ρ_nom, T_block, W_low and required_frames follow the new rate; PI restarts, not locked, `streamed = false` unconditionally, δ_prev = 0, target kept.
+- New `PlcCore::rebuffer_fade_latched() -> bool` (fading_to == Rebuffer).
+- New `PlcCore::on_device_open(fs_out: u32)`: F and ρ_nom follow fs_out; Streaming/Concealing -> Priming with R kept (no discard_to), debt and any latched fade dropped, no `rebuffered`; Priming/Stalled/Idle keep state; pending events kept. 6e253b's reopen sequence: `RenderDll::on_device_open(fs)`, then per slot `PlcCore::on_device_open(fs)` and `SlotClock::on_device_open(fs)`, before the first block on the new device.
+Internal: `delta_used` reset in new_generation and on_device_open; fs_in change clears Target at the first update whose fs_in differs from the previous UPDATE's (field `target_fs_in`, reset per generation), lock kept; `streaming` field removed; PiLoop::target_moved doc fixed (ē restarts from the same block's e).
+
+Tests (clock/tests.rs, Rig generalised: fs_in, fs_out, b, skip, fade_latched): idle_rephase_does_not_feed_the_pause_to_s, primed_block_errs_at_the_post_skip_position, target_change_restarts_hold_and_reacquire_restarts_the_average, sigma_r_formula_and_infinite_until_three_points (hand-computed 1.036013574663286e-4), latched_rebuffer_fade_has_no_reacquire_effect (B = 48 at 48 kHz), fs_in_rebind_exit_block_uses_the_new_rho_nom (48->96), fs_in_change_clears_the_target_at_the_first_update_at_the_new_rate, device_open_at_a_new_fs_out, device_open_restarts_the_loop_as_first_streaming (rewritten), slot_clock_rho_before_and_at_the_first_block; new_generation test asserts ρ = 1 (δ reset). plc.rs: rebuffer_fade_latched_spans_the_fade_blocks, device_open_reprimes_streaming_and_concealing_with_r_kept. clock_ingest.rs adapted (pre.rho, rebuffer_fade_latched), still under assert_no_alloc.
+Mutation check (scripted, each mutant applied then the target test run): 20 mutants all killed, including the old ρ-from-post_block behaviour (exit block got 1.00006 instead of 2.00012), last_offer reset in the Rephased branch, post-skip fill recompute, target_moved in apply_reacquire and pre-lock, hold reset in target_moved, σ_r formula (12->6, no /r), reopen fs_out/δ/streamed, new_generation δ, latched flag, fs_in clear and compare-with-last-update, and the PlcCore entry points.
+Equivalent mutant noted: `hold = 0` in PiLoop::reacquire is unobservable (hold is always 0 in tracking); the hold restart is pinned through target_moved instead.
+
+Checks (--locked): fmt, clippy -D warnings, doc -D warnings, test debug + release green. The lanmixer-audio wall_clock_* mock tests flaked under full-workspace parallel load (pass alone and with --test-threads=1); that crate is untouched.
+
+SPEC gaps / notes (SPEC not edited):
+- PlcCore::on_device_open takes no R; it relies on floor <= R in Streaming/Concealing (the Concealing re-buffer path clamps floor.min(r) defensively). If 6e253b can reach Streaming with floor > R, add an `r` argument.
+- SPEC does not say what happens to a latched fade (watermark, re-buffer or final segment) at a reopen; the code drops it and lets the ordinary Priming discard pending events, which matches "a pending EndOfStream or Reset discards as in Priming".
+- Observation, not verified against other stories: PlcCore's Priming always applies pending events; the §5.5.3 "final-segment exit after a re-buffer" does not appear to be implemented in plc.rs.

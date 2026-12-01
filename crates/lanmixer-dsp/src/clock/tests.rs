@@ -113,19 +113,31 @@ fn min_delay_window_steps_the_earliest_point() {
 
 #[test]
 fn sigma_r_formula_and_infinite_until_three_points() {
+    // Points every 100 ms: the window is min(16·S, 0.1 s) = 0.1 s, so each
+    // point closes the window and steps the previous one.
+    //   seed (0, 0): n = 1, r = 48000.
+    //   step (0.1 s, 4801), stepped at 0.2 s: e = 4801 − 4800 = 1, n = 2,
+    //     T = 0.1, least squares k1 = 1, k2 = 6/(2·3·0.1) = 10, so
+    //     p = 4801, r = 48010, σ_e² = 0.05·1 = 0.05.
+    //   step (0.2 s, 9604), stepped at 0.3 s: e = 9604 − (4801 + 4801) = 2,
+    //     n = 3, T = 0.2, k2 = 6/(3·4·0.1) = 5, so r = 48020,
+    //     σ_e² = 0.05 + 0.05·(4 − 0.05) = 0.2475.
+    //   σ_r = √0.2475 · √(12/(3·0.2²)) / 48020 = √0.2475 · 10 / 48020
+    //       = 1.036013574663286e-4.
     let mut d = Dll::render(48_000);
-    for j in 0..60u64 {
-        // One-sided jitter whose floor varies per window, so σ_e > 0.
-        d.measure(j * 10 * MS + ((j / 10) * 7 % 5) * 50 * US, 480.0 * j as f64);
-        if d.points() < 3 {
-            assert!(d.sigma_r().is_infinite());
-        }
+    for (t, x) in [(0, 0.0), (100 * MS, 4801.0), (200 * MS, 9604.0)] {
+        d.measure(t, x);
+        assert!(d.sigma_r().is_infinite(), "n < 3");
     }
-    assert!(d.points() >= 3);
-    let n = d.points() as f64;
-    let expect = d.var.sqrt() * (12.0 / (n * d.age * d.age)).sqrt() / d.rate();
-    assert_eq!(d.sigma_r(), expect);
-    assert!(d.sigma_r().is_finite() && d.sigma_r() > 0.0);
+    assert_eq!(d.points(), 2);
+    close(d.rate(), 48_010.0, 1e-9);
+    d.measure(300 * MS, 14_406.0);
+    assert_eq!(d.points(), 3);
+    close(d.rate(), 48_020.0, 1e-9);
+    close(d.age_s(), 0.2, 1e-15);
+    close(d.var, 0.2475, 1e-15);
+    close(d.sigma_r(), 1.036_013_574_663_286e-4, 1e-18);
+    assert_eq!(d.snapshot().sigma_r, d.sigma_r());
 }
 
 #[test]
@@ -832,18 +844,27 @@ fn target_falls_after_20_s() {
 /// Render-side harness: 48 kHz in and out, B = 480 (10 ms), H = 32, burst
 /// word 10 ms / 10 ms. The arrival line is published each block so that
 /// `fill = target_frames (previous block) + off` at the block instant.
+/// `fs_in` and `b` may be changed; the arrival rate follows `fs_in`.
 struct Rig {
     shared: ClockShared,
     render: RenderDll,
     clock: SlotClock,
-    j: u64,
     r: u64,
     phi: f64,
     state: StreamState,
     generation: Option<u32>,
+    fs_in: u32,
+    fs_out: u32,
+    b: u32,
+    /// Frames the consumer skipped after the block's step 4 (the
+    /// start-of-Streaming skip), reported to `post_block`.
+    skip: u64,
+    t_ns: u64,
+    y: u64,
     drift: f64,
     off: f64,
     arrival_point: bool,
+    fade_latched: bool,
     last_pre: Option<PreBlock>,
 }
 
@@ -857,20 +878,40 @@ impl Rig {
             shared,
             render: RenderDll::new(48_000),
             clock: SlotClock::new(48_000, None),
-            j: 0,
             r: 100_000,
             phi: 0.0,
             state: StreamState::Priming,
             generation: Some(1),
+            fs_in: 48_000,
+            fs_out: 48_000,
+            b: B,
+            skip: 0,
+            t_ns: 0,
+            y: 0,
             drift: 0.0,
             off: 0.0,
             arrival_point: true,
+            fade_latched: false,
             last_pre: None,
         }
     }
 
     fn t(&self) -> u64 {
-        self.j * 10 * MS
+        self.t_ns
+    }
+
+    fn input(&self) -> PreBlockInput {
+        PreBlockInput {
+            t_ns: self.t_ns,
+            y: self.y,
+            state: self.state,
+            generation: self.generation,
+            fs_in: self.fs_in,
+            b: self.b,
+            h: 32,
+            r: self.r,
+            phi: self.phi,
+        }
     }
 
     fn block(
@@ -879,46 +920,34 @@ impl Rig {
         cause: Option<Cause>,
         rebuffered: bool,
         final_pending: bool,
-    ) -> f64 {
-        let t = self.t();
-        let y = self.j * u64::from(B);
+    ) {
+        let (t, y) = (self.t_ns, self.y);
         self.render.on_block(t, y);
         let target = self.clock.target_frames() as f64;
         self.shared.publish_dll(&DllSnapshot {
             has_point: self.arrival_point,
             p: self.r as f64 + target + self.off,
-            r: 48_000.0 * (1.0 + self.drift),
+            r: f64::from(self.fs_in) * (1.0 + self.drift),
             t_p_ns: t,
             sigma_r: 0.0,
         });
-        let pre = self.clock.pre_block(
-            &self.shared,
-            &self.render,
-            &PreBlockInput {
-                t_ns: t,
-                y,
-                state: self.state,
-                generation: self.generation,
-                fs_in: 48_000,
-                b: B,
-                h: 32,
-                r: self.r,
-                phi: self.phi,
-            },
-        );
+        let inp = self.input();
+        let pre = self.clock.pre_block(&self.shared, &self.render, &inp);
         self.last_pre = Some(pre);
-        let rho = self.clock.post_block(&PostBlockInput {
+        self.clock.post_block(&PostBlockInput {
             after,
             cause,
             rebuffered,
-            r: self.r,
+            r: self.r + self.skip,
             phi: self.phi,
             final_segment_pending: final_pending,
+            rebuffer_fade_latched: self.fade_latched,
         });
         self.state = after;
-        self.j += 1;
-        self.r += u64::from(B);
-        rho
+        self.r += self.skip + u64::from(self.b);
+        self.skip = 0;
+        self.t_ns += u64::from(self.b) * 1_000_000_000 / u64::from(self.fs_out);
+        self.y += u64::from(self.b);
     }
 
     fn stream(&mut self, n: u32) {
@@ -936,7 +965,7 @@ impl Rig {
 
     fn lock(&mut self) {
         self.prime();
-        for _ in 0..300 {
+        for _ in 0..3000 {
             if self.clock.locked_once() {
                 return;
             }
@@ -972,7 +1001,11 @@ fn first_streaming_starts_in_acquisition_and_locks_to_d_hat() {
     assert!((95..=105).contains(&blocks), "lock after {blocks} blocks");
     assert_eq!(g.clock.mode(), Mode::Tracking);
     close(g.clock.delta_ppm(), 100.0, 1e-6);
-    close(g.clock.rho(), 1.0 + 100e-6, 1e-12);
+    // The lock block's δ is the next block's ratio (one-block δ lag).
+    let d = g.clock.delta();
+    g.stream(1);
+    assert_eq!(g.pre().rho, 1.0 + d);
+    assert_eq!(g.clock.rho(), g.pre().rho);
     assert_eq!(g.clock.reacquires(), 0);
     close(g.clock.fill_ms().unwrap(), g.clock.target_ms(), 1e-9);
 }
@@ -992,7 +1025,7 @@ fn frozen_with_a_final_segment_or_without_a_point() {
     g.prime();
     g.stream(60);
     let before = g.clock.pi().clone();
-    let rho = g.block(StreamState::Streaming, None, false, true);
+    g.block(StreamState::Streaming, None, false, true);
     let after = g.clock.pi();
     assert_eq!(
         (
@@ -1016,10 +1049,10 @@ fn frozen_with_a_final_segment_or_without_a_point() {
             before.mode()
         )
     );
-    assert_eq!(rho, 1.0 + before.delta(), "ρ from the held δ");
     // No arrival point: frozen, no fill, not ready.
     g.arrival_point = false;
     g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0 + before.delta(), "ρ from the held δ");
     assert_eq!(g.clock.pi().delta(), before.delta());
     assert_eq!(g.clock.pi().time_in_mode_s(), before.time_in_mode_s());
     assert!(!g.pre().clocks_ready && g.pre().fill_frames.is_none());
@@ -1247,12 +1280,15 @@ fn target_is_not_updated_while_idle() {
 #[test]
 fn new_generation_clears_target_and_lock() {
     let mut g = Rig::new();
+    g.drift = 60e-6;
     g.lock();
     g.raise_burst();
     g.stream(1);
     assert!(g.clock.locked_once());
+    assert!(g.clock.delta() != 0.0);
     g.generation = Some(2);
     g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0, "δ = 0 for a new generation");
     assert!(!g.clock.locked_once());
     assert_eq!(g.clock.target().held(), 360, "held restarted from 0");
     g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
@@ -1262,34 +1298,39 @@ fn new_generation_clears_target_and_lock() {
 
 #[test]
 fn device_open_restarts_the_loop_as_first_streaming() {
-    // While Streaming: restarts in place, acquisition from 0, not locked.
+    // While Streaming: the loop restarts (acquisition, δ = I = 0, not
+    // locked), ρ = ρ_nom at once, and the next Start of Streaming is a
+    // first one even though the slot was streaming (§5.6.2).
     let mut g = Rig::new();
     g.drift = 60e-6;
     g.lock();
     g.stream(5);
-    g.clock.on_device_open();
-    assert_eq!(
-        (g.clock.mode(), g.clock.pi().delta()),
-        (Mode::Acquisition, 0.0)
-    );
+    let target = g.clock.target_frames();
+    g.clock.on_device_open(48_000);
+    g.render.on_device_open(48_000);
+    assert_eq!((g.clock.mode(), g.clock.delta()), (Mode::Acquisition, 0.0));
+    assert_eq!(g.clock.rho(), 1.0);
     assert!(!g.clock.locked_once());
+    assert_eq!(g.clock.target_frames(), target, "target kept");
+    // A consumer that kept streaming (no re-prime) moves δ; the next
+    // Start of Streaming still starts from δ = I = 0.
     g.off = 2.0;
     g.stream(3);
-    // A later re-prime before the new lock resumes in acquisition from the
-    // last trim (the stream had already started).
-    let d = g.clock.pi().delta();
+    assert!(g.clock.delta() != 0.0);
     g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.off = 0.0;
     g.prime();
     assert_eq!(g.clock.mode(), Mode::Acquisition);
-    assert!(d != 0.0);
+    assert_eq!((g.clock.delta(), g.clock.pi().integrator()), (0.0, 0.0));
 
     // While Priming: the next Start of Streaming is a first one.
     let mut g = Rig::new();
     g.drift = 60e-6;
     g.lock();
     g.block(StreamState::Priming, Some(Cause::Reset), false, false);
-    g.clock.on_device_open();
+    g.clock.on_device_open(48_000);
     g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0, "δ = 0 after the reopen");
     g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
     assert_eq!(g.clock.mode(), Mode::Acquisition);
     assert!(g.clock.pi().delta().abs() < 300e-6, "started from 0");
@@ -1297,12 +1338,49 @@ fn device_open_restarts_the_loop_as_first_streaming() {
 }
 
 #[test]
+fn device_open_at_a_new_fs_out() {
+    // 48 kHz in; the device reopens at 96 kHz out while Streaming. The
+    // consumer re-primes the slot (PlcCore::on_device_open).
+    let mut g = Rig::new();
+    g.drift = 60e-6;
+    g.lock();
+    g.stream(5);
+    assert!(g.clock.delta() != 0.0);
+    let held = g.clock.target().held();
+    g.fs_out = 96_000;
+    g.render.on_device_open(96_000);
+    g.clock.on_device_open(96_000);
+    assert_eq!(g.clock.rho(), 0.5, "ρ_nom of the new rates, δ = 0");
+    g.state = StreamState::Priming;
+    g.block(StreamState::Priming, None, false, false);
+    // ρ_nom, δ = 0; the pre-lock target uses the new fs_out (render
+    // period 5 ms, W_low at 96 kHz out).
+    assert_eq!(g.pre().rho, 0.5);
+    let (fresh, _) = fresh_head(10_000_000, 10_000_000, 48_000);
+    assert_eq!(
+        g.clock.target_frames(),
+        required_frames(10_000_000, 48_000, 96_000, B, 32, None) + held.max(fresh)
+    );
+    assert_ne!(
+        required_frames(10_000_000, 48_000, 96_000, B, 32, None),
+        required_frames(10_000_000, 48_000, 48_000, B, 32, None)
+    );
+    // The Primed block: first Start of Streaming, T_block = 480/96000.
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert_eq!(g.clock.pi().time_in_mode_s(), 0.005);
+    // ρ follows the new ρ_nom with the trim of the Primed block.
+    let d = g.clock.delta();
+    g.stream(1);
+    assert_eq!(g.pre().rho, 0.5 * (1.0 + d));
+}
+#[test]
 fn non_finite_inputs_leave_rho_nominal() {
     let mut g = Rig::new();
     g.phi = f64::NAN;
     g.prime();
-    let rho = g.block(StreamState::Streaming, None, false, false);
-    assert_eq!(rho, 1.0);
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0);
     assert!(g.pre().fill_frames.is_none());
     assert_eq!(g.clock.pi().delta(), 0.0);
     // A non-finite published line counts as no point.
@@ -1320,7 +1398,7 @@ fn non_finite_inputs_leave_rho_nominal() {
         &g.render,
         &PreBlockInput {
             t_ns: g.t(),
-            y: g.j * u64::from(B),
+            y: g.y,
             state: StreamState::Streaming,
             generation: Some(1),
             fs_in: 48_000,
@@ -1336,6 +1414,174 @@ fn non_finite_inputs_leave_rho_nominal() {
     assert_eq!(ratio(48_000, 0, 0.0), 1.0);
     assert_eq!(ratio(44_100, 48_000, f64::NAN), 44_100.0 / 48_000.0);
     assert_eq!(ratio(48_000, 48_000, -2.0), 1.0);
+}
+
+#[test]
+fn idle_rephase_does_not_feed_the_pause_to_s() {
+    // 1 ms spacing, then a 5 s pause and an Idle start: the provisional
+    // phase point resets the spacing reference, so S never sees the pause.
+    let mut a = Arr::new();
+    a.first(0);
+    a.run(MS, 300);
+    let s0 = a.dll().spacing_s().expect("S");
+    close(s0, 0.001, 1e-4);
+    a.send(D {
+        idle: true,
+        ..D::start(5300 * MS, 7)
+    });
+    assert_eq!(a.action(), Some(TimelineAction::Rephase));
+    a.run(5301 * MS, 50);
+    assert!(a.dll().has_point());
+    let s = a.dll().spacing_s().expect("S");
+    close(s, 0.001, 1e-4);
+}
+
+#[test]
+fn slot_clock_rho_before_and_at_the_first_block() {
+    let c = SlotClock::new(48_000, None);
+    assert_eq!((c.rho(), c.delta()), (1.0, 0.0));
+    let mut g = Rig::new();
+    g.fs_in = 44_100;
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.pre().rho, 44_100.0 / 48_000.0);
+}
+
+#[test]
+fn primed_block_errs_at_the_post_skip_position() {
+    // Fill 500 frames above the target at step 4; the consumer skips them
+    // (prime_skip), so the Primed block's PI error is 0.
+    let mut g = Rig::new();
+    g.block(StreamState::Priming, None, false, false);
+    g.off = 500.0;
+    g.skip = 500;
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    close(
+        g.pre().fill_frames.unwrap(),
+        g.clock.target_frames() as f64 + 500.0,
+        0.0,
+    );
+    assert_eq!(g.clock.fill_ms(), Some(g.clock.target_ms()));
+    assert_eq!(g.clock.pi().error_average(), Some(0.0));
+    assert_eq!((g.clock.delta(), g.clock.pi().integrator()), (0.0, 0.0));
+}
+
+#[test]
+fn target_change_restarts_hold_and_reacquire_restarts_the_average() {
+    // Before lock: a change restarts the hold (the same block's update
+    // then adds one T_block).
+    let mut g = Rig::new();
+    g.prime();
+    g.stream(80);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert!(g.clock.pi().hold_s() > 0.25);
+    g.raise_burst();
+    // Fill on the new target (1376 + 360), so the criterion still holds.
+    g.off = (1376 + 360 - 1184) as f64;
+    g.stream(1);
+    assert_eq!(g.clock.target_frames(), 1376 + 360);
+    assert_eq!(g.clock.pi().hold_s(), 0.01);
+
+    // After lock: a re-acquire restarts the hold and ē, which restarts
+    // from this block's e.
+    let mut g = Rig::new();
+    g.lock();
+    g.stream(10);
+    g.raise_burst();
+    g.off = 600.0;
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.clock.reacquires(), 1);
+    let e = g.clock.fill_ms().unwrap() - g.clock.target_ms();
+    close(e, 1.0, 1e-9);
+    assert_eq!(g.clock.pi().error_average(), Some(e));
+    assert_eq!(g.clock.pi().hold_s(), 0.0);
+}
+
+#[test]
+fn latched_rebuffer_fade_has_no_reacquire_effect() {
+    // B = 48 at 48 kHz: the re-buffer fade (F = 96) spans blocks that are
+    // still Streaming, with `rebuffered` false.
+    let mut g = Rig::new();
+    g.b = 48;
+    g.lock();
+    g.stream(10);
+    g.raise_burst();
+    // The rise block: PlcCore latches the re-buffer fade.
+    g.fade_latched = true;
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(g.pre().rebuffer);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+    assert!(!g.clock.reacquire_pending());
+    // Another change while the fade is still latched.
+    let t = g.clock.target_frames();
+    g.shared.publish_burst(30_000_000, 10_000_000);
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(g.pre().target_frames > t);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+    assert!(!g.clock.reacquire_pending());
+    // The fade ends: Priming, then the re-prime resumes in tracking.
+    g.fade_latched = false;
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    g.prime();
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+}
+
+#[test]
+fn fs_in_rebind_exit_block_uses_the_new_rho_nom() {
+    // Locked at 48 kHz in and out; a Reset rebinds to 96 kHz while
+    // Streaming (fade, then Priming in that block). The Priming exit is
+    // the next block, which renders at 2·(1 + δ).
+    let mut g = Rig::new();
+    g.drift = 60e-6;
+    g.lock();
+    g.stream(5);
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    let d = g.clock.delta();
+    assert!(d != 0.0);
+    g.fs_in = 96_000;
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert_eq!(g.pre().rho, 2.0 * (1.0 + d));
+    assert_eq!(g.clock.rho(), 2.0 * (1.0 + d));
+    assert!(g.clock.locked_once(), "lock kept");
+}
+
+#[test]
+fn fs_in_change_clears_the_target_at_the_first_update_at_the_new_rate() {
+    // Locked at 48 kHz with 12/10 ms bursts (held 144). EndOfStream, then
+    // in Idle a Reset at 96 kHz and another EndOfStream: Idle blocks at
+    // 96 kHz skip the update. The next Reset primes at 96 kHz; that
+    // block's update clears the target state and rebuilds it with the
+    // after-lock rise rule, with no loop effect.
+    let mut g = Rig::new();
+    g.shared.publish_burst(12_000_000, 10_000_000);
+    g.lock();
+    g.stream(5);
+    assert_eq!(g.clock.target().held(), 144);
+    g.block(StreamState::Idle, Some(Cause::EndOfStream), false, false);
+    g.block(StreamState::Idle, Some(Cause::EndOfStream), false, false);
+    g.fs_in = 96_000;
+    g.shared.publish_burst(10_000_000, 10_000_000);
+    for _ in 0..5 {
+        g.block(StreamState::Idle, None, false, false);
+    }
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    let before = *g.clock.target();
+    assert_eq!(before.held(), 144, "not updated while Idle");
+    g.block(StreamState::Priming, None, false, false);
+    let (fresh, _) = fresh_head(10_000_000, 10_000_000, 96_000);
+    assert_eq!(fresh, 96);
+    let t = *g.clock.target();
+    assert_eq!(t.held(), fresh);
+    assert_eq!(
+        t.frames(),
+        required_frames(10_000_000, 96_000, 48_000, B, 32, None) + fresh
+    );
+    assert_eq!(t.fall_frames(), 0);
+    assert!(g.clock.locked_once(), "lock kept");
+    assert!(!g.pre().rebuffer);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+    // Later updates at the same fs_in do not clear it again.
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(*g.clock.target(), t);
 }
 
 // ---- Publication ------------------------------------------------------------
@@ -1402,7 +1648,7 @@ fn seqlock_reader_is_bounded_and_keeps_the_previous_snapshot() {
         &g.render,
         &PreBlockInput {
             t_ns: g.t(),
-            y: g.j * u64::from(B),
+            y: g.y,
             state: StreamState::Streaming,
             generation: Some(1),
             fs_in: 48_000,

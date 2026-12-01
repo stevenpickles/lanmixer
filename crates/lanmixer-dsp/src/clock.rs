@@ -23,10 +23,28 @@
 //!   ([`RenderDll::on_block`] first in every block, [`RenderDll::on_device_open`]
 //!   on a (re)open), and one [`SlotClock`] per slot. Per block the consumer
 //!   (6e253b) calls [`SlotClock::pre_block`] after draining the events
-//!   (target, fill, re-buffer predicate, `clocks_ready`; §5.5 steps 3-5),
-//!   feeds the result into `plc::BlockInput`, runs `PlcCore::block`, applies
-//!   the start-of-Streaming skip (`plc::prime_skip`), then calls
-//!   [`SlotClock::post_block`] (§5.5 step 7), which returns this block's `ρ`.
+//!   (target, fill, re-buffer predicate, `clocks_ready` and this block's
+//!   `ρ`; §5.5 steps 3-5), feeds the result into `plc::BlockInput`
+//!   (`rho: pre.rho`), runs `PlcCore::block`, applies the start-of-Streaming
+//!   skip (`plc::prime_skip`), then calls [`SlotClock::post_block`] (§5.5
+//!   step 7) with `PlcCore::rebuffer_fade_latched` and
+//!   `PlcCore::final_segment_pending` read after the block.
+//!
+//! # One-block `δ` lag (§5.5)
+//!
+//! The stream logic needs `ρ` from step 6 on, before the block's PI update
+//! (step 7) has run, so the update gives the trim `δ` for the **next**
+//! block. The lag is on `δ`, not on `ρ`: [`SlotClock::pre_block`] builds
+//! this block's `ρ = ρ_nom·(1 + δ_prev)` ([`PreBlock::rho`]) from the
+//! `fs_in` bound at the start of the block and the current `fs_out`, so a
+//! rebind (which `PlcCore` applies in step 6 and which takes effect from the
+//! next block) or a device reopen never leaves a `ρ` built from the old
+//! rates. `δ_prev` is the `δ` that step 7 of the previous block left
+//! ([`SlotClock::delta`]); it is 0 for a new slot, after a new generation
+//! is bound and after [`SlotClock::on_device_open`], so `ρ = ρ_nom` then.
+//! [`SlotClock::post_block`] returns nothing: the `δ` it leaves is
+//! [`SlotClock::delta`], and TH-8/TH-9 are judged on that value.
+//! Step 7's recomputed fill uses the same `ρ` as step 4.
 //!
 //! # Rulings (a24577 Gate 1 and worker)
 //!
@@ -46,7 +64,11 @@
 //!   target change, §5.6.3 lock criterion).
 //! * The target-change effects of §5.6.3 are chosen by the stream state
 //!   at the target update (step 3); whether the loop is frozen is judged at
-//!   step 7 of the same block.
+//!   step 7 of the same block. While a re-buffer fade is latched, a target
+//!   change has no re-acquire effect (8cf6ce).
+//! * An `fs_in` change within a generation clears the target state at the
+//!   first target update whose `fs_in` differs from the previous update's;
+//!   the lock is kept (§5.6.4, 8cf6ce).
 
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering, fence};
@@ -1207,7 +1229,7 @@ pub struct PiLoop {
     i: f64,
     delta: f64,
     e_f: f64,
-    /// `None`: restart from the next block's `e`.
+    /// `None`: restart from the `e` of the next update.
     e_avg: Option<f64>,
     hold: f64,
 }
@@ -1291,7 +1313,10 @@ impl PiLoop {
     }
 
     /// A target change: the hold restarts and the error average restarts
-    /// from the next block's `e`. The time in acquisition is kept.
+    /// from the `e` of the next [`Self::update`], which is the same block's
+    /// `e` when the loop updates in the block of the change (§5.6.3: the
+    /// restart is applied before the update). The time in acquisition is
+    /// kept.
     pub fn target_moved(&mut self) {
         self.hold = 0.0;
         self.e_avg = None;
@@ -1405,6 +1430,12 @@ pub struct PreBlock {
     /// The §5.5.2 re-buffer predicate (`BlockInput::rebuffer`). The
     /// pending-list condition is checked by `PlcCore`.
     pub rebuffer: bool,
+    /// The ratio this block renders with (`BlockInput::rho`):
+    /// `ρ_nom·(1 + δ_prev)` with `ρ_nom = fs_in / fs_out` from this block's
+    /// `fs_in` and the current `fs_out`, and `δ_prev` the trim the previous
+    /// block's step 7 left (§5.5, one-block `δ` lag). Finite and positive
+    /// (`ρ_nom`, or 1 for unusable rates, otherwise).
+    pub rho: f64,
 }
 
 /// Inputs to [`SlotClock::post_block`], from the executed `BlockPlan`.
@@ -1423,6 +1454,11 @@ pub struct PostBlockInput {
     pub phi: f64,
     /// `PlcCore::final_segment_pending` after the block.
     pub final_segment_pending: bool,
+    /// `PlcCore::rebuffer_fade_latched` after the block: a re-buffer
+    /// fade-out is still running (Streaming, `rebuffered` false). A target
+    /// change then has no re-acquire effect (§5.6.3, "A rise that
+    /// re-buffers").
+    pub rebuffer_fade_latched: bool,
 }
 
 /// Per-block values carried from `pre_block` to `post_block`.
@@ -1451,14 +1487,17 @@ pub struct SlotClock {
     snap: DllSnapshot,
     target: Target,
     pi: PiLoop,
+    /// `fs_in` of the last target update in this generation (0: none).
+    target_fs_in: u32,
     locked_once: bool,
     streamed: bool,
-    streaming: bool,
     pending_reacquire: bool,
     last_locked: Option<f64>,
     reacquires: u64,
-    /// The δ that produced the last ratio.
+    /// `δ_prev`: the trim the last step 7 left (0 after a new generation or
+    /// a device reopen).
     delta_used: f64,
+    /// This block's ratio, set by `pre_block` (and `on_device_open`).
     rho: f64,
     fill: Option<f64>,
     blk: Scratch,
@@ -1483,7 +1522,9 @@ fn ratio(fs_in: u32, fs_out: u32, delta: f64) -> f64 {
 
 impl SlotClock {
     /// A slot clock for output rate `fs_out`. `target_latency_ms` is the
-    /// configured floor (§3.3), if any.
+    /// configured floor (§3.3), if any. Until the first
+    /// [`Self::pre_block`] binds an `fs_in`, `fs_in` is taken as `fs_out`
+    /// and [`Self::rho`] is that `ρ_nom` (1) with `δ = 0`.
     #[must_use]
     pub fn new(fs_out: u32, target_latency_ms: Option<f64>) -> Self {
         let target_latency_ns = target_latency_ms
@@ -1497,14 +1538,14 @@ impl SlotClock {
             snap: DllSnapshot::NONE,
             target: Target::default(),
             pi: PiLoop::new(),
+            target_fs_in: 0,
             locked_once: false,
             streamed: false,
-            streaming: false,
             pending_reacquire: false,
             last_locked: None,
             reacquires: 0,
             delta_used: 0.0,
-            rho: 1.0,
+            rho: ratio(fs_out, fs_out, 0.0),
             fill: None,
             blk: Scratch {
                 state: StreamState::Idle,
@@ -1526,7 +1567,19 @@ impl SlotClock {
         self.pi.delta() * 1e6
     }
 
-    /// The last ratio returned by [`Self::post_block`].
+    /// Trim `δ` (fraction) as step 7 of the last block left it: the `δ`
+    /// the next block renders with (§5.5, one-block `δ` lag), and the value
+    /// TH-8 and TH-9 are judged on.
+    #[must_use]
+    pub fn delta(&self) -> f64 {
+        self.pi.delta()
+    }
+
+    /// The ratio of the current block, as returned in [`PreBlock::rho`] by
+    /// the last [`Self::pre_block`]; `ρ_nom` with `δ = 0` after
+    /// [`Self::on_device_open`] and before the first `pre_block`. It is not
+    /// updated by [`Self::post_block`]: the next block's ratio depends on
+    /// the rates then in force.
     #[must_use]
     pub fn rho(&self) -> f64 {
         self.rho
@@ -1592,26 +1645,34 @@ impl SlotClock {
         self.snap
     }
 
-    /// The output device was (re)opened: the loop restarts as for the
-    /// first Streaming of a session and the slot is "not yet locked"
-    /// (§5.6.2, §5.6.3; provisional, Appendix B.1).
-    pub fn on_device_open(&mut self) {
+    /// The output device was (re)opened at `fs_out` (§5.6.2 "Device
+    /// (re)open", §5.6.3; provisional, Appendix B.1). `ρ_nom`, `T_block`,
+    /// `W_low` and `required_frames` use the new `fs_out` from the next
+    /// block. The loop restarts (acquisition, `I = δ = 0`), the slot is
+    /// "not yet locked", and its next Start of Streaming is a first one,
+    /// whatever its state. `target_frames` is kept (the pre-lock rule
+    /// rebuilds it from the next block). The re-prime of a Streaming or
+    /// Concealing slot is the consumer's: call `PlcCore::on_device_open`.
+    pub fn on_device_open(&mut self, fs_out: u32) {
+        self.fs_out = fs_out;
         self.pi = PiLoop::new();
         self.locked_once = false;
         self.last_locked = None;
         self.pending_reacquire = false;
-        // Streaming now: the loop restarts in place; otherwise the next
-        // Start of Streaming is a first one.
-        self.streamed = self.streaming;
+        self.streamed = false;
+        self.delta_used = 0.0;
+        self.rho = ratio(self.fs_in, fs_out, 0.0);
     }
 
     fn new_generation(&mut self) {
         self.target = Target::default();
+        self.target_fs_in = 0;
         self.pi = PiLoop::new();
         self.locked_once = false;
         self.streamed = false;
         self.pending_reacquire = false;
         self.last_locked = None;
+        self.delta_used = 0.0;
     }
 
     /// §5.5 steps 3-5 for one slot, after the render DLL point, the `W`
@@ -1646,6 +1707,13 @@ impl SlotClock {
         // Step 3: target.
         let mut change = TargetChange::default();
         if self.generation.is_some() && inp.state != StreamState::Idle && fs_in > 0 {
+            // §5.6.4: the target state is in frames of the previous
+            // update's fs_in (updates are skipped while Idle, so not
+            // necessarily the previous block's). The lock is kept.
+            if self.target_fs_in != 0 && self.target_fs_in != fs_in {
+                self.target = Target::default();
+            }
+            self.target_fs_in = fs_in;
             let required = required_frames(
                 observed,
                 fs_in,
@@ -1665,8 +1733,9 @@ impl SlotClock {
             );
         }
 
-        // Step 4: fill at t_j.
-        let rho_prev = ratio(fs_in, self.fs_out, self.delta_used);
+        // Step 4: fill at t_j, with the ratio this block renders with.
+        self.rho = ratio(fs_in, self.fs_out, self.delta_used);
+        let rho = self.rho;
         let w_hat = self.snap.eval(inp.t_ns);
         let y_hat = render.eval(inp.t_ns);
         let arrival_ok = w_hat.is_some();
@@ -1674,7 +1743,7 @@ impl SlotClock {
         let w_hat = w_hat.unwrap_or(0.0);
         let y_off = y_hat.map_or(0.0, |y| y - inp.y as f64);
         let fill = if arrival_ok && render_ok {
-            let f = w_hat - (inp.r as f64 + inp.phi + rho_prev * y_off);
+            let f = w_hat - (inp.r as f64 + inp.phi + rho * y_off);
             f.is_finite().then_some(f)
         } else {
             None
@@ -1711,15 +1780,17 @@ impl SlotClock {
             fill_frames: fill,
             clocks_ready: arrival_ok && render_ok,
             rebuffer,
+            rho,
         }
     }
 
     /// §5.5 step 7 for one slot, after `PlcCore::block` and the
     /// start-of-Streaming skip: start-of-Streaming modes, target-change
     /// effects (re-acquire, pending re-acquire and its cancel), the freeze
-    /// rules and the PI update. Returns this block's `ρ` (also in frozen
-    /// and silent states, from the held `δ`).
-    pub fn post_block(&mut self, out: &PostBlockInput) -> f64 {
+    /// rules and the PI update. It leaves the `δ` for the **next** block
+    /// ([`Self::delta`]; held when frozen); that block's `ρ` comes from
+    /// its own [`Self::pre_block`] (§5.5, one-block `δ` lag).
+    pub fn post_block(&mut self, out: &PostBlockInput) {
         let blk = self.blk;
         if out.cause == Some(Cause::Primed) {
             self.start_streaming();
@@ -1729,11 +1800,13 @@ impl SlotClock {
             || !blk.arrival_ok
             || !blk.render_ok;
 
-        // Target-change effects, by the state at the target update.
+        // Target-change effects, by the state at the target update. A
+        // re-buffer (done, or its fade still latched) has none.
         if blk.change.changed {
             if !self.locked_once {
                 self.pi.target_moved();
             } else if !out.rebuffered
+                && !out.rebuffer_fade_latched
                 && matches!(blk.state, StreamState::Streaming | StreamState::Concealing)
             {
                 if frozen {
@@ -1747,10 +1820,9 @@ impl SlotClock {
             self.pending_reacquire = false;
         }
 
-        // Fill at the position the block rendered from.
-        let rho_prev = ratio(self.fs_in, self.fs_out, self.delta_used);
+        // Fill at the position the block rendered from, with step 4's ρ.
         if blk.arrival_ok && blk.render_ok {
-            let f = blk.w_hat - (out.r as f64 + out.phi + rho_prev * blk.y_off);
+            let f = blk.w_hat - (out.r as f64 + out.phi + self.rho * blk.y_off);
             self.fill = f.is_finite().then_some(f);
         }
 
@@ -1768,10 +1840,7 @@ impl SlotClock {
         if self.pi.mode() == Mode::Tracking {
             self.last_locked = Some(self.pi.integrator());
         }
-        self.streaming = out.after == StreamState::Streaming;
         self.delta_used = self.pi.delta();
-        self.rho = ratio(self.fs_in, self.fs_out, self.delta_used);
-        self.rho
     }
 
     fn start_streaming(&mut self) {
