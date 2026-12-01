@@ -1,0 +1,24 @@
+---
+title: "Triage: Gate 2 non-blocking fixes from PR #2 (47cbe8)"
+status: "ready"
+rank: 470
+tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
+blocked_by: []
+created_at: "2026-12-01T15:19:12Z"
+updated_at: "2026-12-01T15:19:12Z"
+---
+## Requirements
+
+Non-blocking findings from the Gate 2 review of PR #2 (story 47cbe8).
+
+1. `CODE_OF_CONDUCT.md`: delete the trailing blank line at EOF (`git diff --check` flags it).
+2. `README.md` latency sentence is garbled and uses `<=`. Replace with: "lanmixer adds ≤ N ms over local playback, where N is to be determined by spike S1 (story f69926)."
+3. `docs/hw-report-template.md`: the example `skald note <id> - --kind handoff` must include `--as <your-name>`.
+4. `README.md`: qualify "One `lanmixer` executable per OS" with "(macOS packaging pending spike S2)".
+
+## Acceptance
+
+- [ ] `git diff --check` is clean for CODE_OF_CONDUCT.md
+- [ ] README latency sentence reads as specified, using ≤
+- [ ] hw-report-template example includes `--as`
+- [ ] README single-binary statement qualified for macOS
