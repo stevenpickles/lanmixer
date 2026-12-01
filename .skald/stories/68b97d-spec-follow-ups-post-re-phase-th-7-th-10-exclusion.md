@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec"
 created_at: "2026-12-01T19:28:19Z"
-updated_at: "2026-12-01T20:03:29Z"
+updated_at: "2026-12-01T21:00:24Z"
 ---
 ## Requirements
 
@@ -70,3 +70,36 @@ Decision 4: EOS after a re-buffer is a behaviour change (Gate 2 decision)
 - Code follow-up: story ed78ef (backlog, epic:m1-core, release:0.1.0, model:opus, blocked by 68b97d) names the plc.rs change and its tests.
 
 Notes added: a24577 (final wording and what to validate), 6e253b (consumer must not apply prime_skip on the new exit).
+
+## [steven] 2026-12-01 21:00 UTC · decision
+Human decision 2026-12-01: accept the 60 s post-re-phase TH-7/TH-10 exclusion for 0.1.0. The transient is about +84/-52 ppm for about 40 s at p99, and about 106 ppm for 55 s at p99.9. A post-M1 story will hide the phase correction from the loop (filed by the orchestrator).
+
+## [steven] 2026-12-01 21:00 UTC · decision
+Human decision 2026-12-01: confirm decision 4. A buffered tail after a re-buffer plays out (SPEC §5.3.4/§5.5.3; code story ed78ef).
+
+## [opus-spec] 2026-12-01 21:00 UTC · handoff
+Gate 2 round 1 fixes (PR #48). origin/dev was already merged (7e6a68a), so no new merge was needed. §4.D, §5.4 and §5.8 are untouched. Line numbers are after this commit.
+
+BLOCKING
+- B1, the window is now exercised:
+  - TH-16 row (2205): the pause/resume run lasts at least 120 s.
+  - §7 M1 pause/resume run (2380-2425): ≥ 120 s; TH-7 and TH-10 are asserted before the resume and from the window's end to the end of the run.
+  - §5.11 "Report and stop" bullet (2150-2154): any seed still outside ±8 ppm or ±0.5 ms (e_f) at the window's end reports the step size, peak and settle time, then stops.
+  - The validator is aa635f in §5.11 (2121-2123) and in B.1 (2583). The B.1 row also records the human acceptance and the post-M1 follow-up.
+- B2: §5.6.3 Start of Streaming (1799-1802): the final-segment exit is not a Start of Streaming. It has no skip, no mode change and no loop-state reset; ρ comes from the held δ.
+- B3: §5.11 window rules (2138-2145): a shift keeps the window, which stays open until the overwrite's 60 s have elapsed. It ends early only on a re-initialisation, and a new re-phase replaces it. A window that is never overwritten stays open until a replacement or a re-initialisation.
+
+NON-BLOCKING
+- N1 (2132-2136): the count starts at the first block that reads the DLL published by the overwrite; this can be in Priming.
+- N2: the §5.6.2 table (1631-1640) has a filtered-e_f TH-10 column: 5.8 s and 10.9 s, about 28 s just above 0.9 ms. The raw trough is a separate column. §5.11 "Why 60 s" (2146-2149) gives the same figures. Re-checked with the model: 0.92 ms gives 28.4 s.
+- N3 (2160-2161): the p99.9 trough is −0.49 ms, inside the 1 ms margin.
+- N4 (2391-2399): the resume delay runs from the arrival t_k to t_j + k/fs_out, with the frame chosen by canonical position at or after Reset.at.
+- N5 (2419-2422): the +0.56·T figure holds at targets of 1184-1283 frames; a target of 1921 gives +1.04·T.
+- N6 (1463-1465): W < at lasts at most one block, because §5.3.3 sets at = W at push.
+- N7 (1473-1474): the dip is the fade-out, silence to the end of that block, then the fade-in.
+
+Stories
+- ed78ef: requirements now ask for a distinct Cause::FinalSegment and four more tests (ordinary exit while W < at, EOS with a Reset queued behind it, at ≤ R + φ after a latched fade, run_random invariants).
+- New 00a8b9, "Absorb re-phase correction outside the PI loop (fill offset)": backlog, epic:m1-core and model:opus, no release tag. Its blocker aa635f is named in the body, because `skald block` rejects it on this branch.
+- Two human decision notes are recorded here (--as steven).
+- The a24577 validation note is left for the orchestrator to move to aa635f.
