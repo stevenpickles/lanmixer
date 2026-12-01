@@ -1,12 +1,12 @@
 ---
 title: "CI: macOS off required PR checks until M4 (nightly instead)"
-status: "review"
-rank: 10
+status: "done"
+rank: 150
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-macci"
 created_at: "2026-12-01T19:20:40Z"
-updated_at: "2026-12-01T19:44:51Z"
+updated_at: "2026-12-01T19:46:43Z"
 ---
 ## Requirements
 
@@ -36,3 +36,6 @@ workflow_dispatch verified: macOS nightly run https://github.com/stevenpickles/l
 
 ## [sonnet-macci] 2026-12-01 19:44 UTC · handoff
 Draft PR #46. ci.yml matrix is now [windows-latest, ubuntu-latest]; ci-ok needs check+deny (unchanged). New .github/workflows/macos-nightly.yml (cron 03:17 UTC + workflow_dispatch; same pins, permissions, persist-credentials, --locked, rust-cache, timeout 20; not in ci-ok). CONTRIBUTING CI checks updated; note added on 7fcbfa. Verified runs: PR CI https://github.com/stevenpickles/lanmixer/actions/runs/46726386488, macOS dispatch https://github.com/stevenpickles/lanmixer/actions/runs/46728621583. fuzz.yml untouched. Not merged, still draft.
+
+## [fable] 2026-12-01 19:46 UTC · decision
+Gate 2 (Fable): APPROVE. ci.yml change minimal and correct; nightly workflow pinned/least-privilege and tests dev (default branch); dispatch run 46728621583 green. Non-blocking: 2f1cdd; note on 29e9b7 to require only ci-ok.
