@@ -141,7 +141,7 @@ pub fn run(
     let _running = Running(client.clone());
     ready(&init);
 
-    let mut tone = ToneState::new(content, info.rate);
+    let mut tone = ToneState::new(content, info.rate, info.kind);
     let mut rows = Vec::with_capacity(if deadline.is_some() { 120_000 } else { 0 });
     loop {
         let stop_now = win::stop_requested()
@@ -164,7 +164,7 @@ pub fn run(
             if avail > 0 {
                 let p = rc.GetBuffer(avail).ctx("IAudioRenderClient::GetBuffer")?;
                 let flags = match tone.as_mut() {
-                    Some(ts) if info.kind != SampleKind::Unsupported => {
+                    Some(ts) => {
                         let bytes = avail as usize * info.block_align as usize;
                         let buf = std::slice::from_raw_parts_mut(p, bytes);
                         ts.fill(buf, &info);
@@ -191,6 +191,26 @@ pub fn run(
                 clock_qpc_hns: pos_qpc,
             });
         }
+    }
+    // After a tone's fade-out: queue one buffer of silence and let the engine
+    // play out the already-queued tail, so `Stop()` does not cut the fade
+    // short as a step.
+    if tone.is_some() {
+        // SAFETY: running stream; the buffer is filled only within [0, avail).
+        unsafe {
+            let pad = client
+                .GetCurrentPadding()
+                .ctx("IAudioClient::GetCurrentPadding(tail)")?;
+            let avail = buffer_frames.saturating_sub(pad);
+            if avail > 0 {
+                rc.GetBuffer(avail)
+                    .ctx("IAudioRenderClient::GetBuffer(tail)")?;
+                rc.ReleaseBuffer(avail, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
+                    .ctx("IAudioRenderClient::ReleaseBuffer(tail)")?;
+            }
+        }
+        let drain_ms = (buffer_frames as f64 * 1000.0 / info.rate as f64).ceil() as u64 + 5;
+        std::thread::sleep(std::time::Duration::from_millis(drain_ms));
     }
     Ok((init, rows))
 }
@@ -314,9 +334,12 @@ struct ToneState {
 }
 
 impl ToneState {
-    fn new(c: Content, rate: u32) -> Option<Self> {
+    fn new(c: Content, rate: u32, kind: SampleKind) -> Option<Self> {
         match c {
+            // An unsupported mix format cannot carry a tone: stay silent
+            // rather than wait for a fade that never runs.
             Content::Silence => None,
+            Content::Tone { .. } if kind == SampleKind::Unsupported => None,
             Content::Tone { amp, hz, fade_ms } => Some(ToneState {
                 amp,
                 step: TAU * hz / rate as f64,

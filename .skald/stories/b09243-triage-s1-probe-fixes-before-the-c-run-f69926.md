@@ -1,12 +1,12 @@
 ---
 title: "Triage: S1 probe fixes before the C run (f69926)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:spikes", "hw:win-a", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-s1fix"
 created_at: "2026-12-01T16:23:21Z"
-updated_at: "2026-12-01T16:23:50Z"
+updated_at: "2026-12-01T16:28:27Z"
 ---
 ## Requirements
 
@@ -26,8 +26,17 @@ Fixes from the Gate 2 review of PR #17 (S1 probe, story f69926) that must land b
 
 ## Acceptance
 
-- [ ] Items 1–5 done; crate fmt/clippy -D warnings/tests clean; release build works
-- [ ] RUN-ON-C.md re-read end to end for a human running it cold
+- [x] Items 1–5 done; crate fmt/clippy -D warnings/tests clean; release build works
+- [x] RUN-ON-C.md re-read end to end for a human running it cold
 
 ## [claude] 2026-12-01 16:23 UTC · decision
 Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
+
+## [sonnet-s1fix] 2026-12-01 16:28 UTC · handoff
+Items 1-5 done in spikes/s1-wasapi-probe. Probe binary NOT run (Computer A rule); only fmt/clippy -D warnings/test/release build, all clean.
+1. ToneState::new takes the sample kind and returns None for Unsupported, so --tone cannot hang on an unsupported mix format.
+2. After the loop, a tone run writes one SILENT buffer and sleeps one buffer duration before Stop() (render.rs), so the fade tail plays out.
+3. CSV write failures in render_section/loopback_section are logged and noted in the report ("NOT WRITTEN"); volume_phase no longer propagates loopback_section errors, so the .md is always written.
+4. RUN-ON-C.md: build-from-source primary (git rev-parse HEAD recorded), prebuilt exe is fallback with Get-FileHash SHA-256; $env: syntax; pwsh-only piping or paste by hand; header names the probe commit; volume phase uses --tone by default; skim-for-names step before pasting.
+5. Console-close caveat documented in RUN-ON-C.md and a comment in win.rs; ppm now shown as "≈ +N ±1" (report.rs).
+Cold re-read of RUN-ON-C.md done; fixed step ordering/wording. Note step 3 (playing run) still needs real music.

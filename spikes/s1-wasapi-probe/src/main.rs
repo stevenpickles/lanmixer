@@ -446,16 +446,24 @@ fn volume_phase(
         eprintln!("capturing {secs:.0} s ...");
         match capture::run(&ep.id, &ep.device, secs, true, tone) {
             Ok(lb) => {
-                let k = report::loopback_section(
+                match report::loopback_section(
                     s,
                     &format!("volume step {label}"),
                     "playing",
                     &lb,
                     &vol,
                     &csv(&format!("volume-{label}")),
-                )?;
-                eprintln!("  -> RMS {} dBFS", k.rms_dbfs);
-                rows.push((label.to_string(), vol, Some(k)));
+                ) {
+                    Ok(k) => {
+                        eprintln!("  -> RMS {} dBFS", k.rms_dbfs);
+                        rows.push((label.to_string(), vol, Some(k)));
+                    }
+                    Err(e) => {
+                        eprintln!("volume step {label}: {e}");
+                        let _ = writeln!(s, "### volume step {label}\n\nFAILED: {e}\n");
+                        rows.push((label.to_string(), vol, None));
+                    }
+                }
             }
             Err(e) => {
                 let _ = writeln!(s, "### volume step {label}\n\nFAILED: {e}\n");

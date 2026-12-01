@@ -212,7 +212,7 @@ pub fn render_section(
         let ppm = (1e6 / b / rate - 1.0) * 1e6;
         let _ = writeln!(
             s,
-            "| (a) QPC at wake vs frames consumed | {} | {rms:.1} | {p99:.1} | {max:.1} | {ppm:+.1} |",
+            "| (a) QPC at wake vs frames consumed | {} | {rms:.1} | {p99:.1} | {max:.1} | ≈ {ppm:+.0} ±1 |",
             res.len()
         );
     }
@@ -231,7 +231,7 @@ pub fn render_section(
         let ppm = (1e6 / b / rate - 1.0) * 1e6;
         let _ = writeln!(
             s,
-            "| (b) IAudioClock::GetPosition vs its QPC stamp | {} | {rms:.1} | {p99:.1} | {max:.1} | {ppm:+.1} |",
+            "| (b) IAudioClock::GetPosition vs its QPC stamp | {} | {rms:.1} | {p99:.1} | {max:.1} | ≈ {ppm:+.0} ±1 |",
             res.len()
         );
     }
@@ -277,8 +277,16 @@ pub fn render_section(
             r.clock_qpc_hns as f64 / 10.0 - to_us(t0)
         );
     }
-    std::fs::write(csv, c).map_err(|e| format!("write {}: {e}", csv.display()))?;
-    let _ = writeln!(s, "- raw CSV: `{}`\n", file_name(csv));
+    // A CSV write failure must not lose the report: log it and carry on.
+    match std::fs::write(csv, c) {
+        Ok(()) => {
+            let _ = writeln!(s, "- raw CSV: `{}`\n", file_name(csv));
+        }
+        Err(e) => {
+            eprintln!("warning: write {}: {e}", csv.display());
+            let _ = writeln!(s, "- raw CSV: NOT WRITTEN ({e})\n");
+        }
+    }
     Ok(RenderKey {
         name: name.into(),
         period_ms: nominal_us / 1000.0,
@@ -490,8 +498,16 @@ pub fn loopback_section(
             dbfs(x.peak)
         );
     }
-    std::fs::write(csv, c).map_err(|e| format!("write {}: {e}", csv.display()))?;
-    let _ = writeln!(s, "- raw CSV: `{}`\n", file_name(csv));
+    // A CSV write failure must not lose the report: log it and carry on.
+    match std::fs::write(csv, c) {
+        Ok(()) => {
+            let _ = writeln!(s, "- raw CSV: `{}`\n", file_name(csv));
+        }
+        Err(e) => {
+            eprintln!("warning: write {}: {e}", csv.display());
+            let _ = writeln!(s, "- raw CSV: NOT WRITTEN ({e})\n");
+        }
+    }
     Ok(LoopKey {
         name: name.into(),
         frames_min: fmin,
