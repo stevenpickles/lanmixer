@@ -1,12 +1,12 @@
 ---
 title: "Control decoder: foreign-key handling and alloc bound (3aa9ea)"
-status: "review"
-rank: 10
+status: "done"
+rank: 110
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-foreignkeys"
 created_at: "2026-12-01T17:23:11Z"
-updated_at: "2026-12-01T17:53:37Z"
+updated_at: "2026-12-01T18:21:16Z"
 ---
 ## Requirements
 
@@ -30,3 +30,6 @@ Items 1-3 done in control.rs / control_tests.rs; fmt --check, clippy --workspace
 1. decode_payload now parses twice via an ObjectSeed carrying a bitmask of fields to retain. Pass 1 retains only `type` (and flags a duplicate) and syntax-checks everything; pass 2 retains only the identified message type's declared fields. Every other key (undeclared or declared by another message), and every repeat, is skipped with IgnoredAny, so `"os":1e999` in a ping decodes whether first or repeated; own-field values are still parsed (seq:1e999 is MalformedJson) and own-field duplicates still give DuplicateField. Two passes were needed because `type` may appear after other keys. Module doc rewritten to describe exactly this. Test foreign_declared_keys_are_syntax_only_on_first_occurrence pins it.
 2. hostile_frames_allocate_little gained the ping + 17 foreign string keys shape ("foreign"). Measured allocs/reallocs per 4096 B frame: deep 6/16, wide 4/0, keys 6/0, dupes 4/0, foreign 4/0 (was 19 allocs). Bound is allocs <= 6, reallocs <= 18 generally and allocs <= 4 for foreign (two vectors + two `type` strings); comment corrected. Reallocs doubled from 8 because the skip stack is now built in each pass.
 3. every_message_field_is_in_known_fields asserts every *_FIELDS entry is in KNOWN_FIELDS and every KNOWN_FIELDS entry belongs to some message.
+
+## [fable] 2026-12-01 18:21 UTC · decision
+Gate 2 (Fable): APPROVE. Differential vs dev over 6M payloads: every difference is old MalformedJson on an invalid value under a foreign key (intended); no accepted message changed; VersionMismatch precedence and duplicate-type rejection intact; bounds hold (<=10 allocs worst over 300k random 4 KiB frames). Follow-ups filed as 2c49b9.
