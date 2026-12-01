@@ -1,0 +1,8 @@
+Signal,Expected,Measured,Requirement,Result
+Window highest sidelobe,about -180 dB,-180.2 dB,<= -120 dB,pass
+"f64 sine 997 Hz, -1 dBFS",far below -130 dB,-166.1 dB,<= -130 dB,pass
+"same, rounded to f32",f32 floor,-153.5 dB,(context),-
+"sine + spur at f0+5 Hz, -40 dBc, N = 2^20",-40 dB,-40.00 dB,within 0.1 dB,pass
+"sine + spur at f0+5 Hz, -40 dBc, N = 2^16",-40 dB,-133.21 dB,(blind-zone demo),misses (in notch)
+sine + 2nd harmonic at -100 dB,-100 dB,-100.00 dB,within 0.1 dB,pass
+sine + 2nd harmonic at -120 dB,-120 dB,-120.00 dB,within 0.1 dB,pass

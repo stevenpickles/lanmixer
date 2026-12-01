@@ -1,0 +1,7 @@
+Resampler,rho step,"Max |residual| of piecewise sine fit, +-2048 frames around step (dBFS)",Same run without step (dBFS),Max |residual| vs ideal near step (dBFS),"Same, away from step (dBFS)"
+custom N=64 L=256,+500 ppm,-131.0,-131.0,-129.4,-130.9
+custom N=64 L=256,+2000 ppm,-131.0,-131.0,-129.4,-130.9
+custom N=64 L=256,-2000 ppm,-131.0,-131.0,-129.4,-130.9
+rubato len=64 os=256 BH2,+500 ppm,-129.6,-129.6,n/a (no phase),n/a
+rubato len=64 os=256 BH2,+2000 ppm,-128.9,-129.6,n/a (no phase),n/a
+rubato len=64 os=256 BH2,-2000 ppm,-129.6,-129.6,n/a (no phase),n/a

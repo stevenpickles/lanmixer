@@ -168,6 +168,7 @@ dependencies = [
 name = "lanmixer-dsp"
 version = "0.0.0"
 dependencies = [
+ "lanmixer-protocol",
  "lanmixer-testkit",
  "rtrb",
 ]
