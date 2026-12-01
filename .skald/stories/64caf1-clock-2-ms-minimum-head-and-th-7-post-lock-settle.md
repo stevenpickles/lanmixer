@@ -1,11 +1,12 @@
 ---
 title: "Clock: 2 ms minimum head and TH-7 post-lock settle window (aa635f stop-rule fix)"
-status: "ready"
-rank: 610
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-head"
 created_at: "2026-12-01T22:19:25Z"
-updated_at: "2026-12-01T22:19:26Z"
+updated_at: "2026-12-01T22:22:22Z"
 ---
 ## Requirements
 
