@@ -66,6 +66,9 @@ impl FrameProducer {
 
     /// Pushes `n` frames produced by `f(i)` for `i` in `0..n`, or nothing.
     /// `f` is called exactly `n` times, in order, only if the space exists.
+    ///
+    /// Each slot is written twice: the underlying `rtrb` chunk is
+    /// default-filled (`[0.0, 0.0]`) and `f`'s value then overwrites it.
     #[must_use = "false means no frame was written"]
     pub fn push_with(&mut self, n: usize, mut f: impl FnMut(usize) -> Frame) -> bool {
         let Ok(mut chunk) = self.inner.write_chunk(n) else {
