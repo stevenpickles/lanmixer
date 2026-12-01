@@ -1,12 +1,12 @@
 ---
 title: "UDP packet codec, sequence math and packetizer"
-status: "review"
-rank: 10
+status: "done"
+rank: 60
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["1d69af", "d28b0b"]
 assignee: "sonnet-codec"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T16:09:43Z"
+updated_at: "2026-12-01T16:16:11Z"
 ---
 ## Requirements
 
@@ -51,3 +51,6 @@ API (lanmixer_protocol::packet): consts HEADER_LEN, MAX_DATAGRAM_LEN, MAX_PAYLOA
 Verification (Windows MSVC, Rust 1.100, --locked): cargo fmt --check ok; clippy --workspace --all-targets -D warnings ok; cargo test --workspace ok in debug and --release (13 codec + 2 no-alloc tests pass in both); RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps ok. Cargo.lock unchanged. Coverage: round-trip 20k seeded headers, 150k random buffers 0..=1500, single-byte header mutations, both 4.B.6 tables, exhaustive 6 rates x 2 ch x 2 m x n 1..=8192.
 
 SPEC gaps: none blocking. Minor: SPEC 4.B.3 does not fix the order of rejection checks, so which DecodeError a multiply-invalid datagram reports is implementation-defined (order above).
+
+## [fable] 2026-12-01 16:16 UTC · decision
+Gate 2 (Fable): APPROVE (conditional on macOS CI green). Header layout, all 11 rejections, boundaries 0..=1500, packetizer rows recomputed, no-alloc verified. Non-blocking items filed as 6b8cc2. SPEC follow-up: §4.B.3 rejection-check order unspecified.
