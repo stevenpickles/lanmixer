@@ -1,11 +1,12 @@
 ---
 title: "Spike S4: clock recovery and ASRC design note with simulation"
-status: "ready"
-rank: 90
+status: "in_progress"
+rank: 10
 tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["2c441c", "d28b0b"]
+assignee: "opus-s4"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:06:44Z"
+updated_at: "2026-12-01T15:50:27Z"
 ---
 ## Requirements
 
