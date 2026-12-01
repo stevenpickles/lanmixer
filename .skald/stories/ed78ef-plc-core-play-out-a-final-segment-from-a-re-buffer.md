@@ -1,11 +1,12 @@
 ---
 title: "PLC core: play out a final segment from a re-buffered Priming"
-status: "backlog"
-rank: 20
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["68b97d"]
+assignee: "opus-plc2"
 created_at: "2026-12-01T20:02:43Z"
-updated_at: "2026-12-01T20:02:43Z"
+updated_at: "2026-12-01T21:43:24Z"
 ---
 ## Requirements
 
@@ -31,6 +32,19 @@ Change `crates/lanmixer-dsp/src/plc.rs` (`PlcCore`):
 
 The consumer (6e253b) keeps the clock loop frozen in this play-out (final segment pending, §5.6.3).
 
+
+## Additions from 6e253b Gate 1 (Fable)
+
+ed78ef lands before 6e253b. Also deliver:
+
+1. `PlcCore::on_device_open(fs_out)`: updates `fs_out` and `F` (fixed at `new()` today); moves Streaming/Concealing to an **ordinary** Priming (SPEC §5.6.2 Device (re)open, §5.3.4 rows): R kept, debt and fades cleared, level 0, re-buffer flag cleared; not counted in `rebuffers`. Tests from each state.
+2. A test for a Primed block taken with a final-segment event still at the front (ordinary exit with `zero_from.is_some()`), asserting the fade is latched from the pre-skip position (6e253b applies no prime skip on such a plan).
+3. Check `silent_exit`/`stream`: on a Primed block whose `discard_to` moves R to the floor, `stream()` still receives the pre-discard `r`/`phi`; add a test.
+4. Overlap with 8cf6ce (clock fixes, in parallel) is one PlcCore getter (latched re-buffer fade); merge `origin/dev` before handoff and keep that getter's name if 8cf6ce merged first.
+
 ## Acceptance
 
 - [ ] plc.rs implements the §5.3.4/§5.5.3 final-segment exit after a re-buffer; the tests above pass; `cargo clippy` and `cargo test -p lanmixer-dsp` pass
+
+## [claude] 2026-12-01 21:43 UTC · decision
+Gate 1: authored at 68b97d and extended by Fable at 68b97d Gate 2 and 6e253b Gate 1; treated as pre-reviewed (PLAN §3).
