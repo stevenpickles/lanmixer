@@ -1,12 +1,12 @@
 ---
 title: "Clock: 2 ms minimum head and TH-7 post-lock settle window (aa635f stop-rule fix)"
-status: "review"
-rank: 10
+status: "done"
+rank: 230
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-head"
 created_at: "2026-12-01T22:19:25Z"
-updated_at: "2026-12-01T22:43:28Z"
+updated_at: "2026-12-01T22:55:52Z"
 ---
 ## Requirements
 
@@ -133,3 +133,6 @@ Gate 2 round 1 (PR #56) fixed; SPEC only.
 - N3: Extent bullet says the window deliberately counts frozen blocks, unlike the post-re-phase window, and why that is covered (pause -> re-phase window, rule 2; loss -> rule 1; re-buffer Priming tens of ms).
 - N4: "rms worst 2.22 ppm" dropped from the B.1 row (not in the decision record); 5.89 / 8.46 kept.
 No code change; branch already had origin/dev merged (782f180).
+
+## [fable] 2026-12-01 22:55 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 and N1-N4 resolved; 4.0 / 5.0 ms re-derived from the head rule; no new contradictions. Minor wording nits added to ba6bfb.
