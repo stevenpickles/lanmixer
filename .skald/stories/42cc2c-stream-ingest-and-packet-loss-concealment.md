@@ -1,11 +1,12 @@
 ---
 title: "Stream ingest and packet loss concealment"
-status: "ready"
-rank: 200
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["3c3e92", "4b9a58"]
+assignee: "opus-ingest"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T15:06:49Z"
+updated_at: "2026-12-01T17:29:55Z"
 ---
 ## Requirements
 
