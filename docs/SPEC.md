@@ -406,9 +406,10 @@ bytes.
   `server_welcome` (the client) first decodes only `type` and
   `protocol_version`. The result is `version_mismatch` only when
   `protocol_version` is a JSON integer in 0–2⁶⁴−1 other than 1, including
-  values above the `u32` range (an explicit exception to the range rule
-  below), and even when other fields are missing or malformed, because a
-  future version may change them. A `protocol_version` that is missing,
+  values above the `u32` range (an explicit exception to the integer-range
+  rule above, in the bullet on out-of-range integer fields), and even
+  when other fields are missing or malformed, because a future version
+  may change them. A `protocol_version` that is missing,
   duplicated, not a number, negative, written with a fraction or
   exponent, or ≥ 2⁶⁴ is a `protocol_error`. The full decode, and any
   other `protocol_error`, happens only for version 1.
@@ -557,7 +558,8 @@ Example frames (payloads):
 
 1. **Connect** with a **2 s** connect timeout. Send `client_hello`.
 2. **AwaitWelcome.** `server_welcome` MUST arrive within **2 s**. If its
-   `protocol_version ≠ 1`, send `goodbye version_mismatch` and close.
+   `protocol_version ≠ 1` (decoded first, §4.A.2), send
+   `goodbye version_mismatch` and close.
 3. **Session.** Start sending UDP (§4.B) to `<server control IP>:udp_port`
    from a socket bound to `bind_ip:0`. Send `ping` every
    `heartbeat_interval_ms`.
@@ -864,10 +866,13 @@ every 5 s without connecting.
   receive with a **5 ms** read timeout, so it services stall timers and
   slot commands even when no traffic arrives. It timestamps each datagram
   with the monotonic clock right after the receive returns.
-* **Time base.** The monotonic clock is `lanmixer_audio::monotonic_ns()`:
-  process-wide, `Instant`-based, with its base captured at the first call.
-  The process primes it once at startup. Render and capture block
-  timestamps (`BlockInfo::timestamp_ns`) use the same base. OS-reported
+* **Time base.** For real backends and the wall-clock mock, the monotonic
+  clock is `lanmixer_audio::monotonic_ns()`: process-wide,
+  `Instant`-based, with its base captured at the first call. The process
+  primes it once at startup. Render and capture block timestamps
+  (`BlockInfo::timestamp_ns`) use the same base. The virtual mock backend
+  instead uses its own `mock::VirtualClock`, which is not tied to this
+  base. OS-reported
   timestamps are not mixed in while OI-3 is open.
 * Client: see §6.5.
 * mDNS record format (M5, story `e3cfe2`). *Placeholder:* not specified in
@@ -995,8 +1000,12 @@ frames they describe:
 | `Gap` | `at`, `len` | Frames `[at, at+len)` are zero fill for lost datagrams. |
 | `EndOfStream` | `at` | The current timeline ends at `at`. |
 
-If the event queue is full, the network thread drops the datagram and
-counts `event_overflow`. The next datagram is handled as a gap.
+If the event queue has fewer free slots than a datagram needs (up to 2,
+§5.4 step 5), the network thread drops the whole datagram and counts
+`event_overflow` (§5.4 step 6). A contiguous datagram without
+`END_OF_STREAM` needs no slot and is written even when the queue is full.
+How the next datagram is handled is set in §5.4 step 6: normally it shows
+a gap, but a dropped timeline-start datagram leaves the start pending.
 
 #### 5.3.4 States and transitions
 
@@ -1098,7 +1107,11 @@ Ingest runs on the network thread. It keeps one tracking record per slot:
 
 A datagram is **accepted** when it passes steps 1–4 below. An accepted
 datagram counts as an arrival (steps 5 and 8) even if step 6 then drops it
-for overrun, because the stream is alive.
+for overrun or event overflow, because the stream is alive. An
+**arrival-only drop** (overrun or event overflow) sets `idle = false` and
+`stalled_since = 0`, updates `last_accept_time` and the burst estimator,
+and publishes `W`, but pushes no event, writes no frame and adds no
+`lost` or `timeline_reset` count (see step 5).
 
 For each datagram that passes §4.B.3:
 
@@ -1124,9 +1137,28 @@ For each datagram that passes §4.B.3:
      `late_run += 1`. If `late_run ≥ 64`, set `seq_synced = false` and
      `new_timeline = true`, which recovers from a sender whose `seq` went
      backwards. Stop here.
-   * Otherwise `late_run = 0`.
+   * Otherwise `late_run = 0`. This applies to every datagram that passes
+     this step, including the first one after a resync (so a single late
+     datagram right after a resync does not resync again).
 
-   If not `seq_synced`, set `ds = 0` and `seq_synced = true`.
+   **Resync replays one duplicate.** Because the seq check is skipped when
+   `seq_synced = false`, after 64 consecutive duplicate drops
+   (`late_run ≥ 64`) the next copy of the duplicated `seq` is accepted as
+   the new baseline: it starts a timeline (`Reset` plus its frames), so one
+   duplicate is replayed into the ring. Producing 64 consecutive
+   duplicates needs an on-path replayer; this is accepted behaviour.
+
+   The bitmap covers exactly the 64 seqs before `expected_seq`. A datagram
+   with `ds = −2³¹`, or any `ds < −64`, is counted `late`. When `expected_seq`
+   advances by 64 or more, the bitmap is cleared (so replays of older seqs
+   are `late`).
+
+   If not `seq_synced`, treat this datagram as the baseline: `ds = 0`.
+   `seq_synced = true` is set together with `expected_seq`, on commit only
+   (step 5, last paragraph). If the datagram is then dropped for overrun
+   or event overflow (step 6), `seq_synced` stays `false` and the next
+   datagram becomes the baseline. On a baseline datagram the bitmap
+   restarts as just this `seq`.
 
    **Render restart request.** Every datagram that passes this step
    performs `restart_request.swap(0)`. If it returns `tracking.gen`, set
@@ -1138,7 +1170,9 @@ For each datagram that passes §4.B.3:
    possible: if the render thread sets the request after such a `Reset`
    was pushed, the next accepted datagram starts one more timeline. The
    render thread handles it like any other `Reset` (§5.5.3), normally
-   while still in Priming.
+   while still in Priming. If the datagram that took the request is then
+   dropped for overrun or event overflow (step 6), the request is kept as
+   `new_timeline = true`, because the swap is destructive.
 5. **Timeline.** Set `idle = false` and `stalled_since = 0`. If
    `new_timeline`, or `RESET_STREAM` is set: **start a timeline**. Push
    `Reset{at: W, gen, fs_in, channels, epoch}`, write the payload, set
@@ -1152,20 +1186,43 @@ For each datagram that passes §4.B.3:
    | > 0 | ≤ 0 | Inconsistent (seq advanced but frames did not): start a timeline, count `timeline_reset`. |
    | 0 | < 0 | Overlap: start a timeline, count `timeline_reset`. |
 
-   In every case except an overrun (step 6), set `expected_seq = seq + 1`
-   and `next_frame = frame_index + frame_count` (wrapping), and mark `seq`
-   in the bitmap.
+   In every case except an overrun or event overflow (step 6), set
+   `seq_synced = true`, `expected_seq = seq + 1` and
+   `next_frame = frame_index + frame_count` (wrapping), and mark `seq` in
+   the bitmap.
+
+   **Timeline starts and atomicity.** Before any mutation, ingest checks
+   that the event queue has the free slots the action needs (up to 2: a
+   `Reset` or `Gap`, plus an `EndOfStream`) and that the ring has room, so
+   a datagram is written whole or not at all. The `lost` and
+   `timeline_reset` counts are added only when the action is carried out,
+   not when the datagram is dropped for overrun or event overflow.
+   An overrun or event overflow on a **timeline-start datagram** (one
+   started by a pending `new_timeline`, a `restart_request` taken in
+   step 4, or `RESET_STREAM`) pushes **no** `Reset` and keeps
+   `new_timeline = true`; the start stays pending, so the next accepted
+   datagram yields the `Reset`, and is never spliced onto the old timeline
+   as a `Gap`. When the start was forced by the table above
+   (`new_timeline` was false), seq and timeline tracking are left unchanged and the next
+   datagram is classified again.
 6. **Write** means: sanitize each sample (§5.2), up-mix mono to `[s, s]`,
    push to the ring, and `W += frames`. If the free space is
    < `frame_count`, drop the datagram, count `overrun`, and do not update
-   `expected_seq`/`next_frame`. The next datagram then shows a gap.
+   `expected_seq`/`next_frame`. The next datagram then shows a gap. If the
+   event queue lacks the free slots the datagram needs, drop it the same
+   way and count `event_overflow` (if both the queue and the ring are
+   short, count `event_overflow`). `event_overflow` is an arrival like
+   `overrun`, and apart from the pending start in step 5 it leaves seq
+   and timeline tracking unchanged. Neither case writes a partial
+   datagram.
 7. **`END_OF_STREAM`:** after writing, push `EndOfStream{at: W}` and set
    `new_timeline = true`, `idle = true` and `stalled_since = 0`. A repeated
    copy of the EOS datagram has the same `seq`, so step 4 drops it as a
    `duplicate` (§4.B.4).
 8. Update `last_accept_time` and the burst estimator (§5.6.4); this
-   happens for an overrun-dropped datagram too. Update the arrival DLL
-   (§5.6.2) only if frames were written (`W` advanced). Then publish `W`
+   happens for an overrun- or overflow-dropped datagram too. Update the
+   arrival DLL (§5.6.2) only if frames were written (`W` advanced; gap
+   fill counts as written). Then publish `W`
    (Release).
 
 Worked gap limits `G = round(fs_in × 0.050)`: 44100 → 2205; 48000 → 2400;
@@ -1408,7 +1465,10 @@ Per slot, at `fs_out`, after the ASRC and the fades:
   unity. At `p = −1`, the right channel is 0. Pan changes are ramped
   (§5.5.4).
 * **Meters**, post-strip and per channel: `peak` = max |x| and `rms` =
-  sqrt(Σx² / n) over the reading window (Σx² in `f64`, §5.2). Reading
+  sqrt(Σx² / n) over the reading window (Σx² in `f64`, §5.2). A meter
+  skips non-finite samples (NaN or ±Inf) in `observe`: such a sample
+  contributes nothing to `peak` or Σx², but the frame still counts in `n`
+  (as silence, so it lowers `rms`). Reading
   uses request/ack semantics. The first read only arms a request. The
   render thread publishes at a block end when a request is pending. A
   reading spans from the previous answered request to that block end.
