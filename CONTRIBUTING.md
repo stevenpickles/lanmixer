@@ -59,17 +59,31 @@ sound.
 
 ## Local checks
 
-Once the Cargo workspace exists, run these before opening a PR:
+Run these before opening a PR; they mirror CI exactly:
 
 ```
 cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo deny check
 ```
+
+On Windows PowerShell, set the doc flag with
+`$env:RUSTDOCFLAGS = "-D warnings"` first. The toolchain version comes from
+`rust-toolchain.toml`. On Linux, building needs `libpipewire-0.3-dev` and
+`clang`.
 
 ## CI checks
 
-Not set up yet. This section is filled in by story 01a000.
+Workflow `.github/workflows/ci.yml` (name `CI`) runs on pull requests and
+pushes to `dev` and `main`:
+
+* `check`: on `windows-latest`, `macos-latest` and `ubuntu-latest`, runs
+  `cargo fmt --check`, clippy, tests and `cargo doc` with warnings denied.
+* `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
+* `ci-ok`: succeeds only if `check` and `deny` both succeeded. **`ci-ok` is
+  the single required check** for merging.
 
 ## Release process
 
