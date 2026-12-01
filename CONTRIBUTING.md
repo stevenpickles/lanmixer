@@ -54,6 +54,17 @@ push into an SPSC ring, and a separate sender thread does `sendto`. The
 network receive thread is in the latency path and gets elevated
 priority. See [docs/PLAN.md](docs/PLAN.md) section 6, item 11.
 
+Tests for DSP, ingest, mixer and codec hot paths must wrap the per-block
+call in `lanmixer_testkit::no_alloc::assert_no_alloc(|| ...)`, with
+`lanmixer-testkit` as a dev-dependency. It panics if the current thread
+allocates, reallocates or deallocates inside the closure; return values
+out of the closure so their drop happens outside it. `count_allocs`
+returns the counts instead. Limits: counting is per thread (threads
+spawned inside are not covered), `println!` and panic formatting
+allocate, and locks and syscalls are not detected, so review still
+checks them. Binaries linking the testkit cannot define their own global
+allocator.
+
 Every `unsafe` block needs a `// SAFETY:` comment explaining why it is
 sound.
 
