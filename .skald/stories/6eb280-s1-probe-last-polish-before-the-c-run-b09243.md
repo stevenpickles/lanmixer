@@ -1,11 +1,12 @@
 ---
 title: "S1 probe: last polish before the C run (b09243)"
-status: "ready"
-rank: 510
+status: "in_progress"
+rank: 10
 tags: ["epic:spikes", "hw:win-a", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-s1polish"
 created_at: "2026-12-01T16:53:29Z"
-updated_at: "2026-12-01T16:53:29Z"
+updated_at: "2026-12-01T16:54:47Z"
 ---
 ## Requirements
 
@@ -21,3 +22,6 @@ Final pre-C-run polish from Gate 2 round 2 of PR #21 (b09243), `spikes/s1-wasapi
 
 - [ ] Items 1–5 done; crate fmt/clippy -D warnings/tests clean; release build works; probe not run on A
 - [ ] RUN-ON-C.md re-read cold end to end
+
+## [claude] 2026-12-01 16:54 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
