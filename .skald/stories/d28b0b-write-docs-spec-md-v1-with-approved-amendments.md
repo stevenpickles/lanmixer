@@ -1,11 +1,12 @@
 ---
 title: "Write docs/SPEC.md v1 with approved amendments"
-status: "ready"
+status: "in_progress"
 rank: 10
 tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-spec"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:06:40Z"
+updated_at: "2026-12-01T15:12:18Z"
 ---
 ## Requirements
 
