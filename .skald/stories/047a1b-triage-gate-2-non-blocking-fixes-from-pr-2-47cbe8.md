@@ -1,11 +1,12 @@
 ---
 title: "Triage: Gate 2 non-blocking fixes from PR #2 (47cbe8)"
-status: "ready"
-rank: 470
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-triage"
 created_at: "2026-12-01T15:19:12Z"
-updated_at: "2026-12-01T15:19:12Z"
+updated_at: "2026-12-01T15:19:40Z"
 ---
 ## Requirements
 
