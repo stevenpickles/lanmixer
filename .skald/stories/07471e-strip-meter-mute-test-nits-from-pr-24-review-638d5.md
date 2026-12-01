@@ -1,12 +1,12 @@
 ---
 title: "Strip meter/mute test nits from PR #24 review (638d5a)"
-status: "review"
-rank: 10
+status: "done"
+rank: 90
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-stripnits"
 created_at: "2026-12-01T17:04:57Z"
-updated_at: "2026-12-01T17:22:25Z"
+updated_at: "2026-12-01T17:33:12Z"
 ---
 ## Requirements
 
@@ -29,3 +29,6 @@ Items 1-3 done. (1) MeterReader::read latency doc: first read after a pause is a
 
 ## [sonnet-stripnits] 2026-12-01 17:22 UTC · handoff
 Gate 2 flakiness fix: meter_thread_smoke writer now runs until the reader has counted 50 readings (shared AtomicU32), capped at 1M blocks (16M < 2^24, exact in f32) with a loud panic if the cap is hit; yield_now every 64 blocks and when the reader gets None. Contention results (test exe run 10x each): debug and release, pinned to 1 core: 0/10 failures; 2 cores: 0/10; unpinned: 0/10. Also: read() doc says first post-pause reading is normal-length but old; ChannelStrip docs now state Inf/NaN pass-through during the mute ramp. fmt, clippy -D warnings, test debug+release, doc -D warnings all clean with --locked.
+
+## [fable] 2026-12-01 17:33 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. 0 failures across a full contention matrix (1-3 cores, up to 3 competing busy processes; 440+ runs); no deadlock/livelock; signal exact in f32; docs match code.
