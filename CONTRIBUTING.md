@@ -149,6 +149,49 @@ and 60 s on ubuntu-latest; `deny` about 33 s. Time spent waiting for a runner
 is not included: the macOS runner has queued for over 15 minutes before. A
 cold cache (first run for a new `Cargo.lock`) takes longer.
 
+## Fuzzing
+
+`fuzz/` is a standalone cargo-fuzz crate (own `[workspace]` and
+`Cargo.lock`, not a member of the root workspace) with three targets:
+`udp_decode` (`packet::decode` plus re-encode equality), `control_frames`
+(`FrameDecoder` gives the same result under any chunking, and poisons after
+an error) and `control_payload` (`decode_payload` then `encode_payload` round
+trip). Seeds live in `fuzz/seeds/<target>/`; `fuzz/corpus/` and
+`fuzz/artifacts/` are gitignored.
+
+Fuzzing needs a Linux nightly toolchain; do not try it with MSVC on Windows.
+Run it in Docker, with the target directory inside the container
+(`rust-toolchain.toml` pins stable, so `RUSTUP_TOOLCHAIN` selects nightly):
+
+```
+docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work \
+  -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly \
+  rustlang/rust:nightly sleep infinity
+docker exec lanmixer-fuzz cargo install cargo-fuzz --locked
+docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode &&
+  cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
+docker rm -f lanmixer-fuzz
+```
+
+Pass the corpus directory first (libFuzzer writes new inputs into the first
+directory, and it must exist) and the committed seeds second. Substitute
+`control_frames` or `control_payload` for the target. A crash is saved under
+`fuzz/artifacts/<target>/`; reproduce it with
+`cargo fuzz run <target> <artifact>`.
+
+Seeds are generated from the codec, not hand-made. After a codec change,
+regenerate them with
+`LANMIXER_REGEN_FUZZ_SEEDS=1 cargo test -p lanmixer-protocol --test fuzz_seeds`;
+without the variable the same test fails if a committed seed is stale.
+
+`.github/workflows/fuzz.yml` runs each target for 60 s on pull requests that
+touch `crates/lanmixer-protocol/**` or `fuzz/**`, on a pinned dated nightly.
+It is advisory and not part of `ci-ok`.
+
+`libfuzzer-sys` is licensed `(MIT OR Apache-2.0) AND NCSA`. NCSA is not in the
+`deny.toml` allow list and is not added: `fuzz/` is unshipped tooling, outside
+the `cargo deny` scope (cargo-deny only sees the root workspace).
+
 ## Release process
 
 Not defined yet. This section is filled in by story 3aea44.

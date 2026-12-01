@@ -1,0 +1,39 @@
+[package]
+name = "lanmixer-protocol-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "cargo-fuzz targets for the lanmixer-protocol decoders (story a7e546). Not shipped."
+
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone: not a member of the root workspace, not covered by root
+# cargo-deny (libfuzzer-sys is NCSA-licensed; see CONTRIBUTING "Fuzzing").
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lanmixer-protocol = { path = "../crates/lanmixer-protocol" }
+
+[[bin]]
+name = "udp_decode"
+path = "fuzz_targets/udp_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_frames"
+path = "fuzz_targets/control_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_payload"
+path = "fuzz_targets/control_payload.rs"
+test = false
+doc = false
+bench = false
