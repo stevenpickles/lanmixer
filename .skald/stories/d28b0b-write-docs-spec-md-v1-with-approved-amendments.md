@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:41:45Z"
+updated_at: "2026-12-01T15:46:58Z"
 ---
 ## Requirements
 
@@ -117,3 +117,16 @@ B3: §5.3.4 and §5.4: new sessions are Idle-equivalent; the tracking record gai
 NB1: the low watermark is exempt up to a pending EOS or same-generation Reset, and the ASRC look-ahead reads zeros. NB2: limiter g_t = 0 for x < C-K/2, including a zero peak. NB3: the stall-output claim is now conditional on buffered_ms. NB4: block_frames <= 40 ms. NB5: the seq check is skipped only for a new generation or late_run recovery. NB6: the hello decodes version first. NB7: the server waits up to 200 ms for the render ack after replaced. NB8: platform check separated from schema validation. NB9: the overrun exception. NB10: Appendix B.1 provisional values and B.2 rulings. NB11: cfg(target_os = ...) and testkit lib.rs.
 Also: EndOfStream while Concealing or Stalled discards frames to `at` and goes Idle.
 Q1-Q4 answered; SPEC marks them Ruled (Qn).
+
+## [opus-spec] 2026-12-01 15:46 UTC
+Gate 2 round 2 fixes applied to docs/SPEC.md:
+B4: stalled_since is now generation-tagged (gen in bits 63-32, wrapping u32 ms timestamp in bits 31-0), and the control thread ignores a tag that does not match. Free -> Active lists its ordered actions explicitly: zero stalled_since and restart_request, write the session/format/strip words, then generation += 1 (skipping 0) and publish state_gen with Release. The 50 ms loop pass skips non-Active slots and rebinds the tracking record on a generation change before evaluating.
+N1: EOS in Priming discards to `at` and goes Idle (the one-frame marker path).
+N2: Concealing checks in a fixed order each block: debt covered (including a known final segment), then EOS -> Idle, then Reset -> Priming, then debt > 50 ms -> Stalled. Stalled also exits on EOS. Overlapping fades use the minimum gain.
+N3: case-3 EOS always ends with the triple marker, including after a frame-carrying EOS datagram.
+N4: TCC sends one EOS marker (3 copies).
+N5: the replaced reconnect is a deferred admission, not a blocking wait.
+N6: an overrun-dropped accepted datagram counts as an arrival (idle, stalled_since, last_accept_time and burst estimator update; the DLL does not).
+N7: W_low example wording.
+N8 choice: the render thread enters Stalled itself when debt > 50 ms and sets a generation-tagged restart_request atomic. The network thread takes it with swap(0) on the next accepted datagram and starts a new timeline, so Stalled always gets a Reset once data flows.
+§7 M1 ingest tests gained slot-reuse, restart-request and duplicate-marker cases.

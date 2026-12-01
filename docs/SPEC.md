@@ -515,11 +515,14 @@ Example frames (payloads):
      with a `message` stating "server supports protocol_version 1".
    * Format outside §4.C → `bad_format`.
    * A live session with the same `client_uuid` exists → that old session
-     gets `goodbye replaced` and is released (§5.3). The server then waits
-     up to **200 ms** for that slot's render ack (Releasing → Free) before
-     it checks for a free slot. A reconnect therefore normally gets the
-     freed slot, not `server_full`. If no ack arrives within 200 ms, the
-     checks below continue anyway.
+     gets `goodbye replaced` and is released (§5.3). The new connection's
+     admission is then **deferred** for up to **200 ms**, until that slot's
+     render ack (Releasing → Free) arrives. A reconnect therefore normally
+     gets the freed slot, not `server_full`. If no ack arrives within
+     200 ms, the checks below run anyway. The deferral is a parked
+     admission with a deadline, **not a blocking wait**. While it is
+     pending, the control thread keeps serving every other session, the
+     ≤ 100 ms `stalled_since` poll (§5.3.4) and other connections.
    * A live session with the same `client_name` and a different UUID
      exists → `name_in_use`.
    * No Free slot → `server_full`.
@@ -674,15 +677,26 @@ the timers. A client sends `END_OF_STREAM`:
 1. on the last datagram before `goodbye shutdown`;
 2. on the last datagram before a `format_update`;
 3. when its capture source stops delivering frames for a reason the client
-   can observe. If the client has no frames left to send, it sends a
-   single-frame datagram of 0.0 samples with `END_OF_STREAM` set (the
-   *EOS marker*).
+   can observe. The case ends with the *EOS marker*: a single-frame
+   datagram of 0.0 samples with `END_OF_STREAM` set (see below).
 
-In case 3, the EOS marker is sent **3 times, back to back, with identical
+In case 3, the client first sends any remaining captured frames as
+ordinary datagrams, with `END_OF_STREAM` set on the last of them. It then
+**always** sends the EOS marker, **3 times, back to back, with identical
 bytes (the same `seq`)**. This is the one exception to "each datagram
-increments `seq`". It makes it unlikely that one lost datagram leaves the
-slot armed for the 3 s stall release. The receiver drops copies 2 and 3
-as duplicates (§5.4 step 4).
+increments `seq`". The marker's `frame_index` continues the timeline
+(`prev.frame_index + prev.frame_count`). Losing any single datagram,
+including the frame-carrying EOS datagram, therefore still leaves the
+slot Idle rather than armed for the 3 s stall release:
+
+* If the frame-carrying EOS datagram arrived, the stream is already Idle.
+  The first marker copy starts a one-frame timeline: `Reset`, then 1 zero
+  frame, then `EndOfStream`. The render thread handles this from Priming
+  (§5.5.3), so it is never audible.
+* If it was lost, the first marker copy continues the timeline (or fills
+  the gap), and its `END_OF_STREAM` puts the stream in Idle.
+
+The receiver drops copies 2 and 3 as duplicates (§5.4 step 4).
 
 A new session starts Idle-equivalent (§5.3.4). A client with no capture at
 session start sends nothing until it has captured frames, and it does
@@ -911,13 +925,16 @@ they can never tear. A suggested packing:
 | `state_gen: AtomicU64` | state (u8: Free=0, Active=1, Releasing=2) and generation (u32) | control thread | network, render |
 | `session: AtomicU64` | `session_id` (u32) and peer IPv4 (u32) | control thread | network |
 | `format: AtomicU64` | `fs_in` (u32), channels (u8), epoch (u8) | control thread | network |
-| `stalled_since: AtomicU64` | `0` = not stalled; otherwise the last accepted datagram's time, as monotonic µs since server start plus 1 (§5.3.4) | network thread | control thread |
+| `stalled_since: AtomicU64` | `0` = not stalled. Otherwise it is **generation-tagged**: bits 63–32 hold the generation and bits 31–0 hold the time of the last accepted datagram, as monotonic ms since server start, wrapping u32 (§5.3.4) | network thread; zeroed by the control thread on Free → Active | control thread |
+| `restart_request: AtomicU32` | `0` = none. Otherwise it holds the generation for which the render thread entered Stalled and asks the network thread to start a new timeline (§5.5.2) | render thread (set); network thread (take with `swap(0)`) | network thread |
 | `render_ack: AtomicU32` | the last generation for which the render thread finished a release | render thread | control thread |
 | strip command words | gain, mute and pan targets, each tagged with the generation | control thread / API | render thread |
 | telemetry words | §5.12 | network / render | telemetry reader |
 
 The control thread increments the **generation** on every transition into
-Active. Every command or telemetry value is tagged with a generation.
+Active. Generations start at 0 for a never-used slot, so every Active
+generation is ≥ 1 (wrapping u32 skips 0). That keeps a tagged
+`stalled_since` word nonzero. Every command or telemetry value is tagged with a generation.
 Readers ignore any value whose generation differs from the one they have
 bound (this handles stale packets and commands). Orderings: writers
 publish with `Release` and readers load with `Acquire`.
@@ -944,10 +961,10 @@ Slot states (control-plane view):
 
 | From | Trigger | To | Actions |
 | :--- | :--- | :--- | :--- |
-| Free | Valid `client_hello`, slot chosen (§4.A.5) | Active | Write `session` and `format` (epoch 0). Generation += 1. Store `state_gen` (Release). Load saved strip defaults by name. Send `server_welcome`. |
+| Free | Valid `client_hello`, slot chosen (§4.A.5) | Active | In this order: (1) store `stalled_since = 0` and `restart_request = 0`; (2) write the `session` and `format` (epoch 0) words; (3) write the strip command words with the saved defaults for the client name, tagged with the new generation; (4) generation += 1 (skipping 0) and store `state_gen` = (Active, generation) with Release; (5) send `server_welcome`. Readers that see the new `state_gen` (Acquire) therefore see the cleared and new words. |
 | Active | `format_update` accepted | Active | Store the new `format` word. The generation is unchanged. |
 | Active | `goodbye`, EOF, I/O error, heartbeat timeout, `replaced`, server shutdown | Releasing | Store `state_gen` (Releasing, same generation). The network thread drops all datagrams for the slot from then on. |
-| Active | The control thread's poll (every ≤ 100 ms) finds `stalled_since ≠ 0` and `now − stalled_since ≥ 3 s` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
+| Active | The control thread's poll (every ≤ 100 ms) finds `stalled_since ≠ 0`, with a generation tag equal to the slot's current generation and `now_ms.wrapping_sub(tag_ms) ≥ 3000` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
 | Releasing | `render_ack == generation` | Free | The slot can be reused. |
 | Releasing | No render ack within 100 ms **and** the render thread reports no device open | Free | Safety valve for when the render loop is not running at all. |
 
@@ -957,8 +974,8 @@ Stream states (render-side view of an Active slot):
 | :--- | :--- | :--- | :--- |
 | **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | When available frames ≥ target frames (§5.6.4): Streaming, with a 2 ms fade-in; clock loop in acquisition. |
 | **Streaming** | ASRC output | Advances by consumption | Low watermark → Concealing (§5.5.1). Gap → fade around the gap and stay. `Reset`/`EndOfStream` → play out to `at`, then Priming / Idle. |
-| **Concealing** | silence after the 2 ms fade-out | Advances virtually ("debt") | Debt covered → Streaming with a 2 ms fade-in. Debt > 50 ms of `fs_in` frames → **Stalled**. |
-| **Stalled** | silence | Discards everything available | Next `Reset` → Priming. |
+| **Concealing** | silence after the 2 ms fade-out | Advances virtually ("debt") | Checked in this order each block (§5.5.2): debt covered → Streaming with a 2 ms fade-in; `EndOfStream` → Idle; `Reset` → Priming; debt > 50 ms of `fs_in` frames → **Stalled**. |
+| **Stalled** | silence | Discards everything available | `EndOfStream` → Idle; `Reset` → Priming. On entry the render thread sets `restart_request` (§5.5.2), so a `Reset` always follows the next accepted datagram. |
 | **Idle** | silence | Discards up to `EndOfStream.at` | Next `Reset` → Priming. |
 
 A new session starts **Idle-equivalent**. Until the first `Reset` of the
@@ -974,25 +991,36 @@ control thread owns the release.
   `idle = false`. A fresh session therefore never stalls before its first
   datagram, and the timers re-arm when the stream leaves Idle.
 * **50 ms.** On every loop pass (after each datagram, or on the 5 ms receive
-  timeout), the network thread checks each Active slot. If `idle = false`
-  and `now − last_accept_time ≥ 50 ms`, it sets `new_timeline = true`
-  (§5.4), so the next accepted datagram starts a new timeline with a
-  `Reset`. It also publishes the per-slot atomic `stalled_since` =
-  `last_accept_time`, encoded as monotonic µs since server start plus 1,
-  so that `0` means "not stalled". Accepting a datagram, or entering
-  Idle, stores `stalled_since = 0`.
+  timeout), the network thread checks each slot. It loads `state_gen`
+  (Acquire) and skips slots that are not Active. If `tracking.gen ≠` the
+  slot generation, it **rebinds the tracking record first** (§5.4 step 2:
+  `idle = true`), so a reused slot is never judged by the previous
+  session's record. Then, if `idle = false` and
+  `now − last_accept_time ≥ 50 ms`, it sets `new_timeline = true` (§5.4),
+  so the next accepted datagram starts a new timeline with a `Reset`. It
+  also stores `stalled_since = (tracking.gen << 32) | tag_ms`, where
+  `tag_ms` is `last_accept_time` as monotonic ms since server start,
+  truncated to u32. Accepting a datagram, or entering Idle, stores
+  `stalled_since = 0`.
+* **Stale writes are harmless.** A store that races with a release and
+  reactivation carries the old generation. The control thread ignores any
+  `stalled_since` whose tag differs from the slot's current generation,
+  and the Free → Active actions zero the word before the new generation is
+  published.
 * **Output.** On the render side, the output fades through the low
   watermark (§5.5.1) once the buffered audio drains. Let `buffered_ms` be
   the fill when the last datagram was accepted. Output is silent no later
   than `buffered_ms + 2 ms` after that datagram. This is within
   **50 ms + 2 ms** whenever `buffered_ms ≤ 50 ms`. The target can be up to
   100 ms (§5.6.4), and in that case the buffered audio plays out first. When
-  the concealment debt passes 50 ms, the render thread moves to Stalled and
-  abandons the timeline.
+  the concealment debt passes 50 ms, the render thread moves to Stalled,
+  abandons the timeline, and sets `restart_request` (§5.5.2).
 * **3 s.** The control thread polls `stalled_since` for every Active slot
-  at least every 100 ms. When `stalled_since ≠ 0` and
-  `now − stalled_since ≥ 3 s`, it releases the slot (Active → Releasing →
-  Free) and sends `goodbye timeout`.
+  at least every 100 ms. When the word is nonzero, its generation tag
+  equals the slot's current generation, and
+  `now_ms.wrapping_sub(tag_ms) ≥ 3000` (u32 wrapping arithmetic, valid
+  because the interval is far below 2³² ms), it releases the slot
+  (Active → Releasing → Free) and sends `goodbye timeout`.
 
 **Render-side release:** when the render thread sees `Releasing` with
 generation `g`, it fades the slot out over 2 ms if it was audible, stops
@@ -1021,6 +1049,10 @@ Ingest runs on the network thread. It keeps one tracking record per slot:
 | bitmap | Receive bitmap of the 64 seqs before `expected_seq` |
 | `last_accept_time` | Monotonic time of the last accepted datagram |
 
+A datagram is **accepted** when it passes steps 1–4 below. An accepted
+datagram counts as an arrival (steps 5 and 8) even if step 6 then drops it
+for overrun, because the stream is alive.
+
 For each datagram that passes §4.B.3:
 
 1. **Slot and session.** If `client_id ≥ max_clients`, or the slot state is
@@ -1048,6 +1080,10 @@ For each datagram that passes §4.B.3:
    * Otherwise `late_run = 0`.
 
    If not `seq_synced`, set `ds = 0` and `seq_synced = true`.
+
+   **Render restart request.** If `restart_request.swap(0)` returns
+   `tracking.gen`, set `new_timeline = true` (§5.5.2). A value for another
+   generation is discarded.
 5. **Timeline.** Set `idle = false` and `stalled_since = 0`. If
    `new_timeline`, or `RESET_STREAM` is set: **start a timeline**. Push
    `Reset{at: W, gen, fs_in, channels, epoch}`, write the payload, set
@@ -1072,8 +1108,10 @@ For each datagram that passes §4.B.3:
    `new_timeline = true`, `idle = true` and `stalled_since = 0`. A repeated
    copy of the EOS datagram has the same `seq`, so step 4 drops it as a
    `duplicate` (§4.B.4).
-8. Update `last_accept_time`, the arrival DLL (§5.6.2) and the burst
-   estimator (§5.6.4), then publish `W` (Release).
+8. Update `last_accept_time` and the burst estimator (§5.6.4); this
+   happens for an overrun-dropped datagram too. Update the arrival DLL
+   (§5.6.2) only if frames were written (`W` advanced). Then publish `W`
+   (Release).
 
 Worked gap limits `G = round(fs_in × 0.050)`: 44100 → 2205; 48000 → 2400;
 88200 → 4410; 96000 → 4800; 176400 → 8820; 192000 → 9600 frames.
@@ -1104,7 +1142,7 @@ products do not round up by a frame. Examples, with `H` left symbolic:
 
 * 48 kHz input, 10 ms render period (B = 480 at 48 kHz):
   `W_low = 576 + H` frames.
-* 48 kHz input, B = 128 at 48 kHz: `W_low = 96 + 128 = 224 + H`.
+* 48 kHz input, B = 128 at 48 kHz: `W_low = (96 + 128) + H = 224 + H`.
 * 44.1 kHz input, 10 ms render period: `ceil(529.2) = 530 + H`.
 
 At the start of each render block in Streaming, if the available frames
@@ -1124,12 +1162,32 @@ waiting for frames.
 * The output is silence. For every output frame, the read index advances
   virtually by the current ratio ρ (§5.6.3). The shortfall accumulates as
   `debt` (a fractional f64).
-* When `available − debt ≥ W_low`: discard `debt` frames from the ring,
-  refill the ASRC history from the `H` frames before the resume point (or
-  zeros if they are gone), fade in over `F` frames, and return to
-  Streaming. The timeline is preserved, so the fill is back near target at
-  once. The clock loop is frozen (not reset) while concealing.
-* If `debt > round(fs_in × 0.050)`: go to **Stalled**.
+* At each block, the render thread runs these checks **in order**, so the
+  tail of a late burst is never discarded by an end-of-timeline event:
+  1. **Debt covered.** Resume if `available − debt ≥ W_low`, or if a
+     pending `EndOfStream{at}` or same-generation `Reset{at}` has
+     `at > R + debt` (a known final segment, exempt from the watermark as
+     in §5.5.1). To resume: discard `debt` frames from the ring, refill the
+     ASRC history from the `H` frames before the resume point (or zeros if
+     they are gone), fade in over `F` frames, and return to Streaming. In
+     the final-segment case, Streaming then plays through to `at`
+     (§5.5.3). The timeline is preserved, so the fill is back near target
+     at once.
+  2. **`EndOfStream{at}`** (with `at ≤ R + debt`): discard the frames
+     before `at` and go Idle.
+  3. **`Reset{at}`**: handled as in §5.5.3 (discard before `at`, go to
+     Priming).
+  4. **Debt > `round(fs_in × 0.050)`:** go to **Stalled**. Discard
+     everything available, and set `restart_request = generation`
+     (Release). The network thread takes the request on its next accepted
+     datagram and starts a new timeline (§5.4 step 4), so the Stalled
+     slot always receives a `Reset` once data flows. This covers a debt
+     that grows past 50 ms while datagrams keep arriving, which the
+     network thread's 50 ms inter-arrival timer would never detect.
+* The clock loop is frozen (not reset) while concealing.
+* When a fade-in and a fade-out overlap (a final segment shorter than
+  2 F output frames), the gain applied is the minimum of the two ramps, so
+  the per-frame step stays ≤ `1/F` (TH-14).
 
 #### 5.5.3 Gap, Reset and EndOfStream handling in Streaming
 
@@ -1144,8 +1202,11 @@ what guarantees a full 2 ms fade.
   the timeline exact). Fade in from the first output frame whose window
   lies wholly at or after `at + len`.
 * **`EndOfStream{at}`:** play through to `at`, with the fade-out reaching
-  0 at `at`. Then go Idle. If the event is processed while Concealing or
-  Stalled, discard the frames before `at` and go Idle.
+  0 at `at`. Then go Idle. If the event is processed while in Priming,
+  Concealing (after the debt-covered check, §5.5.2) or Stalled, discard
+  the frames before `at` and go Idle. The Priming case is the normal path
+  for a one-frame EOS-marker timeline after a stall or an earlier EOS
+  (`Reset`, 1 frame, `EndOfStream`, §4.B.4).
 * **`Reset{at, generation, …}`:**
   * if `generation ≠` the bound generation (a new session): discard all
     frames before `at`, bind the generation, load the format, reset clock
@@ -1446,9 +1507,9 @@ non-real-time thread logs a periodic summary.
 * **TCC denial produces silent zeros, so it MUST be detected.** The
   detection method is `TBD (spike S2)`. Required behavior (*provisional*
   until S2; Q4): log an error that names the permission and how to grant
-  it, send `END_OF_STREAM` **once** (the case-3 EOS marker of §4.B.4, not
-  repeated on each recheck), keep the control session up, and re-check
-  every 5 s.
+  it, send **one EOS marker (3 copies)**, the case-3 marker of §4.B.4,
+  without repeating it on each recheck, keep the control session up, and
+  re-check every 5 s.
 * The IOProc only pushes into the SPSC ring (§5.1).
 
 ### 6.5 Client pipeline (all OSes)
@@ -1499,7 +1560,10 @@ Exit gates are judged at Gate 3 (PLAN §3).
      out-of-range values and invalid IPs each fail and name the key.
   4. Ingest: a gap of N frames fills exactly N; late and duplicate
      datagrams are dropped and counted; a gap > 50 ms resets; NaN, Inf and
-     1e30 never reach the ring unsanitized.
+     1e30 never reach the ring unsanitized; triple EOS-marker copies are
+     dropped as duplicates; a slot reused after a session that ended
+     without EOS is not released by stale stall state (§5.3.4); a render
+     `restart_request` leads to a `Reset` on the next accepted datagram.
   5. **Integration scenarios** (`crates/lanmixer/tests/`, mock backend,
      deterministic by seed): +100 ppm, −100 ppm, 44.1 kHz → 48 kHz and
      96 kHz → 48 kHz. Each runs with capture/render block I/O of 48, 128,
