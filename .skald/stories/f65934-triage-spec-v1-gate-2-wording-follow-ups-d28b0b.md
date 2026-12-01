@@ -1,12 +1,12 @@
 ---
 title: "Triage: SPEC v1 Gate 2 wording follow-ups (d28b0b)"
-status: "review"
-rank: 10
+status: "done"
+rank: 50
 tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spectriage"
 created_at: "2026-12-01T15:49:53Z"
-updated_at: "2026-12-01T15:58:49Z"
+updated_at: "2026-12-01T16:00:21Z"
 ---
 ## Requirements
 
@@ -46,3 +46,6 @@ Applied (a)-(e) to docs/SPEC.md only; no renumbering, tests or thresholds.
 (c) §5.3.4 50 ms bullet: "(the full §5.4 step 2 reset: `seq_synced = false`, `new_timeline = true` and `idle = true`)".
 (d) Priming row exits add "`EndOfStream` -> discard frames before `at`, Idle; `Reset` -> discard frames before `at`, rebind the format, Priming (§5.5.3)". B.2 Q4 now "with one marker (3 copies) sent", matching §6.4.
 (e) §2 tree: "├── spikes/  # throwaway spike crates; not workspace members" after the fuzz/ block.
+
+## [fable] 2026-12-01 16:00 UTC · decision
+Gate 2 (Fable): APPROVE, no blocking findings. Non-blocking wording notes accepted as-is.
