@@ -1,12 +1,12 @@
 ---
 title: "Limiter nits from PR #27 review (29b102)"
-status: "review"
-rank: 10
+status: "done"
+rank: 120
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-limnits"
 created_at: "2026-12-01T17:11:16Z"
-updated_at: "2026-12-01T18:32:13Z"
+updated_at: "2026-12-01T18:36:31Z"
 ---
 ## Requirements
 
@@ -34,3 +34,6 @@ Verified with --locked: fmt, clippy -D warnings, test debug and release, --ignor
 
 ## [sonnet-limnits] 2026-12-01 18:32 UTC
 Gate 2 fixes: releasing assert tightened to rel_ratio <= 1.0 (clean 0.55-0.56 over 3 runs; mutation forcing a subnormal gain state through the release segment, snap disabled, measured 1.23 and fails the assert). Rationale documented in the test. absurd_fs_out_still_releases now also asserts u32::MAX output is bit-identical to FS_OUT_MAX over burst plus release. Stray spaces in the println removed. Merged origin/dev. fmt, clippy, test debug+release, --ignored x3, doc all clean with --locked.
+
+## [fable] 2026-12-01 18:36 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Releasing assert now catches the forced-subnormal mutation (ratio ~1.5 vs bound 1.0; clean ~0.56, stable under heavy load); clamp pinned bit-identically.
