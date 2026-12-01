@@ -1025,7 +1025,7 @@ Stream states (render-side view of an Active slot):
 
 | State | Output | Read index `R` | Exit |
 | :--- | :--- | :--- | :--- |
-| **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | The exit is not taken in the block that applies a `Reset` rebind (§5.5.3). Otherwise, when available frames ≥ target frames (§5.6.4) and both DLLs have a point (§5.6.2, `has_point`): Streaming, with a 2 ms fade-in, after discarding the excess above target (§5.6.3); clock loop as in §5.6.3. `EndOfStream` → discard frames before `at`, Idle; `Reset` → discard frames before `at`, rebind the format, Priming (§5.5.3). |
+| **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | The exit is not taken in the block that applies a `Reset` rebind (§5.5.3). Otherwise, when available frames ≥ target frames (§5.6.4) and both DLLs have a point (§5.6.2, `has_point`): Streaming, with a 2 ms fade-in, after discarding the excess above target (§5.6.3); clock loop as in §5.6.3. `EndOfStream` → discard frames before `at`, Idle; `Reset` → discard frames before `at`, rebind the format, Priming (§5.5.3). Exception, in a Priming entered by a re-buffer (§5.5.2): an `EndOfStream{at}` or same-generation `Reset{at}` with `at > R + φ` → Streaming with a 2 ms fade-in once `W ≥ at`, which plays out to `at` (§5.5.3, final segment after a re-buffer). |
 | **Streaming** | ASRC output | Advances by consumption | Re-buffer → Priming (§5.5.2; tested first). Low watermark → Concealing (§5.5.1). Gap → fade around the gap and stay. `Reset`/`EndOfStream` → play out to `at`, then Priming / Idle. |
 | **Concealing** | silence after the 2 ms fade-out | Advances virtually ("debt") | Re-buffer → Priming (§5.5.2; tested first). Then checked in this order each block (§5.5.2): debt covered → Streaming with a 2 ms fade-in; `EndOfStream` → Idle; `Reset` → Priming; debt > 50 ms of `fs_in` frames → **Stalled**. |
 | **Stalled** | silence | Discards everything available | `EndOfStream` → Idle; `Reset` → Priming. On entry the render thread sets `restart_request` (§5.5.2), so a `Reset` always follows the next accepted datagram. |
@@ -1256,7 +1256,8 @@ Active slot, in this order:
 6. **State checks** for the current state. These are per state, not one
    ordered list; each state runs only its own checks:
    * any state: events that are due (§5.5.3);
-   * Priming: the Priming exit (§5.3.4, §5.6.3);
+   * Priming: the Priming exit (§5.3.4, §5.6.3), or after a re-buffer
+     the final-segment exit (§5.5.3);
    * Streaming: the low watermark (§5.5.1);
    * Concealing: checks 1–4, in their order (§5.5.2);
    * Stalled: the discard.
@@ -1367,7 +1368,8 @@ waiting for frames.
   is already silent, and the debt is dropped without discarding frames.
   In both cases `R` is kept and no frames are discarded. The stream enters
   Priming and leaves it as in §5.3.4, through the aligned start of
-  Streaming (§5.6.3). The render thread counts `rebuffers` (§5.12), not
+  Streaming (§5.6.3), or, if the timeline ends first, by playing out
+  its final segment (§5.5.3). The render thread counts `rebuffers` (§5.12), not
   `underrun`. The clock loop resumes as a same-session re-prime, in
   tracking with `δ = I` = the last locked trim (§5.6.3). It does not
   re-acquire.
@@ -1423,7 +1425,8 @@ their `at`, otherwise the low watermark would already have triggered
 * **`EndOfStream{at}`:** play through to `at`, with the fade-out reaching
   0 at `at`. Then go Idle. If the event is processed while in Priming,
   Concealing (after the debt-covered check, §5.5.2) or Stalled, discard
-  the frames before `at` and go Idle. The Priming case is the normal path
+  the frames before `at` and go Idle, except in a Priming entered by a
+  re-buffer (final segment after a re-buffer, below). The Priming case is the normal path
   for a one-frame EOS-marker timeline after a stall or an earlier EOS
   (`Reset`, 1 frame, `EndOfStream`, §4.B.4).
 * **`Reset{at, generation, …}`:**
@@ -1435,7 +1438,40 @@ their `at`, otherwise the low watermark would already have triggered
   * if in Streaming: play through to `at` with the fade-out ending at
     `at`, then rebind the format and go to Priming;
   * if in Priming, Concealing, Stalled or Idle: discard frames before
-    `at`, rebind the format, and go to Priming.
+    `at`, rebind the format, and go to Priming. A Priming entered by a
+    re-buffer is the exception below.
+* **Final segment after a re-buffer.** A re-buffer (§5.5.2) keeps `R`
+  inside a timeline that has not ended, so the frames from `R` on are
+  audio that Streaming would have played. Discarding them on an end of
+  timeline would cut the end of the sound by up to the whole buffer
+  (`target_frames` plus a burst; about 70 ms in the PR #45 review
+  probe). Therefore, while the stream is in a Priming entered by a
+  re-buffer, and an `EndOfStream{at}` or same-generation `Reset{at}` is
+  at the front of the pending list with `at > R + φ`:
+  * the event is not applied in Priming. In the first block in which
+    `W ≥ at` (the snapshot of step 1, §5.5), the stream enters
+    Streaming from `R` with a fade-in over `F` frames. There is no
+    Start-of-Streaming skip (§5.6.3), and neither `target_frames` nor
+    `has_point` is required. It then plays through to `at` with the
+    fade-out reaching 0 at `at`, and goes Idle or rebinds and goes to
+    Priming, exactly as in Streaming (above). A fade-in and the
+    fade-out that overlap combine by minimum (§5.5.2);
+  * the clock loop stays frozen throughout, because a known final
+    segment is pending (§5.6.3). `ρ` comes from the held `δ`;
+  * until `W ≥ at`, the stream stays in Priming, and the ordinary
+    Priming exit may still be taken first. Streaming then plays through
+    to `at` as usual. This wait lasts at most one block: ingest sets
+    `at = W` when it pushes the event (§5.3.3), so only a snapshot taken
+    before that write can show `W < at`;
+  * the exception ends when the stream leaves Priming or applies a
+    `Reset`. A foreign-generation `Reset`, and an event with
+    `at ≤ R + φ`, are handled as in any Priming.
+
+  This applies whether the event arrives while the re-buffer fade-out
+  is still running (latched, §5.5.2) or after it has completed. A
+  latched re-buffer fade still ends in Priming, so the played-out tail
+  follows a dip: the 2 ms fade-out, silence to the end of that block,
+  then the 2 ms fade-in at the start of a later block.
 * **Late events.** An event with `at ≤ R` processed while the output is
   audible is handled the same way: fade out from the current level over
   `F` frames, then discard and move to Priming (or Idle for an
@@ -1580,13 +1616,41 @@ and makes the loop warble.
       the loop. Later windows step the loop as usual.
 
     Cost: the provisional phase comes from a single point, so it is late
-    by up to that point's delay, about 0.6 ms at the jitter budget. The
-    overwrite at the first window close is a one-off phase correction of
-    at most that size. It enters the loop, which resumes in tracking
-    (§5.6.3), as a fill step and is followed at the 8 ppm/s tracking
-    slew. Because the DLL has a point one burst after the timeline
-    starts, the Priming exit is not delayed, and no audio is clipped at
-    the onset. The simulation's "re-seeded instead of shifted" variant
+    by that point's delay. The overwrite at the first window close is a
+    one-off phase correction of about that size. At the jitter budget
+    (§5.11) the delay is below 0.6 ms with probability 0.99; 0.6 ms is
+    the p99 of the budget, not a hard maximum. The median is about
+    0.09 ms, and about one point in 1000 is later than 0.9 ms. The
+    correction enters the loop, which resumes in tracking (§5.6.3), as a
+    step in the fill. The tracking PI answers it at the 8 ppm/s slew
+    limit, in both directions, so the transient is a slewed overshoot,
+    not a fast step response. A deterministic model of the §5.6.3
+    tracking loop (no jitter, the same for every `T_block` from 2.7 to
+    21.3 ms) gives:
+
+    | Fill step | Peak `δ − d` | Undershoot | Within ±8 ppm of `d` from | Filtered error `e_f` within ±0.5 ms from (TH-10) | Raw fill trough |
+    | :--- | :--- | :--- | :--- | :--- | :--- |
+    | 0.09 ms (median) | +23 ppm at 2.9 s | −0.6 ppm | 6.3 s | at once | −0.01 ms |
+    | 0.45 ms | +70 ppm at 8.8 s | −38 ppm at 22 s | 26 s | at once | −0.17 ms |
+    | 0.6 ms (p99) | +84 ppm at 10.4 s | −52 ppm at 27 s | 39 s | 5.8 s | −0.27 ms |
+    | 0.9 ms (p99.9) | +106 ppm at 13.2 s | −74 ppm at 36 s | 55 s | 10.9 s | −0.49 ms |
+
+    Just above 0.9 ms, the `e_f` trough crosses −0.5 ms, and TH-10
+    recovery jumps to about 28 s.
+
+    The model starts locked (`I = δ = d`, zero error), steps the fill
+    and runs the §5.6.3 update with the plant `d(fill_ms)/dt =
+    1000·(d − δ)`; story `68b97d` records it.
+
+    The review's estimate of "about 70 ppm for 15–20 s" matches a
+    0.45 ms step in peak, but the slewed overshoot makes the transient
+    longer: about 40 s at the p99 step. `δ` never changes faster than
+    8 ppm/s (TH-8) and stays far inside the ±500 ppm clamp (TH-9). It
+    breaks TH-7 (±8 ppm) and, for steps above 0.5 ms, TH-10, so both
+    exclude a post-re-phase window (§5.11, *provisional*). Because the
+    DLL has a point one burst after the timeline starts, the Priming
+    exit is not delayed, and no audio is clipped at the onset. The
+    simulation's "re-seeded instead of shifted" variant
     kept its single-point phase and failed TH-15 (never back within
     ±0.5 ms, 303 ppm). Here the single-point phase lasts only until the
     first window closes.
@@ -1710,8 +1774,10 @@ and makes the loop warble.
     cancelled when the stream enters Priming or Idle, because the Start
     of Streaming rules below then decide the mode.
   * **Priming, Stalled or Idle:** no effect on the loop. Every exit from
-    these states goes through the aligned priming exit, which uses the
-    current target. While Idle, `target_frames` is not updated at all
+    these states into a timeline that continues goes through the aligned
+    priming exit, which uses the current target. The one other exit, the
+    final segment after a re-buffer (§5.5.3), plays out with the loop
+    frozen and ends in Idle or Priming. While Idle, `target_frames` is not updated at all
     (§5.6.4).
 
   Each re-acquire (tracking → acquisition, including an applied pending
@@ -1730,7 +1796,10 @@ and makes the loop warble.
   low-pass, the error average and the hold start from 0, and TH-8 is
   measured from the next block. Resuming in tracking applies even when
   the arrival DLL was re-initialised or re-phased during the session
-  (§5.6.2) (*provisional*, Appendix B.1).
+  (§5.6.2) (*provisional*, Appendix B.1). The final-segment exit after a
+  re-buffer (§5.5.3) is not a Start of Streaming: it has no skip, no
+  mode change and no reset of loop state, and `ρ` comes from the held
+  `δ`.
 * **Frozen.** The loop is frozen (no update) in Priming, Concealing,
   Stalled and Idle. In Streaming it is also frozen while a known final
   segment is pending (an `EndOfStream{at}` or same-generation `Reset{at}`
@@ -2049,8 +2118,51 @@ Each threshold is a testable requirement. The test scenarios are in §7 (M1).
   after the resume, which is measured;
 * from an injected loss onward, for which TH-15 applies.
 
+**Post-re-phase window** (TH-7 and TH-10 only; *provisional*,
+Appendix B.1, validated by story `aa635f`, the closed-loop
+simulation). The overwrite of a
+provisional phase (§5.6.2) steps the fill once, and the tracking loop
+works the step off at its slew limit for tens of seconds (§5.6.2, cost).
+TH-7 and TH-10 therefore also exclude this window:
+
+* **Start:** the accepted datagram whose timeline start re-phases the
+  arrival DLL (§5.6.2: `RESET_STREAM`, or the first timeline after Idle).
+* **End:** once the PI has updated (§5.6.3) for 60 s of render time,
+  counted as the sum of `T_block` over the blocks with a PI update, from
+  the first render block that reads the arrival DLL state published by
+  the overwrite (§5.6.2). That block may still be in Priming, if the
+  first window closes before the Priming exit. Blocks in which the loop
+  is frozen (a pause, Concealing) do not count, because the loop then
+  holds the transient.
+* A new re-phase starts a new window, which replaces any open one. A
+  shift (§5.6.2) keeps the DLL's window state and does not end the
+  window: it stays open until the overwrite's 60 s have elapsed. It
+  ends early only if the arrival DLL is re-initialised (§5.6.2). A
+  window whose provisional phase is never overwritten has not started
+  its 60 s, and stays open until a re-phase replaces it or a
+  re-initialisation ends it.
+* **Why 60 s:** in the §5.6.2 model a 0.6 ms step (p99 of the jitter
+  budget) is back within ±8 ppm after 39 s, and a 0.9 ms step (p99.9)
+  after 55 s. 60 s covers steps up to about 0.93 ms. TH-10, measured on
+  the filtered fill error `e_f` (§5.6.3), recovers sooner: 5.8 s at
+  0.6 ms and 10.9 s at 0.9 ms. Just above 0.9 ms the `e_f` trough
+  crosses −0.5 ms, and the recovery jumps to about 28 s.
+* **Report and stop.** If, in any seed of the §7 M1 pause/resume run,
+  `δ` is still outside ±8 ppm of the drift or `e_f` outside ±0.5 ms at
+  the end of the window, the validating story reports the step size,
+  the peak `δ − d` and the settle time, and stops for a human decision.
+  It does not lengthen the window or retune the loop on its own.
+* The window does not exempt anything else. TH-8, TH-9 and TH-11 to
+  TH-14 apply throughout it. The `reacquires` and `rebuffers` counts,
+  and `underrun`, are asserted over the whole run, window included. The
+  step cannot trigger either: `target_frames` does not depend on `fill`
+  (§5.6.4), a re-buffer needs a target rise (§5.5.2), and the fill
+  trough (−0.27 ms at the p99 step, −0.49 ms at the p99.9 step) stays
+  inside the 1 ms margin of `floor_frames` above `W_low`.
+
 Loss-free runs nevertheless allow no re-acquire and no re-buffer at all
-(§7 M1). Warm-up is the first 10 s of a scenario.
+(§7 M1). They contain no re-phase, so the window never applies to them.
+Warm-up is the first 10 s of a scenario.
 
 **Clock-loop thresholds are simulation thresholds.** In CI, TH-6 to TH-12,
 TH-15 and the loop-driven parts of TH-1 and TH-2 are judged in simulation,
@@ -2090,7 +2202,7 @@ render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
 | TH-13 | Under loss and NaN/Inf/1e30 injection, the output stays finite and \|out\| ≤ the limiter ceiling. |
 | TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. |
 | TH-15 | After a loss event, the fill returns to within ±0.5 ms of target within 5 s, without `δ` reaching its clamp. |
-| TH-16 | Test durations: CI simulates 60 s per scenario. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
+| TH-16 | Test durations: CI simulates 60 s per scenario, except the §7 M1 pause/resume run, which simulates at least 120 s so that its post-re-phase window (§5.11) ends inside the run. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
 
 ### 5.12 Telemetry counters
 
@@ -2269,10 +2381,45 @@ Exit gates are judged at Gate 3 (PLAN §3).
        render blocks 480. After lock, the client ends the timeline with
        `END_OF_STREAM` at t = 25 s and resumes at t = 30 s; a second
        variant resumes with a `RESET_STREAM` datagram instead of a pause.
-       It asserts `reacquires == 0` and TH-8 across the resume. It also
-       bounds the resume delay: from the first datagram after the EOS or
-       `RESET_STREAM` to the first audible output frame, at most
-       `target_ms` plus one render period.
+       It lasts at least 120 s (the TH-16 exception). It asserts
+       `reacquires == 0`, `rebuffers == 0`, no underrun, and TH-8
+       across the resume. TH-7 and TH-10 are asserted before the resume
+       and from the end of the post-re-phase window (§5.11) to the end
+       of the run; inside the window the §5.11 report-and-stop rule
+       applies. It also bounds the *resume delay*, from the arrival time
+       `t_k` (§5.6.2) of the first datagram of the new timeline (the
+       first after the EOS, or the `RESET_STREAM` datagram itself) to
+       the output time of the first audible frame of the new timeline.
+       That frame is the first output frame `k` of a block `j` whose
+       canonical position is at or after the new `Reset.at` (§5.5.3)
+       and whose gain is nonzero; its output time is `t_j + k/fs_out`,
+       with `t_j` the block's timestamp (§5.6.2). The bound is at most
+       `target_ms` plus **two** render periods,
+       in both variants. Derivation, with `T` the render period, `P` the
+       capture-burst period and `t0` the first arrival:
+       * the Priming exit (§5.3.4) is taken in the first block after
+         the rebind block in which the available frames of the new
+         timeline reach `target_frames` (both DLLs have a point a burst
+         after `t0`, which is earlier);
+       * the rebind block is the first block after `t0` in the EOS
+         variant. In the `RESET_STREAM` variant it is the block in which
+         the old timeline's buffered frames run out (§5.5.3), and those
+         were about `target_ms − P` at `t0`. Either way the next block
+         is at most about `t0 + target_ms + T − P`;
+       * the burst that completes `target_frames` arrives at
+         `t0 + (ceil(target_frames / C) − 1)·P` plus its extra delay
+         over the first, where `C` is the burst size in frames. That is
+         before `t0 + target_ms` plus that extra delay;
+       * so the delay is below `target_ms + T` plus the extra arrival
+         delay. With zero jitter the supremum is exactly `target_ms + T`
+         (when `target_frames` is just above a multiple of `C`), so a
+         one-period bound has no margin. A harness driving the merged
+         PLC core (`plc.rs`) over C ∈ {128, 480, 1024}, B ∈ {128, 480},
+         50 block phases and 20 seeds at the budget measured at most
+         `target_ms + 1.16·T`. For 480/480 it measured at most
+         `target_ms + 0.56·T` at this run's expected targets of 1184 to
+         1283 frames, but `target_ms + 1.04·T` at a target of 1921
+         frames, so the margin depends on the target.
      * **Loss and injection runs** repeat each scenario with 2 % random
        loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. A 20 ms burst
        necessarily enters Concealing and counts an underrun, so these runs
@@ -2432,7 +2579,8 @@ update.
 | `ping.last_rtt_us` | optional u64 | §4.A.3 |
 | macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
 | Re-buffer predicate (**PROVISIONAL**, validated by story `a24577`) | After the first lock, on a target rise, with no final segment pending: in Streaming, re-buffer if and only if `fill − burst_frames < W_low` (the new `observed_burst_ms`, head not in the test); in Concealing, every rise re-buffers; never in Priming, Stalled or Idle. The S4 simulation instead re-buffers on any rise of more than 2 ms including the head, in Streaming or Concealing | §5.5.2 |
-| Arrival DLL at a timeline start (validated by `a24577`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of up to the jitter (≈ 0.6 ms), slew-limited to 8 ppm/s, with no onset clipping. Validated by `a24577` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7) | §5.6.2 |
+| Arrival DLL at a timeline start (validated by `a24577`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `a24577` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7) | §5.6.2 |
+| Post-re-phase window for TH-7 and TH-10 (**PROVISIONAL**, validated by story `aa635f`) | from the datagram that re-phases the arrival DLL until 60 s of PI updates after the first block that reads the DLL published by the overwrite; ends early only on an arrival-DLL re-initialisation, replaced by a new re-phase. TH-8, TH-9, TH-11 to TH-14 and the `reacquires`/`rebuffers`/`underrun` counts are not exempt. Derived from a deterministic model of the tracking loop (0.6 ms step: 39 s; 0.9 ms: 55 s), not from S4. Accepted for 0.1.0 by the human on 2026-12-01 (transient +84/−52 ppm for about 40 s at p99, about 106 ppm for 55 s at p99.9); a post-M1 story will hide the phase correction from the loop. `aa635f` asserts TH-7/TH-10 after the window in the ≥ 120 s pause/resume run (TH-16) and reports and stops if any seed is still outside at the window's end | §5.11, §7 M1, TH-16 |
 | Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `a24577`) | the last locked trim is kept, as for any re-prime; not simulated by S4 | §5.6.3 |
 | Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4 | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative | §7 M1 |
