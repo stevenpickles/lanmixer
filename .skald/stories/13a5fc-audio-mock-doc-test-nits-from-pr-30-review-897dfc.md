@@ -1,0 +1,23 @@
+---
+title: "Audio mock doc/test nits from PR #30 review (897dfc)"
+status: "ready"
+rank: 530
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
+blocked_by: []
+created_at: "2026-12-01T17:28:48Z"
+updated_at: "2026-12-01T17:28:48Z"
+---
+## Requirements
+
+Nits from the Gate 2 review of PR #30 (897dfc), `crates/lanmixer-audio`:
+
+1. `mock/wav.rs` `patch_sizes` (~L152-166): after a mid-block error, partial-block bytes remain after the data chunk; truncate with `file.set_len(HEADER_LEN + data)` (best effort) before patching so the doc's 'complete frames on disk' holds.
+2. `lib.rs` crate docs (~L17-26): mark the CoreAudio (`AudioDeviceStop` waits for an in-flight IOProc) and PipeWire ('stopping its loop') no-callback-after-stop examples as 'to be confirmed by the backend story', or drop the PipeWire loop clause.
+3. Stale docs: `engine.rs` ~L377 '/// Jitter source.' (rng also draws block lengths); `mock.rs:4` and the `rng.rs` type doc still describe fixed `block_frames`/jitter only.
+4. Tests: `start()` from own callback; `finalize` flush-failure path; variable blocks on the wall-clock driver; document on `WavSink` that the virtual clock writes NaN when under-filled.
+5. Doc line: two wall-clock streams stopping each other from their callbacks can deadlock.
+
+## Acceptance
+
+- [ ] Items 1–5 done
+- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`

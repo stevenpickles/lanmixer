@@ -46,11 +46,30 @@
 //! that needs any of the forbidden operations belongs on another thread,
 //! fed through an SPSC ring (SPEC §6.5).
 //!
+//! **Backend code on the audio thread.** The same rules bind the backend's
+//! own code that runs on the audio thread around the callback, not only the
+//! callback: the WASAPI event loop between waits, the CoreAudio IOProc and
+//! PipeWire `process` handler bodies, format conversion and channel mapping,
+//! and the bookkeeping before and after each invocation. The one extra
+//! allowance is a bounded wait that is part of the audio API contract (a
+//! WASAPI event loop waiting on its event handle with a timeout, SPEC §5.1).
+//!
+//! **"No callback after `stop`" in real backends.** A real backend MUST NOT
+//! take a lock around each callback invocation to implement the `stop`
+//! guarantee. It gets the guarantee from an atomic stop flag that the audio
+//! thread checks plus a join of that thread (WASAPI event loop), or from
+//! an OS stop or teardown call that itself waits for an in-flight callback
+//! (for example `AudioDeviceStop` for a CoreAudio IOProc, or disconnecting
+//! the PipeWire stream and stopping its loop). Each backend documents which
+//! one it relies on. The [`mock`] takes an internal mutex around each
+//! callback so that `stop` can wait for it; that is a test-harness
+//! exception only.
+//!
 //! **Threading.** A stream invokes its callback from **one thread at a
 //! time**: calls never overlap, but successive calls may come from different
 //! threads (for example after a backend re-initializes its event loop), so
 //! callbacks are `FnMut + Send + 'static`. A callback must not call `stop`
-//! on its own stream (that would wait for itself).
+//! on its own stream (that would wait for itself; the mock panics).
 //!
 //! **Panics.** A panic in a callback is a bug. Real backends MUST wrap every
 //! callback invocation so that a panic **aborts the process** (SPEC §5.1,
@@ -74,7 +93,10 @@
 //! also uses for datagram arrival times, so the arrival and render DLLs of
 //! SPEC §5.6.2 compare instants on the same axis. The virtual mock uses its
 //! own [`mock::VirtualClock`] instead. Whether a real backend later reports a
-//! device clock position instead of the wake time is TBD (spikes S1/S4).
+//! device clock position instead of the wake time is TBD (spikes S1/S4,
+//! SPEC Appendix B OI-3). Until then, a backend stamps each block by calling
+//! [`monotonic_ns`] when it wakes, and does not convert OS-reported
+//! timestamps, which this base cannot represent (see [`monotonic_ns`]).
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -162,7 +184,9 @@ pub trait DeviceInfo {
 /// Implementations need not be `Send` (COM objects are apartment-bound);
 /// the mock implementations are. See the [crate docs](crate) for the
 /// sample layout, real-time contract, lifecycle and timestamp rules, which
-/// every implementation and every callback MUST follow.
+/// every implementation and every callback MUST follow. The real-time
+/// contract covers the implementation's own audio-thread code around the
+/// callback too, and `stop` must not rely on a per-callback lock.
 pub trait AudioCapture: DeviceInfo {
     /// The format of the blocks delivered to the callback. Fixed for the
     /// lifetime of the stream (format changes re-open the stream).
@@ -292,6 +316,19 @@ impl From<std::io::Error> for AudioError {
 /// use this function too. Call it once during initialization so the base is
 /// set before any audio thread runs; after that, a call only reads the
 /// clock and does not allocate, lock or block.
+///
+/// # Limitation: OS timestamps cannot be mapped yet
+///
+/// The base is an opaque [`Instant`] captured at the first call, so there
+/// is no way to convert a raw timestamp that an audio API reports (a QPC
+/// count from `IAudioCaptureClient::GetBuffer` or `IAudioClock`, a mach host
+/// time in a CoreAudio `AudioTimeStamp`, `pw_time.now` from PipeWire) onto
+/// this axis. Backends therefore read `monotonic_ns()` when they wake and
+/// use that as [`BlockInfo::timestamp_ns`]; they must not mix in OS-reported
+/// times. Whether the render DLL should use device timestamps instead is
+/// open item OI-3 (SPEC §5.6.2, Appendix B, spikes S1/S4). If it should, a
+/// helper that converts raw platform clock values to this base will be
+/// added then; the S4 clock design decides its shape.
 pub fn monotonic_ns() -> u64 {
     static BASE: OnceLock<Instant> = OnceLock::new();
     let base = *BASE.get_or_init(Instant::now);

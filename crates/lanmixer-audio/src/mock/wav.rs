@@ -110,33 +110,95 @@ impl WavWriter {
 
     /// Flushes, writes the final RIFF, `fact` and `data` sizes, and syncs.
     ///
-    /// If blocks were dropped at the 4 GiB limit, the header is still
-    /// finalized (the file is valid) and an error reports the truncation.
-    pub(crate) fn finalize(mut self) -> io::Result<()> {
-        if let Some(e) = self.error.take() {
+    /// The sizes are always patched, best effort, even after a write error,
+    /// so the file stays as readable as possible: they cover the complete
+    /// frames that are both counted and actually on disk. The error
+    /// returned is, in order of priority: the first latched write error, a
+    /// flush error, an error while patching, or the 4 GiB truncation (the
+    /// file is then valid but incomplete).
+    pub(crate) fn finalize(self) -> io::Result<()> {
+        let Self {
+            out,
+            channels,
+            data_bytes,
+            error,
+            truncated,
+        } = self;
+        // On a flush failure, keep the file and discard the unwritten buffer
+        // (a later drop must not write it at the wrong position).
+        let (mut file, flushed) = match out.into_inner() {
+            Ok(file) => (file, Ok(())),
+            Err(e) => {
+                let (err, out) = e.into_parts();
+                (out.into_parts().0, Err(err))
+            }
+        };
+        let patched = patch_sizes(&mut file, channels, data_bytes);
+        if let Some(e) = error {
             return Err(e);
         }
-        let frames = self.data_bytes / (u64::from(self.channels) * 4);
-        let riff = HEADER_LEN - 8 + self.data_bytes;
-        let out = &mut self.out;
-        out.flush()?;
-        for (offset, value) in [
-            (RIFF_SIZE_OFFSET, riff),
-            (FACT_FRAMES_OFFSET, frames),
-            (DATA_SIZE_OFFSET, self.data_bytes),
-        ] {
-            out.seek(SeekFrom::Start(offset))?;
-            // Fits: data_bytes <= MAX_DATA_BYTES keeps every field <= u32::MAX.
-            out.write_all(&(value as u32).to_le_bytes())?;
-        }
-        out.seek(SeekFrom::End(0))?;
-        out.flush()?;
-        out.get_ref().sync_all()?;
-        if self.truncated {
+        flushed?;
+        patched?;
+        if truncated {
             return Err(io::Error::other(
                 "WAV data reached the 4 GiB limit; later blocks were dropped",
             ));
         }
         Ok(())
+    }
+}
+
+/// Writes the RIFF, `fact` and `data` sizes for the complete frames that
+/// are both counted (`data_bytes`) and present in the file, then syncs.
+fn patch_sizes(file: &mut File, channels: u16, data_bytes: u64) -> io::Result<()> {
+    let frame_bytes = u64::from(channels) * 4;
+    let on_disk = file.metadata()?.len().saturating_sub(HEADER_LEN);
+    let data = data_bytes.min(on_disk) / frame_bytes * frame_bytes;
+    for (offset, value) in [
+        (RIFF_SIZE_OFFSET, HEADER_LEN - 8 + data),
+        (FACT_FRAMES_OFFSET, data / frame_bytes),
+        (DATA_SIZE_OFFSET, data),
+    ] {
+        file.seek(SeekFrom::Start(offset))?;
+        // Fits: data <= data_bytes <= MAX_DATA_BYTES keeps every field
+        // <= u32::MAX.
+        file.write_all(&(value as u32).to_le_bytes())?;
+    }
+    file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HEADER_LEN, WavWriter};
+    use std::io;
+
+    fn u32_at(b: &[u8], i: usize) -> u32 {
+        u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn latched_error_still_patches_sizes() {
+        let dir = std::env::temp_dir().join("lanmixer-audio-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("latched-{}.wav", std::process::id()));
+        let mut w = WavWriter::create(&path, 48_000, 2).unwrap();
+        w.write_block(&[0.5; 2 * 100]);
+        // Simulate a write failure on a later block.
+        w.error = Some(io::Error::other("disk full"));
+        w.write_block(&[0.25; 2 * 100]);
+        let err = w.finalize().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "disk full",
+            "the latched error is returned"
+        );
+
+        let b = std::fs::read(&path).unwrap();
+        let data = 100 * 2 * 4;
+        assert_eq!(b.len() as u64, HEADER_LEN + data);
+        assert_eq!(u64::from(u32_at(&b, 4)), HEADER_LEN - 8 + data, "RIFF size");
+        assert_eq!(u32_at(&b, 46), 100, "fact frames");
+        assert_eq!(u64::from(u32_at(&b, 54)), data, "data size");
+        let _ = std::fs::remove_file(path);
     }
 }

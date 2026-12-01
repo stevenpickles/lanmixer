@@ -5,12 +5,21 @@
 //! clock's device list is locked only while scanning for the next event, and
 //! each device's state is locked while its callback runs. `stop` locks the
 //! same state, which is how it waits for an in-flight callback. Lock order
-//! is always device list, then device state.
+//! is always device list, then device state. Real backends must not copy
+//! this per-callback lock (see the crate docs, "Real-time contract").
+//!
+//! Because `start`, `stop` and `set_tap` take that lock (and the wall-clock
+//! `stop` joins the driver thread), calling one of them from inside the same
+//! stream's callback would wait for itself forever. A thread-local records
+//! which device is firing on the current thread, and those methods panic
+//! instead of hanging.
 
+use std::cell::Cell;
 use std::f64::consts::TAU;
 use std::fmt;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
+use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
@@ -25,6 +34,32 @@ const WALL_SLEEP_SLICE: Duration = Duration::from_millis(2);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+thread_local! {
+    /// Address of the [`Device`] whose callback (or output tap) is running on
+    /// this thread; 0 when none is.
+    static FIRING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Marks a device as firing on this thread; restores the previous marker on
+/// drop, including when the callback panics.
+struct FiringGuard {
+    previous: usize,
+}
+
+impl FiringGuard {
+    fn enter(device: &Device) -> Self {
+        Self {
+            previous: FIRING.replace(ptr::from_ref(device).addr()),
+        }
+    }
+}
+
+impl Drop for FiringGuard {
+    fn drop(&mut self) {
+        FIRING.set(self.previous);
+    }
 }
 
 /// Deterministic virtual time base and event scheduler for mock devices.
@@ -106,8 +141,13 @@ impl VirtualClock {
 
     /// Fires every pending block event with time ≤ `t_ns` in schedule order
     /// (see the type docs), then sets the time to `t_ns`. Returns the number
-    /// of callbacks fired. If `t_ns` is not after the current time, nothing
-    /// fires and the time does not move backwards.
+    /// of callbacks fired.
+    ///
+    /// Events due exactly at the current time fire too: a playback stream
+    /// started at `now` has its first block due at `now`, so
+    /// `run_until(now)` fires it. No event is ever due before the current
+    /// time, so if `t_ns` is earlier than the current time nothing fires, and
+    /// the time does not move backwards.
     ///
     /// Does not allocate in steady state (asserted by the crate's tests).
     ///
@@ -179,7 +219,10 @@ impl VirtualClock {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Timing {
     pub(super) channels: u16,
-    pub(super) block_frames: u32,
+    /// Shortest block, in frames. Equal to `max_frames` for fixed blocks.
+    pub(super) min_frames: u32,
+    /// Longest block, in frames; the buffer holds this many frames.
+    pub(super) max_frames: u32,
     /// Wall (or virtual) nanoseconds per device frame:
     /// `1e9 / (sample_rate · (1 + drift_ppm · 1e-6))`.
     pub(super) ns_per_frame: f64,
@@ -187,6 +230,7 @@ pub(super) struct Timing {
 }
 
 impl Timing {
+    /// Timing with every block `block_frames` long.
     pub(super) fn new(
         sample_rate: u32,
         channels: u16,
@@ -196,10 +240,32 @@ impl Timing {
     ) -> Self {
         Self {
             channels,
-            block_frames,
+            min_frames: block_frames,
+            max_frames: block_frames,
             ns_per_frame: 1e9 / (f64::from(sample_rate) * (1.0 + drift_ppm * 1e-6)),
             jitter_ns,
         }
+    }
+
+    /// Makes block lengths a seeded uniform draw from
+    /// `min_frames..=max_frames` (validated by the caller: `1 ≤ min ≤ max`).
+    pub(super) fn with_variable_blocks(self, min_frames: u32, max_frames: u32) -> Self {
+        Self {
+            min_frames,
+            max_frames,
+            ..self
+        }
+    }
+
+    /// Length of the next block. Draws from `rng` only for variable blocks,
+    /// so fixed-block streams keep their jitter sequence.
+    fn next_len(&self, rng: &mut SplitMix64) -> u32 {
+        if self.min_frames == self.max_frames {
+            return self.min_frames;
+        }
+        let span = u64::from(self.max_frames - self.min_frames);
+        // The draw is <= span, so the sum is <= max_frames and fits in u32.
+        self.min_frames + rng.next_at_most(span) as u32
     }
 }
 
@@ -241,40 +307,55 @@ pub(super) enum Callback {
     Playback(PlaybackCallback),
 }
 
-/// Block schedule of a running device. Block `k`'s ideal time is computed
-/// from `k` (never accumulated): `t0 + round((k + offset) · B · ns_per_frame)`
-/// with `offset` 1 for capture (the block is complete) and 0 for playback
-/// (the device needs it now). Jitter delays delivery by `0..=jitter_ns`,
-/// clamped so delivery times never decrease.
+/// Block schedule of a running device. A block's ideal time is computed
+/// from its integer device-frame position (never accumulated):
+/// `t0 + round(f · ns_per_frame)`, where `f` is the frame just after the
+/// block for capture (the block is complete) and the block's first frame for
+/// playback (the device needs it now). With fixed blocks of `B` frames this
+/// is `(k + 1) · B` and `k · B` for block `k`. Jitter delays delivery by
+/// `0..=jitter_ns`, clamped so delivery times never decrease.
+///
+/// Per block, the length is drawn first (variable blocks only), then the
+/// jitter.
 struct Schedule {
     t0: u64,
-    offset: u64,
-    k: u64,
+    /// True for capture: the ideal time is at the block's end.
+    at_end: bool,
+    /// Device frame index of the current block's first frame.
+    frame: u64,
+    /// Current block length in frames.
+    len: u32,
     due: u64,
 }
 
 impl Schedule {
-    fn ideal(&self, timing: &Timing, k: u64) -> u64 {
-        let frames = (k + self.offset) * u64::from(timing.block_frames);
+    fn ideal(&self, timing: &Timing) -> u64 {
+        let frames = if self.at_end {
+            self.frame + u64::from(self.len)
+        } else {
+            self.frame
+        };
         // f64 -> u64 `as` saturates; the product stays far below 2^63.
         self.t0
             .saturating_add((frames as f64 * timing.ns_per_frame).round() as u64)
     }
 
-    fn new(t0: u64, offset: u64, timing: &Timing, rng: &mut SplitMix64) -> Self {
+    fn new(t0: u64, at_end: bool, timing: &Timing, rng: &mut SplitMix64) -> Self {
         let mut s = Self {
             t0,
-            offset,
-            k: 0,
+            at_end,
+            frame: 0,
+            len: timing.next_len(rng),
             due: 0,
         };
-        s.due = s.ideal(timing, 0) + rng.next_at_most(timing.jitter_ns);
+        s.due = s.ideal(timing) + rng.next_at_most(timing.jitter_ns);
         s
     }
 
     fn advance(&mut self, timing: &Timing, rng: &mut SplitMix64) {
-        self.k += 1;
-        let jittered = self.ideal(timing, self.k) + rng.next_at_most(timing.jitter_ns);
+        self.frame += u64::from(self.len);
+        self.len = timing.next_len(rng);
+        let jittered = self.ideal(timing) + rng.next_at_most(timing.jitter_ns);
         self.due = jittered.max(self.due);
     }
 }
@@ -291,7 +372,7 @@ enum Phase {
 struct State {
     kind: Kind,
     phase: Phase,
-    /// One block, allocated at construction.
+    /// One block of the longest possible length, allocated at construction.
     buffer: Vec<f32>,
     /// Jitter source.
     rng: SplitMix64,
@@ -322,12 +403,15 @@ impl Device {
             Phase::Running { schedule, .. } if schedule.due == due => {}
             _ => return false,
         }
-        self.fire(&mut state, due)
+        // NaN, so a render callback that leaves samples unwritten fails
+        // tests instead of passing silently on a zeroed buffer.
+        self.fire(&mut state, due, f32::NAN)
     }
 
     /// Generates or consumes one block, runs the callback (and the output
-    /// tap or WAV write after it), and advances the schedule.
-    fn fire(&self, state: &mut State, timestamp_ns: u64) -> bool {
+    /// tap or WAV write after it), and advances the schedule. A playback
+    /// block is filled with `playback_prefill` before the callback.
+    fn fire(&self, state: &mut State, timestamp_ns: u64, playback_prefill: f32) -> bool {
         let State {
             kind,
             phase,
@@ -339,24 +423,26 @@ impl Device {
         };
         let info = BlockInfo::new(timestamp_ns);
         let channels = usize::from(self.timing.channels);
-        match (kind, callback) {
-            (Kind::Capture(sine), Callback::Capture(cb)) => {
-                let first = schedule.k * u64::from(self.timing.block_frames);
-                sine.fill(buffer, channels, first);
-                cb(buffer, &info);
+        let samples = schedule.len as usize * channels;
+        let _firing = FiringGuard::enter(self);
+        match (kind, callback, buffer.get_mut(..samples)) {
+            (Kind::Capture(sine), Callback::Capture(cb), Some(block)) => {
+                sine.fill(block, channels, schedule.frame);
+                cb(block, &info);
             }
-            (Kind::Playback(output), Callback::Playback(cb)) => {
-                buffer.fill(0.0);
-                cb(buffer, &info);
+            (Kind::Playback(output), Callback::Playback(cb), Some(block)) => {
+                block.fill(playback_prefill);
+                cb(block, &info);
                 // After the callback returns: file I/O never runs inside it.
                 match output {
                     Output::Discard => {}
-                    Output::Tap(tap) => tap(buffer, &info),
-                    Output::Wav(w) => w.write_block(buffer),
+                    Output::Tap(tap) => tap(block, &info),
+                    Output::Wav(w) => w.write_block(block),
                 }
             }
             // Unreachable: the public types pair each callback with its
-            // device kind. Still advance, so the scheduler cannot stall.
+            // device kind, and the buffer holds the longest block. Still
+            // advance, so the scheduler cannot stall.
             _ => {}
         }
         schedule.advance(&self.timing, rng);
@@ -389,7 +475,7 @@ impl Stream {
             Kind::Capture(_) => 0,
             Kind::Playback(_) => 1,
         };
-        let len = usize::from(timing.channels) * timing.block_frames as usize;
+        let len = usize::from(timing.channels) * timing.max_frames as usize;
         let make = |id| {
             Arc::new(Device {
                 id,
@@ -420,7 +506,19 @@ impl Stream {
         }
     }
 
+    /// Panics if the current thread is running this stream's own callback
+    /// (or output tap), where taking the device lock or joining the driver
+    /// thread would hang.
+    fn assert_not_in_own_callback(&self, method: &str) {
+        assert!(
+            FIRING.get() != Arc::as_ptr(&self.device).addr(),
+            "mock audio stream: {method}() called from inside the stream's own callback; \
+             the contract forbids this (it would wait for itself)"
+        );
+    }
+
     pub(super) fn start(&mut self, callback: Callback) -> Result<(), AudioError> {
+        self.assert_not_in_own_callback("start");
         let mut state = lock(&self.device.state);
         match state.phase {
             Phase::Idle => {}
@@ -431,8 +529,8 @@ impl Stream {
             Driver::Virtual(clock) => clock.now_ns(),
             Driver::Wall(_) => monotonic_ns(),
         };
-        let offset = u64::from(self.device.rank == 0);
-        let schedule = Schedule::new(t0, offset, &self.device.timing, &mut state.rng);
+        let at_end = self.device.rank == 0;
+        let schedule = Schedule::new(t0, at_end, &self.device.timing, &mut state.rng);
         state.phase = Phase::Running { schedule, callback };
         drop(state);
 
@@ -454,6 +552,7 @@ impl Stream {
     }
 
     pub(super) fn stop(&mut self) -> Result<(), AudioError> {
+        self.assert_not_in_own_callback("stop");
         if let Driver::Wall(thread) = &mut self.driver {
             self.device.stop_requested.store(true, Ordering::Release);
             if let Some(handle) = thread.take() {
@@ -486,6 +585,7 @@ impl Stream {
     }
 
     pub(super) fn set_tap(&self, tap: CaptureCallback) {
+        self.assert_not_in_own_callback("set_output_tap");
         let mut state = lock(&self.device.state);
         let old = match &mut state.kind {
             Kind::Playback(output @ (Output::Discard | Output::Tap(_))) => {
@@ -528,7 +628,9 @@ fn wall_thread(device: &Arc<Device>) {
                 thread::sleep(Duration::from_nanos(due - now).min(WALL_SLEEP_SLICE));
             }
             let mut state = lock(&device.state);
-            device.fire(&mut state, monotonic_ns());
+            // Zero, not NaN: this driver backs the runtime's `wav` output
+            // backend, where an under-filled block should be silence.
+            device.fire(&mut state, monotonic_ns(), 0.0);
         }
     }));
     if result.is_err() {
