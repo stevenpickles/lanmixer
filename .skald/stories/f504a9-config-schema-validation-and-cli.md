@@ -16,6 +16,7 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
+- [ ] Creates config/server.example.toml and config/client.example.toml matching SPEC
 - [ ] Both example configs parse in tests
 - [ ] deny_unknown_fields everywhere
 - [ ] Role/section mismatch, out-of-range values and invalid IPs each error naming the key
