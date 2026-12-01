@@ -1,11 +1,12 @@
 ---
 title: "Config schema, validation and CLI"
-status: "ready"
-rank: 150
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c", "d28b0b"]
+assignee: "sonnet-config"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T15:09:47Z"
+updated_at: "2026-12-01T15:50:34Z"
 ---
 ## Requirements
 
