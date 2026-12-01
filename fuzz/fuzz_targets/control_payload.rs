@@ -7,11 +7,16 @@
 #![no_main]
 
 use lanmixer_protocol::control::{
-    ControlMessage, EncodeError, GoodbyeReason, decode_payload, encode_payload,
+    ControlMessage, EncodeError, GoodbyeReason, MAX_PAYLOAD, decode_payload, encode_payload,
 };
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
+    // Longer inputs (manual `-max_len`) can decode yet hit `PayloadTooLarge` on
+    // re-encode; that is not a bug.
+    if data.len() > MAX_PAYLOAD {
+        return;
+    }
     let Ok(msg) = decode_payload(data) else {
         return;
     };
