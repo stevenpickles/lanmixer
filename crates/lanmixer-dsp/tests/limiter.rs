@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use lanmixer_dsp::limiter::{MasterBus, mix_into};
+use lanmixer_dsp::limiter::{FS_OUT_MAX, MasterBus, mix_into};
 use lanmixer_dsp::ringbuf::Frame;
 use lanmixer_testkit::analysis::{sine, to_f64, tone_level_db};
 
@@ -414,12 +414,16 @@ fn denormal_free_release_to_exact_zero() {
 }
 
 fn time_zeros(m: &mut MasterBus, frames: usize) -> Duration {
-    let mut block = [[0.0f32; 2]; 480];
+    time_const(m, frames, 0.0)
+}
+
+fn time_const(m: &mut MasterBus, frames: usize, v: f32) -> Duration {
+    let mut block = [[v; 2]; 480];
     let start = Instant::now();
     let mut done = 0;
     while done < frames {
         let len = (frames - done).min(block.len());
-        block[..len].fill([0.0, 0.0]);
+        block[..len].fill([v, v]);
         m.process(std::hint::black_box(&mut block[..len]));
         done += len;
     }
@@ -433,7 +437,21 @@ fn timed_denormal_tail_is_not_slow() {
     let tail = 20 * fs as usize;
     let mut best_burst = Duration::MAX;
     let mut best_fresh = Duration::MAX;
+    let rel = (1.7 * fs as f64) as usize;
+    let mut best_rel = Duration::MAX;
+    let mut best_rel_fresh = Duration::MAX; // fresh, at rest (fast path)
+    let mut best_rel_full = Duration::MAX; // fresh, full log/pow path, no subnormals
     for _ in 0..5 {
+        let mut r = MasterBus::new(fs, -0.3, 0.0);
+        burst(&mut r, fs);
+        best_rel = best_rel.min(time_zeros(&mut r, rel)); // seconds 0-1.7, releasing
+        let mut rf = MasterBus::new(fs, -0.3, 0.0);
+        best_rel_fresh = best_rel_fresh.min(time_zeros(&mut rf, rel));
+        // A fresh limiter at rest takes the log/pow-free fast path, so it is
+        // not a like-for-like baseline for a releasing limiter. Constant
+        // +6 dBFS keeps a fresh limiter on the full path the whole time.
+        let mut ff = MasterBus::new(fs, -0.3, 0.0);
+        best_rel_full = best_rel_full.min(time_const(&mut ff, rel, 2.0));
         let mut m = MasterBus::new(fs, -0.3, 0.0);
         burst(&mut m, fs);
         time_zeros(&mut m, 5 * fs as usize); // seconds 0-5, untimed
@@ -444,4 +462,24 @@ fn timed_denormal_tail_is_not_slow() {
     let ratio = best_burst.as_secs_f64() / best_fresh.as_secs_f64();
     println!("timed denormal: tail 5-25 s {best_burst:?}, fresh {best_fresh:?}, ratio {ratio:.3}");
     assert!(ratio <= 2.0, "ratio {ratio}");
+    let rest_ratio = best_rel.as_secs_f64() / best_rel_fresh.as_secs_f64();
+    let rel_ratio = best_rel.as_secs_f64() / best_rel_full.as_secs_f64();
+    println!(
+        "timed denormal: releasing 0-1.7 s {best_rel:?}, fresh at rest {best_rel_fresh:?} (ratio {rest_ratio:.3}, informational),          fresh full path {best_rel_full:?} (ratio {rel_ratio:.3})"
+    );
+    assert!(rel_ratio <= 2.0, "releasing ratio {rel_ratio}");
+}
+
+#[test]
+fn absurd_fs_out_still_releases() {
+    for fs in [u32::MAX, 1_000_000_000, FS_OUT_MAX + 1] {
+        let mut m = MasterBus::new(fs, -0.3, 0.0);
+        let mut b = [[lin(18.0), -lin(18.0)]; 4];
+        m.process(&mut b);
+        let g0 = m.gain_db();
+        assert!(g0 < -17.0);
+        let mut z = vec![[0.0f32; 2]; 100_000];
+        m.process(&mut z);
+        assert!(m.gain_db() > g0, "fs {fs}: gain froze at {}", m.gain_db());
+    }
 }
