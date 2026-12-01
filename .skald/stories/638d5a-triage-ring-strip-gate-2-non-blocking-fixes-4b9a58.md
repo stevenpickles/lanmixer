@@ -1,12 +1,12 @@
 ---
 title: "Triage: ring/strip Gate 2 non-blocking fixes (4b9a58)"
-status: "review"
-rank: 10
+status: "done"
+rank: 80
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-striptriage"
 created_at: "2026-12-01T16:18:22Z"
-updated_at: "2026-12-01T16:58:40Z"
+updated_at: "2026-12-01T17:05:01Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Gate 1: content authored by Fable during the parent story's Gate 2 review; treat
 
 ## [sonnet-striptriage] 2026-12-01 16:58 UTC · handoff
 Items 1-6 done in channel.rs, ringbuf.rs, tests/strip.rs, tests/no_alloc_strip.rs. (1) apply_gain: gain exactly 0 outputs exactly 0 (Inf/NaN safe, also fully-panned side); MeterWriter::observe skips non-finite samples (counted as silence). Tests: muted_output_is_exactly_zero_for_any_input, non_finite_samples_do_not_corrupt_meter_windows. (2) MeterReader::read latency rustdoc. (3) meter_thread_smoke uses increasing signal, asserts prev_peak < rms <= peak. (4) exhaustive centi-dB and Q15 round-trip test (bit-exact); ramp linearity checks every frame and step. (5) push_with double-write doc. (6) nits done; MeterWriter is pub(crate); push_zeros(5) in no-alloc test. Verified --locked: fmt, clippy -D warnings, test debug+release (strip/ring x5 release), doc -D warnings. No manifest/lock changes. Reminder: StripCommandCell::publish callers must validate gain/pan before publishing.
+
+## [fable] 2026-12-01 17:04 UTC · decision
+Gate 2 (Fable): APPROVE. Muted output bit-exact 0 for Inf/NaN; torn-read test verified by mutation; exhaustive round trip. Nits filed as 07471e.
