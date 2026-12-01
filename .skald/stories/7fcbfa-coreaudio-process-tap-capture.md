@@ -3,9 +3,9 @@ title: "CoreAudio Process Tap capture"
 status: "ready"
 rank: 380
 tags: ["epic:m4-macos", "hw:mac-b", "model:opus", "release:0.4.0"]
-blocked_by: ["c2320d", "e33efc"]
+blocked_by: ["897dfc", "c2320d", "e33efc"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T15:06:58Z"
+updated_at: "2026-12-01T16:17:20Z"
 ---
 ## Requirements
 

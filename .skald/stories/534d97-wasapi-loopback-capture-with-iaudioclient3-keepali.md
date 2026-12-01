@@ -3,9 +3,9 @@ title: "WASAPI loopback capture with IAudioClient3 keepalive"
 status: "ready"
 rank: 290
 tags: ["epic:m2-windows", "hw:win-c", "model:opus", "release:0.2.0"]
-blocked_by: ["9e8f77", "f69926"]
+blocked_by: ["897dfc", "9e8f77", "f69926"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-01T15:06:54Z"
+updated_at: "2026-12-01T16:17:20Z"
 ---
 ## Requirements
 
