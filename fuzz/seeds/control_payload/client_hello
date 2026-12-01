@@ -1,0 +1,1 @@
+{"type":"client_hello","protocol_version":1,"client_uuid":"123e4567-e89b-12d3-a456-426614174000","client_name":"studio-pc.1","os":"windows","sample_rate":48000,"channels":2,"sample_format":"f32le","packet_duration_ms":5,"capture_block_frames":480}
