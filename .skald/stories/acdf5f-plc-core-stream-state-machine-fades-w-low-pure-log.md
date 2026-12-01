@@ -5,7 +5,7 @@ rank: 530
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T18:51:57Z"
+updated_at: "2026-12-01T19:11:08Z"
 ---
 ## Requirements
 
@@ -25,3 +25,16 @@ Gate 1 for this story runs at claim time (it should incorporate the S4 outcome i
 
 ## [opus-s4fold] 2026-12-01 18:51 UTC
 From e103f6 (S4 fold): SPEC §5.5.1 now fixes H = ceil(64·max(1, fs_in/fs_out)/2) (examples: W_low 608 / 256 / 562 / 1216); §5.3.4 adds Re-buffer → Priming (tested first) to the Streaming and Concealing rows and the Priming exit condition (both DLLs have a point, aligned start per §5.6.3); §5.5.2 specifies the re-buffer test and action (predicate PROVISIONAL, Appendix B.1); §5.5.3 drains events into a pending list instead of peeking. Implement against them.
+
+## [opus-s4fold] 2026-12-01 19:10 UTC
+From e103f6 Gate 2 fix round 1: SPEC §5.5 now opens with the per-block order (drain, target, fill, re-buffer test, state checks, PI, render). §5.5.2's re-buffer test in Streaming also requires the arrival DLL to have a point. The Priming exit (§5.3.4) checks the published `has_point` flag of both DLLs.
+
+## [opus-s4fold] 2026-12-01 19:11 UTC
+From e103f6 fix round 1 (items from the acdf5f Gate 2 review), now in SPEC:
+- §5.5.2 check 1: the final-segment test uses R + φ + debt; check 2 matches.
+- §5.5.2 re-buffer: the test also runs during a low-watermark fade-out. A pending EOS or same-generation Reset excludes it in both Streaming and Concealing. A foreign-generation Reset at the front of the pending list does not.
+- §5.5.3 pending-list overflow: EOS dropped, Gap dropped, newest Reset kept (it replaces the newest entry), counted as `pending_overflow`.
+- §5.5.3 canonical position: P_k = R + φ + ρ·k. Fades are latched, and R may pass `at` by up to F·ρ frames, consumed as zeros.
+- §5.5.3 envelopes are integer levels 0…F combined by minimum, never multiplied.
+- §5.5.3 a foreign-generation Reset, or a late event (at ≤ R) while audible, fades out over F from the current level; there is no instant cut.
+- §5.3.4/§5.5.3: Priming is held for at least one block after any Reset rebind.

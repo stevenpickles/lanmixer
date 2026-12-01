@@ -6,7 +6,7 @@ tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["f5826f", "f65934"]
 assignee: "opus-s4fold"
 created_at: "2026-12-01T15:53:39Z"
-updated_at: "2026-12-01T18:52:36Z"
+updated_at: "2026-12-01T19:12:14Z"
 ---
 ## Requirements
 
@@ -154,3 +154,64 @@ Departures from note §8, with reasons
     - Item 6 points at the §5.7 FFT lengths.
 
 Arithmetic checked by script: Kp/Ki 4603/8277 and 349.0/21.15; K1/K2 0.2147/0.02351; 4/K1 18.6 s; H 32/35/64/128/140; W_low 608/256/562/1216 (plus 238/512); required 1047/1136/432/480; head max 25 ms; 2000 ppm = 3.46 cents, 150 ppm = 0.26 cents; blind zones ±13.9/±3.5/±0.87 Hz.
+
+## [steven] 2026-12-01 19:04 UTC · decision
+Human decisions 2026-12-01 (from PR #44 Gate 2 round 1): (1) loss-free CI runs must have zero re-acquisitions after first lock (add reacquires counter); (2) freeze the observed_burst window and target-fall timer while Idle so resume neither re-acquires nor wobbles; (3) capture_block_frames >= 1 is a protocol requirement (client_hello with 0 rejected as bad_format); (4) if a24577 finds TH-6/TH-7 failures on the full M1 matrix it reports worst cases and stops for a human decision.
+
+## [opus-s4fold] 2026-12-01 19:12 UTC · handoff
+Gate 2 fix round 1 done. Story left in review. origin/dev (PR #41) is merged in.
+
+Merge
+- B1: the only conflict was .skald/stories/a34ce8; I kept both notes and the later updated_at.
+- SPEC §4.D, §5.4 and §5.8 are identical to origin/dev (checked by script).
+- §4.A differs from origin/dev only in the capture_block_frames change.
+- Checked my sections against dev's new §5.3.3 and §5.4 text: arrival-only drops and the "gap fill counts as written" rule are consistent with §5.6.2 and §5.6.4. Resync is now referenced as §5.4 step 4's seq_synced = false baseline.
+
+Blocking items
+- B2 §5.6.2: the time base is "the clock that produces BlockInfo::timestamp_ns (§4.D)": monotonic_ns for real backends and the wall-clock mock, mock::VirtualClock for the virtual mock. Arrival and render timestamps MUST come from that one clock. The a24577 note is corrected in place, and a new note is added.
+- B3: added the `reacquires` counter to §5.12, defined in §5.6.3: each tracking -> acquisition transition after the first lock, including an applied pending one; a re-buffer is not one.
+  - §7 M1 loss-free runs assert reacquires == 0 and rebuffers == 0.
+  - §5.11 "after lock" now lists its three exclusions explicitly. A re-acquire is excluded until the lock block (which is measured). A re-buffer is excluded until the first Streaming block in tracking after the resume (which is measured, as in sim.rs).
+- B4 §5.6.3: the loop is frozen in Streaming while a known final segment is pending or either DLL has no point. Frozen means I, δ, e_f, ē, hold, mode and time in acquisition are held, and ρ comes from the held δ.
+  - §5.6.2 defines "has a point" and adds `has_point` to the published tuple. It is published (Release) before that datagram's Reset is pushed.
+  - The §5.3.4 Priming exit cites has_point.
+  - The §5.5.2 re-buffer test in Streaming requires the arrival DLL to have a point.
+
+Human decisions
+- N1 pause freeze (§5.6.4, provisional in B.1): the burst window and its "10 s of data" count age only while the tracking record has idle = false. The target update (target_frames, held, fall timer) is skipped while Idle.
+- capture_block_frames >= 1: §4.A.3 row, the bad_format reason row and the §4.A.5 validation step are updated, and the B.1 row now records the ruling. The "0 ms when the hint is 0" text is removed.
+  - I also capped the hint at 50 ms in §5.6.4 (hint_ms). Without the cap, a large hint breaks the stated "at most 50 ms" bound, the 25 ms head bound and the u32-ns packing.
+  - I did NOT create the decoder code story; the coordinator should create it.
+- Wider matrix: the §5.11 preamble has the "report worst cases and stop for a human decision" sentence and the S4 validation scope (B in {128, 480}, no 96 kHz, one seed, 1 ppm/s ramps).
+
+Non-blocking items
+- N2/N3 §5.6.2 timeline starts have three rules (provisional, B.1):
+  - Shift by -fd only if: no RESET_STREAM, same session and epoch, not Idle, not a resync baseline, the DLL has a point, fd >= 0, and |fd - fd_exp| <= r·(observed_burst_ms + 10 ms)/1000, where fd_exp = r·(t_k - t_last) - frame_count. A script checked the tolerance against the burst structure for bursts of 1–50 ms: the worst structural difference is one burst minus one datagram, which leaves at least 10 ms for jitter.
+  - Re-initialise on a new session, epoch or format, a resync baseline, or a negative or implausible jump. Re-init clears everything, including S, the pending burst point and the window.
+  - DEPARTURE from the review text: RESET_STREAM and the first timeline after Idle now RE-PHASE instead of re-initialising. The DLL keeps r, n, T, σ_e² and S, drops pending points, and takes the phase from the best point of the next min-delay window (no point until then). The first interval does not update S. A DLL waiting for its phase point is re-phased again rather than re-initialised.
+  - Reason for the re-phase: N1 asks that a resume after a pause neither re-acquires nor wobbles. A full re-init restarts the rate at nominal with least-squares start-up while the loop resumes in tracking. Re-phasing from a min-delay window also avoids the failure of the sim's single-point re-seed variant (TH-15, design note §6.7), which B.1 cites.
+  - "Resume in tracking after a re-init or re-phase" is marked provisional in B.1.
+- N4: §5.5 has a per-block order list:
+  1. render DLL point;
+  2. per slot: drain, target (skipped while Idle), fill (if the arrival DLL has a point), re-buffer test, state checks, PI, render.
+  §5.6.3 now states:
+  - a target change while already in acquisition restarts the hold and the error average but not the 0.5 s minimum;
+  - a change while frozen in Streaming, or while Concealing, leaves a pending re-acquire, applied at the next Streaming update and cancelled on entry to Priming or Idle;
+  - Priming, Stalled and Idle have no loop effect.
+- N5 §5.6.4: observed_burst_ms and period_ms are published as one AtomicU64 (u32 ns each, both at most 50 ms), stored with Release before W is published and loaded with Acquire once per block.
+- Departures 8 and 13: B.1 rows added for the render period <= 40 ms assumption (WASAPI is unbounded) and for the burst-step extras (at most 1 underrun, tracking within 15 s). rebuffers == 1, TH-9 and TH-14 stay normative.
+
+Extra items from the acdf5f Gate 2 review
+1. A foreign-generation Reset, or a late event (at <= R), while audible fades out over F from the current level (§5.5.3).
+2. The final-segment test in check 1 uses R + φ + debt. Check 2 was changed to match.
+3. The re-buffer test also runs during a low-watermark fade-out. A pending EOS or same-generation Reset excludes it in both states. A foreign Reset at the front of the list does not block it.
+4. Priming is held for at least one block after any Reset rebind (§5.3.4 row and §5.5.3).
+5. Canonical position P_k = R + φ + ρ·k. Fades are latched, and R can pass `at` by up to F·ρ frames, which are consumed as zeros.
+6. Pending-list overflow: EOS dropped, newest Reset kept (it replaces the newest entry), counted as the new §5.12 counter `pending_overflow`.
+   - My addition: a Gap is also dropped on overflow; the review did not say.
+   - The pending-list capacity is "fixed, allocated with the slot"; no number is given.
+7. Envelopes are integer levels 0..F combined by minimum, never multiplied.
+
+Notes added or updated: a24577 (corrected in place, plus a new note), 6e253b, a34ce8 (two), acdf5f (two).
+
+Arithmetic script re-run; all earlier figures unchanged. New checks: u32 ns holds up to 4.29 s; plausibility tolerance as above.
