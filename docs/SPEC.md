@@ -240,7 +240,7 @@ required.
 | `network.audio_port` | int | `55100` | 1–65535 | opt | server | UDP audio port; sent to clients as `server_welcome.udp_port`. |
 | `network.mdns_enabled` | bool | `true` | — | opt | server | Advertise over mDNS (M5). Before M5 lands it is accepted and has no effect, apart from a one-time `warn` log. |
 | `network.dscp_ef` | bool | `true` | — | opt | both | Mark control and audio sockets DSCP EF (46, TOS byte `0xB8`). Best effort (§4.D). |
-| `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (M5). Until M5 lands, `"auto"` passes validation but fails at runtime with a clear error. |
+| `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"`; the IP follows the `bind_ip` rule: unicast or loopback, not `0.0.0.0`, multicast or `255.255.255.255` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (M5). Until M5 lands, `"auto"` passes validation but fails at runtime with a clear error. |
 | `server.output_device` | string | `"default"` | 1–256 chars | opt | server | Output device. `"default"` is the default console render endpoint. Otherwise the match is a case-insensitive exact friendly-name match first, then a unique case-insensitive substring match. No match or an ambiguous match is a startup error that lists the devices. |
 | `server.output_backend` | string | `"wasapi"` | `"wasapi"`, `"wav"` | opt | server | `"wav"` is the test backend of §3.6. Schema validation accepts both values on every OS. Choosing `"wasapi"` on a non-Windows OS fails the platform check (§3.2), not the parse. *Ruled (Q2).* |
 | `server.target_latency_ms` | float | **none** | 2.0–50.0 | opt | server | **Floor** for the adaptive per-client buffer target: `max(target_latency_ms, observed_burst + render_period + 2 ms)`, further floored by the low-watermark margin (§5.6.4). If absent, the adaptive term alone applies. |
@@ -1673,7 +1673,9 @@ Exit gates are judged at Gate 3 (PLAN §3).
      version mismatch give typed errors; malformed JSON and invalid UTF-8
      never panic; a round trip of every message.
   3. Config: both §3.4/§3.5 examples parse; unknown keys, role mismatch,
-     out-of-range values and invalid IPs each fail and name the key.
+     out-of-range values and invalid IPs each fail and name the key. This
+     includes `network.server_addr` with `0.0.0.0`, multicast or
+     `255.255.255.255`; `127.0.0.1:5` is accepted.
   4. Ingest: a gap of N frames fills exactly N; late and duplicate
      datagrams are dropped and counted; a gap > 50 ms resets; NaN, Inf and
      1e30 never reach the ring unsanitized; triple EOS-marker copies are
