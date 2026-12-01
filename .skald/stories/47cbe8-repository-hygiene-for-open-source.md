@@ -1,11 +1,12 @@
 ---
 title: "Repository hygiene for open source"
-status: "ready"
-rank: 20
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-hygiene"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:06:41Z"
+updated_at: "2026-12-01T15:12:19Z"
 ---
 ## Requirements
 
