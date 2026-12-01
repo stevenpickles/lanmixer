@@ -5,7 +5,7 @@ rank: 50
 tags: ["epic:m1-core", "model:opus", "release:0.1.0", "triage"]
 blocked_by: ["070a65"]
 created_at: "2026-12-01T21:08:15Z"
-updated_at: "2026-12-01T21:29:14Z"
+updated_at: "2026-12-01T21:34:57Z"
 ---
 ## Requirements
 
@@ -38,3 +38,6 @@ From 070a65 Gate 2 round 1 (supersedes the ρ-lag part of my earlier note). Line
 - §5.6.3 "A rise that re-buffers" (~1884-1893): while a re-buffer fade is latched (B < F; the rise block and later ones, still Streaming, `rebuffered` false), a target change must neither re-acquire nor set a pending re-acquire, and must not count `reacquires`. This needs a code fix, probably a PlcCore getter such as `rebuffer_fade_latched()` passed in PostBlockInput, and a test with B = 48 at 48 kHz.
 - §5.6.3 lock criterion (~1846-1849): the SPEC now matches the code. ē restarts from the e of the first update after the change (the same block's).
 - §5.6.4 fs_in change (~2086-2097): when the slot has not locked, the pre-lock rule rebuilds the target. That is automatic in `Target::update`.
+
+## [claude] 2026-12-01 21:34 UTC · context
+Also (from PR #51 Gate 2 round 2): fix the PiLoop::target_moved comment — ē restarts from the same block's e (SPEC §5.6.3), not 'the next block's'.

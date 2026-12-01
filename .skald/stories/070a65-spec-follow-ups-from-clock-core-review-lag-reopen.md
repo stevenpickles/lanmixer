@@ -1,12 +1,12 @@
 ---
 title: "SPEC follow-ups from clock core review (ρ lag, reopen, fs_in change, hint rounding)"
-status: "review"
-rank: 10
+status: "done"
+rank: 200
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec2"
 created_at: "2026-12-01T21:08:16Z"
-updated_at: "2026-12-01T21:29:44Z"
+updated_at: "2026-12-01T21:35:01Z"
 ---
 ## Requirements
 
@@ -100,3 +100,6 @@ Gate 2 round 1 fixes. Merged origin/dev first. Lines refer to post-change docs/S
   - long lines re-wrapped (§5.6.2 seed, plausibility, reader bound, fill; §5.6.3 start; §5.6.4 pause freeze; §5.12).
 - B.1: only the reopen and k2 rows were touched.
 - Notes added on 8cf6ce, 6e253b and aa635f.
+
+## [fable] 2026-12-01 21:34 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 fixed (lag on δ; all four rate-change paths render at current rates); N1-N7 resolved; every SPEC/code departure noted on 8cf6ce. Minor nits added to ba6bfb and 8cf6ce.
