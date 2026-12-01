@@ -1,12 +1,12 @@
 ---
 title: "Config schema, validation and CLI"
-status: "review"
-rank: 10
+status: "done"
+rank: 50
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c", "d28b0b"]
 assignee: "sonnet-config"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T16:03:23Z"
+updated_at: "2026-12-01T16:07:36Z"
 ---
 ## Requirements
 
@@ -63,3 +63,6 @@ Implemented in crates/lanmixer/src/config.rs (+ thin main.rs, config/*.example.t
 CLI: --config PATH, --validate-config, --list-devices (conflicts with validate), clap --help/--version. Flow: locate file (--config, else ./lanmixer.toml then OS dir; pure find_config with injected LookupEnv) -> parse+validate (all errors, "error: <key.path>: <msg>" on stderr, exit 2) -> platform_check(&Config, Os) (warnings "warning: ..." on stderr; errors exit 2) -> --validate-config prints "ok" exit 0; --list-devices prints "not supported on this platform/backend" exit 0; no flags prints "runtime not implemented" on stderr, exit 1. Missing --config file or no file found (lists paths tried) exit 2. clap usage errors exit 2.
 API: Config::parse(&str) -> Result<Config, Vec<String>>; Config{role,network,server:Option,client:Option}; role-only network keys live in ServerConfig/ClientConfig. client.mock is Some iff mode=mock; server.wav is Some iff backend=wav.
 Verification (Windows MSVC, Rust 1.100, --locked): cargo fmt --check OK; clippy --workspace --all-targets -D warnings OK; cargo test --workspace OK in debug and --release (17 config unit tests, 10 CLI tests, 2 example-vs-SPEC tests); RUSTDOCFLAGS=-D warnings cargo doc OK. Non-Windows paths (server example exits 2 naming server.output_backend) covered by platform_check unit tests with Os param and a cfg!(windows)-branched CLI test; not run natively on Linux/macOS.
+
+## [fable] 2026-12-01 16:07 UTC · decision
+Gate 2 (Fable): APPROVE, no blocking findings. Non-blocking items 1-6 filed as 17cd03. SPEC follow-up for later SPEC triage: server_addr should reject 0.0.0.0, multicast and broadcast (§3.3); state that omitted [client.mock] means defaults.
