@@ -1,12 +1,12 @@
 ---
 title: "Write docs/SPEC.md v1 with approved amendments"
-status: "review"
-rank: 10
+status: "done"
+rank: 20
 tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:46:58Z"
+updated_at: "2026-12-01T15:49:55Z"
 ---
 ## Requirements
 
@@ -130,3 +130,6 @@ N6: an overrun-dropped accepted datagram counts as an arrival (idle, stalled_sin
 N7: W_low example wording.
 N8 choice: the render thread enters Stalled itself when debt > 50 ms and sets a generation-tagged restart_request atomic. The network thread takes it with swap(0) on the next accepted datagram and starts a new timeline, so Stalled always gets a Reset once data flows.
 §7 M1 ingest tests gained slot-reuse, restart-request and duplicate-marker cases.
+
+## [fable] 2026-12-01 15:49 UTC · decision
+Gate 2 round 3 (Fable): APPROVE. B4 and N1-N8 resolved; memory ordering and restart_request races checked. Four wording follow-ups filed as f65934. Merging PR #5.
