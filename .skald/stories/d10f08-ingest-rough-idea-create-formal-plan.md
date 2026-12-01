@@ -1,11 +1,11 @@
 ---
 title: "Ingest Rough Idea, Create Formal Plan"
-status: "backlog"
+status: "ready"
 rank: 10
 tags: []
 blocked_by: []
 created_at: "2026-12-01T14:45:46Z"
-updated_at: "2026-12-01T14:46:39Z"
+updated_at: "2026-12-01T14:47:07Z"
 ---
 ## Requirements
 
