@@ -5,7 +5,7 @@ rank: 380
 tags: ["epic:m4-macos", "hw:mac-b", "model:opus", "release:0.4.0"]
 blocked_by: ["897dfc", "c2320d", "e33efc"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T17:28:48Z"
+updated_at: "2026-12-01T19:26:31Z"
 ---
 ## Requirements
 
@@ -24,3 +24,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## [claude] 2026-12-01 17:28 UTC
 From 897dfc Gate 2: the lanmixer-audio crate docs' no-callback-after-stop example for this platform is unverified (CoreAudio: AudioDeviceStop waiting for an in-flight IOProc; PipeWire: process runs on the data loop). This backend story must verify the real guarantee and correct the doc.
+
+## [sonnet-macci] 2026-12-01 19:26 UTC
+Restore macos-latest to the required PR check matrix (ci.yml + ci-ok) before starting this story.
