@@ -1,11 +1,12 @@
 ---
 title: "Raise slot ring to 57,600 frames (Priming fit at 192 kHz)"
-status: "ready"
-rank: 570
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-ring"
 created_at: "2026-12-01T19:28:19Z"
-updated_at: "2026-12-01T19:28:19Z"
+updated_at: "2026-12-01T19:52:29Z"
 ---
 ## Requirements
 
@@ -24,3 +25,6 @@ Must land before 6e253b wires the ring.
 - [ ] `SLOT_RING_FRAMES == 57_600`; tests updated; no stale literal in `crates/`
 - [ ] SPEC §5.3.1, §5.6.4, Appendix and B.1 updated; fit margins stated for 10/20/40 ms at 192 kHz → 44.1 kHz
 - [ ] fmt, clippy -D warnings, test (debug+release), doc -D warnings with `--locked`; CI green
+
+## [claude] 2026-12-01 19:52 UTC · decision
+Gate 1: Fable-authored follow-up from PR #44 targeted check; treated as pre-reviewed (PLAN §3).
