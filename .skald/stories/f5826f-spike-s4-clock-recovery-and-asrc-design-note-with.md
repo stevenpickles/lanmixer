@@ -6,7 +6,7 @@ tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["2c441c", "d28b0b"]
 assignee: "opus-s4"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T16:46:46Z"
+updated_at: "2026-12-01T17:36:55Z"
 ---
 ## Requirements
 
@@ -70,3 +70,38 @@ Threshold results (96 scenarios, 1 ms p99 arrival / 0.1 ms p99 render jitter):
 Proposed threshold changes (note section 8.9): TH-4 in band; TH-6 <= 20 s at <= 1 ms p99 arrival jitter (or a jitter budget of about 0.66 ms p99); TH-7 <= 20 ppm peak and <= 10 ppm rms (96/96); TH-10 and TH-15 against the effective target; the loop-driven TH-1 with a +-2 Hz notch and the 0.55-2 Hz level reported. Analyzer warning folded in: N = 2^20 everywhere, +5 Hz -40 dBc self-test (-40.00 dB; 2^16 misses it), the blind zone documented, band guards added.
 
 Item 13 (Fable review) is left open for the orchestrator.
+
+## [opus-s4] 2026-12-01 17:36 UTC · handoff
+Gate 2 round 1 rework (opus-s4), commit 3f84c70. The story stays in review.
+
+B1, the information limit:
+- The round-1 bound was the Gaussian least-squares bound, so it was not fundamental. Both DLLs now have a min-delay prefilter: per window of min(16 bursts, 0.1 s), only the earliest point updates the DLL. This relies on one-sided delays. On a LAN, scheduling, queuing and wake delays add to a stable floor and are never negative; if the floor moves, the DLL sees a phase step. A sender timestamp would need a header change (not proposed).
+- Ramp lag is isolated from jitter: at 0.01 ms jitter the round-1 design still had 8.1 ppm on the ramp. The cause was a 0.02 Hz DLL staying on growing-memory gains for about 46 s, giving a lag of about a T/2. With a 0.05 Hz DLL that phase ends at about 4/K1 = 18.6 s, which gives the bound a/(zeta w) = 9.3 ppm. Measured worst: 7.0 ppm at budget, 9.5 ppm at 1 ms. Capping least squares earlier was tested and is worse.
+- The 3 s blend is replaced by a direct switch at lock: trim = integrator = DLL rate ratio. Lock overhead is now 1 s (0.5 s minimum + 0.5 s hold); median lock is 5.7 s.
+- Added: ramp rows in the jitter grid, the deployed C336/B336 table (all pass at 0.6/0.1, 0.6/0.6 and 1.0/0.1), the ablation, and acquisition wobble (rms worst 1279 / median 483 ppm at budget; up to 26 % of acquisition blocks at the clamp; discarded at lock; open point).
+
+B2, target:
+- The slewed effective target is withdrawn. target_ms itself gets hysteresis: headroom max(1 ms, 1.5 x jitter excess), immediate rise, fall after 20 s below twice the headroom (at most about 30 s after a burst decrease), re-lock on any change after lock, and a re-buffer to Priming on a rise > 2 ms. Without the re-buffer, a 480 -> 1024 burst increase gave 1229 underruns under either policy.
+- TH-10 and TH-15 are measured against target_ms: 96/96, worst 0.055 ms; TH-15 0.02 s.
+- Burst steps: up +11 ms re-buffers, back in tracking after 3.5 s; down -11 ms falls at 30 s; +-1 ms steps stay inside the headroom.
+- Cost: target_ms up to 3.9 ms (0.6 ms jitter) or 5.0 ms (1.0 ms) above the as-written requirement.
+
+Results (96-scenario matrix, render 0.1 ms p99):
+- Arrival 0.6 ms p99 (budget from S1's 115-125 us rms): TH-6 96/96 (worst 9.9 s); TH-7 constant drift 80/80 (worst 4.8 ppm, thin margin); ramps 11/16 (worst 7.0); TH-8 to TH-12 96/96.
+- Arrival 1.0 ms p99: TH-6 91/96 (11.7 s); TH-7 constant 76/80 (7.4).
+- First draft at 1.0 ms: TH-6 32/96.
+- Loop-driven: with the +-2 Hz notch TH-1 -116.1 dB and TH-2 -93.0 dB; close-in 0.55-2 Hz is -87.8 dBc at 997 Hz and -62.0 dBc at 19 kHz.
+
+Proposed thresholds:
+- TH-4: in band, with the 20-24 kHz level reported (N = 80 option).
+- TH-6: 10 s at arrival <= 0.6 ms and render <= 0.1 ms p99; degraded bound 20 s up to 3 ms.
+- TH-7: +-5 ppm constant drift at budget; +-10 ppm for ramps <= 1 ppm/s.
+- TH-10 and TH-15: wording unchanged, with target_ms redefined.
+- Loop-driven TH-1/TH-2: +-2 Hz notch plus a close-in limit of <= -80 dBc at 997 Hz and <= -54 dBc at 19 kHz.
+
+Other changes:
+- Checked indexing in the ASRC hot loops.
+- run_flat costs about 8x the polyphase path per tap (1.06 us per frame at 192k, 5 % of a core); port note in section 3.9.
+- Analyzer N rule fixed, and the peak search widened for loop-driven 19 kHz.
+
+Checks: fmt and clippy clean; cargo deny licenses ok (rust:1.100); Linux reproduces every table except 2 rubato len=256 cells (0.1 dB); `all` runs in about 50 s.
