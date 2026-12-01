@@ -1,13 +1,13 @@
 //! Tests for the audio traits and the mock backend.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lanmixer_audio::mock::{
-    MockCapture, MockCaptureParams, MockPlayback, MockPlaybackParams, Pacing, VirtualClock,
-    WavSink, WavSinkParams,
+    BlockSizes, MockCapture, MockCaptureParams, MockPlayback, MockPlaybackParams, Pacing,
+    VirtualClock, WavSink, WavSinkParams,
 };
 use lanmixer_audio::{
     AudioCapture, AudioError, AudioPlayback, BlockInfo, DeviceInfo, StreamFormat,
@@ -179,6 +179,72 @@ fn stop_from_another_callback() {
     clock.run_for(SECOND / 10);
     // Captures at 10..=50 ms fire (capture before playback at 50 ms).
     assert_eq!(count.load(Ordering::Relaxed), 5);
+}
+
+#[test]
+#[should_panic(expected = "stop() called from inside the stream's own callback")]
+fn stop_from_own_callback_panics_instead_of_hanging() {
+    let clock = VirtualClock::new();
+    let cap = Arc::new(Mutex::new(
+        MockCapture::new(
+            &MockCaptureParams::default(),
+            &Pacing::Virtual(clock.clone()),
+        )
+        .unwrap(),
+    ));
+    let me = Arc::clone(&cap);
+    cap.lock()
+        .unwrap()
+        .start(Box::new(move |_, _| {
+            let _ = me.lock().unwrap().stop();
+        }))
+        .unwrap();
+    clock.run_for(SECOND);
+}
+
+#[test]
+#[should_panic(expected = "set_output_tap() called from inside the stream's own callback")]
+fn set_tap_from_own_callback_panics_instead_of_hanging() {
+    let clock = VirtualClock::new();
+    let play = Arc::new(Mutex::new(
+        MockPlayback::new(
+            &MockPlaybackParams::default(),
+            &Pacing::Virtual(clock.clone()),
+        )
+        .unwrap(),
+    ));
+    let me = Arc::clone(&play);
+    play.lock()
+        .unwrap()
+        .start(Box::new(move |out, _| {
+            out.fill(0.0);
+            me.lock().unwrap().set_output_tap(Box::new(|_, _| {}));
+        }))
+        .unwrap();
+    clock.run_for(SECOND);
+}
+
+#[test]
+fn playback_started_at_now_fires_on_run_until_now() {
+    let clock = VirtualClock::new();
+    clock.run_until(1234);
+    let mut play = MockPlayback::new(
+        &MockPlaybackParams::default(),
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    let stamps = Arc::new(Mutex::new(Vec::new()));
+    let s = Arc::clone(&stamps);
+    play.start(Box::new(move |out, i| {
+        out.fill(0.0);
+        s.lock().unwrap().push(i.timestamp_ns);
+    }))
+    .unwrap();
+    assert_eq!(clock.run_until(clock.now_ns()), 1, "block due at now fires");
+    assert_eq!(*stamps.lock().unwrap(), vec![1234]);
+    assert_eq!(clock.run_until(clock.now_ns()), 0, "and only once");
+    assert_eq!(clock.run_until(0), 0, "an earlier target fires nothing");
+    assert_eq!(clock.now_ns(), 1234, "and does not move time backwards");
 }
 
 #[test]
@@ -609,6 +675,188 @@ fn drift_60s_frame_count_is_computed_not_accumulated() {
         let ideal = ((k as f64 + 1.0) * 480.0 * npf).round() as u64;
         assert_eq!(t, ideal, "block {k}");
     }
+}
+
+#[test]
+fn drift_60s_at_block_48_is_exact() {
+    // 48 kHz at +100 ppm is exactly 48,004.8 frames/s, so 60 s is exactly
+    // 2,880,288 frames = 60,006 blocks of 48, the last one completing at
+    // exactly 60 s (fired, since run_until includes its target).
+    let p = MockCaptureParams {
+        drift_ppm: 100.0,
+        block_frames: 48,
+        ..Default::default()
+    };
+    let clock = VirtualClock::new();
+    let mut cap = MockCapture::new(&p, &Pacing::Virtual(clock.clone())).unwrap();
+    let frames = Arc::new(AtomicU64::new(0));
+    let last = Arc::new(AtomicU64::new(0));
+    let (f, l) = (Arc::clone(&frames), Arc::clone(&last));
+    cap.start(Box::new(move |x, i| {
+        f.fetch_add(x.len() as u64 / 2, Ordering::Relaxed);
+        l.store(i.timestamp_ns, Ordering::Relaxed);
+    }))
+    .unwrap();
+    assert_eq!(clock.run_for(60 * SECOND), 60_006);
+    assert_eq!(frames.load(Ordering::Relaxed), 2_880_288);
+    assert_eq!(last.load(Ordering::Relaxed), 60 * SECOND);
+}
+
+#[test]
+fn variable_capture_blocks() {
+    let fixed = MockCaptureParams {
+        drift_ppm: 20.0,
+        seed: 11,
+        ..Default::default()
+    };
+    let p = MockCaptureParams {
+        block_sizes: BlockSizes::Variable {
+            min_frames: 1,
+            max_frames: 6000,
+        },
+        ..fixed
+    };
+    let clock = VirtualClock::new();
+    let (cap, log) = recording_capture(&p, &clock);
+    assert_eq!(cap.period_frames(), 480, "nominal period is unchanged");
+    clock.run_for(10 * SECOND);
+    let blocks = log.lock().unwrap().clone();
+
+    // Lengths vary, include short and over-long blocks (> 4096 frames), and
+    // timestamps follow the closed form over the cumulative frame position.
+    let npf = ns_per_frame(48_000, 20.0);
+    let (mut frame, mut short, mut long) = (0u64, 0, 0);
+    for (t, s) in &blocks {
+        assert!(!s.is_empty() && s.len().is_multiple_of(2));
+        let len = s.len() as u64 / 2;
+        assert!((1..=6000).contains(&len), "{len}");
+        short += usize::from(len < 480);
+        long += usize::from(len > 4096);
+        frame += len;
+        assert_eq!(*t, (frame as f64 * npf).round() as u64);
+    }
+    assert!(short > 0 && long > 0, "short {short}, long {long}");
+
+    // Samples are continuous across blocks: the same seed gives the same
+    // sine as a fixed-block run.
+    let bits = |b: &[(u64, Vec<f32>)]| -> Vec<u32> {
+        b.iter()
+            .flat_map(|(_, s)| s.iter().map(|x| x.to_bits()))
+            .collect()
+    };
+    let var = bits(&blocks);
+    let reference = bits(&run_capture(&fixed, 11 * SECOND));
+    assert!(reference.len() >= var.len());
+    assert_eq!(var[..], reference[..var.len()]);
+
+    // Deterministic.
+    assert_eq!(run_capture(&p, 10 * SECOND), blocks);
+    // Out-of-range variable sizes are rejected.
+    for (min_frames, max_frames) in [(0, 10), (11, 10), (1, 16_385)] {
+        let bad = MockCaptureParams {
+            block_sizes: BlockSizes::Variable {
+                min_frames,
+                max_frames,
+            },
+            ..fixed
+        };
+        assert!(
+            matches!(
+                bad.validate(),
+                Err(AudioError::InvalidParameter {
+                    name: "block_sizes",
+                    ..
+                })
+            ),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn variable_playback_blocks_are_allocation_free() {
+    let jitter = 200_000;
+    let clock = VirtualClock::new();
+    let mut play = MockPlayback::new(
+        &MockPlaybackParams {
+            channels: 3,
+            block_frames: 128,
+            block_sizes: BlockSizes::Variable {
+                min_frames: 16,
+                max_frames: 6000,
+            },
+            jitter_ns: jitter,
+            seed: 3,
+            ..Default::default()
+        },
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    assert_eq!(play.period_frames(), 128);
+    let log = Arc::new(Mutex::new(Vec::with_capacity(10_000)));
+    let unwritten = Arc::new(AtomicU64::new(0));
+    let (l, u) = (Arc::clone(&log), Arc::clone(&unwritten));
+    play.set_output_tap(Box::new(move |x, i| {
+        u.fetch_add(
+            x.iter().filter(|v| v.to_bits() != 0.5f32.to_bits()).count() as u64,
+            Ordering::Relaxed,
+        );
+        l.lock().unwrap().push((i.timestamp_ns, x.len()));
+    }));
+    play.start(Box::new(|out, _| out.fill(0.5))).unwrap();
+    clock.run_for(SECOND / 10); // warm-up
+    let fired = assert_no_alloc(|| clock.run_for(5 * SECOND));
+    assert!(fired > 20, "{fired}");
+    assert_eq!(unwritten.load(Ordering::Relaxed), 0);
+
+    let npf = ns_per_frame(48_000, 0.0);
+    let (mut frame, mut prev, mut short, mut long) = (0u64, 0, 0, 0);
+    for &(t, len) in log.lock().unwrap().iter() {
+        assert!(len.is_multiple_of(3));
+        let len = len as u64 / 3;
+        assert!((16..=6000).contains(&len), "{len}");
+        short += usize::from(len < 128);
+        long += usize::from(len > 4096);
+        let ideal = (frame as f64 * npf).round() as u64;
+        assert!(
+            t >= ideal && t <= ideal + jitter && t >= prev,
+            "block at {t}"
+        );
+        prev = t;
+        frame += len;
+    }
+    assert!(short > 0 && long > 0, "short {short}, long {long}");
+}
+
+#[test]
+fn virtual_playback_buffer_is_prefilled_with_nan() {
+    let clock = VirtualClock::new();
+    let mut play = MockPlayback::new(
+        &MockPlaybackParams::default(),
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    let all_nan_on_entry = Arc::new(AtomicBool::new(true));
+    let nan_in_tap = Arc::new(AtomicU64::new(0));
+    let (e, n) = (Arc::clone(&all_nan_on_entry), Arc::clone(&nan_in_tap));
+    play.set_output_tap(Box::new(move |x, _| {
+        n.fetch_add(
+            x.iter().filter(|v| v.is_nan()).count() as u64,
+            Ordering::Relaxed,
+        );
+    }));
+    // An under-filling render callback: writes only the first half.
+    play.start(Box::new(move |out, _| {
+        if !out.iter().all(|v| v.is_nan()) {
+            e.store(false, Ordering::Relaxed);
+        }
+        let half = out.len() / 2;
+        out[..half].fill(0.0);
+    }))
+    .unwrap();
+    assert_eq!(clock.run_until(0), 1);
+    assert!(all_nan_on_entry.load(Ordering::Relaxed));
+    assert_eq!(nan_in_tap.load(Ordering::Relaxed), 480, "unwritten half");
 }
 
 #[test]
