@@ -1,11 +1,12 @@
 ---
 title: "Fuzz target follow-ups from PR #34 review (a7e546)"
-status: "ready"
-rank: 560
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-fuzzfix"
 created_at: "2026-12-01T18:27:36Z"
-updated_at: "2026-12-01T18:27:36Z"
+updated_at: "2026-12-01T18:41:22Z"
 ---
 ## Requirements
 
@@ -22,3 +23,6 @@ Follow-ups from the Gate 2 review of PR #34 (fuzz targets, a7e546):
 ## Acceptance
 
 - [ ] Items 1–6 done (7 optional); fuzz smoke CI green
+
+## [claude] 2026-12-01 18:41 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
