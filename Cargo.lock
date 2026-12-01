@@ -160,6 +160,9 @@ dependencies = [
 [[package]]
 name = "lanmixer-audio"
 version = "0.0.0"
+dependencies = [
+ "lanmixer-testkit",
+]
 
 [[package]]
 name = "lanmixer-dsp"
