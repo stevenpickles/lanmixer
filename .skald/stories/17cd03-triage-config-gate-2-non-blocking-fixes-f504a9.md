@@ -1,12 +1,12 @@
 ---
 title: "Triage: config Gate 2 non-blocking fixes (f504a9)"
-status: "review"
-rank: 10
+status: "done"
+rank: 70
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-cfgtriage"
 created_at: "2026-12-01T16:07:33Z"
-updated_at: "2026-12-01T16:27:43Z"
+updated_at: "2026-12-01T16:30:49Z"
 ---
 ## Requirements
 
@@ -29,3 +29,6 @@ Gate 1: content authored by Fable during the parent story's Gate 2 review; treat
 
 ## [sonnet-cfgtriage] 2026-12-01 16:27 UTC · handoff
 Items 1-6 done in crates/lanmixer/src/config.rs with tests. (1) role-less path now type-checks all [network] keys, flags unknown keys vs union, and validates present server/client tables. (2) had_* booleans replace starts_with scans. (3) bind_ip rejects first octet 0 or >=240. (4) Reader::key_path quotes non-bare keys (server.clients."a.b"); existing test updated. (5) new tests: execute() with Os::Linux exit 2 naming server.output_backend, 257-char devices, wav sample_rate, pan -1.1. (6) relative XDG_CONFIG_HOME ignored in config_candidates (tests use absolute temp_dir path). fmt, clippy -D warnings, test debug+release, doc -D warnings all clean with --locked; no manifest/lock changes (pre-existing unused-dependency manifest warnings untouched).
+
+## [fable] 2026-12-01 16:30 UTC · decision
+Gate 2 (Fable): APPROVE. Items 1-6 verified with probes; no regressions. Test nits (incl. temp-dir race) filed as 8d739b.
