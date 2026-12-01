@@ -1,9 +1,10 @@
 //! Mock audio backend for tests, with no OS dependencies (SPEC §3.6).
 //!
 //! * [`MockCapture`]: an [`AudioCapture`] that delivers a seeded sine wave in
-//!   blocks of `block_frames`, with configurable drift and callback jitter.
+//!   blocks of `block_frames` (or seeded variable lengths, see
+//!   [`BlockSizes`]), with configurable drift and callback jitter.
 //! * [`MockPlayback`]: an [`AudioPlayback`] that pulls blocks at its own
-//!   (drifting, jittered) pace, with an optional [output
+//!   (drifting, jittered) pace, in fixed or variable blocks, with an optional [output
 //!   tap](MockPlayback::set_output_tap) for tests.
 //! * [`WavSink`]: the `output_backend = "wav"` test sink. It pulls 2-channel
 //!   blocks and writes them to a 32-bit float WAV file.
@@ -66,6 +67,11 @@
 //! message instead of hanging. On the virtual clock the panic propagates
 //! out of [`VirtualClock::run_until`]; on the wall-clock driver it aborts
 //! the process, like any callback panic.
+//!
+//! Cross-stream calls are not guarded: on the wall-clock driver, two
+//! streams whose callbacks stop each other can deadlock (each `stop` joins
+//! the other's driver thread while that thread waits on the first), so
+//! stop streams from a non-callback thread.
 
 mod engine;
 mod rng;
@@ -557,6 +563,9 @@ impl AudioPlayback for MockPlayback {
 ///   have unfinalized sizes. Write errors are latched and reported by
 ///   `stop`, which still patches the sizes (best effort) to cover the
 ///   complete frames on disk.
+/// * On the virtual clock the render buffer is pre-filled with NaN, so a
+///   callback that under-fills a block writes NaN samples to the file (the
+///   wall-clock driver pre-fills with zeros, i.e. silence).
 /// * The data chunk is capped at the WAV 4 GiB limit (about 3 h at 48 kHz);
 ///   later blocks are dropped and `stop` reports it.
 pub struct WavSink {

@@ -374,7 +374,7 @@ struct State {
     phase: Phase,
     /// One block of the longest possible length, allocated at construction.
     buffer: Vec<f32>,
-    /// Jitter source.
+    /// Seeded source for block lengths (variable blocks) and jitter.
     rng: SplitMix64,
 }
 

@@ -154,6 +154,12 @@ fn patch_sizes(file: &mut File, channels: u16, data_bytes: u64) -> io::Result<()
     let frame_bytes = u64::from(channels) * 4;
     let on_disk = file.metadata()?.len().saturating_sub(HEADER_LEN);
     let data = data_bytes.min(on_disk) / frame_bytes * frame_bytes;
+    if on_disk > data {
+        // Drop the partial block left by a mid-block write error so the file
+        // holds only complete frames. Best effort: the sizes below already
+        // exclude the tail, so a failure here only leaves trailing bytes.
+        let _ = file.set_len(HEADER_LEN + data);
+    }
     for (offset, value) in [
         (RIFF_SIZE_OFFSET, HEADER_LEN - 8 + data),
         (FACT_FRAMES_OFFSET, data / frame_bytes),
@@ -170,7 +176,8 @@ fn patch_sizes(file: &mut File, channels: u16, data_bytes: u64) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::{HEADER_LEN, WavWriter};
-    use std::io;
+    use std::fs::File;
+    use std::io::{self, BufWriter, Write};
 
     fn u32_at(b: &[u8], i: usize) -> u32 {
         u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
@@ -199,6 +206,47 @@ mod tests {
         assert_eq!(u64::from(u32_at(&b, 4)), HEADER_LEN - 8 + data, "RIFF size");
         assert_eq!(u32_at(&b, 46), 100, "fact frames");
         assert_eq!(u64::from(u32_at(&b, 54)), data, "data size");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn partial_block_after_error_is_truncated() {
+        let dir = std::env::temp_dir().join("lanmixer-audio-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("partial-{}.wav", std::process::id()));
+        let mut w = WavWriter::create(&path, 48_000, 2).unwrap();
+        w.write_block(&[0.5; 2 * 100]);
+        // Simulate a mid-block failure: 3 stray bytes after the data.
+        w.out.flush().unwrap();
+        w.out.get_mut().write_all(&[1, 2, 3]).unwrap();
+        w.finalize().unwrap();
+
+        let b = std::fs::read(&path).unwrap();
+        let data = 100 * 2 * 4;
+        assert_eq!(b.len() as u64, HEADER_LEN + data, "tail truncated");
+        assert_eq!(u64::from(u32_at(&b, 54)), data);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn flush_failure_is_reported_and_file_stays_intact() {
+        let dir = std::env::temp_dir().join("lanmixer-audio-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("flushfail-{}.wav", std::process::id()));
+        let mut w = WavWriter::create(&path, 48_000, 2).unwrap();
+        // Swap in a read-only handle: buffered writes succeed, the flush
+        // in `finalize` fails, and so does the patching.
+        w.out = BufWriter::new(File::open(&path).unwrap());
+        w.write_block(&[0.5; 2 * 100]);
+        assert!(w.error.is_none(), "the block is only buffered");
+        assert!(w.finalize().is_err(), "flush failure is reported");
+
+        let b = std::fs::read(&path).unwrap();
+        assert_eq!(
+            b.len() as u64,
+            HEADER_LEN,
+            "unflushed buffer is discarded, not written at a wrong position"
+        );
         let _ = std::fs::remove_file(path);
     }
 }

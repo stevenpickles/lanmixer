@@ -59,8 +59,9 @@
 //! guarantee. It gets the guarantee from an atomic stop flag that the audio
 //! thread checks plus a join of that thread (WASAPI event loop), or from
 //! an OS stop or teardown call that itself waits for an in-flight callback
-//! (for example `AudioDeviceStop` for a CoreAudio IOProc, or disconnecting
-//! the PipeWire stream and stopping its loop). Each backend documents which
+//! (candidates, to be confirmed by the CoreAudio and PipeWire backend
+//! stories: `AudioDeviceStop` for a CoreAudio IOProc, or disconnecting the
+//! PipeWire stream and stopping its loop). Each backend documents which
 //! one it relies on. The [`mock`] takes an internal mutex around each
 //! callback so that `stop` can wait for it; that is a test-harness
 //! exception only.

@@ -203,6 +203,27 @@ fn stop_from_own_callback_panics_instead_of_hanging() {
 }
 
 #[test]
+#[should_panic(expected = "start() called from inside the stream's own callback")]
+fn start_from_own_callback_panics_instead_of_hanging() {
+    let clock = VirtualClock::new();
+    let cap = Arc::new(Mutex::new(
+        MockCapture::new(
+            &MockCaptureParams::default(),
+            &Pacing::Virtual(clock.clone()),
+        )
+        .unwrap(),
+    ));
+    let me = Arc::clone(&cap);
+    cap.lock()
+        .unwrap()
+        .start(Box::new(move |_, _| {
+            let _ = me.lock().unwrap().start(Box::new(|_, _| {}));
+        }))
+        .unwrap();
+    clock.run_for(SECOND);
+}
+
+#[test]
 #[should_panic(expected = "set_output_tap() called from inside the stream's own callback")]
 fn set_tap_from_own_callback_panics_instead_of_hanging() {
     let clock = VirtualClock::new();
@@ -1110,6 +1131,39 @@ fn wav_sink_drop_finalizes() {
 }
 
 // ---- Wall-clock driver (smoke) ----------------------------------------------
+
+#[test]
+fn wall_clock_variable_blocks() {
+    let mut cap = MockCapture::new(
+        &MockCaptureParams {
+            block_sizes: BlockSizes::Variable {
+                min_frames: 16,
+                max_frames: 480,
+            },
+            seed: 5,
+            ..Default::default()
+        },
+        &Pacing::WallClock,
+    )
+    .unwrap();
+    let blocks = Arc::new(Mutex::new(Vec::new()));
+    let b = Arc::clone(&blocks);
+    cap.start(Box::new(move |x, i| {
+        b.lock().unwrap().push((i.timestamp_ns, x.len() / 2));
+    }))
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    cap.stop().unwrap();
+
+    let blocks = blocks.lock().unwrap();
+    assert!(blocks.len() >= 3, "{} blocks", blocks.len());
+    assert!(blocks.iter().all(|&(_, n)| (16..=480).contains(&n)));
+    assert!(
+        blocks.iter().any(|&(_, n)| n != blocks[0].1),
+        "lengths vary"
+    );
+    assert!(blocks.is_sorted_by_key(|&(t, _)| t));
+}
 
 #[test]
 fn wall_clock_driver_smoke() {
