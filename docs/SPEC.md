@@ -407,8 +407,9 @@ bytes.
   `protocol_version`. The result is `version_mismatch` only when
   `protocol_version` is a JSON integer in 0–2⁶⁴−1 other than 1, including
   values above the `u32` range (an explicit exception to the integer-range
-  rule above, in the bullet on out-of-range integer fields), and even when other fields are missing or malformed, because a
-  future version may change them. A `protocol_version` that is missing,
+  rule above, in the bullet on out-of-range integer fields), and even
+  when other fields are missing or malformed, because a future version
+  may change them. A `protocol_version` that is missing,
   duplicated, not a number, negative, written with a fraction or
   exponent, or ≥ 2⁶⁴ is a `protocol_error`. The full decode, and any
   other `protocol_error`, happens only for version 1.
@@ -999,8 +1000,12 @@ frames they describe:
 | `Gap` | `at`, `len` | Frames `[at, at+len)` are zero fill for lost datagrams. |
 | `EndOfStream` | `at` | The current timeline ends at `at`. |
 
-If the event queue is full, the network thread drops the datagram and
-counts `event_overflow`. The next datagram is handled as a gap.
+If the event queue has fewer free slots than a datagram needs (up to 2,
+§5.4 step 5), the network thread drops the whole datagram and counts
+`event_overflow` (§5.4 step 6). A contiguous datagram without
+`END_OF_STREAM` needs no slot and is written even when the queue is full.
+How the next datagram is handled is set in §5.4 step 6: normally it shows
+a gap, but a dropped timeline-start datagram leaves the start pending.
 
 #### 5.3.4 States and transitions
 
@@ -1148,7 +1153,12 @@ For each datagram that passes §4.B.3:
    advances by 64 or more, the bitmap is cleared (so replays of older seqs
    are `late`).
 
-   If not `seq_synced`, set `ds = 0` and `seq_synced = true`.
+   If not `seq_synced`, treat this datagram as the baseline: `ds = 0`.
+   `seq_synced = true` is set together with `expected_seq`, on commit only
+   (step 5, last paragraph). If the datagram is then dropped for overrun
+   or event overflow (step 6), `seq_synced` stays `false` and the next
+   datagram becomes the baseline. On a baseline datagram the bitmap
+   restarts as just this `seq`.
 
    **Render restart request.** Every datagram that passes this step
    performs `restart_request.swap(0)`. If it returns `tracking.gen`, set
@@ -1177,8 +1187,9 @@ For each datagram that passes §4.B.3:
    | 0 | < 0 | Overlap: start a timeline, count `timeline_reset`. |
 
    In every case except an overrun or event overflow (step 6), set
-   `expected_seq = seq + 1` and `next_frame = frame_index + frame_count`
-   (wrapping), and mark `seq` in the bitmap.
+   `seq_synced = true`, `expected_seq = seq + 1` and
+   `next_frame = frame_index + frame_count` (wrapping), and mark `seq` in
+   the bitmap.
 
    **Timeline starts and atomicity.** Before any mutation, ingest checks
    that the event queue has the free slots the action needs (up to 2: a
@@ -1192,7 +1203,7 @@ For each datagram that passes §4.B.3:
    `new_timeline = true`; the start stays pending, so the next accepted
    datagram yields the `Reset`, and is never spliced onto the old timeline
    as a `Gap`. When the start was forced by the table above
-   (`new_timeline` was false), tracking is left unchanged and the next
+   (`new_timeline` was false), seq and timeline tracking are left unchanged and the next
    datagram is classified again.
 6. **Write** means: sanitize each sample (§5.2), up-mix mono to `[s, s]`,
    push to the ring, and `W += frames`. If the free space is
@@ -1455,8 +1466,9 @@ Per slot, at `fs_out`, after the ASRC and the fades:
   (§5.5.4).
 * **Meters**, post-strip and per channel: `peak` = max |x| and `rms` =
   sqrt(Σx² / n) over the reading window (Σx² in `f64`, §5.2). A meter
-  skips non-finite samples (NaN or ±Inf) in `observe`: they affect
-  neither `peak`, `rms` nor `n`. Reading
+  skips non-finite samples (NaN or ±Inf) in `observe`: such a sample
+  contributes nothing to `peak` or Σx², but the frame still counts in `n`
+  (as silence, so it lowers `rms`). Reading
   uses request/ack semantics. The first read only arms a request. The
   render thread publishes at a block end when a request is pending. A
   reading spans from the previous answered request to that block end.

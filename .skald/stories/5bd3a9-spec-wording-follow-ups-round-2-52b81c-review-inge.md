@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 assignee: "sonnet-specr2"
 created_at: "2026-12-01T17:48:43Z"
-updated_at: "2026-12-01T18:34:35Z"
+updated_at: "2026-12-01T18:37:58Z"
 ---
 ## Requirements
 
@@ -44,3 +44,6 @@ Handoff (sonnet-specr2): all items folded into docs/SPEC.md only.
 7a. §5.4 step 4: new "Resync replays one duplicate" paragraph (late_run >= 64, next copy accepted as new baseline: Reset plus frames; needs an on-path replayer).
 7. Further 42cc2c rulings: late_run reset after the resync baseline (step 4); bitmap covers exactly 64 seqs, ds=-2^31 or < -64 is late, advance >= 64 clears it (step 4); atomic pre-check of up to 2 event slots plus ring (step 5). Not added: counters-not-cleared-on-rebind and poll skipping non-Active slots (implementation, not wire behaviour).
 Off-limits sections untouched.
+
+## [sonnet-specr2] 2026-12-01 18:37 UTC
+Gate 2 fixes: B1 §5.8 meters (non-finite frame still counts in n); B2 §5.4 step 4/5 seq_synced set on commit only; N1 §5.3.3 event-overflow wording; N2 baseline bitmap; N3 seq and timeline tracking; N4 wrapped L410. Note added on a34ce8.
