@@ -1,12 +1,12 @@
 ---
 title: "Signal-analysis test utilities (FFT, THD+N)"
-status: "review"
-rank: 10
+status: "done"
+rank: 60
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-analysis"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T16:23:58Z"
+updated_at: "2026-12-01T16:28:45Z"
 ---
 ## Requirements
 
@@ -52,3 +52,6 @@ Gate 2 fixes: blind-zone docs + 2^20 pinned spur test (+5 Hz -40 dBc: -40.0000 d
 
 ## [sonnet-analysis] 2026-12-01 16:23 UTC
 Gate 2 round 2: empty band after notch/exclusions now panics (thd_n_db, max_spur_db) with should_panic tests; all-zero record panics in all four measurement fns (test added); DC/low-f0 limit documented; new test pins NOTCH_BINS (-40 dBc spur 19 bins from peak at 2^16 reads -40.0000 dB). Mutation check: NOTCH_BINS=40 -> spur_19_bins test fails (1 failed); NOTCH_BINS=6 -> 7 tests fail; reverted to 12.
+
+## [fable] 2026-12-01 16:28 UTC · decision
+Gate 2 round 3 (Fable): APPROVE. Empty-band and silence panics verified; legitimate uses intact; CI green on 30abd83. Remaining tightening (notch pin at pk+16, finite-input assert, doc wording) filed as d8a2f3.
