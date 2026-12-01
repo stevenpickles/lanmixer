@@ -1,12 +1,12 @@
 ---
 title: "Clock recovery: DLLs, burst estimator, PI and target (pure logic)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "e103f6", "f5826f"]
 assignee: "opus-clock"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T19:59:24Z"
+updated_at: "2026-12-01T20:24:06Z"
 ---
 ## Requirements
 
@@ -20,16 +20,16 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 Rescoped at Gate 1 (Fable): this story is **Part A — pure logic** (`lanmixer-dsp::clock`, ingest hook, unit tests). The closed-loop CI simulation and B.1 validation moved to the Part B story (see blockers of 2bacdb).
 
-- [ ] `Dll` per §5.6.2: form, seed, least-squares start-up, 0.5 ms burst merge, min-delay window, `σ_r`; unit test K1 = 0.2147, K2 = 0.02351, hand-over ≈ 18.6 s
-- [ ] Timeline starts: one unit test per row — shift; re-phase (provisional phase, overwrite without a loop step, `S` not updated); re-init; re-phase of an unseeded DLL stays re-initialised; `fd` plausibility bound at both edges
-- [ ] PI per §5.6.3: gains 4603/8277 and 349.0/21.15, update order, anti-windup, lock criterion and hold, lock switch `δ = I = d̂`, freeze rules, pending re-acquire and its cancel, start-of-Streaming modes, `reacquires`
-- [ ] Target per §5.6.4: worked examples 1047 / 1136 / 432 / 480, head ≤ 25 ms, pre-lock, rise, 20 s fall, Idle skip
-- [ ] Burst estimator: 10 s window, hint capped at 50 ms, median with n < 8 fallback, pause freeze, u32-ns packing
-- [ ] Re-buffer predicate feeds `plc::BlockInput::rebuffer`; `clocks_ready` from both `has_point` flags
-- [ ] Publication: two-thread test shows no torn tuple; ordering tests show DLL state published before the `Reset` push and the burst word before `W`
-- [ ] Real-time: every per-datagram and per-block call under `assert_no_alloc`; no locks; seqlock reader bounded
-- [ ] Reset/re-init never yields NaN; non-finite inputs leave `ρ = ρ_nom`
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
+- [x] `Dll` per §5.6.2: form, seed, least-squares start-up, 0.5 ms burst merge, min-delay window, `σ_r`; unit test K1 = 0.2147, K2 = 0.02351, hand-over ≈ 18.6 s
+- [x] Timeline starts: one unit test per row — shift; re-phase (provisional phase, overwrite without a loop step, `S` not updated); re-init; re-phase of an unseeded DLL stays re-initialised; `fd` plausibility bound at both edges
+- [x] PI per §5.6.3: gains 4603/8277 and 349.0/21.15, update order, anti-windup, lock criterion and hold, lock switch `δ = I = d̂`, freeze rules, pending re-acquire and its cancel, start-of-Streaming modes, `reacquires`
+- [x] Target per §5.6.4: worked examples 1047 / 1136 / 432 / 480, head ≤ 25 ms, pre-lock, rise, 20 s fall, Idle skip
+- [x] Burst estimator: 10 s window, hint capped at 50 ms, median with n < 8 fallback, pause freeze, u32-ns packing
+- [x] Re-buffer predicate feeds `plc::BlockInput::rebuffer`; `clocks_ready` from both `has_point` flags
+- [x] Publication: two-thread test shows no torn tuple; ordering tests show DLL state published before the `Reset` push and the burst word before `W`
+- [x] Real-time: every per-datagram and per-block call under `assert_no_alloc`; no locks; seqlock reader bounded
+- [x] Reset/re-init never yields NaN; non-finite inputs leave `ρ = ρ_nom`
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 
 ## Gate 1 decisions (Fable)
 
@@ -102,3 +102,80 @@ See 68b97d: the provisional-phase overwrite after a re-phase causes a ~70 ppm, 1
 
 ## [fable] 2026-12-01 19:59 UTC · decision
 Gate 1 (Fable): split. This story is Part A (pure logic); closed-loop sim and B.1 validation moved to aa635f. Acceptance and decisions 1-8 written into the body. READY.
+
+## [opus-clock] 2026-12-01 20:24 UTC · handoff
+Part A done: `lanmixer-dsp::clock` (pure logic), the ingest `ArrivalSink` hook, and tests. All 10 acceptance items are ticked. Verified with `--locked`: fmt --check, clippy --workspace --all-targets -D warnings, test --workspace (debug and release), doc --workspace -D warnings. No new dependencies, no `unsafe`, no SPEC edits.
+
+## Files
+- `crates/lanmixer-dsp/src/clock.rs`: the module.
+- `crates/lanmixer-dsp/src/clock/tests.rs`: 48 unit tests.
+- `crates/lanmixer-dsp/tests/clock_ingest.rs`: integration tests against real ingest and PlcCore. They cover the publication order and `assert_no_alloc` over the whole per-datagram and per-block path.
+- `crates/lanmixer-dsp/src/ingest.rs`: the hook.
+- `crates/lanmixer-dsp/src/plc.rs`: one additive getter.
+
+## API for 6e253b (render wiring)
+- `ClockShared` is one per slot and shared by the network and render threads (e.g. in an `Arc`):
+  - a seqlock over `has_point, p, r, t_p, σ_r` (`publish_dll` / `read_dll`; 1 + 4 attempts, then `None`);
+  - the burst word (`publish_burst` / `load_burst`, u32 ns each).
+- Network thread, one `ArrivalClock` per slot:
+  - call `set_capture_block_frames(n)` when the session or format is applied (it feeds the hint);
+  - pass `&mut arrival.hook(&clock_shared)` as the new last argument of `SlotIngest::on_datagram`.
+- Render thread, one `RenderDll::new(fs_out)` per output device:
+  - `on_block(t_ns, y)` first in every block (`y` = output frames before the block);
+  - `on_device_open(fs_out)` on a (re)open, and also call `SlotClock::on_device_open()` for every slot.
+- Per slot, one `SlotClock::new(fs_out, target_latency_ms)`. Per block, after the W snapshot and the drain:
+  1. `pre_block(&shared, &render, &PreBlockInput{t_ns, y, state: plc.state(), generation: plc.generation(), fs_in: plc.fs_in(), b, h, r, phi})` returns `PreBlock{target_frames, fill_frames, clocks_ready, rebuffer}`. Map it straight into `plc::BlockInput`.
+  2. `plc.block(..)`, then execute `discard_to`. On `cause == Primed`, apply `plc::prime_skip(fill_frames - target_frames, avail, w_low)` to (R, φ).
+  3. `post_block(&PostBlockInput{after, cause, rebuffered, r, phi, final_segment_pending: plc.final_segment_pending()})` returns this block's ρ. Pass the R/φ the block renders from, i.e. after `discard_to` and the skip.
+  4. Render with `plan.rho`. The PLC clamp never engages with the §5.6.3 clamps.
+- Getters for a34ce8:
+  - `delta_ppm()`;
+  - `fill_ms()` (the filtered fill = the §5.6.2 DLL fill);
+  - `target_ms()` and `target_frames()`;
+  - `mode()` (`Mode::{Acquisition, Tracking}`);
+  - `reacquires()`, `locked_once()`, `reacquire_pending()`, `rho()`.
+
+## API for aa635f (closed-loop sim)
+- Everything above works without ingest: `ArrivalClock::on_pre(&shared, &ArrivalPre)` and `on_post(&shared, &Arrival)` drive the arrival side directly.
+- Building blocks are public: `Dll` (`arrival`/`render`, `measure`, `shift`, `rephase`, `reinit`, `snapshot`, `phase`, `is_provisional`, `points`, `age_s`, `spacing_s`, `sigma_r`, `last_step_least_squares`), `BurstEstimator`, `Target`, `PiLoop`, `pi_gains`, `required_frames`, `fresh_head`, `burst_frames`, `hint_ns`, `pack_burst`/`unpack_burst`, and `ArrivalClock::last_timeline_action()` (`Shift(fd)`/`Rephase`/`Reinit`).
+- Constants are fixed `pub const`s, not parameters.
+- `tests/clock_ingest.rs::per_datagram_and_per_block_paths_do_not_allocate` is a minimal wired loop (ingest + clock + PlcCore + prime skip) that aa635f can start from. It already shows: lock, tracking at the end, and `reacquires == 0` across a 70 ms stall and a 5 s EOS pause resumed with RESET_STREAM (jitter-free arrivals only; not a validation).
+
+## Ingest hook changes (decision 3)
+- `on_datagram(.., now_ns, sink: &mut impl ArrivalSink)`. The trait has `pre(&ArrivalPre)` and `post(&Arrival)`; `()` is a no-op.
+- `pre` runs for every accepted datagram:
+  - after classification and the space checks;
+  - before `idle` is cleared, `stalled_since`/`last_accept_ns` are updated, any push, or the `W` store.
+- `ArrivalPre` carries: `t_ns`, `generation`, `epoch`, `fs_in`, `reset_stream`, `idle` (before this datagram), `resync_baseline` (= `!seq_synced`), `timeline_start` (a Reset will actually be pushed), `writes` (false on overrun or event overflow), `fd`, `frame_count`, `interval_valid`.
+- `fd = delta(frame_index, next_frame)` is now computed for every accepted datagram, also when a start is pending. The classification is unchanged.
+- `post` runs inside `publish()`, immediately before the `W` store (Release), so the burst word is published before W.
+- Existing ingest tests are unchanged in substance. The test Rig now feeds every datagram through a probe sink, and asserts that pre/post run exactly once per accepted datagram and never for a dropped one. Four new hook tests were added.
+
+## SPEC ambiguities and how I resolved them (SPEC follow-ups)
+1. Worked example 3: the published burst is u32 ns, and 128 frames at 48 kHz is 2,666,666.67 ns. 2,666,666 gives 432 as in §5.6.4; 2,666,667 (rounded to nearest) gives 433 (one more frame in both burst_frames and plan_frames). Pinned in a test. Measured intervals are integer ns anyway; the SPEC example assumes exact rationals.
+2. Decision 4 "seqlock ... plus the burst word": the burst word is a separate single `AtomicU64` in `ClockShared` (it is self-consistent; §5.6.4 loads it once per block with Acquire). It is not inside the seqlock. Seqlock reader: 1 attempt + 4 retries, then the previous snapshot is kept.
+3. Dropped re-phase start: a RESET_STREAM or Idle start whose datagram is dropped (overrun or event overflow) keeps the start pending in ingest. But ingest clears `idle`, and the next datagram may lack the flag. The clock latches "re-phase" and applies it at the start that is carried out. Generation, epoch and rate changes latch "re-init" the same way. Without this, the resume would shift-test and usually re-initialise.
+4. New generation is detected by value (`ArrivalPre::generation`); the burst window is cleared immediately. Epoch or fs_in change: re-init at the next carried-out start; the window is kept (Gate 1 ruling).
+5. Least-squares gains are used only while `T > 0` (coincident timestamps would divide by zero). The spike used `max(T̄, 1e-6)`.
+6. A re-acquire also restarts the hold and the error average: it is a target change, per the §5.6.3 lock-criterion text. The spike's `reacquire` did not restart ē.
+7. Target-change effects (§5.6.3) are picked by the stream state at step 3 (Streaming/Concealing vs Priming/Stalled/Idle). "Frozen" is judged at step 7 of the same block from the after-state, final segment and points.
+   - A change in a block that ends in Priming/Idle, or that re-buffers, leaves nothing pending.
+   - A change in the block that takes the Priming exit (state Priming at step 3) has no loop effect.
+   - Before the first lock, every change restarts the hold and average whatever the state (as the spike).
+8. The PI error uses the fill recomputed in `post_block` at the read position the block renders from (after `discard_to`, the start-of-Streaming skip and the debt discard on resume). `pre_block`'s fill is at the block-start position and feeds the re-buffer test and the prime skip. Otherwise "the loop starts with zero error" cannot hold in the Primed block.
+9. Shift plausibility uses `observed_burst` before this datagram's own interval is recorded (pre runs before post).
+10. `on_device_open()`:
+    - The loop restarts at once (acquisition, I = δ = 0, not locked).
+    - If the slot is Streaming at that moment, it keeps updating in place, and a later re-prime is a same-session re-prime.
+    - Otherwise the next Start of Streaming is a first one.
+    - The target is not cleared; it follows the pre-lock rule again. B.1 row stays provisional.
+11. Non-finite fill (e.g. φ = NaN): the loop does not update that block and ρ comes from the held δ (ρ_nom from a fresh loop). A non-finite published line counts as "no point". `ratio()` falls back to ρ_nom (or 1).
+12. The lock switch additionally requires a finite d̂. The last locked trim is also recorded in the lock block itself.
+13. The hint needs `capture_block_frames`, which `ArrivalPre` does not carry, so `ArrivalClock::set_capture_block_frames` was added.
+
+## Departures
+- `plc.rs`: added `PlcCore::final_segment_pending()` (= `!rebuffer_allowed()`), needed for the §5.6.3 freeze. It is additive; no behaviour change.
+- `Dll::rephase` on an Empty DLL re-initialises it, which also drops a pending burst point. That point belongs to the old phase. This matches "leaves it re-initialised: the next point seeds it".
+- The fall timer counts output frames (≥ 20·fs_out) instead of summing f64 seconds, so "20 s" is exact.
+- The target and head use exact integer arithmetic (u128).
+- Dropped from the spike per decision 2: Blend, `rate_ff`, `bumpless`, `ls_max_s` and the single-point `reseed`. The spike's re-buffer threshold was replaced by the §5.5.2 predicate.
