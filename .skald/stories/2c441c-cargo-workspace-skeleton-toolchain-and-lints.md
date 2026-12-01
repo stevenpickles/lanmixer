@@ -1,11 +1,12 @@
 ---
 title: "Cargo workspace skeleton, toolchain and lints"
-status: "ready"
-rank: 30
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "lane:workspace", "model:sonnet", "release:0.1.0"]
 blocked_by: ["47cbe8"]
+assignee: "sonnet-workspace"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:06:41Z"
+updated_at: "2026-12-01T15:19:39Z"
 ---
 ## Requirements
 
