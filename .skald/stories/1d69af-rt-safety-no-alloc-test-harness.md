@@ -1,11 +1,12 @@
 ---
 title: "RT-safety no-alloc test harness"
-status: "ready"
-rank: 120
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
+assignee: "sonnet-noalloc"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:06:46Z"
+updated_at: "2026-12-01T15:39:00Z"
 ---
 ## Requirements
 
