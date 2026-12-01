@@ -1,7 +1,7 @@
 # Hardware report
 
 Copy this template into a Skald note (for example
-`skald note <id> - --kind handoff`) after a run on a physical machine.
+`skald note <id> - --kind handoff --as <your-name>`) after a run on a physical machine.
 See [PLAN.md](PLAN.md) section 3, Gate 2, step 7.
 
 ```
