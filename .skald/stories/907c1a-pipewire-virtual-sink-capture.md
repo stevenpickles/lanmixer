@@ -5,7 +5,7 @@ rank: 360
 tags: ["epic:m3-linux", "hw:linux-d", "model:opus", "release:0.3.0"]
 blocked_by: ["0c461d", "897dfc", "c2320d"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T16:17:20Z"
+updated_at: "2026-12-01T17:28:48Z"
 ---
 ## Requirements
 
@@ -21,3 +21,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] No root required
 - [ ] Survives PipeWire restart
 - [ ] Pre-merge hw smoke report from D
+
+## [claude] 2026-12-01 17:28 UTC
+From 897dfc Gate 2: the lanmixer-audio crate docs' no-callback-after-stop example for this platform is unverified (CoreAudio: AudioDeviceStop waiting for an in-flight IOProc; PipeWire: process runs on the data loop). This backend story must verify the real guarantee and correct the doc.

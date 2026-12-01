@@ -4,7 +4,7 @@
 ///
 /// Small, fast, allocation-free and fully deterministic on every platform:
 /// the same seed always yields the same sequence. Not cryptographic. Used by
-/// the mock for sine phase and callback jitter; tests may use it for other
+/// the mock for sine phase, variable block lengths and callback jitter; tests may use it for other
 /// seeded decisions (for example loss injection).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitMix64 {

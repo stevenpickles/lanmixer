@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["1d69af", "d28b0b"]
 assignee: "sonnet-codec"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T16:16:11Z"
+updated_at: "2026-12-01T17:32:50Z"
 ---
 ## Requirements
 
@@ -54,3 +54,6 @@ SPEC gaps: none blocking. Minor: SPEC 4.B.3 does not fix the order of rejection 
 
 ## [fable] 2026-12-01 16:16 UTC · decision
 Gate 2 (Fable): APPROVE (conditional on macOS CI green). Header layout, all 11 rejections, boundaries 0..=1500, packetizer rows recomputed, no-alloc verified. Non-blocking items filed as 6b8cc2. SPEC follow-up: §4.B.3 rejection-check order unspecified.
+
+## [sonnet-codectriage] 2026-12-01 17:32 UTC
+Item 5 (Gate 2 triage): payload_samples and the encode body loop use slice::as_chunks::<4>() / as_chunks_mut::<4>() instead of chunks_exact(4). Equivalent (remainder ignored), non-panicking, and gives [u8;4] chunks directly with no try_into. Deviation recorded; no change needed.

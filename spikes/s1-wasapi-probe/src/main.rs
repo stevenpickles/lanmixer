@@ -247,7 +247,7 @@ fn run(a: &Args) -> Res<()> {
             None,
             &mut on_ready,
         ) {
-            Ok((init, rows)) => {
+            Ok((init, rows, _warnings)) => {
                 let q = win::Qpc::new()?;
                 match report::render_section(
                     &mut s,

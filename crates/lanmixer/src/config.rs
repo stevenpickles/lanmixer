@@ -121,6 +121,8 @@ pub fn config_candidates(env: &LookupEnv) -> Vec<PathBuf> {
         Os::Linux | Os::Other => env
             .xdg_config_home
             .as_ref()
+            // The XDG spec says a relative XDG_CONFIG_HOME must be ignored.
+            .filter(|x| x.is_absolute())
             .map(|x| x.join("lanmixer"))
             .or_else(|| {
                 env.home
@@ -320,6 +322,32 @@ fn kind(v: &Value) -> &'static str {
     }
 }
 
+/// `s` as a TOML basic string: quoted, with `"` and `\` escaped and control
+/// characters written as `\b \t \n \f \r` or `\uXXXX`. Other characters
+/// (including non-ASCII) are kept as is.
+fn toml_basic_string(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// A table being consumed. Keys are removed as they are read; whatever is
 /// left in [`Reader::finish`] is unknown.
 struct Reader {
@@ -335,9 +363,20 @@ impl Reader {
         }
     }
 
+    /// Dotted path of `key`. A key that is not a TOML bare key is quoted so
+    /// the path stays unambiguous (`server.clients."a.b"`).
     fn key_path(&self, key: &str) -> String {
-        if self.path.is_empty() {
+        let bare = !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+        let key = if bare {
             key.to_owned()
+        } else {
+            toml_basic_string(key)
+        };
+        if self.path.is_empty() {
+            key
         } else {
             format!("{}.{}", self.path, key)
         }
@@ -540,6 +579,7 @@ fn read_block_frames(r: &mut Reader, rate: Option<u32>, e: &mut Vec<String>) -> 
 }
 
 fn read_wav(mut r: Reader, e: &mut Vec<String>) -> Option<WavConfig> {
+    let had_path = r.has("path");
     let path = match r.string("path", e) {
         Some(p) if p.is_empty() => {
             e.push(format!("{}: must not be empty", r.key_path("path")));
@@ -547,7 +587,7 @@ fn read_wav(mut r: Reader, e: &mut Vec<String>) -> Option<WavConfig> {
         }
         Some(p) => Some(p),
         None => {
-            if !r.has("path") && !e.iter().any(|m| m.starts_with(&r.key_path("path"))) {
+            if !had_path {
                 e.push(format!("{}: required", r.key_path("path")));
             }
             None
@@ -602,6 +642,7 @@ impl Config {
         let mut e: Vec<String> = Vec::new();
         let mut root = Reader::new("", table);
 
+        let had_role = root.has("role");
         let role = match root.string("role", &mut e) {
             Some(s) if s == "server" => Some(Role::Server),
             Some(s) if s == "client" => Some(Role::Client),
@@ -610,27 +651,51 @@ impl Config {
                 None
             }
             None => {
-                if !e.iter().any(|m| m.starts_with("role:")) {
+                if !had_role {
                     e.push("role: required".to_owned());
                 }
                 None
             }
         };
 
+        let had_network = root.has("network");
         let network = root.table("network", &mut e);
-        if network.is_none() && !e.iter().any(|m| m.starts_with("network:")) {
+        if network.is_none() && !had_network {
             e.push("network: required table is missing".to_owned());
         }
+        let had_server = root.has("server");
         let server_reader = root.table("server", &mut e);
+        let had_client = root.has("client");
         let client_reader = root.table("client", &mut e);
         root.finish(&mut e);
 
         let Some(role) = role else {
             // Role-dependent checks are meaningless without a role. Still
-            // report problems in the keys common to both roles.
+            // type-check every `[network]` key, flag unknown keys against the
+            // union of both roles' keys, and validate whichever role tables
+            // are present.
+            let mut bind_ip = None;
+            let mut control_port = None;
+            let mut audio_port = None;
+            let mut mdns = None;
+            let mut server_addr = None;
             if let Some(mut n) = network {
-                read_bind_ip(&mut n, &mut e);
+                bind_ip = read_bind_ip(&mut n, &mut e);
                 n.bool("dscp_ef", &mut e);
+                control_port = read_port(&mut n, "control_port", 55_101, &mut e);
+                audio_port = read_port(&mut n, "audio_port", 55_100, &mut e);
+                let present = n.has("mdns_enabled");
+                mdns = with_default(present, n.bool("mdns_enabled", &mut e), true);
+                if n.has("server_addr") {
+                    server_addr = read_server_addr(&mut n, &mut e);
+                }
+                n.finish(&mut e);
+            }
+            if let Some(r) = server_reader {
+                read_server(r, bind_ip, control_port, audio_port, mdns, &mut e);
+            }
+            if let Some(r) = client_reader {
+                read_client(r, server_addr, &mut e);
             }
             return Err(e);
         };
@@ -639,16 +704,16 @@ impl Config {
             Role::Server => (Role::Server, "client", "server"),
             Role::Client => (Role::Client, "server", "client"),
         };
-        let (own_reader, other_reader) = match role {
-            Role::Server => (server_reader, client_reader),
-            Role::Client => (client_reader, server_reader),
+        let (own_reader, other_reader, had_own) = match role {
+            Role::Server => (server_reader, client_reader, had_server),
+            Role::Client => (client_reader, server_reader, had_client),
         };
         if other_reader.is_some() {
             e.push(format!(
                 "{other_name}: not allowed when role = \"{this_name}\""
             ));
         }
-        if own_reader.is_none() && !e.iter().any(|m| m.starts_with(&format!("{this_name}:"))) {
+        if own_reader.is_none() && !had_own {
             e.push(format!(
                 "{this_name}: required table is missing when role = \"{this_name}\""
             ));
@@ -747,6 +812,10 @@ fn read_bind_ip(n: &mut Reader, e: &mut Vec<String>) -> Option<Ipv4Addr> {
         e.push(format!("{path}: {ip} is a multicast address"));
     } else if ip.is_broadcast() {
         e.push(format!("{path}: {ip} is a broadcast address"));
+    } else if ip.octets()[0] == 0 || ip.octets()[0] >= 240 {
+        e.push(format!(
+            "{path}: {ip} is not a unicast or loopback address (first octet 0 or 240+)"
+        ));
     } else {
         return Some(ip);
     }
@@ -900,11 +969,12 @@ fn read_server(
         cr.finish(e);
     }
 
+    let had_wav = r.has("wav");
     let wav_reader = r.table("wav", e);
     let wav = match (output_backend, wav_reader) {
         (Some(OutputBackend::Wav), Some(w)) => read_wav(w, e),
         (Some(OutputBackend::Wav), None) => {
-            if !e.iter().any(|m| m.starts_with("server.wav:")) {
+            if !had_wav {
                 e.push("server.wav: required when server.output_backend = \"wav\"".to_owned());
             }
             None
@@ -1195,6 +1265,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_role_is_the_only_error_in_examples() {
+        for example in [SERVER, CLIENT] {
+            let text: String = example
+                .lines()
+                .filter(|l| !l.starts_with("role"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_eq!(errs(&text), ["role: required"]);
+        }
+    }
+
+    #[test]
+    fn toml_basic_string_escaping() {
+        assert_eq!(toml_basic_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(
+            toml_basic_string("\u{8}\t\n\u{c}\r\u{1}\u{7f}é"),
+            "\"\\b\\t\\n\\f\\r\\u0001\\u007Fé\""
+        );
+    }
+
+    #[test]
     fn unknown_keys_full_paths() {
         let cases = [
             (
@@ -1345,7 +1436,10 @@ mod tests {
             ),
             ("[server.clients.a]\npan = 1.1", "server.clients.a.pan"),
             ("[server.clients.a]\nmuted = 1", "server.clients.a.muted"),
-            ("[server.clients.\"a b\"]\npan = 0.0", "server.clients.a b"),
+            (
+                "[server.clients.\"a b\"]\npan = 0.0",
+                "server.clients.\"a b\"",
+            ),
         ] {
             let e = errs(&format!("{base}{extra}\n"));
             assert!(has(&e, &format!("{key}:")), "{extra}: {e:?}");
@@ -1363,12 +1457,19 @@ mod tests {
             "0.0.0.0",
             "224.0.0.1",
             "255.255.255.255",
+            "0.1.2.3",
+            "240.0.0.1",
+            "250.1.1.1",
             "nope",
             "1.2.3",
             "::1",
         ] {
             let t = format!("role = \"server\"\n[network]\nbind_ip = \"{bad}\"\n[server]\n");
             assert!(has(&errs(&t), "network.bind_ip:"), "{bad}");
+        }
+        for ok in ["223.255.255.255", "127.0.0.1"] {
+            let t = format!("role = \"server\"\n[network]\nbind_ip = \"{ok}\"\n[server]\n");
+            assert!(Config::parse(&t).is_ok(), "{ok}");
         }
         for bad in [
             "10.0.0.1:55102",
@@ -1576,12 +1677,16 @@ mod tests {
         assert!(platform_check(&d, Os::Windows).warnings.is_empty());
     }
 
+    fn xdg() -> PathBuf {
+        std::env::temp_dir().join("xdg")
+    }
+
     fn env(os: Os) -> LookupEnv {
         LookupEnv {
             os,
             cwd: PathBuf::from("cwd"),
             appdata: Some(PathBuf::from("appdata")),
-            xdg_config_home: Some(PathBuf::from("xdg")),
+            xdg_config_home: Some(xdg()),
             home: Some(PathBuf::from("home")),
         }
     }
@@ -1608,9 +1713,17 @@ mod tests {
         );
         assert_eq!(
             config_candidates(&env(Os::Linux))[1],
-            PathBuf::from("xdg").join("lanmixer").join(CONFIG_FILE_NAME)
+            xdg().join("lanmixer").join(CONFIG_FILE_NAME)
         );
         let mut e = env(Os::Linux);
+        e.xdg_config_home = Some(PathBuf::from("relative-xdg"));
+        assert_eq!(
+            config_candidates(&e)[1],
+            PathBuf::from("home")
+                .join(".config")
+                .join("lanmixer")
+                .join(CONFIG_FILE_NAME)
+        );
         e.xdg_config_home = None;
         assert_eq!(
             config_candidates(&e)[1],
@@ -1631,6 +1744,115 @@ mod tests {
         let second = all[1].clone();
         assert_eq!(find_config(&e, &|p| p == second).unwrap(), all[1]);
         assert_eq!(find_config(&e, &|_| false).unwrap_err(), all);
+    }
+
+    #[test]
+    fn role_less_reports_other_errors() {
+        let e = errs(
+            "[network]\nbind_ip = \"0.1.2.3\"\ncontrol_port = 0\nmdns_enabled = 1\nserver_addr = 5\nzz = 1\n[server]\nmax_clients = 99\n[client]\nqq = 1\n",
+        );
+        for needle in [
+            "role: required",
+            "network.bind_ip:",
+            "network.control_port:",
+            "network.mdns_enabled: expected a boolean",
+            "network.server_addr: expected a string",
+            "network.zz: unknown key",
+            "server.max_clients:",
+            "client.qq: unknown key",
+        ] {
+            assert!(has(&e, needle), "{needle}: {e:?}");
+        }
+        // Keys valid for either role are not flagged, and a bad role is
+        // reported alongside the rest.
+        let e = errs(
+            "role = \"x\"\n[network]\nbind_ip = \"10.0.0.1\"\nserver_addr = \"auto\"\ncontrol_port = 5\n",
+        );
+        assert!(has(&e, "role:"), "{e:?}");
+        assert!(!has(&e, "unknown key"), "{e:?}");
+    }
+
+    fn count(e: &[String], prefix: &str) -> usize {
+        e.iter().filter(|m| m.starts_with(prefix)).count()
+    }
+
+    #[test]
+    fn no_duplicate_required_or_type_errors() {
+        let e = errs("role = 5\n[network]\nbind_ip = \"10.0.0.1\"\n");
+        assert_eq!(count(&e, "role:"), 1, "{e:?}");
+        let e = errs("role = \"server\"\nserver = 1\n[network]\nbind_ip = \"10.0.0.1\"\n");
+        assert_eq!(count(&e, "server:"), 1, "{e:?}");
+        let e = errs("role = \"server\"\nnetwork = 1\n[server]\n");
+        assert_eq!(count(&e, "network:"), 1, "{e:?}");
+        let e = errs(&server_with("output_backend = \"wav\"\nwav = 3"));
+        assert_eq!(count(&e, "server.wav:"), 1, "{e:?}");
+        let e = errs(&server_with(
+            "output_backend = \"wav\"\n[server.wav]\npath = 3",
+        ));
+        assert_eq!(count(&e, "server.wav.path:"), 1, "{e:?}");
+    }
+
+    #[test]
+    fn odd_client_names_are_quoted_in_paths() {
+        let base = server_with("");
+        let e = errs(&format!("{base}[server.clients.\"a.b\"]\nzz = 1\n"));
+        assert!(
+            e.contains(&"server.clients.\"a.b\".zz: unknown key".to_owned()),
+            "{e:?}"
+        );
+        let e = errs(&format!("{base}[server.clients.\"\"]\npan = 5\n"));
+        assert!(has(&e, "server.clients.\"\".pan:"), "{e:?}");
+        let e = errs(&format!("{base}[server.clients.ok-1]\npan = 5\n"));
+        assert!(has(&e, "server.clients.ok-1.pan:"), "{e:?}");
+    }
+
+    #[test]
+    fn device_length_limit_and_misc_ranges() {
+        let ok = "d".repeat(256);
+        let long = "d".repeat(257);
+        Config::parse(&server_with(&format!("output_device = \"{ok}\""))).unwrap();
+        Config::parse(&client_with(&format!("capture_device = \"{ok}\""))).unwrap();
+        let e = errs(&server_with(&format!("output_device = \"{long}\"")));
+        assert!(has(&e, "server.output_device: length 257"), "{e:?}");
+        let e = errs(&client_with(&format!("capture_device = \"{long}\"")));
+        assert!(has(&e, "client.capture_device: length 257"), "{e:?}");
+        let e = errs(&server_with(
+            "output_backend = \"wav\"\n[server.wav]\npath = \"x\"\nsample_rate = 44101",
+        ));
+        assert!(has(&e, "server.wav.sample_rate:"), "{e:?}");
+        let e = errs(&format!(
+            "{}[server.clients.a]\npan = -1.1\n",
+            server_with("")
+        ));
+        assert!(has(&e, "server.clients.a.pan:"), "{e:?}");
+    }
+
+    #[test]
+    fn execute_server_example_on_linux_exits_2() {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "lanmixer_cfg_unit_{}_{}_{}",
+            std::process::id(),
+            "execute_server_example_on_linux_exits_2",
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("server.toml");
+        std::fs::write(&file, SERVER).unwrap();
+        let cli = parse_cli([
+            "lanmixer",
+            "--validate-config",
+            "--config",
+            file.to_str().unwrap(),
+        ])
+        .unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = execute(&cli, &env(Os::Linux), &mut out, &mut err);
+        let err = String::from_utf8(err).unwrap();
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("server.output_backend"), "{err}");
+        assert!(out.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -3,6 +3,8 @@
 use lanmixer_protocol::packet::{
     Header, Packetizer, RECV_BUF_LEN, decode, encode, payload_samples,
 };
+use std::hint::black_box;
+
 use lanmixer_testkit::no_alloc::assert_no_alloc;
 
 fn header(channels: u8, frame_count: u16) -> Header {
@@ -24,9 +26,9 @@ fn encode_decode_iterate_do_not_allocate() {
     let samples: Vec<f32> = (0..96).map(|i| i as f32 * 0.01).collect();
     let mut out = vec![0u8; RECV_BUF_LEN];
 
-    let len = assert_no_alloc(|| encode(&h, &samples, &mut out).unwrap());
+    let len = assert_no_alloc(|| encode(black_box(&h), black_box(&samples), &mut out).unwrap());
     let (dh, sum, count) = assert_no_alloc(|| {
-        let (dh, payload) = decode(&out[..len]).unwrap();
+        let (dh, payload) = decode(black_box(&out[..len])).unwrap();
         let mut sum = 0.0f32;
         let mut count = 0usize;
         for s in payload_samples(payload) {
@@ -40,10 +42,26 @@ fn encode_decode_iterate_do_not_allocate() {
     assert!(sum > 0.0);
 
     // Error paths too.
-    let r = assert_no_alloc(|| decode(&out[..10]));
+    let r = assert_no_alloc(|| decode(black_box(&out[..10])));
     assert!(r.is_err());
-    let r = assert_no_alloc(|| encode(&h, &samples[..5], &mut out));
+    let r = assert_no_alloc(|| encode(black_box(&h), black_box(&samples[..5]), &mut out));
     assert!(r.is_err());
+}
+
+#[test]
+fn max_size_datagram_does_not_allocate() {
+    let h = header(2, 172);
+    let samples: Vec<f32> = (0..344).map(|i| i as f32 * 0.5).collect();
+    let mut out = vec![0u8; RECV_BUF_LEN];
+
+    let len = assert_no_alloc(|| encode(black_box(&h), black_box(&samples), &mut out).unwrap());
+    assert_eq!(len, 1400);
+    let (dh, count) = assert_no_alloc(|| {
+        let (dh, payload) = decode(black_box(&out[..len])).unwrap();
+        (dh, payload_samples(payload).count())
+    });
+    assert_eq!(dh, h);
+    assert_eq!(count, 344);
 }
 
 #[test]
