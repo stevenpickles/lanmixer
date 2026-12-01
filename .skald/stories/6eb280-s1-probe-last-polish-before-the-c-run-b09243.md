@@ -1,12 +1,12 @@
 ---
 title: "S1 probe: last polish before the C run (b09243)"
-status: "review"
-rank: 10
+status: "done"
+rank: 80
 tags: ["epic:spikes", "hw:win-a", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-s1polish"
 created_at: "2026-12-01T16:53:29Z"
-updated_at: "2026-12-01T17:05:14Z"
+updated_at: "2026-12-01T17:06:46Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Items 1-5 done in spikes/s1-wasapi-probe. (1) capture::Loopback.side_issues carr
 
 ## [sonnet-s1polish] 2026-12-01 17:05 UTC
 Gate 2 fix: PR #21 check now uses git merge-base ...; if ($LASTEXITCODE -eq 0); added pwsh 7 prerequisite; moved LNK1104/CARGO_BUILD_BUILD_DIR fallback before the copy step; no other output-tested commands found. fmt/clippy/test/release build clean; probe not run.
+
+## [fable] 2026-12-01 17:06 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Ancestry check fixed (tests $LASTEXITCODE; orchestrator verified OK on dev / STOP on old commit), pwsh listed, LNK1104 fallback moved. Minor doc nits accepted: pasting the whole block still builds after a STOP (prose says not to use it); prebuilt-exe fallback doesn't say to cd to C:\s1.
