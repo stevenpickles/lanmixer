@@ -92,8 +92,14 @@ N >= 2^18; use 2^20. (A linear resampler's 997 Hz reads 12 dB too good at
 panic below N = 2^16, on a non-finite or non-positive fs, and on a band that
 is swapped, empty or above Nyquist. Band edges are inclusive and DC is
 excluded; a component exactly at a band edge reads about 3.6 dB low.
-An all-zero record or a band left empty by the notch or exclusions
-panics, so dead output cannot pass a threshold. If f0 is within 19 bins of
+An exactly all-zero record, a non-finite (NaN or infinite) sample, or a
+band left empty by the notch or exclusions panics. So does any measurement
+whose power underflows (zero on a non-zero record, or subnormal) or
+overflows, or whose result is not finite: the functions never return -inf.
+Tiny but normal signals do not panic (a 1e-30-amplitude record reads about
+-600 dB from `band_power_db`), so a caller asserting an absolute threshold
+must also assert `tone_level_db` of the fundamental. Underflow and overflow
+are unreachable from f32-derived data. If f0 is within 19 bins of
 DC, DC leakage lands in the notch and reads optimistic: remove DC before
 measuring low-frequency tones.
 `tone_level_db` needs tones at least 11 bins apart and at least 8 bins from
