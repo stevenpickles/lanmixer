@@ -1,1 +1,669 @@
 //! TCP control-plane messages, including format updates and stream epochs.
+//!
+//! Implements SPEC §4.A: length-prefixed JSON frames, the six control
+//! messages, and a sans-I/O incremental [`FrameDecoder`]. Nothing here
+//! touches sockets, timers or an async runtime; the session layer owns those.
+//!
+//! Known limitation: JSON integer literals of 2^64 or more are
+//! indistinguishable from floats once parsed, so they report
+//! [`ProtocolError::NotInteger`] rather than an out-of-range error. Both map
+//! to `protocol_error`.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Maximum control frame payload in bytes (SPEC §4.A.1).
+pub const MAX_PAYLOAD: usize = 4096;
+/// The only supported protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Maximum `goodbye.message` length in characters.
+pub const MAX_GOODBYE_MESSAGE_CHARS: usize = 256;
+
+/// Reason code carried by `goodbye` (SPEC §4.A.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoodbyeReason {
+    VersionMismatch,
+    ServerFull,
+    BadFormat,
+    Timeout,
+    ProtocolError,
+    NameInUse,
+    Replaced,
+    Shutdown,
+    /// Any reason code this version does not know. Decodes, is never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Client operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Os {
+    Windows,
+    Macos,
+    Linux,
+}
+
+/// `client_hello` (C->S). Format fields are not validated here: an
+/// out-of-set value must surface as `bad_format`, not `protocol_error`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClientHello {
+    pub protocol_version: u32,
+    pub client_uuid: String,
+    pub client_name: String,
+    pub os: Os,
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub sample_format: String,
+    pub packet_duration_ms: u8,
+    pub capture_block_frames: u32,
+}
+
+/// `server_welcome` (S->C).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerWelcome {
+    pub protocol_version: u32,
+    pub client_id: u16,
+    pub session_id: u32,
+    pub udp_port: u16,
+    pub server_sample_rate: u32,
+    pub heartbeat_interval_ms: u32,
+}
+
+/// `format_update` (C->S). Format fields are not validated here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FormatUpdate {
+    pub session_id: u32,
+    pub stream_epoch: u8,
+    pub sample_rate: u32,
+    pub channels: u8,
+}
+
+/// `ping` (C->S).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ping {
+    pub seq: u32,
+    pub client_monotonic_us: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_rtt_us: Option<u64>,
+}
+
+/// `pong` (S->C).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Pong {
+    pub seq: u32,
+    pub client_monotonic_us: u64,
+}
+
+/// `goodbye` (either direction).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Goodbye {
+    pub reason: GoodbyeReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Any control message, internally tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ControlMessage {
+    ClientHello(ClientHello),
+    ServerWelcome(ServerWelcome),
+    FormatUpdate(FormatUpdate),
+    Ping(Ping),
+    Pong(Pong),
+    Goodbye(Goodbye),
+}
+
+/// Why a frame or payload was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolError {
+    /// Length prefix `N = 0`.
+    EmptyFrame,
+    /// Length prefix `N > 4096`.
+    FrameTooLarge(u32),
+    /// The decoder already failed and accepts no more input.
+    Poisoned,
+    InvalidUtf8,
+    /// Not valid JSON.
+    MalformedJson,
+    /// Valid JSON, but not a single object.
+    NotAnObject,
+    /// Extra data after the JSON object.
+    TrailingData,
+    /// `type` is not a known message name.
+    UnknownType,
+    /// `protocol_version` is a valid integer other than 1.
+    VersionMismatch(u64),
+    MissingField(&'static str),
+    /// Field has the wrong JSON type.
+    WrongType(&'static str),
+    /// Integer field given as a float, fraction or exponent.
+    NotInteger(&'static str),
+    /// Integer outside the width or range of the field.
+    OutOfRange(&'static str),
+    /// A declared field (including `type`) appears more than once.
+    DuplicateField(&'static str),
+    /// Stateless field rule violated (UUID form, name rule, os, ranges, lengths).
+    InvalidField(&'static str),
+}
+
+impl ProtocolError {
+    /// The `goodbye` reason to send for this error.
+    #[must_use]
+    pub fn goodbye_reason(&self) -> GoodbyeReason {
+        match self {
+            Self::VersionMismatch(_) => GoodbyeReason::VersionMismatch,
+            _ => GoodbyeReason::ProtocolError,
+        }
+    }
+}
+
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyFrame => write!(f, "frame length is 0"),
+            Self::FrameTooLarge(n) => write!(f, "frame length {n} exceeds {MAX_PAYLOAD}"),
+            Self::Poisoned => write!(f, "decoder poisoned by an earlier error"),
+            Self::InvalidUtf8 => write!(f, "payload is not valid UTF-8"),
+            Self::MalformedJson => write!(f, "payload is not valid JSON"),
+            Self::NotAnObject => write!(f, "payload is not a JSON object"),
+            Self::TrailingData => write!(f, "trailing data after JSON object"),
+            Self::UnknownType => write!(f, "unknown message type"),
+            Self::VersionMismatch(v) => write!(f, "unsupported protocol_version {v}"),
+            Self::MissingField(n) => write!(f, "missing field `{n}`"),
+            Self::WrongType(n) => write!(f, "field `{n}` has the wrong JSON type"),
+            Self::NotInteger(n) => write!(f, "field `{n}` is not a JSON integer"),
+            Self::OutOfRange(n) => write!(f, "field `{n}` is out of range"),
+            Self::DuplicateField(n) => write!(f, "duplicate field `{n}`"),
+            Self::InvalidField(n) => write!(f, "field `{n}` is invalid"),
+        }
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+/// Why a message could not be encoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodeError {
+    /// The JSON payload exceeds 4096 bytes.
+    PayloadTooLarge(usize),
+    /// `GoodbyeReason::Unknown` is receive-only.
+    UnsendableReason,
+    /// Serialization failed (not expected for these types).
+    Serialize,
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PayloadTooLarge(n) => write!(f, "payload of {n} bytes exceeds {MAX_PAYLOAD}"),
+            Self::UnsendableReason => write!(f, "goodbye reason `unknown` is never sent"),
+            Self::Serialize => write!(f, "serialization failed"),
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
+/// Client-name rule (SPEC §3.3): 1-32 characters from `[A-Za-z0-9._-]`.
+#[must_use]
+pub fn is_valid_client_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// 36-char lowercase hyphenated UUID form (8-4-4-4-12).
+fn is_valid_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+        })
+}
+
+/// Serialize a message to its JSON payload (no length prefix).
+///
+/// # Errors
+/// [`EncodeError`] if the payload exceeds 4096 bytes or the reason is `Unknown`.
+pub fn encode_payload(msg: &ControlMessage) -> Result<Vec<u8>, EncodeError> {
+    if matches!(
+        msg,
+        ControlMessage::Goodbye(Goodbye {
+            reason: GoodbyeReason::Unknown,
+            ..
+        })
+    ) {
+        return Err(EncodeError::UnsendableReason);
+    }
+    let payload = serde_json::to_vec(msg).map_err(|_| EncodeError::Serialize)?;
+    if payload.len() > MAX_PAYLOAD {
+        return Err(EncodeError::PayloadTooLarge(payload.len()));
+    }
+    Ok(payload)
+}
+
+/// Serialize a message to a full frame: `u32` big-endian length plus payload.
+///
+/// # Errors
+/// As [`encode_payload`].
+pub fn encode_frame(msg: &ControlMessage) -> Result<Vec<u8>, EncodeError> {
+    let payload = encode_payload(msg)?;
+    let len =
+        u32::try_from(payload.len()).map_err(|_| EncodeError::PayloadTooLarge(payload.len()))?;
+    let mut out = Vec::with_capacity(4 + payload.len());
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+/// A JSON object kept as ordered pairs so duplicate keys stay visible.
+struct RawObject(Vec<(String, Value)>);
+
+impl<'de> Deserialize<'de> for RawObject {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RawObject;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut m: A,
+            ) -> Result<RawObject, A::Error> {
+                let mut v = Vec::new();
+                while let Some(kv) = m.next_entry::<String, Value>()? {
+                    v.push(kv);
+                }
+                Ok(RawObject(v))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+type Pairs = [(String, Value)];
+
+fn find<'a>(p: &'a Pairs, name: &str) -> Option<&'a Value> {
+    p.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+}
+
+fn check_duplicates(p: &Pairs, declared: &[&'static str]) -> Result<(), ProtocolError> {
+    for &name in declared {
+        if p.iter().filter(|(k, _)| k == name).count() > 1 {
+            return Err(ProtocolError::DuplicateField(name));
+        }
+    }
+    Ok(())
+}
+
+fn uint_value(v: &Value, name: &'static str, max: u64) -> Result<u64, ProtocolError> {
+    let Value::Number(n) = v else {
+        return Err(ProtocolError::WrongType(name));
+    };
+    if let Some(u) = n.as_u64() {
+        if u <= max {
+            Ok(u)
+        } else {
+            Err(ProtocolError::OutOfRange(name))
+        }
+    } else if n.is_i64() {
+        Err(ProtocolError::OutOfRange(name))
+    } else {
+        Err(ProtocolError::NotInteger(name))
+    }
+}
+
+fn req_uint(p: &Pairs, name: &'static str, max: u64) -> Result<u64, ProtocolError> {
+    let v = find(p, name).ok_or(ProtocolError::MissingField(name))?;
+    uint_value(v, name, max)
+}
+
+fn req_u8(p: &Pairs, n: &'static str) -> Result<u8, ProtocolError> {
+    u8::try_from(req_uint(p, n, u64::from(u8::MAX))?).map_err(|_| ProtocolError::OutOfRange(n))
+}
+fn req_u16(p: &Pairs, n: &'static str) -> Result<u16, ProtocolError> {
+    u16::try_from(req_uint(p, n, u64::from(u16::MAX))?).map_err(|_| ProtocolError::OutOfRange(n))
+}
+fn req_u32(p: &Pairs, n: &'static str) -> Result<u32, ProtocolError> {
+    u32::try_from(req_uint(p, n, u64::from(u32::MAX))?).map_err(|_| ProtocolError::OutOfRange(n))
+}
+fn req_u64(p: &Pairs, n: &'static str) -> Result<u64, ProtocolError> {
+    req_uint(p, n, u64::MAX)
+}
+
+fn str_value<'a>(v: &'a Value, name: &'static str) -> Result<&'a str, ProtocolError> {
+    v.as_str().ok_or(ProtocolError::WrongType(name))
+}
+
+fn req_str<'a>(p: &'a Pairs, name: &'static str) -> Result<&'a str, ProtocolError> {
+    str_value(
+        find(p, name).ok_or(ProtocolError::MissingField(name))?,
+        name,
+    )
+}
+
+fn nonzero_session(id: u32) -> Result<u32, ProtocolError> {
+    if id == 0 {
+        Err(ProtocolError::InvalidField("session_id"))
+    } else {
+        Ok(id)
+    }
+}
+
+const HELLO_FIELDS: &[&str] = &[
+    "type",
+    "protocol_version",
+    "client_uuid",
+    "client_name",
+    "os",
+    "sample_rate",
+    "channels",
+    "sample_format",
+    "packet_duration_ms",
+    "capture_block_frames",
+];
+const WELCOME_FIELDS: &[&str] = &[
+    "type",
+    "protocol_version",
+    "client_id",
+    "session_id",
+    "udp_port",
+    "server_sample_rate",
+    "heartbeat_interval_ms",
+];
+const FORMAT_FIELDS: &[&str] = &[
+    "type",
+    "session_id",
+    "stream_epoch",
+    "sample_rate",
+    "channels",
+];
+const PING_FIELDS: &[&str] = &["type", "seq", "client_monotonic_us", "last_rtt_us"];
+const PONG_FIELDS: &[&str] = &["type", "seq", "client_monotonic_us"];
+const GOODBYE_FIELDS: &[&str] = &["type", "reason", "session_id", "message"];
+
+fn decode_hello(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+    check_duplicates(p, HELLO_FIELDS)?;
+    let protocol_version = req_u32(p, "protocol_version")?;
+    let client_uuid = req_str(p, "client_uuid")?;
+    let client_name = req_str(p, "client_name")?;
+    let os_s = req_str(p, "os")?;
+    let sample_rate = req_u32(p, "sample_rate")?;
+    let channels = req_u8(p, "channels")?;
+    let sample_format = req_str(p, "sample_format")?;
+    let packet_duration_ms = req_u8(p, "packet_duration_ms")?;
+    let capture_block_frames = req_u32(p, "capture_block_frames")?;
+    if !is_valid_uuid(client_uuid) {
+        return Err(ProtocolError::InvalidField("client_uuid"));
+    }
+    if !is_valid_client_name(client_name) {
+        return Err(ProtocolError::InvalidField("client_name"));
+    }
+    let os = Os::deserialize(Value::String(os_s.to_owned()))
+        .map_err(|_| ProtocolError::InvalidField("os"))?;
+    Ok(ControlMessage::ClientHello(ClientHello {
+        protocol_version,
+        client_uuid: client_uuid.to_owned(),
+        client_name: client_name.to_owned(),
+        os,
+        sample_rate,
+        channels,
+        sample_format: sample_format.to_owned(),
+        packet_duration_ms,
+        capture_block_frames,
+    }))
+}
+
+fn decode_welcome(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+    check_duplicates(p, WELCOME_FIELDS)?;
+    let protocol_version = req_u32(p, "protocol_version")?;
+    let client_id = req_u16(p, "client_id")?;
+    let session_id = nonzero_session(req_u32(p, "session_id")?)?;
+    let udp_port = req_u16(p, "udp_port")?;
+    let server_sample_rate = req_u32(p, "server_sample_rate")?;
+    let heartbeat_interval_ms = req_u32(p, "heartbeat_interval_ms")?;
+    if !(100..=10_000).contains(&heartbeat_interval_ms) {
+        return Err(ProtocolError::InvalidField("heartbeat_interval_ms"));
+    }
+    Ok(ControlMessage::ServerWelcome(ServerWelcome {
+        protocol_version,
+        client_id,
+        session_id,
+        udp_port,
+        server_sample_rate,
+        heartbeat_interval_ms,
+    }))
+}
+
+fn decode_format_update(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+    check_duplicates(p, FORMAT_FIELDS)?;
+    Ok(ControlMessage::FormatUpdate(FormatUpdate {
+        session_id: nonzero_session(req_u32(p, "session_id")?)?,
+        stream_epoch: req_u8(p, "stream_epoch")?,
+        sample_rate: req_u32(p, "sample_rate")?,
+        channels: req_u8(p, "channels")?,
+    }))
+}
+
+fn decode_ping(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+    check_duplicates(p, PING_FIELDS)?;
+    let last_rtt_us = match find(p, "last_rtt_us") {
+        Some(v) => Some(uint_value(v, "last_rtt_us", u64::MAX)?),
+        None => None,
+    };
+    Ok(ControlMessage::Ping(Ping {
+        seq: req_u32(p, "seq")?,
+        client_monotonic_us: req_u64(p, "client_monotonic_us")?,
+        last_rtt_us,
+    }))
+}
+
+fn decode_pong(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+    check_duplicates(p, PONG_FIELDS)?;
+    Ok(ControlMessage::Pong(Pong {
+        seq: req_u32(p, "seq")?,
+        client_monotonic_us: req_u64(p, "client_monotonic_us")?,
+    }))
+}
+
+fn decode_goodbye(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+    check_duplicates(p, GOODBYE_FIELDS)?;
+    let reason_v = find(p, "reason").ok_or(ProtocolError::MissingField("reason"))?;
+    let reason =
+        GoodbyeReason::deserialize(Value::String(str_value(reason_v, "reason")?.to_owned()))
+            .map_err(|_| ProtocolError::WrongType("reason"))?;
+    let session_id = match find(p, "session_id") {
+        Some(v) => {
+            let id = u32::try_from(uint_value(v, "session_id", u64::from(u32::MAX))?)
+                .map_err(|_| ProtocolError::OutOfRange("session_id"))?;
+            Some(nonzero_session(id)?)
+        }
+        None => None,
+    };
+    let message = match find(p, "message") {
+        Some(v) => Some(str_value(v, "message")?.to_owned()),
+        None => None,
+    };
+    if message
+        .as_deref()
+        .is_some_and(|m| m.chars().count() > MAX_GOODBYE_MESSAGE_CHARS)
+    {
+        return Err(ProtocolError::InvalidField("message"));
+    }
+    Ok(ControlMessage::Goodbye(Goodbye {
+        reason,
+        session_id,
+        message,
+    }))
+}
+
+/// Decode one JSON payload (no length prefix) into a message.
+///
+/// Two stages: `type` is probed first (typed `UnknownType`); for
+/// `client_hello` and `server_welcome`, `protocol_version` is probed before
+/// the full decode so that a version mismatch wins over any other error.
+///
+/// # Errors
+/// [`ProtocolError`] describing the first violation found.
+pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
+    let text = std::str::from_utf8(payload).map_err(|_| ProtocolError::InvalidUtf8)?;
+    let mut de = serde_json::Deserializer::from_str(text);
+    let raw = RawObject::deserialize(&mut de).map_err(|e| {
+        if e.classify() == serde_json::error::Category::Data {
+            ProtocolError::NotAnObject
+        } else {
+            ProtocolError::MalformedJson
+        }
+    })?;
+    de.end().map_err(|_| ProtocolError::TrailingData)?;
+    let pairs = raw.0.as_slice();
+
+    check_duplicates(pairs, &["type"])?;
+    let ty = str_value(
+        find(pairs, "type").ok_or(ProtocolError::MissingField("type"))?,
+        "type",
+    )?;
+    match ty {
+        "client_hello" | "server_welcome" => {
+            check_duplicates(pairs, &["protocol_version"])?;
+            let v = find(pairs, "protocol_version")
+                .ok_or(ProtocolError::MissingField("protocol_version"))?;
+            let Value::Number(n) = v else {
+                return Err(ProtocolError::WrongType("protocol_version"));
+            };
+            match n.as_u64() {
+                Some(1) => {}
+                Some(other) => return Err(ProtocolError::VersionMismatch(other)),
+                None if n.is_i64() => {
+                    return Err(ProtocolError::OutOfRange("protocol_version"));
+                }
+                None => return Err(ProtocolError::NotInteger("protocol_version")),
+            }
+            if ty == "client_hello" {
+                decode_hello(pairs)
+            } else {
+                decode_welcome(pairs)
+            }
+        }
+        "format_update" => decode_format_update(pairs),
+        "ping" => decode_ping(pairs),
+        "pong" => decode_pong(pairs),
+        "goodbye" => decode_goodbye(pairs),
+        _ => Err(ProtocolError::UnknownType),
+    }
+}
+
+/// Sans-I/O incremental frame decoder.
+///
+/// Owns one fixed 4096 B payload buffer allocated in [`FrameDecoder::new`]. A
+/// bad length prefix is rejected as soon as its 4 bytes are seen, before any
+/// payload byte is buffered. After any error the decoder is poisoned.
+pub struct FrameDecoder {
+    buf: Box<[u8]>,
+    header: [u8; 4],
+    header_len: usize,
+    /// Payload length once the header is complete (0 until then).
+    payload_len: usize,
+    filled: usize,
+    poisoned: bool,
+}
+
+impl Default for FrameDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameDecoder {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buf: vec![0u8; MAX_PAYLOAD].into_boxed_slice(),
+            header: [0; 4],
+            header_len: 0,
+            payload_len: 0,
+            filled: 0,
+            poisoned: false,
+        }
+    }
+
+    /// True when some, but not all, bytes of a frame have been received. The
+    /// session layer arms its 2 s partial-frame deadline while this holds.
+    #[must_use]
+    pub fn is_mid_frame(&self) -> bool {
+        !self.poisoned && (self.header_len > 0 || self.filled > 0)
+    }
+
+    /// True after an error; every later call returns [`ProtocolError::Poisoned`].
+    #[must_use]
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Consume bytes from `input` until one frame completes or input runs out.
+    ///
+    /// Returns `Ok(Some(msg))` when a frame completed; `input` is advanced past
+    /// it and may still hold further frames, so call again until `Ok(None)`.
+    /// `Ok(None)` means all of `input` was consumed.
+    ///
+    /// # Errors
+    /// Any [`ProtocolError`]; the decoder is then poisoned.
+    pub fn decode(&mut self, input: &mut &[u8]) -> Result<Option<ControlMessage>, ProtocolError> {
+        if self.poisoned {
+            return Err(ProtocolError::Poisoned);
+        }
+        let r = self.decode_inner(input);
+        if r.is_err() {
+            self.poisoned = true;
+        }
+        r
+    }
+
+    fn decode_inner(&mut self, input: &mut &[u8]) -> Result<Option<ControlMessage>, ProtocolError> {
+        while self.header_len < 4 {
+            let Some((&b, rest)) = input.split_first() else {
+                return Ok(None);
+            };
+            *input = rest;
+            self.header[self.header_len] = b;
+            self.header_len += 1;
+        }
+        if self.payload_len == 0 {
+            let n = u32::from_be_bytes(self.header);
+            if n == 0 {
+                return Err(ProtocolError::EmptyFrame);
+            }
+            if n as usize > MAX_PAYLOAD {
+                return Err(ProtocolError::FrameTooLarge(n));
+            }
+            self.payload_len = n as usize;
+        }
+        let take = (self.payload_len - self.filled).min(input.len());
+        let (head, rest) = input.split_at(take);
+        self.buf[self.filled..self.filled + take].copy_from_slice(head);
+        *input = rest;
+        self.filled += take;
+        if self.filled < self.payload_len {
+            return Ok(None);
+        }
+        let len = self.payload_len;
+        self.header_len = 0;
+        self.payload_len = 0;
+        self.filled = 0;
+        decode_payload(&self.buf[..len]).map(Some)
+    }
+}
+
+#[cfg(test)]
+#[path = "control_tests.rs"]
+mod tests;

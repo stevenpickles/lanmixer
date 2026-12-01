@@ -54,22 +54,47 @@ push into an SPSC ring, and a separate sender thread does `sendto`. The
 network receive thread is in the latency path and gets elevated
 priority. See [docs/PLAN.md](docs/PLAN.md) section 6, item 11.
 
+Tests for DSP, ingest, mixer and codec hot paths must wrap the per-block
+call in `lanmixer_testkit::no_alloc::assert_no_alloc(|| ...)`, with
+`lanmixer-testkit` as a dev-dependency. It panics if the current thread
+allocates, reallocates or deallocates inside the closure; return values
+out of the closure so their drop happens outside it. `count_allocs`
+returns the counts instead. Limits: counting is per thread (threads
+spawned inside are not covered), `println!` and panic formatting
+allocate, and locks and syscalls are not detected, so review still
+checks them. Binaries linking the testkit cannot define their own global
+allocator.
+
 Every `unsafe` block needs a `// SAFETY:` comment explaining why it is
 sound.
 
 ## Local checks
 
-Once the Cargo workspace exists, run these before opening a PR:
+Run these before opening a PR; they mirror CI exactly:
 
 ```
 cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo deny check
 ```
+
+On Windows PowerShell, set the doc flag with
+`$env:RUSTDOCFLAGS = "-D warnings"` first. The toolchain version comes from
+`rust-toolchain.toml`. On Linux, building needs `libpipewire-0.3-dev` and
+`clang`.
 
 ## CI checks
 
-Not set up yet. This section is filled in by story 01a000.
+Workflow `.github/workflows/ci.yml` (name `CI`) runs on pull requests and
+pushes to `dev` and `main`:
+
+* `check`: on `windows-latest`, `macos-latest` and `ubuntu-latest`, runs
+  `cargo fmt --check`, clippy, tests and `cargo doc` with warnings denied.
+* `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
+* `ci-ok`: succeeds only if `check` and `deny` both succeeded. **`ci-ok` is
+  the single required check** for merging.
 
 ## Release process
 
