@@ -615,7 +615,18 @@ fn hostile_frames_allocate_little() {
         keys.push_str(r#","k":{"a":[]}"#);
     }
     keys.push('}');
-    for (name, p) in [("deep", deep), ("wide", wide), ("keys", keys)] {
+    // (d) a 4 KiB run of a repeated declared-but-irrelevant key, then a ping.
+    let mut dupes = String::from("{");
+    while dupes.len() < MAX_PAYLOAD - 64 {
+        dupes.push_str(r#""os":"a","#);
+    }
+    dupes.push_str(r#""type":"ping","seq":1,"client_monotonic_us":2}"#);
+    for (name, p) in [
+        ("deep", deep),
+        ("wide", wide),
+        ("keys", keys),
+        ("dupes", dupes),
+    ] {
         let mut p = p.into_bytes();
         assert!(p.len() <= MAX_PAYLOAD, "{name}");
         // Pad with trailing whitespace to exactly 4096 bytes.
@@ -748,5 +759,59 @@ fn duplicate_protocol_version_is_protocol_error() {
             assert_eq!(e, ProtocolError::DuplicateField("protocol_version"));
             assert_eq!(e.goodbye_reason(), GoodbyeReason::ProtocolError);
         }
+    }
+}
+
+#[test]
+fn repeated_declared_keys_keep_first_and_flag_own_duplicates() {
+    // A repeated key declared elsewhere but not by `ping` is ignored.
+    let m = dec(r#"{"type":"ping","os":"a","os":"b","seq":7,"client_monotonic_us":1234567}"#);
+    assert_eq!(m, dec(PING));
+    // Repeats of the message's own declared fields still error, whatever the
+    // position or value type, and the first value is the one kept.
+    for (p, f) in [
+        (
+            r#"{"type":"ping","seq":1,"seq":2,"client_monotonic_us":3}"#,
+            "seq",
+        ),
+        (
+            r#"{"type":"ping","seq":1,"client_monotonic_us":3,"type":"ping"}"#,
+            "type",
+        ),
+        (
+            r#"{"type":"ping","seq":1,"client_monotonic_us":3,"last_rtt_us":1,"last_rtt_us":[]}"#,
+            "last_rtt_us",
+        ),
+    ] {
+        assert_eq!(dec(p), Err(ProtocolError::DuplicateField(f)), "{p}");
+    }
+    // Every declared field of every type is covered by the mask.
+    let hello_dup = HELLO.replacen("{", r#"{"os":"linux","#, 1);
+    assert_eq!(dec(&hello_dup), Err(ProtocolError::DuplicateField("os")));
+}
+
+#[test]
+fn unknown_fields_are_syntax_checked_only() {
+    let with = |v: &str| {
+        dec(&format!(
+            r#"{{"type":"ping","seq":7,"client_monotonic_us":1234567,"x":{v}}}"#
+        ))
+    };
+    // Overflowing number and lone surrogate escape both decode.
+    assert_eq!(with("1e999"), dec(PING));
+    assert_eq!(with(r#""\ud800""#), dec(PING));
+    // Syntax errors are still caught.
+    assert_eq!(with("1e"), Err(ProtocolError::MalformedJson));
+    assert_eq!(with(r#""abc"#), Err(ProtocolError::MalformedJson));
+}
+
+#[test]
+fn goodbye_reason_matching_is_exact_and_unknown_is_receivable() {
+    for r in ["Timeout", "TIMEOUT", "unknown", "from_the_future"] {
+        let g = dec(&format!(r#"{{"type":"goodbye","reason":"{r}"}}"#)).unwrap();
+        let ControlMessage::Goodbye(g) = g else {
+            panic!("{r}")
+        };
+        assert_eq!(g.reason, GoodbyeReason::Unknown, "{r}");
     }
 }
