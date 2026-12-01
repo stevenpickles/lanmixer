@@ -1,12 +1,12 @@
 ---
 title: "Master bus summing and soft limiter"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "d24d2d"]
 assignee: "opus-limiter"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T17:04:55Z"
+updated_at: "2026-12-01T17:05:24Z"
 ---
 ## Requirements
 
@@ -47,3 +47,32 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## [fable] 2026-12-01 16:59 UTC · decision
 Gate 1: APPROVE WITH CHANGES. Acceptance, decisions and out-of-scope recorded in story body (subnormal gain state and 0*Inf defects in literal §5.9 designed around).
+
+## [opus-limiter] 2026-12-01 17:05 UTC · handoff
+Implemented in b510461. Ready for Gate 2.
+
+API (crates/lanmixer-dsp/src/limiter.rs):
+- `mix_into(bus: &mut [Frame], src: &[Frame])`: adds over the zipped min length. The caller zeroes the bus and picks the slots.
+- `MasterBus::new(fs_out, ceiling_db, master_gain_db)`: non-finite values fall back to -0.3 / 0.0; values are clamped to -20..0 / -60..+6; `fs_out.max(1)`.
+- `process(&mut [Frame])` works in place.
+- `gain_reduction_db()` is the max reduction during the last process, in positive dB (0 for an empty block).
+- `reset()`.
+- Small additions beyond Gate 1 decision 2: getters `gain_db()` (the current state g, used by the tests for the finite/normal checks), `ceiling_db()` and `master_gain_db()` (the effective clamped values), and pub consts for the defaults, ranges, KNEE_DB, RELEASE_S, BUS_BOUND = 32768 and SNAP_DB = 1e-6.
+- Per-frame order is exactly as in Gate 1 decision 4.
+- The ceiling clamp value is 10^(C/20) computed in f64 and rounded down to f32, so |out| <= the exact ceiling.
+- The knee guard is written as `peak < knee_lin || peak.is_nan()`. This is the same as `!(peak >= knee_lin)`; clippy's neg_cmp_op_on_partial_ord rejects the negated form.
+
+Measured (tests/limiter.rs, --nocapture):
+- Static curve, max error against the f64 §5.9 reference: 3.75e-6 dB. Swept C-6..C+40 in 0.1 dB steps for C in {-0.3, 0, -6, -20}.
+- Transparency (C -0.3, 997 Hz at -6 dBFS, N 2^16, 48 kHz): output is bit-exact and the tone_level_db difference is 0.000 dB. 1.0 s after a 0.1 s +18 dBFS burst the difference is -1.3e-6 dB.
+- Release: g/g0 after 0.1*fs frames is 0.367872 at 44.1 kHz (-0.002 % from 1/e), 0.367867 at 48 kHz (-0.003 %) and 0.367792 at 192 kHz (-0.024 %). Attack completes in the same frame.
+- Stereo link: worst |gL - gR| is 8.7e-8 at C -0.3 and 1.0e-7 at C -6. This is measured post-clamp, which is stricter than the pre-clamp criterion.
+- Denormal CI test: g reaches exactly 0.0 after 1.672 s (80265 frames at 48 kHz) following a +18 dBFS burst. g is 0 or normal on every frame, and the output is exactly 0.
+- Timed denormal test (release build, Windows MSVC, 480-frame blocks, best of 5): tail seconds 5-25 took 1.868 ms against 1.888 ms on a fresh limiter, ratio 0.989.
+
+SPEC gaps for 52b81c (SPEC not edited):
+1. Release snap: §5.9 does not say what happens as g decays toward 0 dB. Taken literally, g = g*a gets stuck about 2400 ulp into the subnormal range forever (k*a rounds back to k while k*(1-a) < 0.5). This needs FTZ, or the snap rule used here (g_t == 0 and g > -1e-6 dB -> g = 0).
+2. Bus bound: §5.9 has no rule for bounding bus samples. Summed slots, or ±Inf/1e30 reaching the bus despite ingest, are clamped to ±32768 before the master gain. A 0*Inf from an infinite peak would otherwise make the gain NaN.
+3. Non-finite rule on the bus: NaN -> 0 and the rest clamped, which is defence in depth for TH-13. §5.2 only sanitizes at ingest (±4).
+4. The §5.9 consequence "signals at or below -6 dBFS pass within 0.01 dB" holds only for C > -4 dB, because the knee starts at C-2. It also assumes 0 dB master gain and a limiter at rest.
+5. Minor: the master gain is fixed at construction in v1 (static config key), so there is no ramp. Gain-reduction telemetry is defined here as the per-process-call maximum.
