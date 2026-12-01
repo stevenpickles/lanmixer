@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use render::{Content, PeriodReq};
 use report::{LoopKey, RenderKey};
-use win::{ComGuard, Res};
+use win::{ComGuard, Res, SampleKind};
 
 const MAX_RUN_S: f64 = 290.0;
 /// Longest wait for the engine to return to its default period between phases.
@@ -258,7 +258,10 @@ fn run(a: &Args) -> Res<()> {
                     &csv(&format!("render-{}", p.name())),
                 ) {
                     Ok(k) => rkeys.push(k),
-                    Err(e) => eprintln!("render {}: {e}", p.name()),
+                    Err(e) => {
+                        eprintln!("render {}: {e}", p.name());
+                        let _ = writeln!(s, "### Render, {} period\n\nFAILED: {e}\n", p.name());
+                    }
                 }
             }
             Err(e) => {
@@ -296,7 +299,10 @@ fn run(a: &Args) -> Res<()> {
                 let suffix = format!("loopback-ka-{}", if ka { "on" } else { "off" });
                 match report::loopback_section(&mut s, &name, &a.signal, &lb, &vol, &csv(&suffix)) {
                     Ok(k) => lkeys.push(k),
-                    Err(e) => eprintln!("loopback {name}: {e}"),
+                    Err(e) => {
+                        eprintln!("loopback {name}: {e}");
+                        let _ = writeln!(s, "### Loopback, {name}\n\nFAILED: {e}\n");
+                    }
                 }
             }
             Err(e) => {
@@ -405,17 +411,21 @@ fn volume_phase(
             "Unmute this device again (optional check; press Enter).",
         ),
     ];
+    let tone_unsupported = tone.is_some()
+        && win::engine_info(&ep.device).is_ok_and(|i| i.mix.kind == SampleKind::Unsupported);
     let _ = writeln!(s, "## Volume / mute phase (interactive)\n");
     let _ = writeln!(
         s,
         "- signal: {}; keepalive ON; {secs:.0} s capture per step\n",
-        if tone.is_some() {
+        if tone.is_some() && !tone_unsupported {
             "probe test tone"
+        } else if tone.is_some() {
+            "NO TONE PLAYED (the mix format is not one the probe can write); play music instead"
         } else {
             "human-played music"
         }
     );
-    if tone.is_none() {
+    if tone.is_none() || tone_unsupported {
         eprintln!(
             "Start playing music on this device now and keep it playing for the whole phase."
         );

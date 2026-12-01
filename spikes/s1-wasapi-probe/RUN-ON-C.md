@@ -7,7 +7,8 @@ loopback chunk sizes with and without the silent keepalive, and whether
 endpoint volume and mute change the loopback data.
 
 The total hands-on time is about **10 minutes**: four commands, run one
-after another.
+after another. That excludes installing the build tools and building the
+exe (section 0), which can take 30 minutes or more on a fresh PC.
 
 ## What the probe does and does not do
 
@@ -22,31 +23,46 @@ after another.
 - Each command finishes in under 5 minutes. **Ctrl+C** stops it at any
   time and releases every stream; the report then holds partial results.
   Do not close the console window instead: that skips the cleanup.
-- It needs no admin rights, registry access, network or installer. The exe
-  is statically linked, so the VC++ redistributable is not needed.
+- The *probe* needs no admin rights, registry access, network access or
+  installer. The exe is statically linked, so the VC++ redistributable is
+  not needed. (The *build* in section 0 does need admin rights, the
+  network and an installer; see its prerequisites.)
 - Reports never contain the host name or user name. Device names are
   redacted if they contain either.
 
 ## 0. Get the exe onto C
 
-**Primary route: build it from source on C.** You need Windows, Rust
-(from <https://rustup.rs>) and the MSVC Build Tools. Check out the
-lanmixer repo at the commit named in the handoff note on story `9ccfe2`
-(or the tip of the S1 probe branch), then open **PowerShell** and run:
+**Primary route: build it from source on C.** The probe is built from the
+`dev` branch of lanmixer, at or after the merge of PR #21 (story
+`b09243`, the fixes this kit relies on). Building needs, on C:
+
+- **Git** (<https://git-scm.com/download/win>);
+- **rustup** (<https://rustup.rs>), which installs Rust;
+- **Visual Studio Build Tools** with the "Desktop development with C++"
+  workload (needs admin rights and several GB of disk);
+- network access, to download crates from crates.io.
+
+Open **PowerShell** and run:
 
 ```
-cd <checkout>\spikes\s1-wasapi-probe
-git rev-parse HEAD
+git clone https://github.com/stevenpickles/lanmixer.git
+cd lanmixer
+git switch dev
+git pull
+git log --oneline -1
+cd spikes\s1-wasapi-probe
 cargo build --release --locked
 ```
 
-Write down the `git rev-parse HEAD` output: it goes in the report header
-as "lanmixer commit". The exe is
-`target\release\s1-wasapi-probe.exe` (or
-`target\x86_64-pc-windows-msvc\release\...` if a cargo config sets a
-target). Copy it to a new short folder such as `C:\s1\`, then open
-PowerShell in that folder. Reports and CSVs are written next to the exe;
-`--out <dir>` writes them elsewhere.
+Write down the `git log --oneline -1` output (the short commit hash): it
+goes in the report header as "lanmixer commit". The
+first build downloads and compiles dependencies, which takes a few minutes.
+
+The exe is at
+`spikes\s1-wasapi-probe\target\x86_64-pc-windows-msvc\release\s1-wasapi-probe.exe`
+inside the checkout. Copy it to a new short folder such as `C:\s1\`, then
+open PowerShell in that folder. Reports and CSVs are written next to the
+exe; `--out <dir>` writes them elsewhere.
 
 If linking fails with `LNK1104` on a long path (deep checkout folders hit
 the 260-character limit), point the intermediate build directory at a
@@ -105,7 +121,8 @@ it playing. Then run:
 
 ## 4. Volume / mute phase (interactive, about 2 min)
 
-**Recommended: use the probe's own quiet tone.** It is a steady 1 kHz
+**First stop the music from step 3** (pause the player), otherwise it
+swamps the quiet tone. **Then use the probe's own quiet tone.** It is a steady 1 kHz
 tone at -40 dBFS, so the result does not depend on what the music does.
 Use the Windows volume flyout or Sound settings for **this endpoint**,
 not a player's own volume. Then run:
@@ -145,7 +162,7 @@ Machine (hw:* tag):     hw:win-c
 OS and build:           <from the "OS:" line of the report>
 Audio device:           <endpoint name and driver>
 Audio format:           <mix format line; engine periods default/min>
-lanmixer commit:        <git SHA of the probe source the exe was built from (git rev-parse HEAD);
+lanmixer commit:        <git SHA of the probe source the exe was built from (git log --oneline -1);
                          if you copied a prebuilt exe, also its SHA-256 from Get-FileHash>
 Commands run:           <the commands above, as run>
 Duration:               <total minutes>
@@ -166,12 +183,19 @@ can contain a person's name (for example "X's AirPods"), and paths can
 contain your Windows profile folder. The probe redacts the host and user
 name, but not other names. Edit them out by hand if you see any.
 
-To post from a shell with `skald`, use **PowerShell 7 (`pwsh`)**: put the
-header in `header.txt`, then run:
+To post from a shell with `skald`, use **PowerShell 7 (`pwsh`)**. `skald`
+must run **inside the lanmixer checkout** (it finds the story there),
+while the reports are in `C:\s1`. Put the header in `C:\s1\header.txt`, then
+run from the checkout:
 
 ```
-Get-Content header.txt, s1-win-c-*.md | skald note 9ccfe2 - --as human
+cd <path to the lanmixer checkout>
+Get-Content C:\s1\header.txt, C:\s1\s1-win-c-*.md | skald note 9ccfe2 - --as human
 ```
+
+The `s1-win-c-*.md` pattern also matches reports from earlier re-runs.
+Delete or move any old reports out of `C:\s1` first, so only the runs you
+want are posted.
 
 Do **not** do this in Windows PowerShell 5.1 (the blue `powershell.exe`):
 it re-encodes piped text and mangles non-ASCII characters such as the

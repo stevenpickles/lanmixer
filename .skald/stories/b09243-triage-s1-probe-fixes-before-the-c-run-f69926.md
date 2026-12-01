@@ -6,7 +6,7 @@ tags: ["epic:spikes", "hw:win-a", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-s1fix"
 created_at: "2026-12-01T16:23:21Z"
-updated_at: "2026-12-01T16:28:27Z"
+updated_at: "2026-12-01T16:49:48Z"
 ---
 ## Requirements
 
@@ -40,3 +40,6 @@ Items 1-5 done in spikes/s1-wasapi-probe. Probe binary NOT run (Computer A rule)
 4. RUN-ON-C.md: build-from-source primary (git rev-parse HEAD recorded), prebuilt exe is fallback with Get-FileHash SHA-256; $env: syntax; pwsh-only piping or paste by hand; header names the probe commit; volume phase uses --tone by default; skim-for-names step before pasting.
 5. Console-close caveat documented in RUN-ON-C.md and a comment in win.rs; ppm now shown as "≈ +N ±1" (report.rs).
 Cold re-read of RUN-ON-C.md done; fixed step ordering/wording. Note step 3 (playing run) still needs real music.
+
+## [sonnet-s1fix] 2026-12-01 16:49 UTC · handoff
+Gate 2 follow-up done (B1, N1-N9). RUN-ON-C.md: build from dev at/after PR #21 with exact clone/switch/pull/log commands; exe path; probe vs build prerequisites (Git, rustup, VS Build Tools, crates.io); 10 min excludes build; stop music before volume step; skald runs from the checkout with explicit C:\s1 paths and a stale-report warning. Code: 1 s wall-clock cap on tone fade-out; fade tail and side-stream finish are best-effort (log only); report states no tone played on unsupported formats; non-CSV render/loopback section errors now written to the report. fmt/clippy/test/release build clean; probe not run.

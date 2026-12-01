@@ -228,8 +228,11 @@ pub fn run(
     }
     out.end = qpc.now()?;
     drop(_running);
+    // Best-effort: a side-stream error must not discard a completed capture.
     for mut s in sides {
-        s.finish()?;
+        if let Err(e) = s.finish() {
+            eprintln!("warning: side stream: {e}");
+        }
     }
     Ok(out)
 }
