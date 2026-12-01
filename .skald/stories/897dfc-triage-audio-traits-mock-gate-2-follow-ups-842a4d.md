@@ -1,12 +1,12 @@
 ---
 title: "Triage: audio traits/mock Gate 2 follow-ups (842a4d)"
-status: "review"
-rank: 10
+status: "done"
+rank: 90
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-traitsfix"
 created_at: "2026-12-01T16:17:19Z"
-updated_at: "2026-12-01T17:23:06Z"
+updated_at: "2026-12-01T17:28:52Z"
 ---
 ## Requirements
 
@@ -59,3 +59,6 @@ VERIFICATION (Windows MSVC, rustc 1.100.1, all --locked)
 FOR REVIEW
 - MockCaptureParams/MockPlaybackParams gained a public field (block_sizes); struct-literal users must add it or use ..Default (only this crate's tests construct them today).
 - Item 7 uses a thread-local marker rather than try_lock + thread id (rationale in the decision note).
+
+## [fable] 2026-12-01 17:28 UTC · decision
+Gate 2 (Fable): APPROVE. engine.rs re-read in full after the restore: no lost/stale logic. Fixed blocks bit-identical to dev across 600 configs; variable blocks deterministic; finalize correct; all 3 departures accepted. Nits filed as 13a5fc; unverified OS-stop doc claims noted on 7fcbfa/907c1a.
