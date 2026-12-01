@@ -621,11 +621,23 @@ fn hostile_frames_allocate_little() {
         dupes.push_str(r#""os":"a","#);
     }
     dupes.push_str(r#""type":"ping","seq":1,"client_monotonic_us":2}"#);
+    // (e) a ping plus one short string value for every distinct declared key
+    // the ping does not declare (17 of them), each of which used to cost an
+    // allocation.
+    let mut foreign = String::from(r#"{"type":"ping","seq":1,"client_monotonic_us":2"#);
+    let mut n_foreign = 0;
+    for k in KNOWN_FIELDS.iter().filter(|k| !PING_FIELDS.contains(k)) {
+        foreign.push_str(&format!(r#","{k}":"v""#));
+        n_foreign += 1;
+    }
+    foreign.push('}');
+    assert_eq!(n_foreign, 17);
     for (name, p) in [
         ("deep", deep),
         ("wide", wide),
         ("keys", keys),
         ("dupes", dupes),
+        ("foreign", foreign),
     ] {
         let mut p = p.into_bytes();
         assert!(p.len() <= MAX_PAYLOAD, "{name}");
@@ -637,12 +649,22 @@ fn hostile_frames_allocate_little() {
         let (r, c) = count_allocs(|| d.decode(&mut inp));
         assert!(matches!(r, Ok(Some(_))), "{name}: {r:?}");
         eprintln!("{name}: {c:?}");
-        // Measured: at most 3 allocs and 8 reallocs per frame (the retained
-        // field vector, plus serde_json's one-byte-per-level skip stack
-        // that doubles to under 4 KiB for the deepest nesting). The old
-        // `Value` path made thousands of allocations per frame here.
-        assert!(c.allocs <= 4, "{name}: {c:?}");
-        assert!(c.reallocs <= 10, "{name}: {c:?}");
+        // Measured: skipped keys and values cost nothing, whether undeclared,
+        // declared by another message, or repeated. What remains is one
+        // vector per pass (the first pass retains `type` as a `String`, the
+        // second the ping's own fields, with `type` again a `String`), plus
+        // serde_json's one-byte-per-level skip stack, which doubles to under
+        // 4 KiB for the deepest nesting (reallocs). The old `Value` path made
+        // thousands of allocations per frame here.
+        // Measured: 4 allocs (6 with deep or many-object skipping, which
+        // adds serde_json's skip stack in each pass), 16 reallocs at most.
+        assert!(c.allocs <= 6, "{name}: {c:?}");
+        if name == "foreign" {
+            // 17 foreign string keys cost nothing: exactly the two vectors
+            // and two `type` strings (was 19 allocs when retained).
+            assert!(c.allocs <= 4, "{name}: {c:?}");
+        }
+        assert!(c.reallocs <= 18, "{name}: {c:?}");
     }
 }
 
@@ -813,5 +835,57 @@ fn goodbye_reason_matching_is_exact_and_unknown_is_receivable() {
             panic!("{r}")
         };
         assert_eq!(g.reason, GoodbyeReason::Unknown, "{r}");
+    }
+}
+
+#[test]
+fn foreign_declared_keys_are_syntax_only_on_first_occurrence() {
+    // `os` is declared by client_hello, not ping: its value is skipped, so an
+    // out-of-range number or lone surrogate decodes, first occurrence or not.
+    for v in ["1e999", r#""\ud800""#, "[1e999]", "null", "{}"] {
+        for body in [
+            format!(r#"{{"os":{v},"type":"ping","seq":1,"client_monotonic_us":2}}"#),
+            format!(r#"{{"type":"ping","seq":1,"client_monotonic_us":2,"os":{v}}}"#),
+            format!(r#"{{"type":"ping","os":{v},"seq":1,"client_monotonic_us":2,"os":{v}}}"#),
+        ] {
+            assert!(
+                matches!(dec(&body), Ok(ControlMessage::Ping(_))),
+                "{body}: {:?}",
+                dec(&body)
+            );
+        }
+    }
+    // The same value in the message type's own field is still rejected.
+    assert_eq!(
+        dec(r#"{"type":"ping","seq":1e999,"client_monotonic_us":2}"#),
+        Err(ProtocolError::MalformedJson)
+    );
+    assert_eq!(
+        dec(r#"{"type":"ping","seq":1,"client_monotonic_us":2,"last_rtt_us":"x","last_rtt_us":1}"#),
+        Err(ProtocolError::DuplicateField("last_rtt_us"))
+    );
+    // Syntax errors in a foreign declared key are still caught.
+    assert_eq!(
+        dec(r#"{"os":[1,,],"type":"ping","seq":1,"client_monotonic_us":2}"#),
+        Err(ProtocolError::MalformedJson)
+    );
+}
+
+#[test]
+fn every_message_field_is_in_known_fields() {
+    let lists = [
+        HELLO_FIELDS,
+        WELCOME_FIELDS,
+        FORMAT_FIELDS,
+        PING_FIELDS,
+        PONG_FIELDS,
+        GOODBYE_FIELDS,
+    ];
+    for f in lists.iter().flat_map(|l| l.iter()) {
+        assert!(KNOWN_FIELDS.contains(f), "{f} missing from KNOWN_FIELDS");
+    }
+    // And every known field belongs to some message.
+    for f in KNOWN_FIELDS {
+        assert!(lists.iter().any(|l| l.contains(f)), "{f} declared by none");
     }
 }
