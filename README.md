@@ -12,7 +12,7 @@ nothing here should be read as a feature you can use today.
 
 ## Goals
 
-* One `lanmixer` executable per OS. A TOML configuration file selects
+* One `lanmixer` executable per OS (macOS packaging pending spike S2). A TOML configuration file selects
   whether it runs as a server (the always-on mixer) or as a client (a
   capture-and-send node).
 * Lossless uncompressed transport: raw 32-bit float PCM over UDP, with no
@@ -20,8 +20,8 @@ nothing here should be read as a feature you can use today.
 * The server's output device is the only master clock. Each client stream
   gets its own jitter buffer and continuous asynchronous sample-rate
   conversion, so clock drift between machines does not cause clicks.
-* Latency goal: lanmixer adds <= N ms over local playback, with N (to be
-  determined by spike S1, story f69926). No latency figure is claimed
+* Latency goal: lanmixer adds ≤ N ms over local playback, where N is to be
+  determined by spike S1 (story f69926). No latency figure is claimed
   until that spike has measured it.
 * Real-time safety: no allocation, no locks and no unbounded blocking on
   audio threads.

@@ -1,12 +1,12 @@
 ---
 title: "Triage: Gate 2 non-blocking fixes from PR #2 (47cbe8)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-triage"
 created_at: "2026-12-01T15:19:12Z"
-updated_at: "2026-12-01T15:22:39Z"
+updated_at: "2026-12-01T15:23:19Z"
 ---
 ## Requirements
 
@@ -20,11 +20,14 @@ Non-blocking findings from the Gate 2 review of PR #2 (story 47cbe8).
 
 ## Acceptance
 
-- [ ] `git diff --check` is clean for CODE_OF_CONDUCT.md
-- [ ] README latency sentence reads as specified, using ≤
-- [ ] hw-report-template example includes `--as`
-- [ ] Verified with `git diff --check` and reading the diff (no cargo checks apply)
-- [ ] README single-binary statement qualified for macOS
+- [x] `git diff --check` is clean for CODE_OF_CONDUCT.md
+- [x] README latency sentence reads as specified, using ≤
+- [x] hw-report-template example includes `--as`
+- [x] Verified with `git diff --check` and reading the diff (no cargo checks apply)
+- [x] README single-binary statement qualified for macOS
 
 ## [fable] 2026-12-01 15:22 UTC · decision
 Gate 1: APPROVE with one clarification (README edit scope, no BOM).
+
+## [sonnet-triage] 2026-12-01 15:23 UTC · handoff
+Made the four edits: CODE_OF_CONDUCT.md trailing blank line removed, README latency sentence reworded with ≤, README single-binary line qualified for macOS, hw-report-template example now has --as. git diff --check clean; README is UTF-8 without BOM, LF endings.
