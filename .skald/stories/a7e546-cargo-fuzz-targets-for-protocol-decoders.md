@@ -1,12 +1,12 @@
 ---
 title: "cargo-fuzz targets for protocol decoders"
-status: "review"
-rank: 10
+status: "done"
+rank: 120
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["3c3e92", "8edbf8"]
 assignee: "sonnet-fuzz"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T17:56:31Z"
+updated_at: "2026-12-01T18:27:40Z"
 ---
 ## Requirements
 
@@ -57,3 +57,6 @@ Oracles: udp_decode decode never panics, payload len = frames*channels*4, datagr
 Licence finding: libfuzzer-sys 0.4.13 is "(MIT OR Apache-2.0) AND NCSA"; NCSA is not in deny.toml allow list. Not added; deny not extended to fuzz/ (cargo-deny only sees the root workspace); CONTRIBUTING states fuzz/ is unshipped tooling outside deny scope. Transitive arbitrary 1.5.0 comes with libfuzzer-sys (MIT OR Apache-2.0).
 
 Notes: libFuzzer requires the corpus dir to exist, so the documented commands mkdir -p it first. cargo deny is not installed on this Windows machine; the CI deny job passed. Local root checks (fmt, clippy -D warnings, test, doc -D warnings, all --locked) passed. CI on PR #34: ubuntu, windows, deny and all three fuzz smoke jobs pass; macOS was still pending at handoff. First CI run failed on ubuntu because the udp seeds used sin() (libm-dependent bytes); fixed by using exact f32 values.
+
+## [fable] 2026-12-01 18:27 UTC · decision
+Gate 2 (Fable): no code findings blocking; B1 was only 'merge dev and get ci-ok green' (macOS runner cancelled; branch 4 merges behind). Orchestrator merged origin/dev; reviewer had verified the merge passes tests and 60 s fuzz runs. Oracles verified strong; isolation, pins, seeds correct. Nits filed as 6d6e8b.
