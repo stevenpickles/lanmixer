@@ -1,11 +1,12 @@
 ---
 title: "SPEC follow-ups: post-re-phase TH-7/TH-10 exclusion, pause/resume bound"
-status: "ready"
-rank: 580
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-spec"
 created_at: "2026-12-01T19:28:19Z"
-updated_at: "2026-12-01T19:28:19Z"
+updated_at: "2026-12-01T19:52:35Z"
 ---
 ## Requirements
 
@@ -18,3 +19,9 @@ SPEC follow-ups from PR #44 (e103f6) Gate 2 targeted check (Fable), on the re-ph
 ## Acceptance
 
 - [ ] Items 1–3 applied; B.1 rows updated; note added on a24577 with the final wording
+
+## [claude] 2026-12-01 19:52 UTC · decision
+Gate 1: Fable-authored follow-up from PR #44 targeted check; treated as pre-reviewed (PLAN §3).
+
+## [claude] 2026-12-01 19:52 UTC · context
+Also decide (from PR #45 Gate 2): an EndOfStream arriving after a re-buffer is latched/complete discards the whole buffered tail (~70 ms in probe) because Priming+EOS discards before at then Idle. Should a re-buffered Priming play out to at instead? Update §5.3.4/§5.5.3 accordingly.
