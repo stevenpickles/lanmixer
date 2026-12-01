@@ -17,9 +17,10 @@ Section numbers 1–9 match the preliminary spec. PLAN cites SPEC §5, §7 and
   NOT hard-code a guess for such a value without a `TODO(Sx)` comment, and
   SPEC.md is updated when the spike reports.
 * *Provisional* marks a choice this document makes to close a gap that
-  PLAN and the Gate 1 decisions do not settle. Each one has a Skald
-  question note on `d28b0b`. Implement it as written until the question is
-  answered.
+  PLAN and the Gate 1 decisions do not settle. Every provisional choice is
+  listed in Appendix B. Implement it as written; it can change only by a
+  SPEC update. Choices that were raised as questions Q1–Q4 on `d28b0b` and
+  answered are recorded as *Ruled (Qn)* and are normative.
 * Rates are in Hz and durations in ms unless a unit is stated. "Frame"
   means one sample per channel. `round(x)` rounds half away from zero.
   `ceil` and `floor` are the usual integer functions.
@@ -91,8 +92,7 @@ accidents, stale sessions and resource exhaustion:
 
 ### 1.4 Non-goals for v1
 
-No compression; no authentication or encryption; IPv6 (*provisional*,
-§3.3); WASAPI exclusive mode; more than 2 channels per client stream;
+No compression; no authentication or encryption; IPv6 (§3.3); WASAPI exclusive mode; more than 2 channels per client stream;
 a timer-clocked silence or heartbeat fallback on the audio path (§6.2).
 
 ---
@@ -152,10 +152,10 @@ lanmixer/
     │       ├── lib.rs            # AudioCapture / AudioPlayback / DeviceInfo traits
     │       ├── mock.rs           # seeded oscillator, drift/jitter, virtual clock,
     │       │                     # WAV-file playback sink (§3.6)
-    │       ├── win_playback.rs   # cfg(windows): WASAPI shared-mode render (§6.1)
-    │       ├── win_capture.rs    # cfg(windows): loopback + keepalive (§6.2)
-    │       ├── macos_capture.rs  # cfg(macos): Process Tap (§6.4)
-    │       └── linux_capture.rs  # cfg(linux): PipeWire virtual sink (§6.3)
+    │       ├── win_playback.rs   # cfg(target_os = "windows"): WASAPI render (§6.1)
+    │       ├── win_capture.rs    # cfg(target_os = "windows"): loopback (§6.2)
+    │       ├── macos_capture.rs  # cfg(target_os = "macos"): Process Tap (§6.4)
+    │       └── linux_capture.rs  # cfg(target_os = "linux"): PipeWire sink (§6.3)
     ├── lanmixer/                 # lib + bin
     │   ├── src/
     │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
@@ -170,6 +170,7 @@ lanmixer/
     │   └── tests/                # integration tests (§7, M1)
     └── lanmixer-testkit/         # dev-only (publish = false), used as a dev-dependency
         └── src/
+            ├── lib.rs            # declares no_alloc, analysis
             ├── no_alloc.rs       # allocation-detecting test harness
             └── analysis.rs       # windowed FFT, THD+N, tone generators, alias measurement
 ```
@@ -213,6 +214,12 @@ uses 2 for usage errors); `1` runtime failure.
   `server.max_clients: 40 is out of range 1..=16`). Validation reports all
   errors it finds, not just the first.
 * Config parsing and validation MUST NOT `unwrap()` or `expect()` on input.
+* **Platform check.** Schema validation (parsing, types, ranges and
+  cross-key rules) does not depend on the OS, so both examples in
+  §3.4/§3.5 parse on every CI OS. A separate platform check rejects
+  `output_backend = "wasapi"` off Windows, and any `capture_mode` the
+  running OS does not support. It runs after schema validation, at
+  startup and in `--validate-config` (exit code 2). *Ruled (Q2).*
 * Validation is complete at startup. Runtime-only failures (an address
   that is not assigned to a local interface, a missing device) are reported
   when they happen, with the key path.
@@ -220,7 +227,7 @@ uses 2 for usage errors); `1` runtime failure.
 ### 3.3 Schema
 
 Types: `string`, `bool`, `int` (TOML integer), `float` (TOML float or
-integer, read as f64). "IPv4" means a dotted-quad IPv4 literal. *Provisional:*
+integer, read as f64). "IPv4" means a dotted-quad IPv4 literal. *Ruled (Q2):*
 v1 accepts IPv4 only; IPv6 is post-1.0. Ranges are inclusive. **Req** means
 required.
 
@@ -234,22 +241,22 @@ required.
 | `network.dscp_ef` | bool | `true` | — | opt | both | Mark control and audio sockets DSCP EF (46, TOS byte `0xB8`). Best effort (§4.D). |
 | `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (M5). Until M5 lands, `"auto"` passes validation but fails at runtime with a clear error. |
 | `server.output_device` | string | `"default"` | 1–256 chars | opt | server | Output device. `"default"` is the default console render endpoint. Otherwise the match is a case-insensitive exact friendly-name match first, then a unique case-insensitive substring match. No match or an ambiguous match is a startup error that lists the devices. |
-| `server.output_backend` | string | `"wasapi"` | `"wasapi"`, `"wav"` | opt | server | `"wav"` is the test backend of §3.6. `"wasapi"` is valid only on Windows. *Provisional.* |
-| `server.target_latency_ms` | float | **none** | 2.0–50.0 | opt | server | **Floor** for the adaptive per-client buffer target: `effective = max(target_latency_ms, observed_burst + render_period + 2 ms)` (§5.6.4). If absent, the adaptive term alone applies. |
+| `server.output_backend` | string | `"wasapi"` | `"wasapi"`, `"wav"` | opt | server | `"wav"` is the test backend of §3.6. Schema validation accepts both values on every OS. Choosing `"wasapi"` on a non-Windows OS fails the platform check (§3.2), not the parse. *Ruled (Q2).* |
+| `server.target_latency_ms` | float | **none** | 2.0–50.0 | opt | server | **Floor** for the adaptive per-client buffer target: `max(target_latency_ms, observed_burst + render_period + 2 ms)`, further floored by the low-watermark margin (§5.6.4). If absent, the adaptive term alone applies. |
 | `server.max_clients` | int | `8` | 1–16 | opt | server | Number of pre-allocated slots (§5.3). Valid `client_id` values are `0..max_clients`. |
-| `server.master_gain_db` | float | `0.0` | −60.0–+6.0 | opt | server | Master bus gain applied before the limiter (§5.9). *Provisional.* |
+| `server.master_gain_db` | float | `0.0` | −60.0–+6.0 | opt | server | Master bus gain applied before the limiter (§5.9). *Ruled (Q2).* |
 | `server.limiter_ceiling_db` | float | `-0.3` | −20.0–0.0 | opt | server | Limiter ceiling in dBFS (§5.9). |
-| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*provisional*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (M5). Accepted but unused before M5. |
+| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (M5). Accepted but unused before M5. |
 | `server.clients.<name>` | table | — | `<name>` follows the client-name rule below | opt | server | Saved defaults for the client with that `client_name`. |
 | `server.clients.<name>.gain_db` | float | `0.0` | −60.0–+12.0 | opt | server | Initial strip gain (§5.8). |
 | `server.clients.<name>.muted` | bool | `false` | — | opt | server | Initial mute state. |
-| `server.clients.<name>.pan` | float | `0.0` | −1.0–+1.0 | opt | server | Initial pan/balance (§5.8). *Provisional.* |
+| `server.clients.<name>.pan` | float | `0.0` | −1.0–+1.0 | opt | server | Initial pan/balance (§5.8). *Ruled (Q2).* |
 | `server.wav.path` | string | — | Non-empty file path | Req if `output_backend = "wav"`; forbidden otherwise | server | WAV file the test sink writes (§3.6). |
 | `server.wav.sample_rate` | int | `48000` | §4.C rate set | opt | server | Test sink's `fs_out`. |
-| `server.wav.block_frames` | int | `480` | 16–4096 | opt | server | Test sink render block size. |
+| `server.wav.block_frames` | int | `480` | 16–4096, and `block_frames / sample_rate ≤ 40 ms` (≤ 1764 at 44.1 kHz, ≤ 1920 at 48 kHz) | opt | server | Test sink render block size. |
 | `client.name` | string | — | Client-name rule | Req | client | Stable human-readable identity; sent as `client_hello.client_name`. |
 | `client.packet_duration_ms` | float | `1.0` | Exactly `1.0` or `2.0` | opt | client | Nominal packet duration, which sets the packetizer's maximum packet size (§4.B.6). |
-| `client.capture_mode` | string | `"auto"` | `"auto"`, `"process_tap"`, `"loopback"`, `"pipewire_sink"`, `"mock"` | opt | client | Capture backend. `"auto"` picks `loopback` on Windows, `process_tap` on macOS and `pipewire_sink` on Linux. A mode not supported on the running OS is a validation error. `"mock"` is the test source of §3.6. |
+| `client.capture_mode` | string | `"auto"` | `"auto"`, `"process_tap"`, `"loopback"`, `"pipewire_sink"`, `"mock"` | opt | client | Capture backend. `"auto"` picks `loopback` on Windows, `process_tap` on macOS and `pipewire_sink` on Linux. A mode not supported on the running OS fails the platform check (§3.2), not the parse. `"mock"` is the test source of §3.6. |
 | `client.capture_device` | string | `"default"` | 1–256 chars | opt | client | Windows: the render endpoint to loopback (`"default"` follows the default console endpoint; other values match like `output_device`). Linux: the virtual sink's `node.name` (`"default"` means `"lanmixer"`). macOS: ignored, with a `warn` log if it is not `"default"`. |
 | `client.mute_local_output` | bool | `false` | — | opt | client | macOS only: tap with `CATapMuteBehavior.mutedWhenTapped`. Ignored on other OSes, with a `warn` log if it is `true`. |
 | `client.reconnect_backoff_ms` | int | `500` | 100–5000 | opt | client | Initial reconnect delay. It doubles after each failure, up to a fixed cap of 5000 ms (§4.A.6). |
@@ -257,7 +264,7 @@ required.
 | `client.mock.level_dbfs` | float | `-20.0` | −120.0–0.0 | opt | client | Mock tone peak level. |
 | `client.mock.sample_rate` | int | `48000` | §4.C rate set | opt | client | Mock stream rate. |
 | `client.mock.channels` | int | `2` | 1, 2 | opt | client | Mock channel count. |
-| `client.mock.block_frames` | int | `480` | 16–4096 | opt | client | Mock capture block size. |
+| `client.mock.block_frames` | int | `480` | 16–4096, and `block_frames / sample_rate ≤ 40 ms` (≤ 1764 at 44.1 kHz, ≤ 1920 at 48 kHz) | opt | client | Mock capture block size. |
 | `client.mock.drift_ppm` | float | `0.0` | −1000.0–+1000.0 | opt | client | Mock clock error relative to the wall clock. |
 
 **Client-name rule:** 1–32 characters from `[A-Za-z0-9._-]`. Names are
@@ -327,7 +334,7 @@ mute_local_output = true        # macOS only
 reconnect_backoff_ms = 500      # initial backoff; doubles up to 5000 ms
 ```
 
-### 3.6 Test backends (*provisional*)
+### 3.6 Test backends (*Ruled (Q2)*)
 
 The walking skeleton (story `9e8f77`) and the integration tests run the
 real server and client runtimes on all three CI OSes without audio
@@ -340,7 +347,10 @@ hardware:
 * **Server `output_backend = "wav"`** uses the `[server.wav]` render sink.
   It pulls `block_frames` frames every `block_frames / sample_rate`
   seconds of wall clock and writes 2-channel 32-bit float WAV to
-  `server.wav.path`. It reports a render period of `block_frames`.
+  `server.wav.path`. It reports a render period of `block_frames`. The
+  sink writes the RIFF header with placeholder sizes when it opens the
+  file and **finalizes the RIFF and `data` chunk sizes on clean
+  shutdown**. A file left by a crash may have unfinalized sizes.
 * In unit tests, the same mock types run on the virtual clock from
   `lanmixer-audio::mock` instead of the wall clock.
 
@@ -377,6 +387,12 @@ bytes.
   is a `protocol_error`. An integer field MUST be a JSON integer with no
   fraction or exponent.
 * An **unknown `type`** is a `protocol_error`.
+* **Version first.** The receiver of `client_hello` (the server) or of
+  `server_welcome` (the client) first decodes only `type` and
+  `protocol_version`. If `protocol_version ≠ 1`, the result is
+  `version_mismatch`, even when other fields are missing or malformed,
+  because a future version may change them. The full decode, and any
+  `protocol_error`, happens only for version 1.
 * Integer types: `u8` 0–255, `u16` 0–65535, `u32` 0–4294967295, and `u64`
   0–2⁶⁴−1. Field tables may narrow these ranges.
 
@@ -460,7 +476,7 @@ connection.
 | `bad_format` | server | `sample_rate`, `channels` or `sample_format` is outside §4.C |
 | `timeout` | either | Hello deadline, heartbeat loss, partial-frame deadline, or a 3 s data-plane stall (§5.3.4) |
 | `protocol_error` | either | Framing violation, malformed JSON, unknown `type`, a message invalid in the current state, or a bad field |
-| `name_in_use` | server | `client_name` is held by a live session with a **different** `client_uuid` (*provisional*) |
+| `name_in_use` | server | `client_name` is held by a live session with a **different** `client_uuid` (*Ruled (Q3)*) |
 | `replaced` | server | Sent on the **old** session when a new `client_hello` arrives with the same `client_uuid` |
 | `shutdown` | either | Normal shutdown |
 
@@ -495,12 +511,15 @@ Example frames (payloads):
    within **2 s** of accept. Otherwise the server sends `goodbye`
    (`timeout` or `protocol_error`) and closes.
 2. **Validate the hello**, in this order:
-   * `protocol_version ≠ 1` → `version_mismatch` with a `message` stating
-     "server supports protocol_version 1".
+   * `protocol_version ≠ 1` (decoded first, §4.A.2) → `version_mismatch`
+     with a `message` stating "server supports protocol_version 1".
    * Format outside §4.C → `bad_format`.
    * A live session with the same `client_uuid` exists → that old session
-     gets `goodbye replaced` and is released (§5.3), then the new session
-     continues.
+     gets `goodbye replaced` and is released (§5.3). The server then waits
+     up to **200 ms** for that slot's render ack (Releasing → Free) before
+     it checks for a free slot. A reconnect therefore normally gets the
+     freed slot, not `server_full`. If no ack arrives within 200 ms, the
+     checks below continue anyway.
    * A live session with the same `client_name` and a different UUID
      exists → `name_in_use`.
    * No Free slot → `server_full`.
@@ -648,14 +667,27 @@ like any other late datagram.
 **`END_OF_STREAM`.** The datagram's frames are the last of the current
 timeline. The receiver plays out what is buffered, fades out at the end
 (§5.5.3), and puts the stream in **Idle**. Idle is not a stall: the 50 ms
-and 3 s stall timers (§5.3.4) are suspended. The next accepted datagram
-starts a new timeline, whether or not it has `RESET_STREAM`. A client
-sends `END_OF_STREAM` (1) on the last datagram before `goodbye shutdown`,
-(2) on the last datagram before a `format_update`, and (3) when its
-capture source stops delivering frames for a reason the client can
-observe. In case (3), if the client has no frames left to send, it sends a
-single-frame datagram containing 0.0 samples with `END_OF_STREAM` set.
-Clients MUST NOT send anything on a timer to replace missing capture data.
+and 3 s stall timers (§5.3.4) are disarmed. The next accepted datagram
+starts a new timeline, whether or not it has `RESET_STREAM`, and re-arms
+the timers. A client sends `END_OF_STREAM`:
+
+1. on the last datagram before `goodbye shutdown`;
+2. on the last datagram before a `format_update`;
+3. when its capture source stops delivering frames for a reason the client
+   can observe. If the client has no frames left to send, it sends a
+   single-frame datagram of 0.0 samples with `END_OF_STREAM` set (the
+   *EOS marker*).
+
+In case 3, the EOS marker is sent **3 times, back to back, with identical
+bytes (the same `seq`)**. This is the one exception to "each datagram
+increments `seq`". It makes it unlikely that one lost datagram leaves the
+slot armed for the 3 s stall release. The receiver drops copies 2 and 3
+as duplicates (§5.4 step 4).
+
+A new session starts Idle-equivalent (§5.3.4). A client with no capture at
+session start sends nothing until it has captured frames, and it does
+**not** send an EOS marker. Clients MUST NOT send anything on a timer to
+replace missing capture data. *Ruled (Q3).*
 
 #### 4.B.5 `stream_epoch` and the FormatUpdate-vs-UDP race
 
@@ -711,8 +743,8 @@ All `k` datagrams differ in size by at most one frame, and every size is
 When `n = nominal`, this reduces to the Gate 1 rule: "if nominal > max,
 split into `ceil(nominal / max)` packets differing by ≤ 1 frame". The
 general form also covers capture blocks that are not a multiple of
-`nominal`, such as a 1024-frame PipeWire quantum. *Provisional (question
-filed):* the sender does not hold frames back to fill a nominal packet.
+`nominal`, such as a 1024-frame PipeWire quantum. *Ruled (Q1):* the
+sender does not hold frames back to fill a nominal packet.
 Each drained block is sent at once, which adds no latency.
 
 **Worked examples, one nominal block (`n = nominal`):**
@@ -765,11 +797,20 @@ stream rate × channels, **192000 Hz × 2 channels**, so a format change
 never allocates (§5.3.2).
 
 A client whose capture source delivers a format outside this table MUST
-convert it before sending. More than 2 channels are downmixed to stereo:
-`L = FL + 0.7071·FC + 0.7071·SL`, `R = FR + 0.7071·FC + 0.7071·SR`, where
-SL/SR fall back to BL/BR and LFE is discarded. This is *provisional*.
-A client that cannot get a supported rate logs an error and retries the
-capture init every 5 s without connecting.
+convert it before sending (*Ruled (Q4)*). More than 2 channels are
+downmixed to stereo:
+
+```text
+L = FL + 0.7071·FC + 0.7071·SL + 0.7071·BL
+R = FR + 0.7071·FC + 0.7071·SR + 0.7071·BR
+```
+
+A term whose channel is absent from the source is omitted. For example,
+5.1 with side channels has no BL/BR terms, and 7.1 uses all of them. LFE
+is discarded. There is **no normalization**: the server's ±4.0 ingest
+clamp (§5.2) and the limiter (§5.9) cover the headroom. A client that
+cannot get a supported rate logs an error and retries the capture init
+every 5 s without connecting.
 
 ### 4.D Socket options and threads
 
@@ -870,6 +911,7 @@ they can never tear. A suggested packing:
 | `state_gen: AtomicU64` | state (u8: Free=0, Active=1, Releasing=2) and generation (u32) | control thread | network, render |
 | `session: AtomicU64` | `session_id` (u32) and peer IPv4 (u32) | control thread | network |
 | `format: AtomicU64` | `fs_in` (u32), channels (u8), epoch (u8) | control thread | network |
+| `stalled_since: AtomicU64` | `0` = not stalled; otherwise the last accepted datagram's time, as monotonic µs since server start plus 1 (§5.3.4) | network thread | control thread |
 | `render_ack: AtomicU32` | the last generation for which the render thread finished a release | render thread | control thread |
 | strip command words | gain, mute and pan targets, each tagged with the generation | control thread / API | render thread |
 | telemetry words | §5.12 | network / render | telemetry reader |
@@ -905,7 +947,7 @@ Slot states (control-plane view):
 | Free | Valid `client_hello`, slot chosen (§4.A.5) | Active | Write `session` and `format` (epoch 0). Generation += 1. Store `state_gen` (Release). Load saved strip defaults by name. Send `server_welcome`. |
 | Active | `format_update` accepted | Active | Store the new `format` word. The generation is unchanged. |
 | Active | `goodbye`, EOF, I/O error, heartbeat timeout, `replaced`, server shutdown | Releasing | Store `state_gen` (Releasing, same generation). The network thread drops all datagrams for the slot from then on. |
-| Active | **3 s** with no accepted datagram while the stream is not Idle (data-plane stall) | Releasing | Send `goodbye timeout`, close the TCP connection. |
+| Active | The control thread's poll (every ≤ 100 ms) finds `stalled_since ≠ 0` and `now − stalled_since ≥ 3 s` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
 | Releasing | `render_ack == generation` | Free | The slot can be reused. |
 | Releasing | No render ack within 100 ms **and** the render thread reports no device open | Free | Safety valve for when the render loop is not running at all. |
 
@@ -919,20 +961,38 @@ Stream states (render-side view of an Active slot):
 | **Stalled** | silence | Discards everything available | Next `Reset` → Priming. |
 | **Idle** | silence | Discards up to `EndOfStream.at` | Next `Reset` → Priming. |
 
-**Data-plane stall rules:**
+A new session starts **Idle-equivalent**. Until the first `Reset` of the
+session reaches the render thread, the slot renders silence and consumes
+nothing.
 
-* The network thread records the time of the last accepted datagram. If
-  **50 ms** pass without one while the stream is not Idle, it pushes no
-  event, but it marks its tracking as *Unprimed* (§5.4). The next datagram
-  then starts a new timeline with a `Reset`. On the render side, the
-  output has already faded through the low watermark (§5.5.1): the fade
-  starts within (target − low watermark) of the last frame and completes
-  2 ms later, so in all cases output reaches silence **no later than
-  50 ms + 2 ms** after the last accepted datagram. When the concealment
-  debt passes 50 ms, the render thread moves to Stalled and abandons the
-  timeline.
-* At **3 s** without an accepted datagram (not in Idle), the slot is
-  freed: Active → Releasing → Free, with `goodbye timeout`.
+**Data-plane stall rules.** The network thread owns stall detection. The
+control thread owns the release.
+
+* **Arming.** The ingest tracking record has an `idle` flag (§5.4). It is
+  `true` for a new session, set to `false` when a datagram is accepted, and
+  set to `true` again by `END_OF_STREAM`. The stall timers run only while
+  `idle = false`. A fresh session therefore never stalls before its first
+  datagram, and the timers re-arm when the stream leaves Idle.
+* **50 ms.** On every loop pass (after each datagram, or on the 5 ms receive
+  timeout), the network thread checks each Active slot. If `idle = false`
+  and `now − last_accept_time ≥ 50 ms`, it sets `new_timeline = true`
+  (§5.4), so the next accepted datagram starts a new timeline with a
+  `Reset`. It also publishes the per-slot atomic `stalled_since` =
+  `last_accept_time`, encoded as monotonic µs since server start plus 1,
+  so that `0` means "not stalled". Accepting a datagram, or entering
+  Idle, stores `stalled_since = 0`.
+* **Output.** On the render side, the output fades through the low
+  watermark (§5.5.1) once the buffered audio drains. Let `buffered_ms` be
+  the fill when the last datagram was accepted. Output is silent no later
+  than `buffered_ms + 2 ms` after that datagram. This is within
+  **50 ms + 2 ms** whenever `buffered_ms ≤ 50 ms`. The target can be up to
+  100 ms (§5.6.4), and in that case the buffered audio plays out first. When
+  the concealment debt passes 50 ms, the render thread moves to Stalled and
+  abandons the timeline.
+* **3 s.** The control thread polls `stalled_since` for every Active slot
+  at least every 100 ms. When `stalled_since ≠ 0` and
+  `now − stalled_since ≥ 3 s`, it releases the slot (Active → Releasing →
+  Free) and sends `goodbye timeout`.
 
 **Render-side release:** when the render thread sees `Releasing` with
 generation `g`, it fades the slot out over 2 ms if it was audible, stops
@@ -947,29 +1007,51 @@ in Priming.
 
 ### 5.4 Stream ingest (amendment 7)
 
-Ingest runs on the network thread, one tracking record per slot:
-`unprimed: bool`, `gen`, `epoch`, `expected_seq`, `next_frame`,
-`late_run`, a 64-bit receive bitmap, and `last_accept_time`. For each
-datagram that passes §4.B.3:
+Ingest runs on the network thread. It keeps one tracking record per slot:
+
+| Field | Meaning |
+| :--- | :--- |
+| `gen` | The slot generation this record is bound to |
+| `epoch` | The stream epoch last seen |
+| `seq_synced: bool` | `false` = the next datagram skips the seq check and sets the baseline |
+| `new_timeline: bool` | `true` = the next accepted datagram starts a timeline (`Reset`) |
+| `idle: bool` | `true` = stall timers disarmed (§5.3.4) |
+| `expected_seq`, `next_frame` | Sequence and timeline expectations |
+| `late_run` | Consecutive datagrams dropped as late or duplicate |
+| bitmap | Receive bitmap of the 64 seqs before `expected_seq` |
+| `last_accept_time` | Monotonic time of the last accepted datagram |
+
+For each datagram that passes §4.B.3:
 
 1. **Slot and session.** If `client_id ≥ max_clients`, or the slot state is
    not Active, or `session_id` differs, or the source IP ≠ the session peer
    IP: drop, and count `unknown_session` (a global counter).
 2. **Generation.** If the slot generation ≠ `tracking.gen`, reset the
-   tracking record for the new generation with `unprimed = true`.
+   tracking record for the new generation with `seq_synced = false`,
+   `new_timeline = true` and `idle = true`.
 3. **Epoch and channels.** Load the `format` word. If
    `stream_epoch ≠ format.epoch`: drop, count `wrong_epoch`. If header
    `channels ≠ format.channels`: drop, count `malformed`. If
-   `tracking.epoch ≠ format.epoch`: set `tracking.epoch`, `unprimed = true`.
-4. **Sequence.** If not `unprimed`, compute `ds = delta(seq, expected_seq)`:
+   `tracking.epoch ≠ format.epoch`: set `tracking.epoch`, and set
+   `new_timeline = true`.
+4. **Sequence.** The seq check is skipped **only** when
+   `seq_synced = false`, which happens on a new generation or after a
+   `late_run` recovery. It is **not** skipped merely because a new timeline
+   is pending (after an epoch change, `END_OF_STREAM` or a stall), because
+   `seq` is continuous for the whole session. If `seq_synced`, compute
+   `ds = delta(seq, expected_seq)`:
    * `ds < 0`: **drop** (an SPSC ring cannot reorder). If the bitmap shows
      `seq` as already received, count `duplicate`, otherwise count `late`.
-     `late_run += 1`. If `late_run ≥ 64`, set `unprimed = true`, which
-     recovers from a sender whose `seq` went backwards. Stop here.
+     `late_run += 1`. If `late_run ≥ 64`, set `seq_synced = false` and
+     `new_timeline = true`, which recovers from a sender whose `seq` went
+     backwards. Stop here.
    * Otherwise `late_run = 0`.
-5. **Timeline.** If `unprimed`, or `RESET_STREAM` is set: **start a
-   timeline**. Push `Reset{at: W, gen, fs_in, channels, epoch}`, write the
-   payload, and set `unprimed = false`. Otherwise compute
+
+   If not `seq_synced`, set `ds = 0` and `seq_synced = true`.
+5. **Timeline.** Set `idle = false` and `stalled_since = 0`. If
+   `new_timeline`, or `RESET_STREAM` is set: **start a timeline**. Push
+   `Reset{at: W, gen, fs_in, channels, epoch}`, write the payload, set
+   `new_timeline = false`, and add `ds` to `lost`. Otherwise compute
    `fd = delta(frame_index, next_frame)` and `G = round(fs_in × 0.050)`:
 
    | `ds` | `fd` | Action |
@@ -979,15 +1061,17 @@ datagram that passes §4.B.3:
    | > 0 | ≤ 0 | Inconsistent (seq advanced but frames did not): start a timeline, count `timeline_reset`. |
    | 0 | < 0 | Overlap: start a timeline, count `timeline_reset`. |
 
-   In every case, set `expected_seq = seq + 1` and
-   `next_frame = frame_index + frame_count` (wrapping), and mark `seq` in
-   the bitmap.
+   In every case except an overrun (step 6), set `expected_seq = seq + 1`
+   and `next_frame = frame_index + frame_count` (wrapping), and mark `seq`
+   in the bitmap.
 6. **Write** means: sanitize each sample (§5.2), up-mix mono to `[s, s]`,
    push to the ring, and `W += frames`. If the free space is
    < `frame_count`, drop the datagram, count `overrun`, and do not update
    `expected_seq`/`next_frame`. The next datagram then shows a gap.
 7. **`END_OF_STREAM`:** after writing, push `EndOfStream{at: W}` and set
-   `unprimed = true`.
+   `new_timeline = true`, `idle = true` and `stalled_since = 0`. A repeated
+   copy of the EOS datagram has the same `seq`, so step 4 drops it as a
+   `duplicate` (§4.B.4).
 8. Update `last_accept_time`, the arrival DLL (§5.6.2) and the burst
    estimator (§5.6.4), then publish `W` (Release).
 
@@ -1010,16 +1094,30 @@ gain step per output frame is therefore at most `1/F`. This meets TH-14.
 
 ```text
 W_low = ceil((2 ms + T_block) × fs_in / 1000) + H
+      = ceil((2·fs_out + 1000·B) × fs_in / (1000·fs_out)) + H    (integer form)
 ```
 
-`T_block` is the render period in ms and `H` is the ASRC look-ahead in
-input frames (`TBD (spike S4)`). Example with `H` left symbolic: 48 kHz
-input with a 10 ms render period gives `W_low = 576 + H` frames.
+`T_block = B / fs_out × 1000` is the render period in ms, where `B` is the
+render period in output frames. `H` is the ASRC look-ahead in input frames
+(`TBD (spike S4)`). Compute `W_low` with the integer form, so that exact
+products do not round up by a frame. Examples, with `H` left symbolic:
+
+* 48 kHz input, 10 ms render period (B = 480 at 48 kHz):
+  `W_low = 576 + H` frames.
+* 48 kHz input, B = 128 at 48 kHz: `W_low = 96 + 128 = 224 + H`.
+* 44.1 kHz input, 10 ms render period: `ceil(529.2) = 530 + H`.
 
 At the start of each render block in Streaming, if the available frames
-(`W − R`, excluding any frames past a pending `EndOfStream.at`) are below
-`W_low`, the render thread starts a fade-out of `F` frames and then enters
-**Concealing**.
+`W − R` are below `W_low`, the render thread starts a fade-out of `F`
+frames and then enters **Concealing**.
+
+**Exemption for a known end of timeline.** If an `EndOfStream{at}` or a
+same-generation `Reset{at}` is pending and `R < at`, the frames up to
+`at` are a known final segment, and the low watermark does not apply to
+them. The render thread does not enter Concealing. It plays through to
+`at` with the fade-out scheduled to reach 0 at `at` (§5.5.3). Where the
+ASRC look-ahead window extends past `at`, it reads zeros instead of
+waiting for frames.
 
 #### 5.5.2 Concealing
 
@@ -1046,7 +1144,8 @@ what guarantees a full 2 ms fade.
   the timeline exact). Fade in from the first output frame whose window
   lies wholly at or after `at + len`.
 * **`EndOfStream{at}`:** play through to `at`, with the fade-out reaching
-  0 at `at`. Then go Idle.
+  0 at `at`. Then go Idle. If the event is processed while Concealing or
+  Stalled, discard the frames before `at` and go Idle.
 * **`Reset{at, generation, …}`:**
   * if `generation ≠` the bound generation (a new session): discard all
     frames before `at`, bind the generation, load the format, reset clock
@@ -1118,31 +1217,48 @@ and makes the loop warble.
 #### 5.6.4 Adaptive buffer target (amendment 1)
 
 ```text
-target_ms = max(target_latency_ms (if configured), observed_burst_ms + render_period_ms + 2.0)
-target_frames = ceil(target_ms × fs_in / 1000)
+plan_ms       = max(target_latency_ms (if configured), observed_burst_ms + render_period_ms + 2.0)
+plan_frames   = ceil(min(plan_ms, 100) × fs_in / 1000)
+burst_frames  = ceil(observed_burst_ms × fs_in / 1000)
+floor_frames  = burst_frames + W_low + round(fs_in / 1000)        (W_low from §5.5.1)
+target_frames = max(plan_frames, floor_frames)
+target_ms     = target_frames / fs_in × 1000                       (used by the PI error, §5.6.3)
 ```
+
+`plan_ms` is the PLAN §6 formula. `floor_frames` is an additional `max`
+over it, with no other change to it. **Why a floor is needed:** the
+arrival DLL tracks the write index after each write, so just before a
+burst arrives the raw fill is about `target − burst`. With the PLAN term
+alone, that is `render_period + 2 ms`. But
+`W_low = render_period + 2 ms + H`, which counts the same 2 ms again and
+adds `H` on top. A locked stream would then dip below the low watermark
+before every burst and conceal for no reason. The floor keeps the
+pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
 
 * `observed_burst_ms` is the largest interval between consecutive accepted
   datagrams in the trailing 10 s window. Intervals that span a `Gap`,
-  `Reset` or stall are excluded. Before 10 s of data exist, it is
+  `Reset` or stall are excluded, so the value is at most 50 ms. Before
+  10 s of data exist, it is
   `max(window so far, capture_block_frames / fs_in × 1000)`.
-* `render_period_ms` is the output device period (WASAPI engine period, or
-  `block_frames` for the WAV sink) divided by `fs_out`.
-* `target_frames` is never below `W_low + round(fs_in / 1000)` (§5.5.1),
-  so a primed stream does not start below the low watermark
-  (*provisional*).
-* The target is capped at 100 ms. A rise in the target applies at once; a
-  fall takes effect through the 10 s window. The PI loop tracks target
-  changes; the target itself never steps the read position.
+* `render_period_ms` is `B / fs_out × 1000`, where `B` is the output device
+  period in frames (the WASAPI engine period, or `block_frames` for the
+  WAV sink).
+* The 100 ms cap applies to `plan_ms`. The floor wins over the cap. Its
+  largest value (a 50 ms burst, plus `W_low` and 1 ms) still fits the
+  ring (§5.3.1).
+* A rise in the target applies at once. A fall takes effect through the
+  10 s window. The PI loop tracks target changes, and the target itself
+  never steps the read position.
 
-Worked examples (no floor configured):
+Worked examples, with `H` left symbolic and computed exactly (integer or
+rational arithmetic):
 
-* 10 ms loopback bursts and a 10 ms render period: 10 + 10 + 2 =
-  **22 ms** (971 frames at 44.1 kHz: 22 × 44.1 = 970.2, rounded up).
-* 128-frame bursts at 48 kHz (2.667 ms) and a 128-frame render period:
-  2.667 + 2.667 + 2 = **7.33 ms** (352 frames).
-* With `target_latency_ms = 10.0` in the second case: max(10, 7.33) =
-  **10 ms**.
+| Case | `plan_ms` → `plan_frames` | `burst_frames` + `W_low` + 1 ms | `target_frames` |
+| :--- | :--- | :--- | :--- |
+| 44.1 kHz in, 48 kHz out, 10 ms bursts, B = 480 (10 ms) | 10 + 10 + 2 = 22 ms → ceil(970.2) = 971 | 441 + (530 + H) + 44 = 1015 + H | **1015 + H** (23.02 ms + H) |
+| 48 kHz in and out, 10 ms bursts, B = 480 | 22 ms → 1056 | 480 + (576 + H) + 48 = 1104 + H | **1104 + H** (23.0 ms + H) |
+| 48 kHz in and out, 128-frame bursts (2.667 ms), B = 128 | 2.667 + 2.667 + 2 = 7.33 ms → 352 | 128 + (224 + H) + 48 = 400 + H | **400 + H** (8.33 ms + H) |
+| Same, with `target_latency_ms = 10.0` | max(10, 7.33) = 10 ms → 480 | 400 + H | **max(480, 400 + H)**: 480 when H ≤ 80 |
 
 ### 5.7 ASRC (amendment 6)
 
@@ -1168,7 +1284,7 @@ Per slot, at `fs_out`, after the ASRC and the fades:
 * **Gain:** `gain_db` from −60 to +12 dB, converted to linear amplitude
   and ramped (§5.5.4).
 * **Mute:** a ramp to 0 (§5.5.4).
-* **Pan / balance law** (*provisional*). For `p ∈ [−1, 1]`:
+* **Pan / balance law** (*Ruled (Q2)*). For `p ∈ [−1, 1]`:
   `gL = min(1, 1 − p)` and `gR = min(1, 1 + p)`. At the center both are
   unity, so a mono source (already `L = R`) reaches both outputs at
   unity. At `p = −1`, the right channel is 0.
@@ -1183,11 +1299,16 @@ Per slot, at `fs_out`, after the ASRC and the fades:
    attack, release time constant 100 ms. For each frame:
    * `x_dB = 20·log10(max(|L|, |R|))`. Let `C = limiter_ceiling_db` and
      the knee width `K = 4 dB`.
-   * Static curve: `y = x` for `x < C − K/2`;
+   * Static curve: `y = x` for `x < C − K/2` (so `g_t = 0 dB`);
      `y = x − (x − C + K/2)² / (2K)` for `C − K/2 ≤ x ≤ C + K/2`; and
      `y = C` for `x > C + K/2`. The curve is continuous and monotonic, and
      its maximum is `C`.
-   * The target gain is `g_t = y − x` (≤ 0 dB). If `g_t < g`, set
+   * The target gain is `g_t = 0 dB` for `x < C − K/2`, **including
+     silence**: a zero peak gives `x = −∞`, where the knee formula would
+     produce NaN, and `f32::clamp` passes NaN through. Implementations MUST
+     take the `x < C − K/2` branch for a zero peak (compare the linear
+     peak against `10^((C − K/2)/20)` before taking a logarithm).
+     Otherwise `g_t = y − x` (≤ 0 dB). If `g_t < g`, set
      `g = g_t` at once (attack). Otherwise
      `g = g_t + (g − g_t)·exp(−1 / (0.1 · fs_out))` (release). Apply the
      same `g` to both channels.
@@ -1323,9 +1444,11 @@ non-real-time thread logs a periodic summary.
   bundle), TCC behavior when launched from Terminal versus `launchd`, and
   the tap stream format are `TBD (spike S2)`.
 * **TCC denial produces silent zeros, so it MUST be detected.** The
-  detection method is `TBD (spike S2)`. Required behavior (*provisional*):
-  log an error that names the permission and how to grant it, send
-  `END_OF_STREAM`, and re-check every 5 s.
+  detection method is `TBD (spike S2)`. Required behavior (*provisional*
+  until S2; Q4): log an error that names the permission and how to grant
+  it, send `END_OF_STREAM` **once** (the case-3 EOS marker of §4.B.4, not
+  repeated on each recheck), keep the control session up, and re-check
+  every 5 s.
 * The IOProc only pushes into the SPSC ring (§5.1).
 
 ### 6.5 Client pipeline (all OSes)
@@ -1380,9 +1503,17 @@ Exit gates are judged at Gate 3 (PLAN §3).
   5. **Integration scenarios** (`crates/lanmixer/tests/`, mock backend,
      deterministic by seed): +100 ppm, −100 ppm, 44.1 kHz → 48 kHz and
      96 kHz → 48 kHz. Each runs with capture/render block I/O of 48, 128,
-     480 and 1024 frames, and each also runs with 2 % random loss, a
-     20 ms burst loss, and NaN/Inf/1e30 injection. The assertions are
-     **TH-6 to TH-15**. Durations follow **TH-16**.
+     480 and 1024 frames.
+     * **Loss-free runs** assert **TH-6 to TH-12**.
+     * **Loss and injection runs** repeat each scenario with 2 % random
+       loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. A 20 ms burst
+       necessarily enters Concealing and counts an underrun, so these runs
+       assert **TH-9 and TH-13 to TH-15**, plus "no underruns other than
+       those caused by the injected loss". Every entry into Concealing
+       must be attributable to an injected loss event: it starts no
+       earlier than that event and no later than `target_ms + T_block`
+       after it.
+     * Durations follow **TH-16**.
   6. ASRC: TH-1 to TH-4, measured with `lanmixer-testkit::analysis`.
   7. No-alloc harness on every hot path in §5.1.
 * **Exit gate:** review of protocol, config, DSP math and real-time
@@ -1509,10 +1640,28 @@ Numeric thresholds: §5.11 (TH-1 to TH-16), used in §7.
 | OI-10 | HTTP/WS API schema | Placeholder (story `15cc70`, M5) |
 | OI-11 | PSK/HMAC authentication | Placeholder (story `fe8f85`, post-1.0) |
 
-*Provisional* choices awaiting answers to the questions on `d28b0b`: the
-packetizer drains whole blocks without hold-back (§4.B.6); the test
-backends and `output_backend`/`mock`/`wav` keys (§3.6); IPv4-only, a
-loopback-only `api_bind`, and the `master_gain_db` and `pan` keys with the
-balance law (§3.3, §5.8); `name_in_use` (§4.A.3); the stall, Idle and 3 s
-free semantics (§5.3.4); the >2-channel client downmix (§4.C); the macOS
-TCC-denial behavior (§6.4).
+### B.1 Provisional values
+
+These are *provisional*: chosen by this document, not by PLAN or Gate 1,
+and not yet raised as questions. Each one can change only through a SPEC
+update.
+
+| Item | Value | Section |
+| :--- | :--- | :--- |
+| Adaptive target cap on `plan_ms` | 100 ms | §5.6.4 |
+| Connections in AwaitHello at once | 4 | §4.A.6 |
+| Limiter knee width | 4 dB | §5.9 |
+| Slot ring capacity | 38,400 frames (200 ms at 192 kHz) | §5.3.1 |
+| Slot event queue capacity | 256 entries | §5.3.1 |
+| `client_hello.capture_block_frames` (burst seed) | u32, `0` = unknown | §4.A.3, §5.6.4 |
+| `ping.last_rtt_us` | optional u64 | §4.A.3 |
+| macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
+
+### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
+
+| Q | Ruling | Sections |
+| :--- | :--- | :--- |
+| Q1 | Packetizer splits each drained block into `ceil(n/P)` near-equal datagrams with no hold-back: accepted as written. | §4.B.6 |
+| Q2 | Accepted: the `wav`/`mock` test backends and keys; `master_gain_db`; per-client `pan` with the unity-center balance law; IPv4 only; loopback-only `api_bind`. Also: `block_frames / sample_rate ≤ 40 ms`; OS support is a separate platform check, so the examples parse on every OS; the WAV sink finalizes its header on clean shutdown. | §3.2, §3.3, §3.6, §5.8 |
+| Q3 | Accepted with changes: a session starts Idle-equivalent; stall timers arm on the first accepted datagram and re-arm on leaving Idle; `idle` is in the ingest tracking record; the network thread publishes `stalled_since` and the control thread performs the 3 s release (polling at ≤ 100 ms); no EOS marker at session start; the case-3 EOS marker is sent 3 times with the same `seq`; the "silent by 50 ms + 2 ms" claim is conditional; the low watermark does not apply to a known final segment. Goodbye reasons `name_in_use`, `protocol_error`, `replaced` and `shutdown` are accepted. | §4.A.3, §4.B.4, §5.3.4, §5.4, §5.5.1 |
+| Q4 | Accepted: client downmix of >2 channels (side and back at 0.7071 each, no normalization), a 5 s retry for an unsupported rate. TCC behavior stays provisional pending S2, with EOS sent once and the session kept up. | §4.C, §6.4 |

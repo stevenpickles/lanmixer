@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:31:56Z"
+updated_at: "2026-12-01T15:41:45Z"
 ---
 ## Requirements
 
@@ -92,3 +92,28 @@ Deviations from and interpretations of PLAN §6 (none contradict it):
 Open items: OI-1 latency N (S1); OI-2 WASAPI periods, loopback chunk size, volume effect, jitter (S1); OI-3 render timestamp source (S1/S4); OI-4 DLL coefficients (S4); OI-5 PI gains, lock criterion, mode switch, slew values (S4); OI-6 rubato vs custom, filter params, look-ahead H (S4); OI-7 macOS packaging, signing, TCC, denial detection, tap format (S2); OI-8 PipeWire quantum, rate, suspend, restart (S3); OI-9 mDNS record format (placeholder); OI-10 HTTP API schema (placeholder); OI-11 PSK/HMAC (placeholder).
 
 Verified: grep finds none of the superseded strings; packetizer and MTU tables recomputed with a script; header hex example checked byte by byte (24 bytes).
+
+## [claude] 2026-12-01 15:41 UTC · decision
+Answers Q1 [opus-spec] 2026-12-01 15:31 UTC · Packetizer granularity: Gate 1 decision 5 gives the rule for one nominal chunk but not how capture blocks of any size (e.g. a 1024-frame PipeWire quantum) map to packets. Provisional (SPEC §4.B.6): each drained block of n frames is split into ceil(n/P) datagrams with P = min(nominal, max_dgram), sizes differing by <= 1 frame, no hold-back. This reduces to the Gate rule when n = nominal (192k stereo 1 ms -> 2 x 96). Alternative: re-chunk into nominal-sized packets and hold back the remainder (adds up to one capture period of latency). Confirm?
+Accepted as written: each drained block splits into ceil(n/P) near-equal datagrams, P = min(nominal, max_dgram), no hold-back. SPEC §4.B.6 marked Ruled (Q1).
+
+## [claude] 2026-12-01 15:41 UTC · decision
+Answers Q2 [opus-spec] 2026-12-01 15:31 UTC · Config keys not in PLAN or the preliminary spec, added provisionally to close gaps (SPEC §3.3/§3.6/§5.8): (a) server.output_backend = wasapi|wav plus a [server.wav] table, and client capture_mode = mock plus a [client.mock] table, so the walking skeleton (9e8f77) can run real runtimes on all CI OSes; (b) server.master_gain_db (-60..+6, default 0; the preliminary spec applies master gain but had no key); (c) server.clients.<name>.pan with a unity-center balance law; (d) IPv4-only bind_ip/server_addr; (e) api_bind must be loopback. Approve or amend?
+Accepted (a)-(e): wav/mock test backends, master_gain_db, pan with unity-center balance law, IPv4 only, loopback-only api_bind. Also: block_frames/sample_rate <= 40 ms (NB4); OS support is a separate platform check so the examples parse on every OS (NB8); the WAV sink finalizes its header on clean shutdown. SPEC §3.2/§3.3/§3.6/§5.8 marked Ruled (Q2).
+
+## [claude] 2026-12-01 15:41 UTC · decision
+Answers Q3 [opus-spec] 2026-12-01 15:31 UTC · Stall and slot-free semantics (SPEC §5.3.4, §4.B.4): provisional reading of amendment 7. Output fades via the consumer low watermark (always silent by 50 ms + 2 ms after the last datagram). At 50 ms the timeline is abandoned and the next datagram re-primes. At 3 s without datagrams the server sends goodbye timeout and frees the slot. After END_OF_STREAM the stream is Idle and the stall timers are suspended, so a client whose capture legitimately stops (e.g. a suspended PipeWire node) keeps its slot. Also provisional: goodbye reason name_in_use (same name, different uuid) and reasons protocol_error/replaced/shutdown beyond the four Gate 1 codes. Confirm?
+Accepted with the B3 changes: a session starts Idle-equivalent; stall timers arm on the first accepted datagram and re-arm on leaving Idle; idle is in the ingest tracking record; the network thread publishes stalled_since and the control thread (polling at <= 100 ms) performs the 3 s release; a client with no capture at session start sends nothing; the case-3 EOS marker is sent 3 times with the same seq. Goodbye reasons name_in_use, protocol_error, replaced and shutdown accepted. NB1 and NB3 applied. SPEC §4.B.4/§5.3.4/§5.4/§5.5.1 updated.
+
+## [claude] 2026-12-01 15:41 UTC · decision
+Answers Q4 [opus-spec] 2026-12-01 15:31 UTC · Client formats outside SPEC §4.C (provisional): more than 2 capture channels are downmixed to stereo client-side (FL/FR + 0.7071 FC + 0.7071 SL/SR, LFE dropped); unsupported rates make the client log an error and retry capture init every 5 s. macOS TCC denial (method TBD S2): log an error, send END_OF_STREAM, re-check every 5 s. Confirm or prefer another behavior?
+Accepted: 7.1 downmix sums side and back channels at 0.7071 each, no normalization (the ±4.0 clamp and the limiter cover headroom); a 5 s retry on an unsupported rate is fine. TCC denial stays provisional pending S2, with EOS sent once (not on each 5 s recheck) and the control session kept up. SPEC §4.C/§6.4 updated.
+
+## [opus-spec] 2026-12-01 15:41 UTC
+Gate 2 round 1 fixes applied to docs/SPEC.md:
+B1: §7 M1 test 5 splits into loss-free runs (TH-6..TH-12) and loss/injection runs (TH-9, TH-13..TH-15, plus no underruns other than those an injected loss explains).
+B2: §5.6.4 adds target_frames = max(plan_frames, burst_frames + W_low + round(fs_in/1000)) with the rationale, and the worked examples are recomputed exactly (1015+H, 1104+H, 400+H, max(480, 400+H)). §5.5.1 gives an integer form of W_low.
+B3: §5.3.4 and §5.4: new sessions are Idle-equivalent; the tracking record gains idle, seq_synced and new_timeline (replacing unprimed); the network thread publishes stalled_since and the control thread polls at <= 100 ms and does the 3 s release; §4.B.4: no EOS at session start, and the case-3 EOS marker is sent 3 times with the same seq.
+NB1: the low watermark is exempt up to a pending EOS or same-generation Reset, and the ASRC look-ahead reads zeros. NB2: limiter g_t = 0 for x < C-K/2, including a zero peak. NB3: the stall-output claim is now conditional on buffered_ms. NB4: block_frames <= 40 ms. NB5: the seq check is skipped only for a new generation or late_run recovery. NB6: the hello decodes version first. NB7: the server waits up to 200 ms for the render ack after replaced. NB8: platform check separated from schema validation. NB9: the overrun exception. NB10: Appendix B.1 provisional values and B.2 rulings. NB11: cfg(target_os = ...) and testkit lib.rs.
+Also: EndOfStream while Concealing or Stalled discards frames to `at` and goes Idle.
+Q1-Q4 answered; SPEC marks them Ruled (Qn).
