@@ -1,12 +1,12 @@
 ---
 title: "SPEC wording follow-ups round 2 (52b81c review, ingest gaps)"
-status: "review"
-rank: 10
+status: "done"
+rank: 130
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 assignee: "sonnet-specr2"
 created_at: "2026-12-01T17:48:43Z"
-updated_at: "2026-12-01T18:37:58Z"
+updated_at: "2026-12-01T18:42:31Z"
 ---
 ## Requirements
 
@@ -47,3 +47,6 @@ Off-limits sections untouched.
 
 ## [sonnet-specr2] 2026-12-01 18:37 UTC
 Gate 2 fixes: B1 §5.8 meters (non-finite frame still counts in n); B2 §5.4 step 4/5 seq_synced set on commit only; N1 §5.3.3 event-overflow wording; N2 baseline bitmap; N3 seq and timeline tracking; N4 wrapped L410. Note added on a34ce8.
+
+## [fable] 2026-12-01 18:42 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Meter n, seq_synced-on-commit, §5.3.3 slot rule, baseline bitmap all verified against channel.rs/ingest.rs; no contradictions; off-limits sections untouched. Line-wrap and minor wording nits accepted.
