@@ -1,12 +1,12 @@
 ---
 title: "Triage: control framing Gate 2 non-blocking fixes (8edbf8)"
-status: "review"
-rank: 10
+status: "done"
+rank: 70
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-ctltriage"
 created_at: "2026-12-01T16:08:38Z"
-updated_at: "2026-12-01T16:29:26Z"
+updated_at: "2026-12-01T16:35:47Z"
 ---
 ## Requirements
 
@@ -37,3 +37,6 @@ Items 1-6 done in control.rs / control_tests.rs; fmt, clippy -D warnings, test (
 4. goodbye.message rejects C0 controls (< U+0020) on decode and encode; documented on MAX_GOODBYE_MESSAGE_CHARS.
 5. duplicate_protocol_version_is_protocol_error pins DuplicateField -> protocol_error for hello and welcome.
 6. Uses PROTOCOL_VERSION; unreachable map_err in decode_goodbye session_id removed. Also dropped the Value-based Os/GoodbyeReason deserialization for explicit matches (same behaviour; unknown reason still maps to Unknown).
+
+## [fable] 2026-12-01 16:35 UTC · decision
+Gate 2 (Fable): APPROVE. Duplicate detection, WrongType for non-scalars, iterative nesting (2022-deep on 256 KiB stack), encode/decode symmetry over 200k messages verified. Dropping the 128-depth limit accepted (4 KiB cap bounds it). Follow-ups filed as 3aa9ea.
