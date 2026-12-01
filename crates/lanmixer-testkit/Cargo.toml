@@ -1,0 +1,15 @@
+[package]
+name = "lanmixer-testkit"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+lanmixer = { workspace = true }
+lanmixer-dsp = { workspace = true }
+lanmixer-protocol = { workspace = true }

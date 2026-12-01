@@ -1,12 +1,12 @@
 ---
 title: "Cargo workspace skeleton, toolchain and lints"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "lane:workspace", "model:sonnet", "release:0.1.0"]
 blocked_by: ["47cbe8"]
 assignee: "sonnet-workspace"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:22:38Z"
+updated_at: "2026-12-01T15:31:51Z"
 ---
 ## Requirements
 
@@ -18,18 +18,18 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] Root `Cargo.toml` is a virtual workspace: `members = ["crates/*"]`, `resolver = "3"`, and `[workspace.package]` with edition 2024, `rust-version = "1.100"`, `license = "MIT"`, `publish = false`; every crate inherits these
-- [ ] `rust-toolchain.toml` has `channel = "1.100"` with components rustfmt and clippy
-- [ ] Five crates exist with the module stubs listed in Decisions: lanmixer-protocol, lanmixer-dsp, lanmixer-audio, lanmixer (lib + bin), lanmixer-testkit
-- [ ] Every crate has `[lints] workspace = true`; `[workspace.lints]` denies `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks`
-- [ ] `#![forbid(unsafe_code)]` in the `lib.rs` of protocol and dsp
-- [ ] `#![warn(clippy::unwrap_used)]` in protocol `lib.rs` and lanmixer `lib.rs` + `main.rs`; `clippy.toml` sets `allow-unwrap-in-tests = true`
+- [x] Root `Cargo.toml` is a virtual workspace: `members = ["crates/*"]`, `resolver = "3"`, and `[workspace.package]` with edition 2024, `rust-version = "1.100"`, `license = "MIT"`, `publish = false`; every crate inherits these
+- [x] `rust-toolchain.toml` has `channel = "1.100"` with components rustfmt and clippy
+- [x] Five crates exist with the module stubs listed in Decisions: lanmixer-protocol, lanmixer-dsp, lanmixer-audio, lanmixer (lib + bin), lanmixer-testkit
+- [x] Every crate has `[lints] workspace = true`; `[workspace.lints]` denies `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks`
+- [x] `#![forbid(unsafe_code)]` in the `lib.rs` of protocol and dsp
+- [x] `#![warn(clippy::unwrap_used)]` in protocol `lib.rs` and lanmixer `lib.rs` + `main.rs`; `clippy.toml` sets `allow-unwrap-in-tests = true`
 - [ ] OS backend modules are `#[cfg(target_os = …)]`-gated and no OS-specific dependency is added; Windows build verified locally, macOS/Linux deferred to CI (01a000)
-- [ ] `[profile.release] panic = "abort"`; dev and test profiles untouched
-- [ ] `deny.toml` present and `cargo deny check` passes
-- [ ] `Cargo.lock` committed
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` are clean
-- [ ] `crates/lanmixer/tests/workspace_smoke.rs` exists with one trivial passing test
+- [x] `[profile.release] panic = "abort"`; dev and test profiles untouched
+- [x] `deny.toml` present and `cargo deny check` passes
+- [x] `Cargo.lock` committed
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` are clean
+- [x] `crates/lanmixer/tests/workspace_smoke.rs` exists with one trivial passing test
 
 ## Gate 1 decisions (Fable)
 
@@ -50,3 +50,17 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## [fable] 2026-12-01 15:22 UTC · decision
 Gate 1: APPROVE WITH CHANGES. Acceptance replaced; decisions recorded in story body. Orchestrator authorizes cargo install cargo-deny. Fifth crate lanmixer-testkit accepted. Example configs moved to f504a9.
+
+## [sonnet-workspace] 2026-12-01 15:31 UTC · blocker
+Acceptance item 7 left unticked: "Windows build verified locally" cannot be done on this machine. No MSVC build tools / Windows SDK are installed (Git Bash's coreutils link shadows link.exe; no Visual Studio found), so nothing links natively here (build scripts fail), and cargo-deny could not be installed natively either. Workaround used: everything run in Docker (rust:1.100, Linux): fmt, clippy -D warnings, test, doc -D warnings, cargo deny all pass. cfg-gating also checked with `cargo check -p lanmixer-audio --target x86_64-apple-darwin` and `--target x86_64-pc-windows-msvc` (both OK; Linux is the container host). Items 11 and 9 were verified in the container, not on Windows. Windows native verification is deferred to CI (01a000) or a machine with VS Build Tools.
+
+## [sonnet-workspace] 2026-12-01 15:31 UTC · handoff
+Done. Verification (Linux container rust:1.100, `docker run -v <worktree>:/w rust:1.100`, CARGO_TARGET_DIR=/tmp/t; native Windows impossible, no MSVC installed):
+- cargo fmt --check: clean
+- cargo clippy --workspace --all-targets -- -D warnings: clean
+- cargo test --workspace: passes (workspace_smoke 1 test)
+- RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps: clean
+- cargo deny check (cargo-deny 0.22.2): advisories ok, bans ok, licenses ok, sources ok (warnings only: duplicate syn 2/3, unused Zlib allowance)
+- cargo check -p lanmixer-audio --target x86_64-apple-darwin and x86_64-pc-windows-msvc: OK.
+Dependency versions (workspace.dependencies): clap 4.6.10 (derive), rtrb 0.4.1, serde 1.0.229 (derive on protocol), serde_json 1.0.154, socket2 0.6.5, toml 1.2.3, tracing 0.1.44, tracing-subscriber 0.3.23; plus 5 internal path crates.
+Notes: rust 1.100 emits a cargo `unused_dependencies` warning for protocol serde/serde_json, dsp rtrb and lanmixer deps (not yet used; not -D'd, and I added no extra lints per decisions). Item 7 unticked (see blocker). lanmixer-testkit has dev-deps on protocol/dsp/lanmixer only. Cargo.lock committed, target/ not.
