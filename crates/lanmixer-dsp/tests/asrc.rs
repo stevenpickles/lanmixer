@@ -173,19 +173,26 @@ fn th4_downsampling_alias_rejection() {
     let k = AsrcKernel::new(96_000, 48_000).unwrap();
     let n = 1 << 16;
     let pilot_amp = 0.1; // −20 dBFS
+    // 3 kHz is never fs_out − f_tone for the tone set (1 kHz was: 47 kHz
+    // aliases onto it and would hide in the pilot's exclusion zone).
+    let pilot_hz = 3_000.0;
     let mut worst = f64::NEG_INFINITY;
     for ft in [
         24_500.0, 25_000.0, 26_000.0, 28_000.0, 30_000.0, 34_000.0, 40_000.0, 47_000.0,
     ] {
         let t = tone(ft / 96_000.0, AMP);
-        let p = tone(1_000.0 / 96_000.0, pilot_amp);
+        assert!(
+            (48_000.0 - ft - pilot_hz).abs() > 100.0,
+            "{ft}: alias at the pilot"
+        );
+        let p = tone(pilot_hz / 96_000.0, pilot_amp);
         let src = move |m| t(m) + p(m);
         let run = drive(&k, &src, SETTLE + n, BLOCK, |_| 2.0);
         let seg = &run.y[SETTLE..];
         assert!(seg.iter().all(|v| v.is_finite()));
         let tone_db = db(AMP);
-        let spur = max_spur_db(seg, 48_000.0, 20.0, 20_000.0, &[1_000.0]) - tone_db;
-        let pilot = tone_level_db(seg, 48_000.0, 1_000.0);
+        let spur = max_spur_db(seg, 48_000.0, 20.0, 20_000.0, &[pilot_hz]) - tone_db;
+        let pilot = tone_level_db(seg, 48_000.0, pilot_hz);
         let upper = band_power_db(seg, 48_000.0, 20_000.0, 24_000.0) - tone_db;
         println!(
             "TH-4 96k->48k tone {:.1} kHz: max spur 20 Hz-20 kHz {spur:.1} dB re tone, \
@@ -332,9 +339,15 @@ fn position_agrees_with_plc_mapping() {
     let mut a = Asrc::new(4096);
     let mut input: Vec<Frame> = Vec::new();
     let mut out = vec![[0.0f32; 2]; 4096];
-    for case in 0..300 {
+    for case in 0..450 {
         let k = &kernels[case % kernels.len()];
-        let r = rng.below(1 << 40);
+        // Thirds: small R, R ≥ 2^53, and R near u64::MAX with room for the
+        // block (n·ρ + H + 2 < 40 000), so no position saturates.
+        let r = match case % 3 {
+            0 => rng.below(1 << 40),
+            1 => (1 << 53) + rng.below(1 << 62),
+            _ => u64::MAX - 40_000 - rng.below(1 << 20),
+        };
         let phi = rng.unit();
         let rho = k.nominal_rho() * 2f64.powf(rng.unit() * 2.0 - 1.0);
         let n = rng.below(4097) as usize;
@@ -521,21 +534,48 @@ fn zero_from_short_input_rules() {
         needed: need,
         got: need - 5,
     };
-    assert_eq!(a.clone().process(&k, 1.0, short, None, &mut o), Err(err));
-    assert_eq!(
-        a.clone().process(&k, 1.0, short, Some(at_ok + 1), &mut o),
-        Err(err)
-    );
+    let state = |a: &Asrc| (a.position(), a.next_input(), a.input_needed(BLOCK, 1.0));
+    let before = state(&a);
     let mut long = input.clone();
     long.push([0.0; 2]);
-    assert_eq!(
-        a.clone().process(&k, 1.0, &long, None, &mut o),
-        Err(AsrcError::InputLength {
-            needed: need,
-            got: need + 1
-        })
+    let other = AsrcKernel::new(44_100, 48_000).unwrap();
+    let mut big = vec![[7.0f32; 2]; BLOCK + 1];
+    o.fill([7.0; 2]);
+    let cases: [(Result<(), AsrcError>, AsrcError); 6] = [
+        (a.process(&k, 1.0, short, None, &mut o), err),
+        (a.process(&k, 1.0, short, Some(at_ok + 1), &mut o), err),
+        (
+            a.process(&k, 1.0, &long, None, &mut o),
+            AsrcError::InputLength {
+                needed: need,
+                got: need + 1,
+            },
+        ),
+        (
+            a.process(&other, 1.0, &input, None, &mut o),
+            AsrcError::KernelMismatch,
+        ),
+        (
+            a.process(&k, 1.0, &input, None, &mut big),
+            AsrcError::BlockTooLong {
+                len: BLOCK + 1,
+                max: BLOCK,
+            },
+        ),
+        (a.seek(99, 0.5), AsrcError::SeekBackward { to: 99, r: 100 }),
+    ];
+    for (i, (got, want)) in cases.into_iter().enumerate() {
+        assert_eq!(got, Err(want), "case {i}");
+        assert_eq!(state(&a), before, "case {i} changed the state");
+    }
+    assert!(
+        o.iter().all(|f| *f == [7.0; 2]),
+        "failed calls must not write"
     );
-    assert_eq!(o, [[0.0f32; 2]; BLOCK], "failed calls must not write");
+    assert!(
+        big.iter().all(|f| *f == [7.0; 2]),
+        "failed calls must not write"
+    );
     let mut b = a.clone();
     b.process(&k, 1.0, short, Some(at_ok), &mut o).unwrap();
     assert_eq!(b.next_input(), at_ok);
@@ -676,6 +716,46 @@ fn startup_reads_zeros_before_reset_index() {
         assert_eq!(oa, ob);
     }
     assert!((oa[BLOCK - 1][0] - 1.0).abs() < 1e-4, "{:?}", oa[BLOCK - 1]);
+}
+
+#[test]
+fn positions_near_u64_max_saturate_without_panic() {
+    let k = AsrcKernel::new(96_000, 48_000).unwrap();
+    let h = u64::from(k.lookahead());
+    let input = vec![[0.5f32, -0.5]; 4096];
+    let mut o = [[0.0f32; 2]; BLOCK];
+    let check = |a: &Asrc, what: &str| {
+        let (r, phi) = a.position();
+        assert!(a.next_input() <= r.saturating_add(h + 1), "{what}");
+        assert!((0.0..1.0).contains(&phi), "{what}");
+        // Never stuck: the next block asks for a bounded number of frames.
+        assert!(
+            a.input_needed(BLOCK, 2.0) <= 2 * BLOCK + 2 * h as usize,
+            "{what}"
+        );
+    };
+    let mut run = |a: &mut Asrc, blocks: usize, what: &str| {
+        for _ in 0..blocks {
+            let need = a.input_needed(BLOCK, 2.0);
+            a.process(&k, 2.0, &input[..need], None, &mut o).unwrap();
+            assert!(o.iter().all(|f| f[0].is_finite()), "{what}");
+            check(a, what);
+        }
+    };
+    let mut a = Asrc::new(BLOCK);
+    a.reset(&k, 0, 0.0);
+    a.seek(u64::MAX, 0.0).unwrap();
+    check(&a, "seek to MAX");
+    run(&mut a, 2, "blocks at MAX");
+    for start in [u64::MAX - 10, u64::MAX - 600, u64::MAX - 2000] {
+        let mut a = Asrc::new(BLOCK);
+        a.reset(&k, start, 0.0);
+        check(&a, "reset");
+        run(&mut a, 3, "blocks from near MAX");
+        assert_eq!(a.position().0, u64::MAX);
+        a.seek(u64::MAX, 0.25).unwrap();
+        check(&a, "final seek");
+    }
 }
 
 // ------------------------------------------------------------- timing

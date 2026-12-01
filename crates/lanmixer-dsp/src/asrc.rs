@@ -528,9 +528,11 @@ impl Asrc {
             }
             _ => {
                 // Nothing buffered survives; the new window starts at
-                // to − H + 1, which is ≥ next_input here.
+                // to − H + 1, which is ≥ next_input here (saturating at
+                // u64::MAX, where `max` keeps next_input from going back).
                 self.fill = 0;
-                self.next_input = (to + 1).saturating_sub(b.h as u64);
+                let start = to.saturating_add(1).saturating_sub(b.h as u64);
+                self.next_input = self.next_input.max(start);
             }
         }
         self.r = to;
@@ -587,7 +589,7 @@ impl Asrc {
         };
         dst.copy_from_slice(input);
         self.fill = new_fill;
-        self.next_input += got as u64;
+        self.next_input = self.next_input.saturating_add(got as u64);
 
         // Buffer index bound of the frames the dot product may read.
         let mask_end = match zero_from {
@@ -761,6 +763,39 @@ mod tests {
                 assert!((rl[j] - r0[j - 1]).abs() < 1e-7, "{i}->{o} tap {j}");
             }
             assert!(k.row(PHASES + 1).is_none());
+        }
+    }
+
+    #[test]
+    fn kernel_is_centred() {
+        // Row 0 (φ = 0) has its peak on input frame R, tap H − 1, with the
+        // prototype centre value s·2·fc/fs_ref (the DC normalisation is
+        // within 1e-3 of 1).
+        for (i, o) in [
+            (48_000, 48_000),
+            (44_100, 48_000),
+            (96_000, 48_000),
+            (192_000, 44_100),
+        ] {
+            let k = AsrcKernel::new(i, o).unwrap();
+            let d = k.design();
+            let row = k.row(0).unwrap();
+            let peak = (0..k.taps())
+                .max_by(|&a, &b| row[a].abs().total_cmp(&row[b].abs()))
+                .unwrap();
+            assert_eq!(peak, k.lookahead() as usize - 1, "{i}->{o}");
+            let centre = d.scale * 2.0 * d.cutoff_hz / d.fs_ref;
+            let got = f64::from(row[peak]);
+            assert!(
+                (got / centre - 1.0).abs() < 1e-3,
+                "{i}->{o}: {got} vs {centre}"
+            );
+            // Row L/2 (φ = 0.5) is symmetric about the half-way point.
+            let half = k.row(PHASES / 2).unwrap();
+            let t = k.taps();
+            for j in 0..t / 2 {
+                assert!((half[j] - half[t - 1 - j]).abs() < 1e-6, "{i}->{o} tap {j}");
+            }
         }
     }
 

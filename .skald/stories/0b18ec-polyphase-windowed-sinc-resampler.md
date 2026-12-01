@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "d24d2d", "e103f6", "f5826f"]
 assignee: "opus-asrc"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T20:14:20Z"
+updated_at: "2026-12-01T21:09:10Z"
 ---
 ## Requirements
 
@@ -138,3 +138,24 @@ SPEC wording to change (no edits made here)
 - §5.7 Phases: "(L + 1) × N f32 coefficients, 64 KiB" holds only for fs_in <= fs_out. In general the table is (L + 1) × 2H. That is 64.25 KiB for upsampling, 70.3 KiB for 48->44.1, 128.5 KiB for 96->48, 257 KiB for 192->48, and 281 KiB for 192->44.1 (the largest).
 - §5.7 Cutoff scaling: state that each row is s·h((j - φ)·s) at integer tap offsets j from -H+1 to H. This is the single table used for every ratio (decision 2), not per-tap evaluation of the prototype.
 - §5.7 Interface: add that ratios fs_in/fs_out above 192/44.1, or a reference rate at or below 40 kHz, are unsupported. No §4.C pair hits this.
+
+## [opus-asrc] 2026-12-01 21:09 UTC
+Gate 2 fixes (B1, N1-N5).
+
+B1. Seeking to, or advancing past, u64::MAX no longer overflows. In `drop_front`, the new window start is now `to.saturating_add(1).saturating_sub(H)`, and `max` stops `next_input` from moving backwards. `next_input += got` became a saturating add. I checked the other u64 sums: `needed_end` and the `R` advance already saturate, `seek` uses `checked_sub`, and the window start is computed in i128. New test `positions_near_u64_max_saturate_without_panic` covers `seek(MAX)` after `reset(0)`, and `reset` to MAX-10, MAX-600 and MAX-2000 followed by three blocks each. It asserts there is no panic, `next_input <= R + H + 1`, `input_needed` stays bounded and the output is finite. Without the fix it fails: in debug with "attempt to add with overflow" at asrc.rs:534, and in release on the `next_input` bound.
+
+N1. The TH-4 pilot moved to 3 kHz, and the test asserts that no tone aliases within 100 Hz of the pilot. Max spur over 20 Hz-20 kHz, dB re tone: 24.5 kHz -155.8, 25 -148.9, 26 -151.9, 28 -141.5, 30 -147.7, 34 -150.9, 40 -151.1, 47 -153.3. Worst is -141.5 dB, at 28 kHz. The 47 kHz alias at 1 kHz is now measured: -153.3. The pilot reads -20.0000 dBFS every time.
+
+N2. The position property test now has 450 cases, one third each with R < 2^40, R from 2^53 to 2^62, and R in MAX-40000-2^20 .. MAX-40000. None of them reach saturation.
+
+N3. The error paths (short input, short input with `zero_from` past the end, long input, `KernelMismatch`, `BlockTooLong`, `SeekBackward`) now run on the instance itself, not a clone. The test asserts that `position`, `next_input` and `input_needed` are unchanged and that both output buffers still hold their sentinel values.
+
+N4. `no_alloc_asrc` now covers, inside `assert_no_alloc`, both `NotBound` errors, `SeekBackward`, `KernelMismatch`, `BlockTooLong`, long and short `InputLength`, a short input accepted under `zero_from`, and a far seek of 100 000 frames (d >= fill).
+
+N5. New unit test `kernel_is_centred`. For 48->48, 44.1->48, 96->48 and 192->44.1, the peak of row 0 is at tap H-1 and equals s*2*fc/fs_ref within 1e-3. Row L/2 is symmetric within 1e-6.
+
+For 6e253b (wiring):
+- Re-read `next_input()` after every `process` and `seek`, and discard the ring up to it. Both calls can move it forward: a short input followed by a long advance, or a seek past the buffered frames.
+- `seek` returns `Err(SeekBackward)` when `to < R`. Handle or count it; never unwrap it on the render thread.
+
+Verification, all with --locked: fmt, clippy -D warnings, test in debug and release (workspace), doc -D warnings. All clean. The other figures are unchanged (TH-1/TH-2 equal S4).
