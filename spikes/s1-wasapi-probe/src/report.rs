@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::capture::{Loopback, WINDOW_S};
 use crate::render::{RenderInit, Wake};
 use crate::stats::{counts, deviation_histogram, linear_fit, mode, residual_stats, summarize};
-use crate::win::{Endpoint, EngineInfo, Res, hns_to_ms, redact};
+use crate::win::{Endpoint, EngineInfo, Res, SampleKind, hns_to_ms, redact};
 
 /// Render wakes in the first second are excluded from statistics (warm-up).
 const WARMUP_S: f64 = 1.0;
@@ -353,7 +353,24 @@ pub fn loopback_section(
         }
     }
     if let Some(t) = &lb.tone {
-        let _ = writeln!(s, "- test tone: ON ({})", t.path);
+        if t.fmt.kind == SampleKind::Unsupported {
+            let _ = writeln!(
+                s,
+                "- test tone: NO TONE PLAYED (the mix format is not one the probe can write); {}",
+                t.path
+            );
+        } else {
+            let _ = writeln!(s, "- test tone: ON ({})", t.path);
+        }
+    }
+    if !lb.side_issues.is_empty() {
+        let _ = writeln!(
+            s,
+            "- **WARNING: side-stream problem; the keepalive/tone state above may not have held for the whole capture:**"
+        );
+        for w in &lb.side_issues {
+            let _ = writeln!(s, "  - {w}");
+        }
     }
     match volume {
         Ok((sc, db, m)) => {

@@ -246,25 +246,44 @@ fn meter_window_resets_and_empty_reads_zero() {
 
 #[test]
 fn meter_thread_smoke() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // The writer runs until the reader has counted MIN_READINGS, so the floor
+    // holds by construction, not by scheduling luck. The cap keeps the
+    // increasing signal below 2^24 (exact in f32): 16 frames per block.
+    const MIN_READINGS: u32 = 50;
+    const MAX_BLOCKS: u32 = 1_000_000;
     let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    let readings = AtomicU32::new(0);
     std::thread::scope(|sc| {
-        let h = sc.spawn(move || {
-            // Strictly increasing signal 1, 2, 3, ... (exact in f32), so
-            // consecutive windows are ordered and a torn or stale read
-            // (peak and rms from different windows) breaks the ordering.
+        let h = sc.spawn(|| {
+            // Strictly increasing signal 1, 2, 3, ... so consecutive windows
+            // are ordered and a torn or stale read (peak and rms from
+            // different windows) breaks the ordering.
             let mut next = 1u32;
-            for _ in 0..200_000 {
+            for blk in 0..MAX_BLOCKS {
+                if readings.load(Ordering::Acquire) >= MIN_READINGS {
+                    return;
+                }
                 let mut b = [[0.0f32; 2]; 16];
                 for f in &mut b {
                     *f = [next as f32; 2];
                     next += 1;
                 }
                 s.process(&mut b);
+                if blk % 64 == 0 {
+                    std::thread::yield_now();
+                }
             }
+            panic!(
+                "block cap hit with only {} of {MIN_READINGS} readings",
+                readings.load(Ordering::Acquire)
+            );
         });
         let mut prev_peak = [0.0f32; 2];
         while !h.is_finished() {
             if let Some(m) = r.read() {
+                // Identical channels must read identically.
+                assert_eq!(m.peak[0], m.peak[1], "{m:?}");
                 for c in 0..2 {
                     // Every sample of this window exceeds the previous
                     // window's peak, so rms > prev_peak; and rms <= peak.
@@ -272,9 +291,13 @@ fn meter_thread_smoke() {
                     assert!(m.rms[c] <= m.peak[c] * (1.0 + 1e-6), "{m:?}");
                 }
                 prev_peak = m.peak;
+                readings.fetch_add(1, Ordering::Release);
+            } else {
+                std::thread::yield_now();
             }
         }
     });
+    assert!(readings.load(Ordering::Acquire) >= MIN_READINGS);
 }
 
 #[test]
@@ -375,6 +398,32 @@ fn muted_output_is_exactly_zero_for_any_input() {
     let mut blk = nasty_block();
     s.process(&mut blk);
     assert!(blk.iter().all(|f| f[0].to_bits() == 0));
+}
+
+#[test]
+fn non_finite_input_passes_through_until_mute_ramp_ends() {
+    // Documented behaviour: while the mute ramp is running the gain is
+    // non-zero, so Inf/NaN input passes through (scaled Inf stays Inf, NaN
+    // stays NaN). Only on the final ramp frame does the gain reach exactly
+    // 0, from which point the output is exactly 0 whatever the input.
+    let n = ramp_frames(FS) as usize;
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let mut s = ChannelStrip::new(FS);
+        s.reset_to(params(0.0, 0.0, false));
+        s.set_params(params(0.0, 0.0, true));
+        let mut b = vec![[bad; 2]; n + 20];
+        s.process(&mut b);
+        for (i, f) in b.iter().enumerate() {
+            for x in f {
+                if i + 1 < n {
+                    assert!(!x.is_finite() && x.is_nan() == bad.is_nan(), "{i}: {x}");
+                    assert!(bad.is_nan() || x.is_sign_negative() == bad.is_sign_negative());
+                } else {
+                    assert_eq!(x.to_bits(), 0, "{i}: {x}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

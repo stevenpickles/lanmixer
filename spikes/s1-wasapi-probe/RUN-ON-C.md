@@ -42,7 +42,13 @@ exe (section 0), which can take 30 minutes or more on a fresh PC.
   workload (needs admin rights and several GB of disk);
 - network access, to download crates from crates.io.
 
-Open **PowerShell** and run:
+For the posting step in section 5 you also need **PowerShell 7**
+(`pwsh`; <https://aka.ms/powershell>) and **`skald`**
+(`pip install skald-kanban`, which needs Python and pip).
+
+**After installing Git, rustup and the Build Tools, close PowerShell and
+open a new one**, so the updated PATH is picked up. Check with
+`git --version` and `cargo --version`. Then run:
 
 ```
 git clone https://github.com/stevenpickles/lanmixer.git
@@ -50,7 +56,21 @@ cd lanmixer
 git switch dev
 git pull
 git log --oneline -1
+git merge-base --is-ancestor 8e57168 HEAD; if ($LASTEXITCODE -eq 0) { "OK: checkout contains the PR #21 merge" } else { "STOP: checkout is too old, run git pull" }
 cd spikes\s1-wasapi-probe
+cargo build --release --locked
+```
+
+The `if` line must print `OK: ...`. If it prints `STOP`, do not use this
+build: the fixes this kit relies on are missing.
+
+If linking fails with `LNK1104` on a long path (deep checkout folders hit
+the 260-character limit), point the intermediate build directory at a
+short path and build again (PowerShell syntax; the exe still ends up in
+`target` as below):
+
+```
+$env:CARGO_BUILD_BUILD_DIR='C:\s1b'
 cargo build --release --locked
 ```
 
@@ -60,18 +80,17 @@ first build downloads and compiles dependencies, which takes a few minutes.
 
 The exe is at
 `spikes\s1-wasapi-probe\target\x86_64-pc-windows-msvc\release\s1-wasapi-probe.exe`
-inside the checkout. Copy it to a new short folder such as `C:\s1\`, then
-open PowerShell in that folder. Reports and CSVs are written next to the
-exe; `--out <dir>` writes them elsewhere.
-
-If linking fails with `LNK1104` on a long path (deep checkout folders hit
-the 260-character limit), point the intermediate build directory at a
-short path and build again (PowerShell syntax):
+inside the checkout. Create `C:\s1`, copy the exe there and work from that
+folder (you are still in `spikes\s1-wasapi-probe`):
 
 ```
-$env:CARGO_BUILD_BUILD_DIR='C:\s1b'
-cargo build --release --locked
+New-Item -ItemType Directory -Force C:\s1
+Copy-Item .\target\x86_64-pc-windows-msvc\release\s1-wasapi-probe.exe C:\s1\
+cd C:\s1
 ```
+
+Run every command in sections 1-4 from `C:\s1`. Reports and CSVs are
+written next to the exe; `--out <dir>` writes them elsewhere.
 
 **Fallback: copy a prebuilt exe.** An exe built on A is not in git, and
 it normally sits in a temporary worktree that may have been deleted. Only
@@ -122,18 +141,18 @@ it playing. Then run:
 ## 4. Volume / mute phase (interactive, about 2 min)
 
 **First stop the music from step 3** (pause the player), otherwise it
-swamps the quiet tone. **Then use the probe's own quiet tone.** It is a steady 1 kHz
-tone at -40 dBFS, so the result does not depend on what the music does.
-Use the Windows volume flyout or Sound settings for **this endpoint**,
-not a player's own volume. Then run:
+swamps the quiet tone. The probe plays its own steady 1 kHz tone at
+-40 dBFS, so the result does not depend on what the music does. Use the
+Windows volume flyout or Sound settings for **this endpoint**, not a
+player's own volume. Then run:
 
 ```
 .\s1-wasapi-probe.exe --label win-c volume --tone
 ```
 
-(Music works too: start it, keep it playing, and run the same command
-without `--tone`. Prefer `--tone`: music has quiet passages that make the
-level comparison between steps noisy.)
+(Only if the probe says `NO TONE PLAYED`, because the mix format is one it
+cannot write: start music, keep it playing, and run the same command
+without `--tone`.)
 
 The probe asks for four steps, one at a time, and captures 5 s after each
 Enter:
@@ -189,7 +208,7 @@ while the reports are in `C:\s1`. Put the header in `C:\s1\header.txt`, then
 run from the checkout:
 
 ```
-cd <path to the lanmixer checkout>
+cd <path to the lanmixer checkout, the folder you cloned in section 0>
 Get-Content C:\s1\header.txt, C:\s1\s1-win-c-*.md | skald note 9ccfe2 - --as human
 ```
 
