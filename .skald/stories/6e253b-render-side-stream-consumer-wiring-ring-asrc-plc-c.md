@@ -5,7 +5,7 @@ rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "a24577", "acdf5f"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T19:10:16Z"
+updated_at: "2026-12-01T19:28:19Z"
 ---
 ## Requirements
 
@@ -22,3 +22,6 @@ From e103f6 (S4 fold): the render-side wiring is now specified in SPEC §5.3.4 (
 
 ## [opus-s4fold] 2026-12-01 19:10 UTC
 From e103f6 Gate 2 fix round 1: SPEC §5.5 now has an explicit per-block order: render DLL point, then per slot drain, target (skipped while Idle), fill, re-buffer test, state checks, PI, render. §5.3.4's Priming exit uses the arrival DLL's published `has_point` flag (§5.6.2). §5.6.3: the loop is frozen in Streaming while a known final segment is pending or either DLL has no point; a target change while frozen or Concealing leaves a pending re-acquire that is cancelled on entry to Priming or Idle. §5.5.2: the re-buffer test in Streaming also needs the arrival DLL to have a point.
+
+## [claude] 2026-12-01 19:28 UTC · context
+Depends on 88fc99 (slot ring raised to 57,600 frames) landing first.

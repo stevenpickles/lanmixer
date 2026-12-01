@@ -5,7 +5,7 @@ rank: 190
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "e103f6", "f5826f"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T19:23:37Z"
+updated_at: "2026-12-01T19:28:19Z"
 ---
 ## Requirements
 
@@ -68,3 +68,6 @@ Also new:
 - §5.5 per-block order now starts with a W snapshot.
 - §5.5 ρ guard: the consumer clamps ρ to ρ_nom × [0.5, 2]; non-finite or non-positive ρ becomes ρ_nom.
 - §5.6.4 Priming occupancy bound: fits the ring at every rate for render periods ≤ 10 ms, and at fs_in ≤ 96 kHz up to 40 ms.
+
+## [claude] 2026-12-01 19:28 UTC · context
+See 68b97d: the provisional-phase overwrite after a re-phase causes a ~70 ppm, 15-20 s trim transient; TH-7/TH-10 need a post-re-phase exclusion. Coordinate wording before asserting TH-7/TH-10 in the pause/resume run.

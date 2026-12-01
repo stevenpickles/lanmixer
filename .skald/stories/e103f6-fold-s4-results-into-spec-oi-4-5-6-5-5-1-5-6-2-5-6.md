@@ -1,12 +1,12 @@
 ---
 title: "Fold S4 results into SPEC (OI-4/5/6, §5.5.1, §5.6.2, §5.6.3, §5.7)"
-status: "review"
-rank: 10
+status: "done"
+rank: 150
 tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["f5826f", "f65934"]
 assignee: "opus-s4fold"
 created_at: "2026-12-01T15:53:39Z"
-updated_at: "2026-12-01T19:23:37Z"
+updated_at: "2026-12-01T19:28:23Z"
 ---
 ## Requirements
 
@@ -248,3 +248,6 @@ PLC alignment
 - §5.5: ρ guard, clamping ρ to ρ_nom × [0.5, 2]; non-finite or non-positive ρ becomes ρ_nom.
 
 Notes: a24577 has a new note on validating the provisional phase and the pause/resume run.
+
+## [fable] 2026-12-01 19:28 UTC · decision
+Gate 2 targeted final check (Fable) on d6c4625: APPROVE WITH FOLLOW-UP. Option (b) implementable; N1-N6 and PLC alignment match plc.rs at dc1309d. Follow-ups: 88fc99 (ring 57,600), 68b97d (TH-7/TH-10 post-re-phase exclusion, pause/resume bound, cost text).
