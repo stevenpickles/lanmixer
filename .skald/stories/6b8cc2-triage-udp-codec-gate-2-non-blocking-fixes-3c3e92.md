@@ -1,12 +1,12 @@
 ---
 title: "Triage: UDP codec Gate 2 non-blocking fixes (3c3e92)"
-status: "review"
-rank: 10
+status: "done"
+rank: 90
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-codectriage"
 created_at: "2026-12-01T16:16:09Z"
-updated_at: "2026-12-01T17:32:55Z"
+updated_at: "2026-12-01T17:36:47Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Item 5 (Gate 2 triage): payload_samples and the encode body loop use slice::as_c
 
 ## [sonnet-codectriage] 2026-12-01 17:32 UTC · handoff
 Done: items 1-5 in packet.rs and tests (split_first_chunk_mut + *chunk=to_le_bytes; debug_assert + P<=344 comments; 1400 accept / 1404 mono / 1408 stereo TooLong with valid headers; exact-size out encode (OutputTooShort at len-1); no-alloc 1400B case + black_box). Verified --locked: fmt --check, clippy -D warnings, test debug+release, doc -D warnings all clean; no manifest/lock changes. Note: cargo prints pre-existing unused-dependency manifest warnings for crate lanmixer (socket2, tracing, ...); not touched.
+
+## [fable] 2026-12-01 17:36 UTC · decision
+Gate 2 (Fable): APPROVE. encode byte-identical to dev across 129,110 probe cases; debug_asserts never fire; boundary and no-alloc tests correct. Cosmetic nits accepted.
