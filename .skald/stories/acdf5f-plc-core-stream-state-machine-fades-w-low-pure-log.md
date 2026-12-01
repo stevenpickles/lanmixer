@@ -1,12 +1,12 @@
 ---
 title: "PLC core: stream-state machine, fades, W_low (pure logic)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 assignee: "opus-plc"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T18:39:42Z"
+updated_at: "2026-12-01T19:00:42Z"
 ---
 ## Requirements
 
@@ -22,17 +22,17 @@ Gate 1 for this story runs at claim time (it should incorporate the S4 outcome i
 
 ## Acceptance
 
-- [ ] Only `crates/lanmixer-dsp/src/plc.rs` changes; no manifest, `ingest.rs` or `ringbuf.rs` edits
-- [ ] `fade_frames(fs_out)` gives 88 / 96 / 192 / 384 (44.1/48/96/192 kHz)
-- [ ] `w_low_frames(fs_in, fs_out, B, H)` in the u64 integer form gives 608, 256, 562, 1216, 2432 (192 k → 48 k, B 480), and 611 for 48 k → 44.1 k, B 441, H 35 (exact product must not round up)
-- [ ] TH-14 holds structurally: over seeded random event/command sequences (B ∈ {48, 128, 480, 1024}, all four F), consecutive gains differ by ≤ 1/F (checked on integer numerators), and gain is 0 in every non-Streaming state
-- [ ] §5.5.2 order table tests: late burst tail + EOS resumes (check 1 before check 2); EOS with `at ≤ R + debt` → Idle; Reset → Priming; debt > G → Stalled, discards to W, reports `restart_request = generation` exactly once, incl. while frames keep arriving
-- [ ] Final-segment exemption: no Concealing while `R < at`; fade reaches 0 at `at`; a segment shorter than 2F uses the min of the two ramps and never reaches unity
-- [ ] EOS and Reset handled in all five states; a foreign-generation Reset rebinds; the EOS-marker timeline in Priming goes Idle
-- [ ] Re-buffer input: Streaming → fade → Priming and Concealing → Priming, R kept, counted once; ignored in other states and during a final segment
-- [ ] Priming exit needs `avail ≥ target_frames` and `clocks_ready`
-- [ ] Every public entry point runs under `assert_no_alloc` and never panics for any input (non-finite or ≤ 0 `rho`, `at < R`, full pending buffer)
-- [ ] Handoff lists differences against the merged e103f6 SPEC text (re-read §5.5 and §5.3.4 before Gate 2)
+- [x] Only `crates/lanmixer-dsp/src/plc.rs` changes; no manifest, `ingest.rs` or `ringbuf.rs` edits
+- [x] `fade_frames(fs_out)` gives 88 / 96 / 192 / 384 (44.1/48/96/192 kHz)
+- [x] `w_low_frames(fs_in, fs_out, B, H)` in the u64 integer form gives 608, 256, 562, 1216, 2432 (192 k → 48 k, B 480), and 611 for 48 k → 44.1 k, B 441, H 35 (exact product must not round up)
+- [x] TH-14 holds structurally: over seeded random event/command sequences (B ∈ {48, 128, 480, 1024}, all four F), consecutive gains differ by ≤ 1/F (checked on integer numerators), and gain is 0 in every non-Streaming state
+- [x] §5.5.2 order table tests: late burst tail + EOS resumes (check 1 before check 2); EOS with `at ≤ R + debt` → Idle; Reset → Priming; debt > G → Stalled, discards to W, reports `restart_request = generation` exactly once, incl. while frames keep arriving
+- [x] Final-segment exemption: no Concealing while `R < at`; fade reaches 0 at `at`; a segment shorter than 2F uses the min of the two ramps and never reaches unity
+- [x] EOS and Reset handled in all five states; a foreign-generation Reset rebinds; the EOS-marker timeline in Priming goes Idle
+- [x] Re-buffer input: Streaming → fade → Priming and Concealing → Priming, R kept, counted once; ignored in other states and during a final segment
+- [x] Priming exit needs `avail ≥ target_frames` and `clocks_ready`
+- [x] Every public entry point runs under `assert_no_alloc` and never panics for any input (non-finite or ≤ 0 `rho`, `at < R`, full pending buffer)
+- [x] Handoff lists differences against the merged e103f6 SPEC text (re-read §5.5 and §5.3.4 before Gate 2)
 
 ## Gate 1 decisions (Fable)
 
@@ -50,3 +50,64 @@ Gate 1 for this story runs at claim time (it should incorporate the S4 outcome i
 
 ## [fable] 2026-12-01 18:39 UTC · decision
 Gate 1: APPROVE WITH CHANGES. Acceptance and decisions in body; implement now against the S4 note + e103f6 binding corrections.
+
+## [opus-plc] 2026-12-01 19:00 UTC · handoff
+Handoff (opus-plc): PLC core in `crates/lanmixer-dsp/src/plc.rs` (only file changed; origin/dev merged).
+
+## API
+- Pure helpers: `fade_frames(fs_out)`; `w_low_frames(fs_in, fs_out, b, h) -> u64` (exact integer form, u128 intermediate so no u32 input overflows, saturating); `out_frames_until(r, phi, rho, x)` (canonical mapping: smallest k with r + floor(phi + rho*k) >= x; closed form plus predicate fix-up, brute-force checked); `prime_skip(fill_minus_target, avail, w_low) -> f64`.
+- `StreamState` (5 variants), `Cause` (Primed, Resumed, LowWatermark, Rebuffer, EndOfStream, Reset, DebtLimit), `Seek {to, phi}`, `Rebind {generation, fs_in, channels, epoch, new_session}`, `Pushed`.
+- `PlcCore::new(fs_out)` starts Idle and unbound (silence, consumes nothing until the first Reset). `push_event(IngestEvent) -> Pushed`: Reset/EOS go into a fixed ring of `SLOT_EVENT_CAPACITY`. If it is full, an EOS is dropped and a Reset replaces the newest entry (never the front); both are counted in `dropped_events()`.
+- `block(&BlockInput) -> BlockPlan`. Input: `w` (snapshot before drain), `r`, `phi`, `rho`, `b`, `target_frames`, `h`, `clocks_ready`, `rebuffer`. Plan, executed in order: `discard_to: Option<Seek>` + `refill_history` (set on every entry to Streaming); `render_frames` then `silent_frames` (render prefix, silent suffix); `zero_from` (inputs >= this read as zeros, final segment); `discard_after` (skip to x if R < x, phi = 0). Also `before`/`after`/`cause` (last change), `underrun` (entry to Concealing), `rebuffered`, `restart_request: Option<u32>`, `rebind`, `rho` (sanitized; render with it). Gains: `plan.level(k)` (integer numerator), `plan.gain(k)`, `plan.gains(&mut [f32])`.
+- Fade envelope: integer level = min(up ramp, down ramp). The down ramp is latched as an absolute output frame `zero_at = max(deadline, now + current level)`. It never cuts instantly and is never re-timed by rho. The state leaves Streaming in the block that contains the first level-0 frame, so a non-Streaming plan always ends silent. Debt is f64, `+= rho * silent frames`; G = `ingest::gap_limit_frames`.
+
+## Behaviour notes for 6e253b
+- Streaming acts only on the front pending event. A same-generation Reset or EOS fades to 0 at `z = out_frames_until(R, phi, rho, at)` (final segment: watermark and re-buffer ignored, `zero_from = at`). A foreign-generation Reset fades out now from the current level, then goes to Priming. An event with at <= R also fades over the current level first.
+- In silent states (Priming/Stalled/Idle), all pending events are applied in order. Discards are clamped to the `w` snapshot and repeated in later blocks (e.g. a Reset.at beyond W).
+- Concealing order: final-segment resume; re-buffer (-> Priming, R kept, debt dropped); watermark resume (`avail - debt >= W_low`); EOS -> Idle / Reset -> Priming; debt > G -> Stalled. Stalled seeks to w and sets `restart_request = generation` once, on entry.
+- A resume seeks to `R + floor(phi + debt)` and puts the fraction in phi. A final-segment resume may seek past the `w` snapshot: the frames before `at` are physically in the ring, because the event is pushed after them, and the consumer's ring skip saturates.
+- Priming exit: `clocks_ready && start <= w && w - max(R, Reset.at) >= target_frames`. The plan seeks to the timeline start, and 6e253b applies `prime_skip` on top (the core has no fill input).
+- At the end of a final segment, R may overshoot `at` by up to ceil(rho) frames; `zero_from` keeps the next timeline out of the ASRC.
+
+## Tests (in-module; every core call is under assert_no_alloc)
+There are 24 tests:
+- fade_frames table.
+- W_low values: 608/256/562/1216/2432, the exact 611, and totality.
+- out_frames_until against brute force, 20k cases.
+- prime_skip clamps.
+- Idle-equivalent start.
+- Priming exit needs both target and clocks_ready.
+- Discard up to a future Reset.at.
+- W_low fade over exactly F, with debt; multi-block at B=48.
+- Concealing resume: seek and fade-in.
+- debt > G -> Stalled: seek to W, exactly one restart request while a trickle keeps arriving, then Reset -> Priming.
+- Late burst tail + EOS resumes (check 1 before check 2).
+- EOS at <= R+debt -> Idle.
+- Reset from Concealing -> Priming.
+- Final segment exempt: level 1 at z-1 and 0 at z, for 4 B/rho combinations.
+- Short segment peaks at 75 < F (min of the ramps).
+- Event at <= R fades over F.
+- EOS and Reset (same and foreign generation) in all five states; no instant cut for a foreign Reset in Streaming.
+- EOS-marker timeline in Priming -> Idle.
+- Re-buffer from Streaming and from Concealing (R kept, counted once); ignored in Priming/Stalled/Idle and in final segments.
+- Hostile inputs: NaN/inf/<=0 rho, bad phi, r > w, u64::MAX indices, b = 0 and u32::MAX, fs_in 0.
+- Full pending buffer.
+
+TH-14 property test:
+- Matrix: seeds {1, 2, 42, 0x5EED_0001} x fs_out {44.1, 48, 96, 192 kHz} x B {48, 128, 480, 1024}, 1500 blocks each.
+- The random writer produces bursts, stalls, gaps, EOS, epoch and rate Resets, new sessions, EOS-marker timelines, events drained after the snapshot, and restart handling.
+- The model consumer advances R by floor(phi + rho*n).
+- Checked per frame: |dlevel| <= 1 on integer numerators, including across blocks; level 0 in silent frames and at the end of every non-Streaming block; f32 gains equal level/F; plus structural invariants.
+- Coverage asserts every state and cause, restarts, new sessions and multi-block fades.
+- `LANMIXER_PLC_SEED=<u64>` adds a 5000-block matrix. 41 extra seeds (1000..1040) passed in release, and 3 more in debug (including u64::MAX).
+
+## SPEC differences
+e103f6 is NOT merged yet (status ready). origin/dev, including 5bd3a9's SPEC round 2, was merged here; §5.3.4 and §5.5 are unchanged by it. Differences against the current SPEC §5.5 plus the e103f6 binding corrections and S4 §8:
+1. §5.5.3 "peeks at the event queue": replaced by snapshot W, then drain into a pending buffer (42cc2c decision 13). Gaps are not stored: `push_event` returns them untouched (`Pushed::Gap`) rather than the plan listing them. This deviates from Gate 1 decision 2, but keeps BlockPlan Copy and fixed-size. Since `at` is absolute, 6e253b drops gaps below a discard.
+2. Re-buffer (S4 §8.9; binding "re-buffer only when needed"): the predicate is an input. The SPEC does not give its place in the Concealing order. Here it comes after the final-segment arm of check 1 and before the watermark arm. e103f6 should state this.
+3. Priming exit (S4 §8.9): `avail >= target_frames && clocks_ready`, with avail measured from max(R, Reset.at). The excess discard is `prime_skip`, applied by the caller. §5.3.4 still says only "available frames >= target frames".
+4. No instant cut (Gate 1 decision 4): §5.5.3 says a foreign-generation Reset discards and goes to Priming. Here it first fades over the current level when audible, as does an event with at <= R in Streaming. §5.5.3 should say so.
+5. "Fade-out reaching 0 at at" is implemented as: the first output frame whose position (canonical mapping) is >= at has level 0. Because the fade is latched, a later rho change can leave R slightly before or after `at`; `discard_after` and `zero_from` cover both cases.
+6. §5.5.2 check 1, final-segment arm: compares `at > R + phi + debt` (the fractional position), not `R + debt`.
+7. Re-buffering before first lock: not decided here (input predicate, a24577).
+8. Full pending buffer (the SPEC is silent; practically unreachable): the newest Reset is kept and an EOS is dropped.
