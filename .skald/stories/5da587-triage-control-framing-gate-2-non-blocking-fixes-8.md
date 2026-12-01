@@ -1,11 +1,12 @@
 ---
 title: "Triage: control framing Gate 2 non-blocking fixes (8edbf8)"
-status: "ready"
-rank: 480
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-ctltriage"
 created_at: "2026-12-01T16:08:38Z"
-updated_at: "2026-12-01T16:08:38Z"
+updated_at: "2026-12-01T16:23:57Z"
 ---
 ## Requirements
 
@@ -22,3 +23,6 @@ Non-blocking findings from the Gate 2 review of PR #11 (control framing, story 8
 
 - [ ] Items 1–6 done, each with a test where applicable
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`; no manifest/lock changes
+
+## [claude] 2026-12-01 16:23 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
