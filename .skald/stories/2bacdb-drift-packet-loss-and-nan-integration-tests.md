@@ -3,9 +3,9 @@ title: "Drift, packet-loss and NaN integration tests"
 status: "ready"
 rank: 230
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
-blocked_by: ["0b18ec", "29b102", "42cc2c", "842a4d", "a24577"]
+blocked_by: ["0b18ec", "29b102", "42cc2c", "6e253b", "842a4d", "a24577"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T15:06:51Z"
+updated_at: "2026-12-01T17:34:47Z"
 ---
 ## Requirements
 

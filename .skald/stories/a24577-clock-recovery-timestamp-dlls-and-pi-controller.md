@@ -5,7 +5,7 @@ rank: 190
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "e103f6", "f5826f"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T15:53:39Z"
+updated_at: "2026-12-01T17:34:47Z"
 ---
 ## Requirements
 
@@ -22,3 +22,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] Filtered fill within ±0.5 ms of target after lock
 - [ ] Reset re-primes without NaN
 - [ ] No allocation (harness)
+
+## [claude] 2026-12-01 17:34 UTC
+From 42cc2c Gate 1: the clock story owns the burst estimator and arrival DLL; ingest returns an `Arrival { t_ns, w_after, frames_written, interval_valid }` record per accepted datagram for it to consume.
