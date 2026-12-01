@@ -1,11 +1,12 @@
 ---
 title: "SPEC wording gaps collected from M1 reviews"
-status: "ready"
-rank: 520
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-specgaps"
 created_at: "2026-12-01T16:54:25Z"
-updated_at: "2026-12-01T17:11:36Z"
+updated_at: "2026-12-01T17:38:22Z"
 ---
 ## Requirements
 
