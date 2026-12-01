@@ -1,5 +1,9 @@
 # Clock recovery and ASRC: design note (spike S4)
 
+> **Superseded in part.** `docs/SPEC.md` (folded by Skald story `e103f6`)
+> and the binding corrections recorded on `e103f6` supersede §8.6, §8.7,
+> §8.9 and §8.10 of this note. Implement against SPEC.md, not §8.
+
 Skald story `f5826f`. This note decides the values that SPEC.md marks
 `TBD (spike S4)`: OI-4 (DLLs), OI-5 (PI loop) and OI-6 (ASRC), plus the
 look-ahead `H` that §5.5.1 needs. It is backed by a simulation in
@@ -893,6 +897,10 @@ last 22 s, with the ρ sequence applied to the ASRC.
 * `run_flat` per-tap cost (§3.9) should be fixed in the port.
 
 ## 8. Proposed SPEC changes
+
+> **Superseded in part.** `docs/SPEC.md` (folded by Skald story `e103f6`)
+> and the binding corrections recorded on `e103f6` supersede §8.6, §8.7,
+> §8.9 and §8.10 of this note. Implement against SPEC.md, not §8.
 
 The fold story applies the replacement text below; the human decides each
 change. Every block replaces the named section or row entirely and carries

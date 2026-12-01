@@ -1,12 +1,12 @@
 ---
 title: "Fold S4 results into SPEC (OI-4/5/6, §5.5.1, §5.6.2, §5.6.3, §5.7)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["f5826f", "f65934"]
 assignee: "opus-s4fold"
 created_at: "2026-12-01T15:53:39Z"
-updated_at: "2026-12-01T18:39:40Z"
+updated_at: "2026-12-01T18:52:36Z"
 ---
 ## Requirements
 
@@ -41,15 +41,15 @@ The S4 design note (docs/design/clock-asrc.md) was merged with these corrections
 
 ## Gate 1 (Fable) — acceptance additions
 
-- [ ] Only `docs/SPEC.md`, a pointer banner in `docs/design/clock-asrc.md`, and story files change; `spikes/` and SPEC §5.4, §4.A, §4.D, §5.8 untouched (5bd3a9 owns those)
-- [ ] Note §8.1–§8.8 applied; every departure from the note (binding corrections, Gate 1 decisions) listed in the handoff with its reason
-- [ ] `TBD (spike S4)` no longer appears outside the Conventions paragraph (incl. §9 "rubato or custom" and Appendix A row 6)
-- [ ] §5.11: TH-1/2/4/6/7 carry the binding values with the seed preamble (decision 6)
-- [ ] Re-buffer specified in §5.5.2, §5.3.4, §5.6.3, §5.6.4; `rebuffers` in §5.12; §7 M1 asserts it
-- [ ] §5.7 states the notch (±12·fs/N), blind zone (±19·fs/N) and minimum N per TH row; §5.6.2 cites §4.D `monotonic_ns`
-- [ ] §6.5 states wake-on-capture and the floor-step figure
-- [ ] Arithmetic re-checked: W_low 608 / 256 / 562 / 1216; required frames 1047 / 1136 / 432 / 480; "fits the ring" incl. head
-- [ ] Skald notes with the final section numbers on 0b18ec, a24577, 6e253b, a34ce8, acdf5f
+- [x] Only `docs/SPEC.md`, a pointer banner in `docs/design/clock-asrc.md`, and story files change; `spikes/` and SPEC §5.4, §4.A, §4.D, §5.8 untouched (5bd3a9 owns those)
+- [x] Note §8.1–§8.8 applied; every departure from the note (binding corrections, Gate 1 decisions) listed in the handoff with its reason
+- [x] `TBD (spike S4)` no longer appears outside the Conventions paragraph (incl. §9 "rubato or custom" and Appendix A row 6)
+- [x] §5.11: TH-1/2/4/6/7 carry the binding values with the seed preamble (decision 6)
+- [x] Re-buffer specified in §5.5.2, §5.3.4, §5.6.3, §5.6.4; `rebuffers` in §5.12; §7 M1 asserts it
+- [x] §5.7 states the notch (±12·fs/N), blind zone (±19·fs/N) and minimum N per TH row; §5.6.2 cites §4.D `monotonic_ns`
+- [x] §6.5 states wake-on-capture and the floor-step figure
+- [x] Arithmetic re-checked: W_low 608 / 256 / 562 / 1216; required frames 1047 / 1136 / 432 / 480; "fits the ring" incl. head
+- [x] Skald notes with the final section numbers on 0b18ec, a24577, 6e253b, a34ce8, acdf5f
 
 ## Gate 1 decisions (Fable, orchestrator-confirmed)
 
@@ -72,14 +72,85 @@ The S4 design note (docs/design/clock-asrc.md) was merged with these corrections
 
 ## Acceptance
 
-- [ ] All binding corrections above applied (thresholds, re-buffer counter and rule, guess points)
+- [x] All binding corrections above applied (thresholds, re-buffer counter and rule, guess points)
 
-- [ ] All proposed changes applied verbatim or with documented deviations
-- [ ] Appendix B open items for S4 removed
-- [ ] Resampler (0b18ec) and clock (a24577) stories reference the final SPEC sections
+- [x] All proposed changes applied verbatim or with documented deviations
+- [x] Appendix B open items for S4 removed
+- [x] Resampler (0b18ec) and clock (a24577) stories reference the final SPEC sections
 
 ## [claude] 2026-12-01 17:42 UTC
 From 52b81c Gate 1: item 14 (analyzer blind zone ±12·fs/N Hz and minimum FFT size per scenario, N >= 2^18 for near-unity ratios) must be covered in this fold. Also reference SPEC §4.D's monotonic_ns time-base text (added by 52b81c) from the §5.6.2 rewrite. 52b81c will not touch §5.5.1, §5.6.2-§5.6.4, §5.7, §5.11 or OI-3..6.
 
 ## [fable] 2026-12-01 18:39 UTC · decision
 Gate 1: APPROVE WITH CHANGES. Decisions 1-12 and acceptance additions in body. Re-buffer predicate (decision 3) and wobble wording (decision 10) confirmed by orchestrator as implementing the human's 2026-12-01 decisions; predicate marked provisional, validated by a24577.
+
+## [opus-s4fold] 2026-12-01 18:52 UTC · handoff
+S4 fold done. Files changed: docs/SPEC.md, docs/design/clock-asrc.md (two banners only, decision 12), story files (notes on 0b18ec, a24577, 6e253b, a34ce8, acdf5f; this story). spikes/ and SPEC §4.A, §4.D, §5.4, §5.8 are byte-identical to the base (checked by script). origin/dev had no SPEC changes at finish (5bd3a9 not merged), so there was no re-merge.
+
+SPEC sections changed
+- §5.1: the callback's sender wake is now required, not optional (consistent with §6.5).
+- §5.3.4: Priming exit per note §8.9. Streaming and Concealing rows gain "Re-buffer → Priming (tested first)". Stall output: "target can be up to 100 ms" became "above 50 ms", because the head can push it past 100 ms.
+- §5.5.1: note §8.4 with H; 96 kHz example added.
+- §5.5.2: re-buffer bullet (decisions 3 and 4).
+- §5.5.3: "drains into a pending list" (decision 11); last bullet per §8.9.
+- §5.6.2: rewritten.
+- §5.6.3: rewritten.
+- §5.6.4: rewritten (decision 2).
+- §5.7: rewritten.
+- §5.11: preamble plus TH-1/2/4/6/7.
+- §5.12: `rebuffers`.
+- §6.5: wake-on-capture and the delay-floor step.
+- §7 M1: items 5 and 6.
+- §9: resampling.
+- Appendix A row 6.
+- Appendix B: OI-3/4/5/6 and three new B.1 rows.
+- TH numbering and section numbering are unchanged.
+
+Departures from note §8, with reasons
+1. §8.10 not applied for TH-4/6/7. Binding values used instead: TH-4 in-band, 20–24 kHz reported, N = 80 non-normative; TH-6 15 s with no degraded bound; TH-7 ±8 ppm peak, ≤ 3 ppm rms constant, ±10 ppm on ramps ≤ 0.3 ppm/s. Reason: binding corrections, decisions 1 and 6.
+2. §5.11 preamble added: simulation thresholds under i.i.d. one-sided jitter at budget, ≥ 20 seeds × matrix, committed seed set, correlated jitter a stated limitation. Reason: decision 6.
+   - Also redefined "After lock" to exclude re-acquire/re-buffer intervals and the time after an injected loss. Reason: TH-7/8/10 are unmeetable during a re-acquire, and this is how the sim measures them (sim.rs after-lock metrics).
+3. §8.4: added "after the re-buffer test (§5.5.2)". Reason: decision 4 ordering.
+4. §8.5: four additions.
+   - Time-base bullet citing §4.D monotonic_ns (52b81c item).
+   - Render timestamp is the wake-up time while OI-3 is open; the device-clock SHOULD applies once OI-3 closes (decision 8).
+   - Min-delay window rules spelled out exactly per clock.rs 179–209: spacing EMA seeded by the first interval, α 0.05; the first point seeds the DLL and is not a candidate; the window closes on a point ≥ win after win_start; the closing point opens the next window. σ_e² EMA with α = min(Δt/2 s, 1). Reason: decision 9, matching the sim.
+   - fd made precise: max(0, delta(frame_index, next_frame)), computed even when the timeline start was already pending, as the sim does.
+5. Two gap-fills marked provisional in B.1; neither is simulated.
+   - Arrival DLL re-init after RESET_STREAM or the first timeline after Idle, where the jump is unknown.
+   - Render DLL re-init plus a loop restart as for a session's first Streaming on output device (re)open. Reason: a new device may have a different clock, and Y_j breaks.
+   - Also added "one render DLL MAY serve every slot".
+6. §8.6, "target changes after lock" replaced per decision 4:
+   - a re-buffer resumes in tracking with δ = I and no re-acquire;
+   - any other change in Streaming re-acquires with I kept;
+   - a change landing while Concealing re-acquires on resume. This deviates from the sim, which never re-acquires for a change made outside Streaming;
+   - a change in Priming has no loop effect.
+   Other §8.6 changes:
+   - The per-block update order (I', δ_raw, clamp, slew, anti-windup) and the 0.5 s error average are written out exactly as in clock.rs.
+   - "A change of target restarts the hold" now applies after lock as well. Minor sim deviation: the sim restarts the hold only for pre-lock changes, and reacquire() zeroes the hold anyway.
+   - Re-prime without a lock: "acquisition with δ = I = the last trim". The note said "with that seed"; this follows the sim (lp.delta()).
+   - "First lock is per bound generation" (decision 2), plus device reopen (item 5).
+   - Wobble wording per decision 10.
+7. §8.7 restructured per decision 2.
+   - required_frames rename and target_ms line moved into the hysteresis text.
+   - Kept the observed_burst/render_period/cap bullets and deleted the "PI tracks target changes / never steps the read position" bullet.
+   - Exact sim.rs 456–514 semantics: pre-lock held = max(held, fresh); rise head = fresh on a size change, else max(held, fresh); fall test against 2·max(held, fresh), then target = required + fresh, held = fresh; period_ms is element n/2 of the sorted last ≤ 32, with the capture_block_frames fallback below 8 samples.
+   - Head bound ≤ 25 ms derived and stated.
+   - The note's "rise > 2 ms re-buffers" is replaced by the decision 3 predicate. The sim mismatch is recorded in B.1 (PROVISIONAL, validated by a24577).
+   - Observation: with capture_block_frames = 0, period_ms falls back to 0 ms, so the head is max(1, 1.5·observed) up to 5 ms, or 1 ms once a "size change" is assumed. Stated in the text, not otherwise handled. The sim always has a hint.
+8. Ring-fit sentence rechecked including the head (script): worst 118 ms + H = 22,796 frames at 192 kHz in and 44.1 kHz out with a 40 ms render period; 32,396 with one more 50 ms burst, which is < 38,400. Stated for a render period ≤ 40 ms; SPEC bounds WASAPI periods nowhere.
+9. §8.8 additions.
+   - TH-4 in-band and the non-normative N = 80 option.
+   - Blind-zone table and the minimum N_fft per TH row (52b81c item 14). Minimums I derived: 44.1→48 2^16 and TH-4 2^16; S4 measured everything at 2^20, as stated.
+   - Close-in level defined as the power between the ±12-bin and ±2 Hz notch edges.
+10. §8.9 changes.
+    - §5.5.2 re-buffer per decisions 3 and 4, not the note's 2 ms rule.
+    - The §5.4 step 5 companion was not applied (5bd3a9 owns §5.4). The DLL shift is fully specified in §5.6.2 instead; 5bd3a9 may want a cross-reference in step 5.
+    - §5.3.4 and §5.5.3 as the note says, plus decision 5's re-buffer rows.
+11. §8.3's OI-3 suggestion is applied as decision 8 says: the S4 finding plus `TBD (spike S1)`.
+12. §6.5 now requires wake-on-capture. Timed polling is forbidden even at ≤ 1 ms, replacing "MUST NOT rely only on polling > 1 ms". The +0.5 ms floor step gives ~81 ppm (the review figure, quoted, not re-derived; a continuous 2nd-order estimate gives about 107 ppm DLL rate peak before PI filtering).
+13. §7 M1 has a ramp scenario (−30 ppm + 0.3 ppm/s) and a burst-step run.
+    - The burst-step run asserts rebuffers == 1 per decision 6. I also added: TH-9 and TH-14, at most 1 underrun (the sim shows 1, before any estimator can see the step), and tracking again within 15 s of the step (the sim shows 3.5 s). Reviewers may trim these.
+    - Item 6 points at the §5.7 FFT lengths.
+
+Arithmetic checked by script: Kp/Ki 4603/8277 and 349.0/21.15; K1/K2 0.2147/0.02351; 4/K1 18.6 s; H 32/35/64/128/140; W_low 608/256/562/1216 (plus 238/512); required 1047/1136/432/480; head max 25 ms; 2000 ppm = 3.46 cents, 150 ppm = 0.26 cents; blind zones ±13.9/±3.5/±0.87 Hz.

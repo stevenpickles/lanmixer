@@ -5,7 +5,7 @@ rank: 530
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T17:34:46Z"
+updated_at: "2026-12-01T18:51:57Z"
 ---
 ## Requirements
 
@@ -22,3 +22,6 @@ Gate 1 for this story runs at claim time (it should incorporate the S4 outcome i
 ## Acceptance
 
 - [ ] To be set at Gate 1 (claim time)
+
+## [opus-s4fold] 2026-12-01 18:51 UTC
+From e103f6 (S4 fold): SPEC §5.5.1 now fixes H = ceil(64·max(1, fs_in/fs_out)/2) (examples: W_low 608 / 256 / 562 / 1216); §5.3.4 adds Re-buffer → Priming (tested first) to the Streaming and Concealing rows and the Priming exit condition (both DLLs have a point, aligned start per §5.6.3); §5.5.2 specifies the re-buffer test and action (predicate PROVISIONAL, Appendix B.1); §5.5.3 drains events into a pending list instead of peeking. Implement against them.
