@@ -1,12 +1,12 @@
 ---
 title: "Limiter nits from PR #27 review (29b102)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-limnits"
 created_at: "2026-12-01T17:11:16Z"
-updated_at: "2026-12-01T18:25:31Z"
+updated_at: "2026-12-01T18:25:34Z"
 ---
 ## Requirements
 
