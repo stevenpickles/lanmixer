@@ -940,8 +940,9 @@ allocated after that for connect, disconnect, reset or format change. Each
 slot owns:
 
 * a **frame ring**: SPSC, element type `[f32; 2]` (one stereo frame),
-  capacity **38,400 frames**. That is 200 ms at 192 kHz, about 307 KB per
-  slot. The capacity is the same for every stream rate. Mono streams are
+  capacity **57,600 frames**. That is 300 ms at 192 kHz, about 461 KB per
+  slot (57,600 × 8 bytes). The size is chosen so that the Priming occupancy
+  bound of §5.6.4 fits at every rate for a render period up to 40 ms. The capacity is the same for every stream rate. Mono streams are
   written with `L = R = sample` at ingest, which implements the mono → L+R
   mapping of §5.10.
 * an **event queue**: SPSC, capacity 256, carrying `IngestEvent` (§5.3.3)
@@ -1794,7 +1795,8 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
   plus `W_low` and 1 ms) plus the largest head (25 ms, below) is at most
   118 ms of `fs_in` frames plus `H`. That is 22,796 frames at 192 kHz in
   and 44.1 kHz out. With one more 50 ms burst in flight it is 32,396
-  frames, which still fits the 38,400-frame ring (§5.3.1) in Streaming.
+  frames, which still fits the 57,600-frame ring (§5.3.1) in Streaming, with a
+  margin of 25,204 frames.
 * **Priming occupancy.** The Priming exit waits for `target_frames` and
   for both DLLs to have a point. After a re-phase the arrival DLL has one
   a burst after the timeline starts (§5.6.2). Occupancy before the exit
@@ -1803,12 +1805,17 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
   * the exit is not taken in the rebind block, during which up to one
     render period plus a burst more arrives.
 
-  This fits the ring at every rate for a render period ≤ 10 ms (worst
-  38,156 frames at 192 kHz in, 44.1 kHz out, 50 ms bursts). For
-  `fs_in ≤ 96 kHz` it fits for any render period ≤ 40 ms (worst 24,838
-  frames). At 176.4 or 192 kHz with render periods above 10 ms and bursts
-  near 50 ms it can exceed the ring, and ingest then drops the datagram
-  as `overrun` (§5.4 step 6). See Appendix B.1.
+  This fits the 57,600-frame ring (§5.3.1) at every rate and for every
+  render period up to 40 ms. The worst case is 192 kHz in, 44.1 kHz out and
+  50 ms bursts:
+
+  | Render period | Worst occupancy (frames) | Margin to 57,600 |
+  | :--- | :--- | :--- |
+  | 10 ms | 38,156 | 19,444 |
+  | 20 ms | 41,996 | 15,604 |
+  | 40 ms | 49,676 | 7,924 |
+
+  For `fs_in ≤ 96 kHz` the worst case at 40 ms is 24,838 frames.
 
 Worked examples (`H = 32`, §5.5.1), computed exactly (integer or rational
 arithmetic). They give `required_frames`; `target_frames` adds the head
@@ -2419,7 +2426,7 @@ update.
 | Limiter release snap threshold | 1e-6 dB | §5.9 |
 | Bus sample bound before master gain | ±32768 | §5.9 |
 | Strip command quantisation | gain 0.01 dB; pan 1/32767 | §5.3.2 |
-| Slot ring capacity | 38,400 frames (200 ms at 192 kHz) | §5.3.1 |
+| Slot ring capacity | 57,600 frames (300 ms at 192 kHz, about 461 KB per slot) | §5.3.1 |
 | Slot event queue capacity | 256 entries | §5.3.1 |
 | `client_hello.capture_block_frames` (burst seed) | u32, ≥ 1 (the human ruled on 2026-12-01 that 0 is rejected with `bad_format`); the hint is capped at 50 ms in §5.6.4 | §4.A.3, §4.A.5, §5.6.4 |
 | `ping.last_rtt_us` | optional u64 | §4.A.3 |
@@ -2429,7 +2436,7 @@ update.
 | Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `a24577`) | the last locked trim is kept, as for any re-prime; not simulated by S4 | §5.6.3 |
 | Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4 | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative | §7 M1 |
-| Render period bound for the ring fit | the Streaming ring fit (§5.6.4) assumes a render period ≤ 40 ms. The Priming occupancy bound fits at every rate only for a render period ≤ 10 ms, and at `fs_in ≤ 96 kHz` for ≤ 40 ms. The WAV sink enforces 40 ms (§3.3), but WASAPI engine periods are not bounded by this document | §5.6.4, §6.1 |
+| Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,676 frames, margin 7,924). The WAV sink enforces 40 ms (§3.3), but WASAPI engine periods are not bounded by this document, so a longer period would need a new fit check | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; not simulated by S4 | §5.6.2, §5.6.3 |
 
 ### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
