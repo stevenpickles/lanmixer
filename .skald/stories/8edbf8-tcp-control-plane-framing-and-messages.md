@@ -1,12 +1,12 @@
 ---
 title: "TCP control-plane framing and messages"
-status: "review"
-rank: 10
+status: "done"
+rank: 50
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c", "d28b0b"]
 assignee: "sonnet-control"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T16:02:56Z"
+updated_at: "2026-12-01T16:08:42Z"
 ---
 ## Requirements
 
@@ -50,3 +50,6 @@ SPEC gaps: (1) a duplicated unknown key is accepted (Gate 1 #7). (2) JSON intege
 
 ## [sonnet-control] 2026-12-01 16:02 UTC · handoff
 Implemented crates/lanmixer-protocol/src/control.rs (+ control_tests.rs, 21 tests). Public API: FrameDecoder::{new, decode(&mut self, &mut &[u8]) -> Result<Option<ControlMessage>, ProtocolError> (call until Ok(None)), is_mid_frame, is_poisoned}; decode_payload, encode_payload, encode_frame; ControlMessage enum (ClientHello, ServerWelcome, FormatUpdate, Ping, Pong, Goodbye structs); GoodbyeReason (+Unknown), Os; ProtocolError (+goodbye_reason()), EncodeError; is_valid_client_name; consts MAX_PAYLOAD, PROTOCOL_VERSION, MAX_GOODBYE_MESSAGE_CHARS. Decoder poisons on any error (length or payload). Decoding hand-extracts fields from an ordered key list (serde_json::Value) to detect duplicates; encoding uses serde internally tagged derive. Verified natively (--locked): fmt --check, clippy --workspace --all-targets -D warnings, test --workspace debug and release, RUSTDOCFLAGS=-D warnings doc: all pass. Mutation loop: 20k seeded inputs.
+
+## [fable] 2026-12-01 16:08 UTC · decision
+Gate 2 (Fable): APPROVE, no blocking findings. Non-blocking items filed as 5da587. SPEC follow-ups for later SPEC triage: §4.A.2 duplicate unknown keys accepted (reword); null on optional field = wrong type; version literal >= 2^64 yields protocol_error.
