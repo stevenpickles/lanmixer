@@ -127,6 +127,7 @@ lanmixer/
 ├── fuzz/                         # cargo-fuzz; not a workspace member
 │   ├── fuzz_targets/             # UDP header decode, control-frame decoder
 │   └── seeds/                    # committed seeds (fuzz/corpus/ is gitignored)
+├── spikes/                       # throwaway spike crates; not workspace members
 └── crates/
     ├── lanmixer-protocol/        # wire protocol; unsafe_code = "forbid"
     │   └── src/
@@ -964,7 +965,7 @@ Slot states (control-plane view):
 | Free | Valid `client_hello`, slot chosen (§4.A.5) | Active | In this order: (1) store `stalled_since = 0` and `restart_request = 0`; (2) write the `session` and `format` (epoch 0) words; (3) write the strip command words with the saved defaults for the client name, tagged with the new generation; (4) generation += 1 (skipping 0) and store `state_gen` = (Active, generation) with Release; (5) send `server_welcome`. Readers that see the new `state_gen` (Acquire) therefore see the cleared and new words. |
 | Active | `format_update` accepted | Active | Store the new `format` word. The generation is unchanged. |
 | Active | `goodbye`, EOF, I/O error, heartbeat timeout, `replaced`, server shutdown | Releasing | Store `state_gen` (Releasing, same generation). The network thread drops all datagrams for the slot from then on. |
-| Active | The control thread's poll (every ≤ 100 ms) finds `stalled_since ≠ 0`, with a generation tag equal to the slot's current generation and `now_ms.wrapping_sub(tag_ms) ≥ 3000` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
+| Active | The control thread's poll (every ≤ 100 ms) loads the `stalled_since` word first, then samples `now_ms`, and finds the word ≠ 0, with a generation tag equal to the slot's current generation and `(now_ms.wrapping_sub(tag_ms) as i32) ≥ 3000` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
 | Releasing | `render_ack == generation` | Free | The slot can be reused. |
 | Releasing | No render ack within 100 ms **and** the render thread reports no device open | Free | Safety valve for when the render loop is not running at all. |
 
@@ -972,7 +973,7 @@ Stream states (render-side view of an Active slot):
 
 | State | Output | Read index `R` | Exit |
 | :--- | :--- | :--- | :--- |
-| **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | When available frames ≥ target frames (§5.6.4): Streaming, with a 2 ms fade-in; clock loop in acquisition. |
+| **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | When available frames ≥ target frames (§5.6.4): Streaming, with a 2 ms fade-in; clock loop in acquisition. `EndOfStream` → discard frames before `at`, Idle; `Reset` → discard frames before `at`, rebind the format, Priming (§5.5.3). |
 | **Streaming** | ASRC output | Advances by consumption | Low watermark → Concealing (§5.5.1). Gap → fade around the gap and stay. `Reset`/`EndOfStream` → play out to `at`, then Priming / Idle. |
 | **Concealing** | silence after the 2 ms fade-out | Advances virtually ("debt") | Checked in this order each block (§5.5.2): debt covered → Streaming with a 2 ms fade-in; `EndOfStream` → Idle; `Reset` → Priming; debt > 50 ms of `fs_in` frames → **Stalled**. |
 | **Stalled** | silence | Discards everything available | `EndOfStream` → Idle; `Reset` → Priming. On entry the render thread sets `restart_request` (§5.5.2), so a `Reset` always follows the next accepted datagram. |
@@ -993,7 +994,8 @@ control thread owns the release.
 * **50 ms.** On every loop pass (after each datagram, or on the 5 ms receive
   timeout), the network thread checks each slot. It loads `state_gen`
   (Acquire) and skips slots that are not Active. If `tracking.gen ≠` the
-  slot generation, it **rebinds the tracking record first** (§5.4 step 2:
+  slot generation, it **rebinds the tracking record first** (the full §5.4
+  step 2 reset: `seq_synced = false`, `new_timeline = true` and
   `idle = true`), so a reused slot is never judged by the previous
   session's record. Then, if `idle = false` and
   `now − last_accept_time ≥ 50 ms`, it sets `new_timeline = true` (§5.4),
@@ -1016,11 +1018,14 @@ control thread owns the release.
   the concealment debt passes 50 ms, the render thread moves to Stalled,
   abandons the timeline, and sets `restart_request` (§5.5.2).
 * **3 s.** The control thread polls `stalled_since` for every Active slot
-  at least every 100 ms. When the word is nonzero, its generation tag
-  equals the slot's current generation, and
-  `now_ms.wrapping_sub(tag_ms) ≥ 3000` (u32 wrapping arithmetic, valid
-  because the interval is far below 2³² ms), it releases the slot
-  (Active → Releasing → Free) and sends `goodbye timeout`.
+  at least every 100 ms. It loads the `stalled_since` word first, then
+  samples `now_ms`, so a control thread delayed between the two steps
+  cannot compare a stale `now_ms` against a newer tag. When the word is
+  nonzero, its generation tag equals the slot's current generation, and
+  `(now_ms.wrapping_sub(tag_ms) as i32) ≥ 3000` (u32 wrapping arithmetic
+  compared as signed, valid because the interval is far below 2³¹ ms), it
+  releases the slot (Active → Releasing → Free) and sends
+  `goodbye timeout`.
 
 **Render-side release:** when the render thread sees `Releasing` with
 generation `g`, it fades the slot out over 2 ms if it was audible, stops
@@ -1081,9 +1086,17 @@ For each datagram that passes §4.B.3:
 
    If not `seq_synced`, set `ds = 0` and `seq_synced = true`.
 
-   **Render restart request.** If `restart_request.swap(0)` returns
-   `tracking.gen`, set `new_timeline = true` (§5.5.2). A value for another
-   generation is discarded.
+   **Render restart request.** Every datagram that passes this step
+   performs `restart_request.swap(0)`. If it returns `tracking.gen`, set
+   `new_timeline = true` (§5.5.2). A value for another generation is
+   discarded. The swap is also performed when the datagram already starts
+   a timeline for another reason (`new_timeline` already set, or
+   `RESET_STREAM`); the result is then discarded, because that timeline's
+   `Reset` serves the request. One benign duplicate `Reset` remains
+   possible: if the render thread sets the request after such a `Reset`
+   was pushed, the next accepted datagram starts one more timeline. The
+   render thread handles it like any other `Reset` (§5.5.3), normally
+   while still in Priming.
 5. **Timeline.** Set `idle = false` and `stalled_since = 0`. If
    `new_timeline`, or `RESET_STREAM` is set: **start a timeline**. Push
    `Reset{at: W, gen, fs_in, channels, epoch}`, write the payload, set
@@ -1728,4 +1741,4 @@ update.
 | Q1 | Packetizer splits each drained block into `ceil(n/P)` near-equal datagrams with no hold-back: accepted as written. | §4.B.6 |
 | Q2 | Accepted: the `wav`/`mock` test backends and keys; `master_gain_db`; per-client `pan` with the unity-center balance law; IPv4 only; loopback-only `api_bind`. Also: `block_frames / sample_rate ≤ 40 ms`; OS support is a separate platform check, so the examples parse on every OS; the WAV sink finalizes its header on clean shutdown. | §3.2, §3.3, §3.6, §5.8 |
 | Q3 | Accepted with changes: a session starts Idle-equivalent; stall timers arm on the first accepted datagram and re-arm on leaving Idle; `idle` is in the ingest tracking record; the network thread publishes `stalled_since` and the control thread performs the 3 s release (polling at ≤ 100 ms); no EOS marker at session start; the case-3 EOS marker is sent 3 times with the same `seq`; the "silent by 50 ms + 2 ms" claim is conditional; the low watermark does not apply to a known final segment. Goodbye reasons `name_in_use`, `protocol_error`, `replaced` and `shutdown` are accepted. | §4.A.3, §4.B.4, §5.3.4, §5.4, §5.5.1 |
-| Q4 | Accepted: client downmix of >2 channels (side and back at 0.7071 each, no normalization), a 5 s retry for an unsupported rate. TCC behavior stays provisional pending S2, with EOS sent once and the session kept up. | §4.C, §6.4 |
+| Q4 | Accepted: client downmix of >2 channels (side and back at 0.7071 each, no normalization), a 5 s retry for an unsupported rate. TCC behavior stays provisional pending S2, with one marker (3 copies) sent and the session kept up. | §4.C, §6.4 |
