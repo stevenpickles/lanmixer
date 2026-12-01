@@ -29,8 +29,11 @@
 //! over the window since the previous publish. The render side accumulates
 //! locally (peak `f32`, sum of squares `f64`, frame count) and, at the end of
 //! each [`ChannelStrip::process`] block, publishes only if the reader has
-//! asked. There is no peak hold or decay; an empty window reads 0. Input must
-//! be finite (sanitized at ingest, SPEC 5.2).
+//! asked. There is no peak hold or decay; an empty window reads 0. Input is
+//! finite (sanitized at ingest, SPEC 5.2); as a safety net a non-finite
+//! sample is ignored by the meters (counted as silence) and a gain of
+//! exactly 0 (muted, or a fully panned-away side) outputs exactly 0 for any
+//! input, `Inf` and `NaN` included.
 //!
 //! ## Publish protocol (single reader, single writer)
 //!
@@ -65,7 +68,7 @@
 //!
 //! Quantization: gain is stored in 0.01 dB steps (the clamped range
 //! -6000..=1200 fits 15 bits, so nothing is lost versus an `i16`); pan in
-//! steps of 1/32767, so it round-trips to within 1/65534. Gain and pan are
+//! steps of 1/32767, so it round-trips to within about 1/65534. Gain and pan are
 //! clamped before encoding; a non-finite field is encoded as 0 dB / centre.
 
 use std::sync::Arc;
@@ -260,7 +263,7 @@ impl ChannelStrip {
     pub fn process(&mut self, block: &mut [Frame]) {
         let ramping = self.ramp_n.saturating_sub(self.k) as usize;
         let n_ramp = ramping.min(block.len());
-        let (head, tail) = block.split_at_mut(n_ramp.min(block.len()));
+        let (head, tail) = block.split_at_mut(n_ramp);
         for f in head.iter_mut() {
             self.k += 1;
             if self.k >= self.ramp_n {
@@ -273,19 +276,27 @@ impl ChannelStrip {
                     self.cur[c] = v.clamp(s.min(t), s.max(t));
                 }
             }
-            f[0] *= self.cur[0];
-            f[1] *= self.cur[1];
+            f[0] = apply_gain(f[0], self.cur[0]);
+            f[1] = apply_gain(f[1], self.cur[1]);
         }
         let [gl, gr] = self.cur;
         for f in tail.iter_mut() {
-            f[0] *= gl;
-            f[1] *= gr;
+            f[0] = apply_gain(f[0], gl);
+            f[1] = apply_gain(f[1], gr);
         }
         if let Some(m) = self.meter.as_mut() {
             m.observe(block);
             m.end_block();
         }
     }
+}
+
+/// `x * g`, except that a gain of exactly 0 yields exactly 0 for any `x`
+/// (including `Inf` and `NaN`, where `0 * x` would be `NaN`). This makes a
+/// muted (or fully panned-away) channel silent whatever the input.
+#[inline]
+fn apply_gain(x: f32, g: f32) -> f32 {
+    if g == 0.0 { 0.0 } else { x * g }
 }
 
 /// Meter values for one window.
@@ -333,7 +344,7 @@ fn meter_pair() -> (MeterWriter, MeterReader) {
 
 /// Render-side meter accumulator (see the module docs for the protocol).
 #[derive(Debug)]
-pub struct MeterWriter {
+pub(crate) struct MeterWriter {
     shared: Arc<MeterShared>,
     answered: u32,
     peak: [f32; 2],
@@ -342,11 +353,17 @@ pub struct MeterWriter {
 }
 
 impl MeterWriter {
-    /// Accumulates a block of post-strip frames.
-    pub fn observe(&mut self, block: &[Frame]) {
+    /// Accumulates a block of post-strip frames. A non-finite sample
+    /// contributes nothing to the peak or the sum of squares (it still
+    /// counts as a frame of the window, i.e. as silence), so it cannot
+    /// corrupt a window.
+    pub(crate) fn observe(&mut self, block: &[Frame]) {
         for f in block {
             for c in 0..2 {
                 let x = f[c];
+                if !x.is_finite() {
+                    continue;
+                }
                 let a = x.abs();
                 if a > self.peak[c] {
                     self.peak[c] = a;
@@ -358,7 +375,7 @@ impl MeterWriter {
     }
 
     /// At block end: publishes and resets if the reader has asked.
-    pub fn end_block(&mut self) {
+    pub(crate) fn end_block(&mut self) {
         let req = self.shared.request.load(Ordering::Acquire);
         if req == self.answered {
             return;
@@ -393,8 +410,17 @@ pub struct MeterReader {
 impl MeterReader {
     /// Returns the window published since the previous answered request, if
     /// the render side has answered, and arms the next request. The first
-    /// call only arms (returns `None`); windows are measured from the
-    /// render side's previous publish to its next one. Never blocks.
+    /// call only arms (returns `None`). Never blocks.
+    ///
+    /// # Latency
+    ///
+    /// A reading covers the window from the render side's previous publish
+    /// to the first block end after the request that this call armed one
+    /// `read` earlier. If the reader pauses (no calls for a while), the
+    /// request armed by the last call stays pending, is answered at the next
+    /// block end, and the window then spans everything since the last
+    /// publish; the next `read` returns that stale window. The UI should
+    /// discard the first reading after a pause and use the following ones.
     pub fn read(&mut self) -> Option<MeterReading> {
         let mut out = None;
         if self.outstanding && self.shared.ack.load(Ordering::Acquire) == self.requested {
