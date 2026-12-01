@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #50 Gate 2 nits (clock ρ-lag docs, reopen fs_out, mutant tests)"
-status: "backlog"
-rank: 50
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0", "triage"]
 blocked_by: ["070a65"]
+assignee: "opus-clockfix"
 created_at: "2026-12-01T21:08:15Z"
-updated_at: "2026-12-01T21:34:57Z"
+updated_at: "2026-12-01T21:38:01Z"
 ---
 ## Requirements
 
@@ -41,3 +42,6 @@ From 070a65 Gate 2 round 1 (supersedes the ρ-lag part of my earlier note). Line
 
 ## [claude] 2026-12-01 21:34 UTC · context
 Also (from PR #51 Gate 2 round 2): fix the PiLoop::target_moved comment — ē restarts from the same block's e (SPEC §5.6.3), not 'the next block's'.
+
+## [claude] 2026-12-01 21:38 UTC · decision
+Gate 1: Fable-authored follow-up from PR #50/#51 Gate 2; treated as pre-reviewed (PLAN §3).

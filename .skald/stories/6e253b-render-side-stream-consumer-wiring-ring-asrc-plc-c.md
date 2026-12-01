@@ -3,9 +3,9 @@ title: "Render-side stream consumer wiring (ring + ASRC + PLC + clock)"
 status: "ready"
 rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
-blocked_by: ["0b18ec", "a24577", "acdf5f"]
+blocked_by: ["0b18ec", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T21:29:14Z"
+updated_at: "2026-12-01T21:38:01Z"
 ---
 ## Requirements
 
