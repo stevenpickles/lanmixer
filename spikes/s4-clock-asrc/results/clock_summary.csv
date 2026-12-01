@@ -1,0 +1,15 @@
+Threshold / statistic,"proposed, arrival 0.6 ms p99","proposed, arrival 1.0 ms p99","first draft, arrival 1.0 ms p99"
+TH-6 lock <= 10 s,96/96,91/96,32/96
+  worst / median lock (s),9.9 / 5.7,11.7 / 6.5,18.4 / 12.6
+TH-7 |delta-d| <= 5 ppm,91/96,83/96,39/96
+  constant drift only,80/80 (worst 4.8 ppm),76/80 (worst 7.4 ppm),39/80 (worst 12.9 ppm)
+  1 ppm/s ramp only: worst peak / rms (ppm),7.0 / 3.1,9.5 / 3.3,20.8 / 8.6
+TH-8 slew,96/96,96/96,96/96
+TH-9 clamp,96/96,96/96,96/96
+TH-10 |fill - target_ms| <= 0.5 ms,96/96 (worst 0.055 ms),96/96 (worst 0.060 ms),96/96 (worst 0.063 ms)
+TH-11 raw fill,96/96,96/96,96/96
+TH-12 no underruns,96/96,96/96,96/96
+Acquisition rms |delta-d| worst / median (ppm),1279 / 483,1391 / 791,750 / 405
+"Acquisition blocks at clamp, worst / median",26 % / 1 %,45 % / 10 %,9 % / 1 %
+Re-locks after lock (total),0,0,0
+"target_ms above the as-written requirement, worst (ms)",3.88,4.98,1.22

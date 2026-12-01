@@ -1,0 +1,5 @@
+Mode,Block (frames @48k),Design f3dB (Hz),Discrete f3dB (Hz),Discrete fn (Hz),Discrete zeta,Measured f3dB (Hz),Step overshoot (%),Equivalent zeta (from overshoot),TH-5
+acquisition,128,1.000,1.0072,0.4593,0.802,1.0072,18.0,0.799,pass
+acquisition,480,1.000,1.0278,0.4633,0.809,1.0278,18.1,0.794,pass
+tracking,128,0.065,0.0650,0.0124,1.000,0.0847,15.3,0.911,pass
+tracking,480,0.065,0.0651,0.0124,1.000,0.0847,15.3,0.910,pass

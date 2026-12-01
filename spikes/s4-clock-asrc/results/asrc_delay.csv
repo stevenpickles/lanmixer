@@ -1,0 +1,13 @@
+Resampler,Conversion,Reported H (input frames),Measured look-ahead min (input frames),mean,max,Measured min (ms),phi observable
+custom N=64 L=256,48k+100ppm->48k,32.0,32.01,32.51,32.99,0.667,yes
+custom N=64 L=256,44.1k->48k,32.0,32.92,32.92,32.92,0.746,yes
+custom N=64 L=256,96k->48k,64.0,65.00,65.00,65.00,0.677,yes
+rubato len=64 os=256 BH2,48k+100ppm->48k,31.0,33.00,33.50,33.99,0.688,no
+rubato len=64 os=256 BH2,44.1k->48k,31.2,33.00,33.00,33.00,0.748,no
+rubato len=64 os=256 BH2,96k->48k,32.0,33.00,33.00,33.00,0.344,no
+rubato len=128 os=256 BH2,48k+100ppm->48k,63.0,65.00,65.50,65.99,1.354,no
+rubato len=128 os=256 BH2,44.1k->48k,63.4,65.00,65.00,65.00,1.474,no
+rubato len=128 os=256 BH2,96k->48k,64.0,65.00,65.00,65.00,0.677,no
+rubato len=256 os=128 BH2,48k+100ppm->48k,127.0,129.00,129.50,129.98,2.688,no
+rubato len=256 os=128 BH2,44.1k->48k,127.7,128.99,128.99,128.99,2.925,no
+rubato len=256 os=128 BH2,96k->48k,128.0,128.99,128.99,128.99,1.344,no

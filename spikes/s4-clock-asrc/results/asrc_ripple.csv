@@ -1,0 +1,13 @@
+Resampler,Conversion,Min gain (dB),Max gain (dB),Gain at 20 kHz (dB),Ripple (dB),TH-3 (<= 0.1)
+custom N=64 L=256,48k+100ppm->48k,-0.0001,0.0000,-0.0001,0.0001,pass
+custom N=64 L=256,44.1k->48k,-0.0002,0.0001,-0.0002,0.0003,pass
+custom N=64 L=256,96k->48k,-0.0000,0.0000,-0.0000,0.0000,pass
+rubato len=64 os=256 BH2,48k+100ppm->48k,-14.9183,0.0000,-14.9183,14.9184,FAIL
+rubato len=64 os=256 BH2,44.1k->48k,-44.7509,0.0000,-44.7509,44.7509,FAIL
+rubato len=64 os=256 BH2,96k->48k,-9.8029,-0.0001,-9.8029,9.8029,FAIL
+rubato len=128 os=256 BH2,48k+100ppm->48k,-0.0359,-0.0000,-0.0359,0.0359,pass
+rubato len=128 os=256 BH2,44.1k->48k,-10.3111,-0.0000,-10.3111,10.3111,FAIL
+rubato len=128 os=256 BH2,96k->48k,-0.9153,0.0001,-0.9153,0.9154,FAIL
+rubato len=256 os=128 BH2,48k+100ppm->48k,-0.0000,-0.0000,-0.0000,0.0000,pass
+rubato len=256 os=128 BH2,44.1k->48k,-0.0017,-0.0000,-0.0017,0.0017,pass
+rubato len=256 os=128 BH2,96k->48k,0.0000,0.0000,0.0000,0.0000,pass
