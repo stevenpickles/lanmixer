@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-fuzzfix"
 created_at: "2026-12-01T18:27:36Z"
-updated_at: "2026-12-01T19:12:27Z"
+updated_at: "2026-12-01T19:14:27Z"
 ---
 ## Requirements
 
@@ -22,7 +22,7 @@ Follow-ups from the Gate 2 review of PR #34 (fuzz targets, a7e546):
 
 ## Acceptance
 
-- [ ] Items 1–6 done (7 optional); fuzz smoke CI green
+- [x] Items 1–6 done (7 optional); fuzz smoke CI green
 
 ## [claude] 2026-12-01 18:41 UTC · decision
 Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
@@ -42,3 +42,6 @@ Gate 2 rework. Merged origin/dev (464a104 from PR #40 confirmed an ancestor of H
 - control_payload: START 2026-12-01 14:02:07, END 14:12:15. #7596686 DONE cov: 2075 ft: 5942 corp: 1871/236Kb lim: 4096 exec/s: 12515 rss: 436Mb | Done 7596686 runs in 607 second(s). Log: C:\Users\Steven\AppData\Local\Temp\claude\9101e44ae487e235\59252222-3920-4241-ab8c-01b44b5ad8f5\scratchpad\fuzzlogs\control_payload.log
 (Both started after the cargo fuzz build, so the 600 s is fuzz time only. The earlier-handoff runs on the pre-#40 decoder are superseded.)
 N1-N3 fixed (CONTRIBUTING wording and multi-line recipe; fmt/clippy of fuzz/ now a separate lint job). Acceptance item unticked until CI on the final push is green.
+
+## [sonnet-fuzzfix] 2026-12-01 19:14 UTC
+CI green on 632c545 incl. macOS, lint and 3 smoke jobs; acceptance ticked.
