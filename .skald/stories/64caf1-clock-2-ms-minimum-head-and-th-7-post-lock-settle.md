@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-head"
 created_at: "2026-12-01T22:19:25Z"
-updated_at: "2026-12-01T22:32:59Z"
+updated_at: "2026-12-01T22:43:28Z"
 ---
 ## Requirements
 
@@ -124,3 +124,12 @@ Bp = fo * 40 // 1000
 tgt = cdiv(F(1, 20) * fi) + w_low(fi, fo, Bp) + 96 + cdiv(F(25, 1000) * fi)
 print(f"Priming 96k in, 40 ms: {tgt + 2 * 4800 + cdiv(F(40,1000)*fi)}")
 ```
+
+## [opus-head] 2026-12-01 22:43 UTC · handoff
+Gate 2 round 1 (PR #56) fixed; SPEC only.
+- B1: §5.6.4 "Latency cost" rewritten: the 2 ms gap holds whenever the target is set (pre-lock blocks, a rise, a fall); after lock required_frames can creep up inside the head (gap towards 0) or fall (gap up to twice the head before the fall timer runs). Upper figure 3.9 -> about 4.0 ms at 0.6 ms p99 (twice the 2 ms head; S4's 3.9 ms was with the 1 ms minimum); 5.0 ms at 1.0 ms p99 unchanged (twice a 2.5 ms head).
+- N1: §7 M1 resume-delay text: "1184 to 1283 frames" marked as measured with the former 1 ms head (48 frames lower now); bound unchanged.
+- N2: settle-window "Lock switch" bullet and B.1 row: the re-init case is a re-initialisation that starts in acquisition (new session); an in-session re-init resumes in tracking and opens no window.
+- N3: Extent bullet says the window deliberately counts frozen blocks, unlike the post-re-phase window, and why that is covered (pause -> re-phase window, rule 2; loss -> rule 1; re-buffer Priming tens of ms).
+- N4: "rms worst 2.22 ppm" dropped from the B.1 row (not in the decision record); 5.89 / 8.46 kept.
+No code change; branch already had origin/dev merged (782f180).

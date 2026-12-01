@@ -2140,11 +2140,18 @@ order). It skips the update while the stream is Idle, so `target_frames`,
   10 s (window) + 20 s (hold): S4 measured 30.0 s, and the loop was back
   in tracking at 38.1 s. In 192 S4 matrix runs there was no re-lock after
   lock.
-* **Latency cost** (accepted 2026-12-01). The head keeps `target_ms` at
-  least 2 ms and up to about 3.9 ms (arrival jitter 0.6 ms p99) or
-  5.0 ms (1.0 ms p99) above `required_frames`. The 2 ms minimum (above)
-  raised the mean target by about 0.48 ms over the 1 ms minimum in
-  simulation, and start-up underruns roughly halved.
+* **Latency cost** (accepted 2026-12-01). Whenever the target is set
+  (every block before the first lock, a rise, a fall) it is at least
+  2 ms above `required_frames`. After lock, `required_frames` can then
+  creep up inside the head while the target stays put, so the gap can
+  shrink towards 0 (the case the 2 ms minimum is there for, above), or
+  `required_frames` can fall, so the gap can grow to up to twice the
+  head before the fall timer runs. The largest gap is therefore about
+  4.0 ms at arrival jitter 0.6 ms p99 (twice the 2 ms head; S4 measured
+  3.9 ms with the former 1 ms minimum) and about 5.0 ms at 1.0 ms p99
+  (twice a 2.5 ms head, which the minimum does not change). The 2 ms
+  minimum raised the mean target by about 0.48 ms over the 1 ms minimum
+  in simulation, and start-up underruns roughly halved.
 * TH-10 and TH-15 are measured against this `target_ms`.
 
 ### 5.7 ASRC (amendment 6)
@@ -2363,10 +2370,12 @@ works it off: every excursion was back within ±8 ppm after at most
   window: the first lock of a generation (including the first lock after
   an output device (re)open, which starts the slot "not yet locked"
   again), each re-lock after a re-acquire, and a lock after an
-  arrival-DLL re-initialisation (§5.6.2) or any other entry into
-  acquisition. A Start of Streaming that resumes in tracking (§5.6.3)
-  is not a lock switch, because `δ` keeps the last locked trim, and it
-  opens no window.
+  arrival-DLL re-initialisation (§5.6.2) that starts in acquisition (a
+  new session) or after any other entry into acquisition. A Start of
+  Streaming that resumes in tracking (§5.6.3) is not a lock switch,
+  because `δ` keeps the last locked trim, and it opens no window. So an
+  in-session re-initialisation, which resumes in tracking once the loop
+  has locked in the generation, opens no window.
 * **Extent.** A window opened by lock-switch block `j` holds the block
   `j` and each later block `i` for which the render time from the start
   of block `j` to the start of block `i` is less than 5 s. Render time
@@ -2374,7 +2383,13 @@ works it off: every excursion was back within ±8 ppm after at most
   `i − 1` is less than `5 × fs_out`. Every block counts, whatever its
   stream state and whether or not the loop updates. A block is in the
   settle window if it is in any window, so a lock switch inside an open
-  window opens a new window that ends 5 s after it.
+  window opens a new window that ends 5 s after it. Unlike the
+  post-re-phase window, which counts only blocks with a PI update, the
+  settle window deliberately counts frozen blocks too, so it stays a
+  fixed span of render time. That is covered: a pause ends in a re-phase,
+  whose window takes over (rule 2, below); a loss is excluded from then
+  on (rule 1); and the Priming of a re-buffer lasts tens of ms, so it
+  shortens the settle time by no more than that.
 * **Bounds.** Inside the settle window, `δ` stays within ±16 ppm of the
   true drift (peak), for a constant drift and a ramp alike. Blocks
   inside it are not part of the TH-7 rms. Outside it, TH-7 applies
@@ -2659,7 +2674,8 @@ Exit gates are judged at Gate 3 (PLAN §3).
          50 block phases and 20 seeds at the budget measured at most
          `target_ms + 1.16·T`. For 480/480 it measured at most
          `target_ms + 0.56·T` at this run's expected targets of 1184 to
-         1283 frames, but `target_ms + 1.04·T` at a target of 1921
+         1283 frames (measured with the former 1 ms minimum head,
+         §5.6.4; the 2 ms head puts them 48 frames higher), but `target_ms + 1.04·T` at a target of 1921
          frames, so the margin depends on the target.
      * **Loss and injection runs** repeat each scenario with 2 % random
        loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. A 20 ms burst
@@ -2822,7 +2838,7 @@ update.
 | Re-buffer predicate (**PROVISIONAL**, validated by story `a24577`) | After the first lock, on a target rise, with no final segment pending: in Streaming, re-buffer if and only if `fill − burst_frames < W_low` (the new `observed_burst_ms`, head not in the test); in Concealing, every rise re-buffers; never in Priming, Stalled or Idle. The S4 simulation instead re-buffers on any rise of more than 2 ms including the head, in Streaming or Concealing | §5.5.2 |
 | Arrival DLL at a timeline start (validated by `a24577`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `a24577` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7) | §5.6.2 |
 | Post-re-phase window for TH-7 and TH-10 (**PROVISIONAL**, validated by story `aa635f`) | from the datagram that re-phases the arrival DLL until 60 s of PI updates after the first block that reads the DLL published by the overwrite; ends early only on an arrival-DLL re-initialisation, replaced by a new re-phase. TH-8, TH-9, TH-11 to TH-14 and the `reacquires`/`rebuffers`/`underrun` counts are not exempt. Derived from a deterministic model of the tracking loop (0.6 ms step: 39 s; 0.9 ms: 55 s), not from S4. Accepted for 0.1.0 by the human on 2026-12-01 (transient +84/−52 ppm for about 40 s at p99, about 106 ppm for 55 s at p99.9); a post-M1 story will hide the phase correction from the loop. `aa635f` asserts TH-7/TH-10 after the window in the ≥ 120 s pause/resume run (TH-16) and reports and stops if any seed is still outside at the window's end | §5.11, §7 M1, TH-16 |
-| Post-lock settle window for TH-7 (human decision 2026-12-01, story `64caf1`; validated by `aa635f`) | TH-7 peak and rms are judged from 5 s of render time after each lock switch (first lock, re-lock after a re-acquire, lock after a re-initialisation); inside, the peak bound is ±16 ppm. Cause: at the switch `δ = I = d̂`, so the error is that of the DLL rate estimate (sd 1.6 ppm, tails to 9.8 ppm, observed worst 11.6 ppm), back within ±8 ppm after at most 2.1 s. Fable analysis with the 5 s window: 0 of 32,000 runs fail; worst peak 5.89 ppm, ramp worst 8.46 ppm, rms worst 2.22 ppm. Steady-state limits unchanged | §5.11, §5.6.3 |
+| Post-lock settle window for TH-7 (human decision 2026-12-01, story `64caf1`; validated by `aa635f`) | TH-7 peak and rms are judged from 5 s of render time after each lock switch (first lock, re-lock after a re-acquire, lock after a re-initialisation that starts in acquisition, that is a new session; an in-session re-initialisation resumes in tracking and opens none); inside, the peak bound is ±16 ppm. Cause: at the switch `δ = I = d̂`, so the error is that of the DLL rate estimate (sd 1.6 ppm, tails to 9.8 ppm, observed worst 11.6 ppm), back within ±8 ppm after at most 2.1 s. Fable analysis with the 5 s window: 0 of 32,000 runs fail; worst peak 5.89 ppm, ramp worst 8.46 ppm. Steady-state limits unchanged | §5.11, §5.6.3 |
 | Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `a24577`) | the last locked trim is kept, as for any re-prime; not simulated by S4 | §5.6.3 |
 | Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4 | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative | §7 M1 |
