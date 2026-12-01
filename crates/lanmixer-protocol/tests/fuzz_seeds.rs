@@ -54,7 +54,8 @@ fn datagram(channels: u8, frames: u16, flags: u8) -> Vec<u8> {
         stream_epoch: 2,
     };
     let n = usize::from(frames) * usize::from(channels);
-    let samples: Vec<f32> = (0..n).map(|i| (i as f32 * 0.001).sin() * 0.5).collect();
+    // Exact in f32, so the bytes are identical on every platform (no libm).
+    let samples: Vec<f32> = (0..n).map(|i| (i % 64) as f32 / 64.0 - 0.5).collect();
     let mut out = vec![0u8; MAX_DATAGRAM_LEN];
     let len = encode(&header, &samples, &mut out).expect("encode seed datagram");
     out.truncate(len);
