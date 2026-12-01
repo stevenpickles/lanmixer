@@ -535,6 +535,37 @@ impl PlcCore {
         !self.rebuffer_allowed()
     }
 
+    /// A re-buffer fade-out is latched: the stream is still in Streaming
+    /// but leaves it for Priming (`rebuffered`) when the fade reaches 0.
+    /// With `B < F` this spans several blocks. Read it after
+    /// [`Self::block`] and pass it to the clock (SPEC §5.6.3, "A rise that
+    /// re-buffers").
+    #[must_use]
+    pub fn rebuffer_fade_latched(&self) -> bool {
+        self.fading_to == Some(Pending::Rebuffer)
+    }
+
+    /// The output device was (re)opened at `fs_out` (SPEC §5.6.2, "Device
+    /// (re)open"; provisional, Appendix B.1). `F` and the nominal ratio
+    /// follow the new rate. A slot in Streaming or Concealing enters an
+    /// ordinary Priming with `R` kept (no `discard_to` is issued), any debt
+    /// and any latched fade dropped, and no `rebuffered` count. Priming,
+    /// Stalled and Idle keep their state. Pending events are kept. Call it
+    /// before the first block on the new device.
+    pub fn on_device_open(&mut self, fs_out: u32) {
+        self.fs_out = fs_out;
+        self.f = fade_frames(fs_out).max(1);
+        if matches!(self.state, StreamState::Streaming | StreamState::Concealing) {
+            self.state = StreamState::Priming;
+        }
+        self.debt = 0.0;
+        self.up_start = None;
+        self.zero_at = None;
+        self.fading_to = None;
+        self.zero_from = None;
+        self.last_level = 0;
+    }
+
     /// `W_low` for block size `b` and look-ahead `h` at the bound rate.
     #[must_use]
     pub fn w_low(&self, b: u32, h: u32) -> u64 {
@@ -1693,6 +1724,90 @@ mod tests {
         let zero = tail.iter().position(|&l| l == 0).unwrap();
         assert_eq!(zero - first_drop, 95);
         assert_eq!(rig.max_step(), 1);
+    }
+
+    #[test]
+    fn rebuffer_fade_latched_spans_the_fade_blocks() {
+        // B = 48 < F = 96: the re-buffer fade spans two blocks.
+        let mut rig = Rig::streaming(48, 3000);
+        assert!(!rig.core.rebuffer_fade_latched());
+        rig.rebuffer = true;
+        let mut latched = 0;
+        let mut p = rig.stream_block();
+        while p.after == StreamState::Streaming {
+            assert!(!p.rebuffered);
+            assert!(rig.core.rebuffer_fade_latched());
+            latched += 1;
+            p = rig.stream_block();
+        }
+        assert!(latched >= 1, "the fade spanned blocks");
+        assert!(p.rebuffered);
+        assert!(!rig.core.rebuffer_fade_latched());
+        // A watermark fade is not a re-buffer fade.
+        let mut rig = Rig::streaming(48, 3000);
+        loop {
+            rig.step();
+            if rig.core.fading_to.is_some() {
+                break;
+            }
+        }
+        assert!(!rig.core.rebuffer_fade_latched());
+    }
+
+    #[test]
+    fn device_open_reprimes_streaming_and_concealing_with_r_kept() {
+        // Streaming, mid re-buffer fade: Priming, fade dropped, no count.
+        let mut rig = Rig::streaming(48, 3000);
+        rig.rebuffer = true;
+        let p = rig.stream_block();
+        assert_eq!(p.after, StreamState::Streaming);
+        assert!(rig.core.rebuffer_fade_latched());
+        let r0 = rig.r;
+        rig.core.on_device_open(96_000);
+        assert_eq!(rig.core.state(), StreamState::Priming);
+        assert!(!rig.core.rebuffer_fade_latched());
+        assert_eq!((rig.core.fade_len(), rig.core.level()), (192, 0));
+        assert_eq!(rig.core.w_low(48, H), w_low_frames(48_000, 96_000, 48, H));
+        rig.rebuffer = false;
+        rig.target = 1 << 40;
+        for _ in 0..5 {
+            let p = rig.step();
+            assert_eq!(p.after, StreamState::Priming);
+            assert_eq!(p.discard_to, None, "R kept");
+            assert!(!p.rebuffered);
+        }
+        assert_eq!(rig.r, r0);
+        // The re-prime exits as an ordinary Priming.
+        rig.target = 0;
+        let p = rig.step();
+        assert_eq!(p.cause, Some(Cause::Primed));
+
+        // Concealing: debt dropped, R kept.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        assert!(rig.core.debt() > 0.0);
+        let r0 = rig.r;
+        rig.core.on_device_open(48_000);
+        assert_eq!(rig.core.state(), StreamState::Priming);
+        assert_eq!(rig.core.debt(), 0.0);
+        rig.target = 1 << 40;
+        let p = rig.step();
+        assert_eq!((p.after, p.discard_to), (StreamState::Priming, None));
+        assert_eq!(rig.r, r0);
+        assert!(rig.plans.iter().all(|p| !p.rebuffered));
+
+        // Priming, Stalled and Idle keep their state.
+        for s in [
+            StreamState::Priming,
+            StreamState::Stalled,
+            StreamState::Idle,
+        ] {
+            let mut rig = in_state(s);
+            rig.core.on_device_open(44_100);
+            assert_eq!(rig.core.state(), s);
+            assert_eq!(rig.core.fade_len(), 88);
+        }
     }
 
     #[test]

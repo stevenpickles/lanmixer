@@ -1,11 +1,11 @@
 ---
-title: "Render-side stream consumer wiring (ring + ASRC + PLC + clock)"
+title: "Per-slot SlotRenderer (ring + ASRC + PLC + clock)"
 status: "ready"
 rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
-blocked_by: ["0b18ec", "a24577", "acdf5f"]
+blocked_by: ["0b18ec", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T21:29:14Z"
+updated_at: "2026-12-01T21:44:21Z"
 ---
 ## Requirements
 
@@ -15,7 +15,41 @@ Gate 1 for this story runs at claim time.
 
 ## Acceptance
 
-- [ ] To be set at Gate 1 (claim time)
+Rescoped at Gate 1 (Fable): this story is a pure per-slot `SlotRenderer` in `lanmixer-dsp`. The server render loop (slot iteration, strip/mix/limiter, Releasing, reopen orchestration, KernelSet ownership) is the new "Server render loop" story. Do a short Gate 1 re-check at claim time against the merged 8cf6ce and ed78ef signatures.
+
+- [ ] `lanmixer_dsp::render::SlotRenderer` implements the SPEC §5.5 per-block order 1-8 for one slot; `cargo fmt --check`, `clippy -D warnings` and `cargo test --workspace` pass
+- [ ] End-to-end test rig: encoded datagrams → `SlotIngest::on_datagram` (with `ArrivalClock::hook`) → ring/events → `SlotRenderer::render` → output frames, single-threaded, virtual ns clock, deterministic
+- [ ] Scenarios assert on output samples (ramp or sine input, sample-position checked): first prime (silence, then 2 ms fade-in, aligned start); Gap (silence across it, fades on both sides); EOS play-out to `at` then Idle; same-generation Reset play-out then re-prime; foreign-generation Reset (fade from current level, ASRC reset, no old-session samples after it); low watermark → Concealing → resume (output sample index matches input index after resume); debt > 50 ms → Stalled, `restart_request` stored, next datagram's Reset primes; re-buffer from Streaming and from Concealing; final-segment play-out after a re-buffer (`Cause::FinalSegment`: no skip, loop frozen, tail `R..at` audible); device reopen re-prime at the same and at a different `fs_out`
+- [ ] Format change 48 → 96 kHz within a generation: the first Streaming block after the rebind renders at the new `ρ_nom` (pitch checked on a tone), with the new kernel and `H`
+- [ ] TH-11 asserted per Streaming block (`W − (R+φ) ≥ ρ·B` at block start, occupancy < `SLOT_RING_FRAMES`) in a loss-free 10 s run at B ∈ {48, 480} with 48 → 48 and 44.1 → 48; TH-12: `underrun == 0`, ingest `overrun == 0`, `rebuffers == 0`, `reacquires == 0` after warm-up
+- [ ] TH-13: NaN/Inf/1e30 payloads plus 2 % loss give finite output with `|out| ≤ 4.0` (pre-limiter bound)
+- [ ] TH-14 on audio: with a DC 1.0 input, `|out[k] − out[k−1]| ≤ 1/F + 1e-6` across every scenario above, including B = 48 < F and overlapping fade-in/fade-out/gap ramps
+- [ ] Fade/ASRC alignment: no output frame whose window `[floor(P_k)−H+1, floor(P_k)+H]` contains a Gap frame has nonzero gain; the gap fade-in starts at the first frame whose window is wholly ≥ `at+len`; with `zero_from = at` the gain is 0 from the first frame with `P_k ≥ at`, and no sample of index ≥ `at` contributes to earlier output (impulse placed at `at`); checked at H = 32, 35 and 64 and with a ±2000 ppm ρ step during the fade
+- [ ] After every `process`/`seek`/`reset`, ring read index == `Asrc::next_input()` (debug assertion plus test probe); `render_faults == 0` in every scenario; a forced SeekBackward or short-input fault test shows silence, a reset, the count, and no panic
+- [ ] δ lag: block j+1 renders with `ρ_nom·(1+δ_j)`; `ρ_nom` used before the first PI update, after a new generation and after reopen; the PI error uses post-skip `(R, φ)` (Primed block with skip > 0 has `e = 0`)
+- [ ] Every `render`, `on_device_open` and drain call in the tests runs inside `assert_no_alloc`; no locks, logging or unchecked indexing
+- [ ] Counters exposed as a plain `Copy` struct: `underrun`, `rebuffers`, `reacquires`, `pending_overflow` (PlcCore drops + Gap-list drops), `render_faults`; plus `state`, `fill_ms`, `target_ms`, `delta_ppm`; each asserted in at least one scenario
+- [ ] `KernelSet` (all six `fs_in` for one `fs_out`) is built off the render path; the renderer only borrows it; a missing kernel gives a silent slot plus `render_faults`, no panic
+- [ ] Module docs state the per-block order and all invariants; the `plc.rs` module-doc step list is updated where it differs
+
+## Gate 1 decisions (Fable)
+
+1. Location/API: `crates/lanmixer-dsp/src/render.rs`. `SlotRenderer::new(FrameConsumer, EventConsumer<IngestEvent>, fs_out, max_block, target_latency_ms)` allocates. `render(&mut self, ctx: &BlockCtx{t_ns, y, &RenderDll, &KernelSet}, &StreamShared, &ClockShared, &mut RenderScratch, out: &mut [Frame]) -> BlockReport`. `on_device_open(fs_out)`. Output stereo `Frame` at `fs_out`, pre-strip. Owns PlcCore, Asrc, SlotClock, `(R, φ)`, the absolute `ring_pos` and the gap list. RenderDll is shared and updated by the caller.
+2. Kernels: no swap protocol. `KernelSet::new(fs_out)` eagerly builds the six kernels (< 1 MiB) at device open, off the callback. Lookup by `plc.fs_in()` at block start; `h = kernel.lookahead()`. The render-loop story owns storage and rebuild at reopen. `max_block` = device maximum ≤ 40 ms (B.1); a block longer than `max_out` renders silent and counts a fault.
+3. ρ: after `pre_block`, `ρ = kernel.nominal_rho() × (1 + δ)` with δ from 8cf6ce's lagged-δ accessor (the same δ the clock's fill uses). Ignore `post_block`'s return and `SlotClock::rho()`. Render with `plan.rho`.
+4. Order: load `W`; drain events (Gap → gap list); `pre_block`; `plc.block`; apply `discard_to`; prime skip; `post_block` with post-skip `(R, φ)`; render; `discard_after`; `request_restart`; counters.
+5. Ring vs `next_input`: entering Streaming (`refill_history`) → `Asrc::seek(to, φ)`; use `Asrc::reset(kernel, to, φ)` instead if any Reset, EOS, Stalled or reopen happened since the last render, the kernel changed, seek fails, or `next_input() < ring_pos` (a new timeline never gets old-timeline history). Then skip the ring to `next_input()` and pop `min(input_needed, W_snapshot − ring_pos, zero_from − ring_pos)`. Never read past the step-1 snapshot or at/after `zero_from`. No pops in Priming (R kept); silent-state discards clamped to what is available and repeated. After `process`, copy `(R, φ)` from `Asrc::position()`.
+6. Prime skip only on `Cause::Primed`: `prime_skip(fill − target − (R_after_discard − R_block_start), W − R, W_low)`, then a second `seek`. No skip on `FinalSegment` or `Resumed`, nor when the Primed plan has `zero_from.is_some()` (PlcCore latched that fade from the pre-skip position).
+7. Gap ramp: one integer gap level `0..=F`; gain = `min(plan.level(k), gap_level(k))/F`, never a product. Fade-out latched in output frames in the block it starts, reaching 0 one frame before the predicted first affected frame (guard covers a ρ change ≤ 2500 ppm over F frames). Fade-in positional. Late notice: fade from the current level, no step above 1/F. List fixed at 256; overflow drops the Gap and counts `pending_overflow`; gaps below R pruned.
+8. SeekBackward or any Asrc error: never panic — silent block, `reset` at the plan's end position, `render_faults += 1`.
+9. Reopen: `on_device_open(fs_out)` calls `PlcCore::on_device_open` (ed78ef), `SlotClock::on_device_open(fs_out)` (8cf6ce), sets δ = 0 and marks the Asrc for reset. The caller reopens the RenderDll and swaps the KernelSet first.
+10. Pass `max(target_frames, W_low)` to PlcCore.
+11. Key re-prime on `plan.cause` and `plan.rebuffered`, not before/after. Pass 8cf6ce's latched re-buffer fade getter through `PostBlockInput`.
+12. Telemetry: plain counters and getters only; atomic publication is a34ce8.
+
+## Out of scope
+
+- Slot iteration, `state_gen`, Releasing fade and ack, the no-device service loop, strip/mix/limiter/output mapping, FTZ/DAZ (server render loop story); atomic telemetry (a34ce8); `set_capture_block_frames` (network/session side; the rig calls it); closed-loop TH-6..TH-10/TH-15 (aa635f); loop-driven TH-1/TH-2 and the mock backend (2bacdb); SPEC edits (file a §5.6.3 wording follow-up for decision 6 instead).
 
 ## [claude] 2026-12-01 19:31 UTC · context
 From PR #45 Gate 2 (Fable): (a) a Concealing re-buffer can go Concealing->Priming->Streaming in one plan; key re-prime (prime_skip, clock resume) on cause/rebuffered, not before/after. (b) target_frames passed to PlcCore must be >= W_low (the Primed entry block skips the watermark), or clamp. (c) refill_history may be set on a plan not ending in Streaming.
@@ -50,3 +84,6 @@ From 070a65 Gate 2 round 1 (supersedes the ρ-lag part of my earlier note). Line
 - §5.5 "One-block δ lag" (~1276-1305): compose ρ for each block as ρ_nom·(1+δ). Take δ from the previous step 7, ρ_nom from the fs_in bound at the block start, and the current fs_out. Never use a ρ built from the old rates after an fs_in rebind or a reopen at another fs_out. δ = 0 after a new generation or a reopen. Unless 8cf6ce makes `SlotClock::rho()` do this itself, compose from `delta_ppm()`/δ.
 - Reopen re-prime (§5.6.2 ~1764-1783; §5.3.4 rows ~1029-1030): this is an ORDINARY Priming, not one entered by a re-buffer. The final-segment exit does not apply: a pending EOS or Reset discards as in Priming, and the stale tail is dropped. It is not counted in `rebuffers`.
 - §5.6.3 (~1884-1893): no re-acquire while a re-buffer fade is latched. 8cf6ce fixes the clock side, but the consumer may need to pass the latched state through.
+
+## [fable] 2026-12-01 21:44 UTC · decision
+Gate 1 (Fable): split. This story is the pure per-slot SlotRenderer; the server render loop moved to c2fa21. Acceptance and decisions 1-12 in the body. READY pending 8cf6ce and ed78ef; re-check signatures at claim time.

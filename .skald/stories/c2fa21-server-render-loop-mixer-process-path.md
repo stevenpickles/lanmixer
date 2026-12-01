@@ -1,0 +1,25 @@
+---
+title: "Server render loop (mixer process path)"
+status: "ready"
+rank: 600
+tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
+blocked_by: ["6e253b", "891428"]
+created_at: "2026-12-01T21:44:20Z"
+updated_at: "2026-12-01T21:44:21Z"
+---
+## Requirements
+
+Split from 6e253b at its Gate 1 (Fable). The server render loop (mixer process path) on the real-time audio thread:
+
+- iterates slots by `state_gen`; runs `RenderDll::on_block` once per block;
+- chains `SlotRenderer` (6e253b) → channel strip → sum → limiter → output channel mapping;
+- the Releasing 2 ms fade (a min-combined ramp inside the renderer, not a post-multiply) and `render_ack`;
+- the no-device 10 ms service loop;
+- calls reopen (RenderDll, per-slot `on_device_open`), owns the `KernelSet` rebuild and hand-off off the callback;
+- sets FTZ/DAZ; rejects or splits a WASAPI period above 40 ms (B.1 open row).
+
+Its Gate 1 must settle the Releasing fade design and the PlcCore support for "keep Priming, discard all".
+
+## Acceptance
+
+- [ ] To be set at Gate 1 (claim time)
