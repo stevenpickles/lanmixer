@@ -9,9 +9,14 @@
 //! [`ProtocolError::NotInteger`] rather than an out-of-range error. Both map
 //! to `protocol_error`.
 //!
-//! Values of unknown fields are skipped with `IgnoredAny`, which allocates
-//! almost nothing and is iterative, so serde_json's 128-level recursion limit
-//! does not apply to them; the 4096 B frame cap bounds their depth instead.
+//! Values of unknown fields, and repeats of declared fields after the first,
+//! are skipped with `IgnoredAny`, which allocates almost nothing and is
+//! iterative, so serde_json's 128-level recursion limit does not apply to
+//! them; the 4096 B frame cap bounds their depth instead.
+//!
+//! Unknown fields are checked for JSON syntax only, not for value validity:
+//! `"x":1e999` (a number that overflows `f64`) and a lone surrogate escape
+//! such as `"x":"\ud800"` inside an unknown field both decode successfully.
 
 use std::fmt;
 
@@ -400,7 +405,7 @@ impl<'de> Deserialize<'de> for Val {
 }
 
 /// A key, resolved to its declared name if it is one.
-struct Key(Option<&'static str>);
+struct Key(Option<(usize, &'static str)>);
 
 impl<'de> Deserialize<'de> for Key {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -411,17 +416,27 @@ impl<'de> Deserialize<'de> for Key {
                 f.write_str("a string key")
             }
             fn visit_str<E>(self, s: &str) -> Result<Key, E> {
-                Ok(Key(KNOWN_FIELDS.iter().copied().find(|&k| k == s)))
+                Ok(Key(KNOWN_FIELDS
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .find(|&(_, k)| k == s)))
             }
         }
         d.deserialize_str(V)
     }
 }
 
-/// A JSON object reduced to its declared fields, in order, so duplicate
-/// declared keys stay visible. Unknown keys are validated and skipped via
-/// `IgnoredAny`; duplicates among them are ignored (recorded SPEC gap).
-struct RawObject(Vec<(&'static str, Val)>);
+/// A JSON object reduced to the first value of each declared field, plus a
+/// bitmask (over the `KNOWN_FIELDS` index) of declared fields that appeared
+/// more than once, so duplicates stay detectable. Repeats and unknown keys
+/// are validated and skipped via `IgnoredAny`, so retained memory is bounded
+/// by `KNOWN_FIELDS.len()`; duplicates among unknown keys are ignored
+/// (recorded SPEC gap).
+struct RawObject {
+    pairs: Vec<(&'static str, Val)>,
+    dups: u32,
+}
 
 impl<'de> Deserialize<'de> for RawObject {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -435,31 +450,46 @@ impl<'de> Deserialize<'de> for RawObject {
                 self,
                 mut m: A,
             ) -> Result<RawObject, A::Error> {
-                let mut v = Vec::new();
+                let mut pairs = Vec::with_capacity(KNOWN_FIELDS.len());
+                let (mut seen, mut dups) = (0u32, 0u32);
                 while let Some(Key(k)) = m.next_key::<Key>()? {
                     match k {
-                        Some(name) => v.push((name, m.next_value::<Val>()?)),
+                        Some((i, name)) if seen & (1 << i) == 0 => {
+                            seen |= 1 << i;
+                            pairs.push((name, m.next_value::<Val>()?));
+                        }
+                        Some((i, _)) => {
+                            dups |= 1 << i;
+                            m.next_value::<serde::de::IgnoredAny>()?;
+                        }
                         None => {
                             m.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }
-                Ok(RawObject(v))
+                Ok(RawObject { pairs, dups })
             }
         }
         d.deserialize_map(V)
     }
 }
 
-type Pairs = [(&'static str, Val)];
+const _: () = assert!(KNOWN_FIELDS.len() <= u32::BITS as usize);
 
-fn find<'a>(p: &'a Pairs, name: &str) -> Option<&'a Val> {
-    p.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
+/// First value of each declared field, and which declared fields repeated.
+struct Pairs<'a> {
+    pairs: &'a [(&'static str, Val)],
+    dups: u32,
 }
 
-fn check_duplicates(p: &Pairs, declared: &[&'static str]) -> Result<(), ProtocolError> {
+fn find<'a>(p: &'a Pairs<'_>, name: &str) -> Option<&'a Val> {
+    p.pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
+}
+
+fn check_duplicates(p: &Pairs<'_>, declared: &[&'static str]) -> Result<(), ProtocolError> {
     for &name in declared {
-        if p.iter().filter(|(k, _)| *k == name).count() > 1 {
+        let i = KNOWN_FIELDS.iter().position(|&k| k == name);
+        if i.is_some_and(|i| p.dups & (1 << i) != 0) {
             return Err(ProtocolError::DuplicateField(name));
         }
     }
@@ -511,7 +541,7 @@ fn str_value<'a>(v: &'a Val, name: &'static str) -> Result<&'a str, ProtocolErro
     }
 }
 
-fn req_str<'a>(p: &'a Pairs, name: &'static str) -> Result<&'a str, ProtocolError> {
+fn req_str<'a>(p: &'a Pairs<'_>, name: &'static str) -> Result<&'a str, ProtocolError> {
     str_value(
         find(p, name).ok_or(ProtocolError::MissingField(name))?,
         name,
@@ -558,7 +588,7 @@ const PING_FIELDS: &[&str] = &["type", "seq", "client_monotonic_us", "last_rtt_u
 const PONG_FIELDS: &[&str] = &["type", "seq", "client_monotonic_us"];
 const GOODBYE_FIELDS: &[&str] = &["type", "reason", "session_id", "message"];
 
-fn decode_hello(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+fn decode_hello(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
     check_duplicates(p, HELLO_FIELDS)?;
     let protocol_version = req_u32(p, "protocol_version")?;
     let client_uuid = req_str(p, "client_uuid")?;
@@ -594,7 +624,7 @@ fn decode_hello(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
     }))
 }
 
-fn decode_welcome(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+fn decode_welcome(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
     check_duplicates(p, WELCOME_FIELDS)?;
     let protocol_version = req_u32(p, "protocol_version")?;
     let client_id = req_u16(p, "client_id")?;
@@ -615,7 +645,7 @@ fn decode_welcome(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
     }))
 }
 
-fn decode_format_update(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+fn decode_format_update(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
     check_duplicates(p, FORMAT_FIELDS)?;
     Ok(ControlMessage::FormatUpdate(FormatUpdate {
         session_id: nonzero_session(req_u32(p, "session_id")?)?,
@@ -625,7 +655,7 @@ fn decode_format_update(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
     }))
 }
 
-fn decode_ping(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+fn decode_ping(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
     check_duplicates(p, PING_FIELDS)?;
     let last_rtt_us = match find(p, "last_rtt_us") {
         Some(v) => Some(uint_value(v, "last_rtt_us", u64::MAX)?),
@@ -638,7 +668,7 @@ fn decode_ping(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
     }))
 }
 
-fn decode_pong(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+fn decode_pong(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
     check_duplicates(p, PONG_FIELDS)?;
     Ok(ControlMessage::Pong(Pong {
         seq: req_u32(p, "seq")?,
@@ -646,7 +676,7 @@ fn decode_pong(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
     }))
 }
 
-fn decode_goodbye(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
+fn decode_goodbye(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
     check_duplicates(p, GOODBYE_FIELDS)?;
     let reason_v = find(p, "reason").ok_or(ProtocolError::MissingField("reason"))?;
     let reason = match str_value(reason_v, "reason")? {
@@ -698,7 +728,10 @@ pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
         }
     })?;
     de.end().map_err(|_| ProtocolError::TrailingData)?;
-    let pairs = raw.0.as_slice();
+    let pairs = &Pairs {
+        pairs: &raw.pairs,
+        dups: raw.dups,
+    };
 
     check_duplicates(pairs, &["type"])?;
     let ty = str_value(
