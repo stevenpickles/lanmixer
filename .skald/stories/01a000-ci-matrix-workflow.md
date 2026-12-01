@@ -1,12 +1,12 @@
 ---
 title: "CI matrix workflow"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-ci"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:41:24Z"
+updated_at: "2026-12-01T16:02:52Z"
 ---
 ## Requirements
 
@@ -17,19 +17,19 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] `.github/workflows/ci.yml` (workflow name `CI`) has job `check` with matrix `os: [windows-latest, macos-latest, ubuntu-latest]`, `fail-fast: false`, running in order: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
-- [ ] Job `deny` (ubuntu only) runs `cargo deny check` against the existing `deny.toml`
-- [ ] Job `ci-ok` (`needs: [check, deny]`, `if: always()`) fails unless every needed job succeeded; it is the single required check
-- [ ] Triggers: `pull_request` and `push`, both limited to `dev` and `main`
-- [ ] Toolchain comes from `rust-toolchain.toml` (no version in the workflow); the log shows 1.100
-- [ ] Ubuntu installs `libpipewire-0.3-dev` and `clang`
-- [ ] Cargo caching is on; a warm-cache run finishes under 15 minutes; `timeout-minutes: 20` per job
-- [ ] Top-level `permissions: contents: read`; concurrency group per ref, cancel-in-progress for PRs only
-- [ ] All actions are pinned to a full commit SHA with a `# vX.Y.Z` comment
-- [ ] A failing-lint run is linked in a story note; the junk commit is not in the PR's final history
-- [ ] The story's own PR is green on all three OS
-- [ ] CONTRIBUTING "CI checks" lists the jobs, names `ci-ok` as the required check, and "Local checks" mirrors the CI commands
-- [ ] 2c441c item 7 is ticked with a note linking the green `windows-latest` run (native build on win-a was also verified by the orchestrator on 2026-12-01 after VS Build Tools install)
+- [x] `.github/workflows/ci.yml` (workflow name `CI`) has job `check` with matrix `os: [windows-latest, macos-latest, ubuntu-latest]`, `fail-fast: false`, running in order: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] Job `deny` (ubuntu only) runs `cargo deny check` against the existing `deny.toml`
+- [x] Job `ci-ok` (`needs: [check, deny]`, `if: always()`) fails unless every needed job succeeded; it is the single required check
+- [x] Triggers: `pull_request` and `push`, both limited to `dev` and `main`
+- [x] Toolchain comes from `rust-toolchain.toml` (no version in the workflow); the log shows 1.100
+- [x] Ubuntu installs `libpipewire-0.3-dev` and `clang`
+- [x] Cargo caching is on; a warm-cache run finishes under 15 minutes; `timeout-minutes: 20` per job
+- [x] Top-level `permissions: contents: read`; concurrency group per ref, cancel-in-progress for PRs only
+- [x] All actions are pinned to a full commit SHA with a `# vX.Y.Z` comment
+- [x] A failing-lint run is linked in a story note; the junk commit is not in the PR's final history
+- [x] The story's own PR is green on all three OS
+- [x] CONTRIBUTING "CI checks" lists the jobs, names `ci-ok` as the required check, and "Local checks" mirrors the CI commands
+- [x] 2c441c item 7 is ticked with a note linking the green `windows-latest` run (native build on win-a was also verified by the orchestrator on 2026-12-01 after VS Build Tools install)
 
 ## Gate 1 decisions (Fable)
 
@@ -51,3 +51,18 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## [fable] 2026-12-01 15:41 UTC · decision
 Gate 1: APPROVE WITH CHANGES. Acceptance replaced; decisions and out-of-scope recorded in story body.
+
+## [sonnet-ci] 2026-12-01 16:02 UTC · handoff
+CI matrix workflow done. Draft PR: https://github.com/stevenpickles/lanmixer/pull/6
+
+Green run (all 3 OS + deny + ci-ok): https://github.com/stevenpickles/lanmixer/actions/runs/46682384530
+Timings: windows 69s, ubuntu 37s, deny 39s, macos 30s (rerun). The first attempt's macos job was "abandoned" after 15 min with no runner (GitHub capacity, not our config); `gh run rerun --failed` fixed it, and ci-ok correctly went red meanwhile. rustc log shows 1.100.1 (from rust-toolchain.toml via `rustup toolchain install`).
+
+Red lint proof: https://github.com/stevenpickles/lanmixer/actions/runs/46685832694 (clippy::len_zero fails Clippy step on ubuntu and windows; proof PR #10 closed unmerged, branch deleted). An earlier attempt (run 46684142811, PR #8) failed at Format because of my unformatted junk, so it was redone; that PR is also closed. Junk commits are not in PR #6 history. Note: macos in the proof run stayed queued (runner capacity).
+
+Pinned action SHAs (resolved via gh api, tags dereferenced):
+- actions/checkout 3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+- Swatinem/rust-cache d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+- EmbarkStudios/cargo-deny-action bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+No existing-code fixes were needed (decision 11). 2c441c item 7 ticked with note. CONTRIBUTING edited only from Local checks through CI checks.
