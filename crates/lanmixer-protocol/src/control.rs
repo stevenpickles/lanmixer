@@ -44,10 +44,26 @@
 //! Allocation per frame is bounded by the number of retained fields and the
 //! number of passes, independent of the number of skipped keys: one vector per
 //! pass, one `String` per retained string value (plus one per owned output
-//! string), and serde_json's skip stack, which grows only while a pass skips
-//! deep nesting (one allocation plus up to 16 doubling reallocs per pass, under
-//! 4 KiB). Measured in `hostile_frames_allocate_little`: 3 to 5 allocations
-//! for a non-hello frame, 14 for a hello with deep nesting.
+//! string), and serde_json's growing scratch buffer. That buffer doubles from
+//! 8 to at most 4096 bytes, so it costs at most 9 reallocs per pass. It grows
+//! while a pass skips deep nesting (its skip stack: at most 8 per pass), and
+//! also while it decodes escaped keys and escaped retained strings, which is
+//! the worst case (9 per pass).
+//!
+//! Measured worst cases for accepted 4096 B frames, as allocations/reallocs
+//! (asserted in `hostile_frames_allocate_little`; the 3/0 to 5/0 shapes need
+//! no scratch growth):
+//!
+//! | message | worst case |
+//! |---|---|
+//! | `client_hello` | 14/27 |
+//! | `server_welcome` | 7/27 |
+//! | `goodbye` | 8/18 |
+//! | `ping`, `pong` | 5/18 |
+//! | `format_update` | 5/18 |
+//!
+//! Rejected frames whose own fields arrive as strings allocate more: hello
+//! 15/27, welcome 12/27, format_update 9/18, ping 8/18.
 
 use std::fmt;
 
