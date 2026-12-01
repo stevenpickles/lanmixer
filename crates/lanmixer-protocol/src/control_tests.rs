@@ -191,11 +191,11 @@ fn max_size_frame_ok() {
 
 #[test]
 fn encode_rejects_oversize_and_unknown() {
-    let m = ControlMessage::Goodbye(Goodbye {
-        reason: GoodbyeReason::Shutdown,
-        session_id: None,
-        message: Some("a".repeat(5000)),
-    });
+    let ControlMessage::ClientHello(mut h) = dec(HELLO).unwrap() else {
+        unreachable!()
+    };
+    h.sample_format = "a".repeat(5000);
+    let m = ControlMessage::ClientHello(h);
     assert!(matches!(
         encode_payload(&m),
         Err(EncodeError::PayloadTooLarge(_))
@@ -457,6 +457,7 @@ fn never_panics_on_mutated_input() {
         .map(|m| encode_frame(m).unwrap())
         .collect();
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut reframed_ok = 0usize;
     for i in 0..20_000usize {
         let mut buf = seeds[(rng.next() % seeds.len() as u64) as usize].clone();
         for _ in 0..=(rng.next() % 4) {
@@ -480,7 +481,34 @@ fn never_panics_on_mutated_input() {
         }
         let _ = decode_payload(&buf);
         let _ = decode_payload(&buf[buf.len().min(4)..]);
+
+        // Mutate the payload itself and re-frame it with a correct length
+        // prefix, so the mutation reaches payload decoding.
+        let mut payload = seeds[(rng.next() % seeds.len() as u64) as usize][4..].to_vec();
+        for _ in 0..=(rng.next() % 4) {
+            let pos = (rng.next() % payload.len() as u64) as usize;
+            match rng.next() % 4 {
+                0 => payload[pos] = rng.next() as u8,
+                1 => payload[pos] ^= 1 << (rng.next() % 8),
+                2 => {
+                    payload.remove(pos);
+                    if payload.is_empty() {
+                        payload.push(b'{');
+                    }
+                }
+                _ => payload.insert(pos, rng.next() as u8),
+            }
+        }
+        let f = frame_of(&payload);
+        let mut d = FrameDecoder::new();
+        for c in f.chunks(1 + i % 7) {
+            let mut inp = c;
+            while let Ok(Some(_)) = d.decode(&mut inp) {}
+        }
+        reframed_ok += usize::from(through_decoder(&payload).is_ok_and(|m| m.is_some()));
     }
+    // Enough mutants must survive to exercise the accepting paths too.
+    assert!(reframed_ok > 100, "{reframed_ok}");
 }
 
 #[test]
@@ -504,5 +532,221 @@ fn never_panics_on_table() {
         let mut d = FrameDecoder::new();
         let mut inp: &[u8] = c;
         while let Ok(Some(_)) = d.decode(&mut inp) {}
+    }
+}
+
+fn frame_of(p: &[u8]) -> Vec<u8> {
+    let mut f = (p.len() as u32).to_be_bytes().to_vec();
+    f.extend_from_slice(p);
+    f
+}
+
+fn through_decoder(p: &[u8]) -> Result<Option<ControlMessage>, ProtocolError> {
+    let f = frame_of(p);
+    let mut inp = f.as_slice();
+    FrameDecoder::new().decode(&mut inp)
+}
+
+#[test]
+fn nesting_limit_inside_unknown_field() {
+    let nested = |depth: usize| {
+        format!(
+            r#"{{"type":"ping","seq":1,"client_monotonic_us":2,"x":{}{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    };
+    // serde_json skips `IgnoredAny` values iteratively: no recursion limit
+    // applies to unknown values and no stack grows. The 4096 B payload cap
+    // bounds the depth, and the maximum balanced depth must decode.
+    let max = (MAX_PAYLOAD - nested(0).len()) / 2;
+    for depth in [126, 127, 128, max] {
+        let p = nested(depth);
+        assert!(p.len() <= MAX_PAYLOAD);
+        assert!(through_decoder(p.as_bytes()).unwrap().is_some(), "{depth}");
+    }
+    // Unbalanced nesting is still malformed.
+    let p = nested(127).replacen(']', "", 1);
+    assert_eq!(
+        through_decoder(p.as_bytes()),
+        Err(ProtocolError::MalformedJson)
+    );
+    // Same inside a declared field: skipped, then a type error.
+    let declared = format!(
+        r#"{{"type":"ping","seq":{}1{},"client_monotonic_us":2}}"#,
+        "[".repeat(127),
+        "]".repeat(127)
+    );
+    assert_eq!(
+        through_decoder(declared.as_bytes()),
+        Err(ProtocolError::WrongType("seq"))
+    );
+}
+
+#[test]
+fn full_frame_of_open_brackets() {
+    let p = vec![b'['; MAX_PAYLOAD];
+    assert_eq!(p.len(), 4096);
+    assert_eq!(through_decoder(&p), Err(ProtocolError::NotAnObject));
+    let mut q = br#"{"type":"ping","x":"#.to_vec();
+    q.resize(MAX_PAYLOAD, b'[');
+    assert_eq!(through_decoder(&q), Err(ProtocolError::MalformedJson));
+}
+
+#[test]
+fn hostile_frames_allocate_little() {
+    use lanmixer_testkit::no_alloc::count_allocs;
+    let head = r#"{"type":"ping","seq":1,"client_monotonic_us":2,"x":"#;
+    // (a) ~1900-deep nesting in an unknown field.
+    let mut deep = head.to_owned();
+    deep.push_str(&"[".repeat(1900));
+    deep.push_str(&"]".repeat(1900));
+    deep.push('}');
+    // (b) a 4 KiB array of small values in an unknown field.
+    let mut wide = head.to_owned();
+    wide.push('[');
+    while wide.len() < MAX_PAYLOAD - 4 {
+        wide.push_str("1,");
+    }
+    wide.push_str("1]}");
+    // (c) thousands of tiny unknown keys, objects and strings.
+    let mut keys = String::from(r#"{"type":"ping","seq":1,"client_monotonic_us":2"#);
+    while keys.len() < MAX_PAYLOAD - 16 {
+        keys.push_str(r#","k":{"a":[]}"#);
+    }
+    keys.push('}');
+    for (name, p) in [("deep", deep), ("wide", wide), ("keys", keys)] {
+        let mut p = p.into_bytes();
+        assert!(p.len() <= MAX_PAYLOAD, "{name}");
+        // Pad with trailing whitespace to exactly 4096 bytes.
+        p.resize(MAX_PAYLOAD, b' ');
+        let f = frame_of(&p);
+        let mut d = FrameDecoder::new();
+        let mut inp = f.as_slice();
+        let (r, c) = count_allocs(|| d.decode(&mut inp));
+        assert!(matches!(r, Ok(Some(_))), "{name}: {r:?}");
+        eprintln!("{name}: {c:?}");
+        // Measured: at most 3 allocs and 8 reallocs per frame (the retained
+        // field vector, plus serde_json's one-byte-per-level skip stack
+        // that doubles to under 4 KiB for the deepest nesting). The old
+        // `Value` path made thousands of allocations per frame here.
+        assert!(c.allocs <= 4, "{name}: {c:?}");
+        assert!(c.reallocs <= 10, "{name}: {c:?}");
+    }
+}
+
+#[test]
+fn encode_enforces_stateless_rules() {
+    let bad = |f| Err(EncodeError::InvalidField(f));
+    let hello = |f: &dyn Fn(&mut ClientHello)| {
+        let ControlMessage::ClientHello(mut h) = dec(HELLO).unwrap() else {
+            unreachable!()
+        };
+        f(&mut h);
+        encode_payload(&ControlMessage::ClientHello(h))
+    };
+    assert!(hello(&|_| {}).is_ok());
+    assert_eq!(hello(&|h| h.protocol_version = 2), bad("protocol_version"));
+    assert_eq!(
+        hello(&|h| h.client_uuid = UUID.to_uppercase()),
+        bad("client_uuid")
+    );
+    assert_eq!(
+        hello(&|h| h.client_uuid.pop().map(drop).unwrap_or(())),
+        bad("client_uuid")
+    );
+    assert_eq!(hello(&|h| h.client_name.clear()), bad("client_name"));
+    assert_eq!(hello(&|h| h.client_name = "a b".into()), bad("client_name"));
+    assert_eq!(
+        hello(&|h| h.client_name = "a".repeat(33)),
+        bad("client_name")
+    );
+
+    let welcome = |f: &dyn Fn(&mut ServerWelcome)| {
+        let ControlMessage::ServerWelcome(mut w) = dec(WELCOME).unwrap() else {
+            unreachable!()
+        };
+        f(&mut w);
+        encode_payload(&ControlMessage::ServerWelcome(w))
+    };
+    assert!(welcome(&|w| w.heartbeat_interval_ms = 100).is_ok());
+    assert!(welcome(&|w| w.heartbeat_interval_ms = 10_000).is_ok());
+    assert_eq!(
+        welcome(&|w| w.heartbeat_interval_ms = 99),
+        bad("heartbeat_interval_ms")
+    );
+    assert_eq!(
+        welcome(&|w| w.heartbeat_interval_ms = 10_001),
+        bad("heartbeat_interval_ms")
+    );
+    assert_eq!(welcome(&|w| w.session_id = 0), bad("session_id"));
+    assert_eq!(
+        welcome(&|w| w.protocol_version = 0),
+        bad("protocol_version")
+    );
+
+    let fu = ControlMessage::FormatUpdate(FormatUpdate {
+        session_id: 0,
+        stream_epoch: 1,
+        sample_rate: 44100,
+        channels: 2,
+    });
+    assert_eq!(encode_payload(&fu), bad("session_id"));
+
+    let bye = |sid: Option<u32>, msg: Option<String>| {
+        encode_payload(&ControlMessage::Goodbye(Goodbye {
+            reason: GoodbyeReason::Timeout,
+            session_id: sid,
+            message: msg,
+        }))
+    };
+    assert!(bye(Some(1), Some("é".repeat(256))).is_ok());
+    assert_eq!(bye(Some(0), None), bad("session_id"));
+    assert_eq!(bye(None, Some("é".repeat(257))), bad("message"));
+    assert_eq!(bye(None, Some("a\nb".into())), bad("message"));
+}
+
+#[test]
+fn goodbye_message_rejects_c0_controls() {
+    let inv = Err(ProtocolError::InvalidField("message"));
+    let g = |m: &str| {
+        dec(&format!(
+            r#"{{"type":"goodbye","reason":"timeout","message":"{m}"}}"#
+        ))
+    };
+    assert!(g("plain \u{7f} \u{e9}").is_ok());
+    assert!(g(" ~").is_ok());
+    for esc in [
+        r"\u0000",
+        r"\u0001",
+        r"\n",
+        r"\t",
+        r"\r",
+        r"\u001f",
+        r"a\u001b[0m",
+    ] {
+        assert_eq!(g(esc), inv, "{esc}");
+    }
+    // A raw control byte is already invalid JSON.
+    assert_eq!(
+        decode_payload(b"{\"type\":\"goodbye\",\"reason\":\"timeout\",\"message\":\"a\nb\"}"),
+        Err(ProtocolError::MalformedJson)
+    );
+}
+
+#[test]
+fn duplicate_protocol_version_is_protocol_error() {
+    let dup = |ty: &str, a: &str, b: &str| {
+        dec(&format!(
+            r#"{{"type":"{ty}","protocol_version":{a},"protocol_version":{b}}}"#
+        ))
+    };
+    for ty in ["client_hello", "server_welcome"] {
+        // Neither a matching nor a mismatching pair becomes version_mismatch.
+        for (a, b) in [("1", "1"), ("1", "2"), ("2", "1"), ("2", "2")] {
+            let e = dup(ty, a, b).unwrap_err();
+            assert_eq!(e, ProtocolError::DuplicateField("protocol_version"));
+            assert_eq!(e.goodbye_reason(), GoodbyeReason::ProtocolError);
+        }
     }
 }
