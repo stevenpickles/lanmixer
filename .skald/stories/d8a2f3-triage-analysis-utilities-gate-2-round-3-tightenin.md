@@ -1,12 +1,12 @@
 ---
 title: "Triage: analysis utilities Gate 2 round 3 tightening (d24d2d)"
-status: "review"
-rank: 10
+status: "done"
+rank: 80
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-antriage"
 created_at: "2026-12-01T16:28:39Z"
-updated_at: "2026-12-01T17:06:02Z"
+updated_at: "2026-12-01T17:11:53Z"
 ---
 ## Requirements
 
@@ -49,3 +49,6 @@ Verified with --locked: fmt --check, clippy -D warnings, test (debug and release
 
 ## [sonnet-antriage] 2026-12-01 17:06 UTC
 Gate 2 fixes: every measurement now panics on zero/subnormal/non-finite power (thd_n_db checks notch and residual) and on a non-finite result, so no -inf or +inf is returned; tests at 1e-158, 1e-163, 1e-170 and 1e298 for all four functions. Underflow bullet rewritten (no 'around 1e-160'), garbled doc line fixed, review chatter removed, index asserted for all four non-finite tests, max_spur_db doc updated. NOTCH_BINS 13 and 40 still fail spur_16_bins; reverted to 12. fmt/clippy/test debug+release/doc clean with --locked.
+
+## [fable] 2026-12-01 17:11 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Exhaustive amplitude sweep: no ±inf/NaN returned anywhere; legitimate uses (f32 -110 dBc alias, -150 dBFS tone, silent alias band) intact; notch mutations still caught; CI green on d9b7d6b. Accepted as-is (pessimistic or cosmetic): partial-overflow max_spur_db at >=1e150 reads high; double-space in check_power message; Silence bullet wording; 1e-150 pin only on tone_level_db.
