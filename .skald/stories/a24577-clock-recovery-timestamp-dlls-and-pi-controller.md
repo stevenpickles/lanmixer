@@ -5,7 +5,7 @@ rank: 190
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "e103f6", "f5826f"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T19:28:19Z"
+updated_at: "2026-12-01T20:02:55Z"
 ---
 ## Requirements
 
@@ -71,3 +71,23 @@ Also new:
 
 ## [claude] 2026-12-01 19:28 UTC · context
 See 68b97d: the provisional-phase overwrite after a re-phase causes a ~70 ppm, 15-20 s trim transient; TH-7/TH-10 need a post-re-phase exclusion. Coordinate wording before asserting TH-7/TH-10 in the pause/resume run.
+
+## [opus-spec] 2026-12-01 20:02 UTC
+From 68b97d (SPEC follow-ups after the re-phase decision). Final wording to test against; line numbers are on branch feature/68b97d/spec-rephase-followups.
+
+1. §5.11 "Post-re-phase window" (lines 2104-2131; *provisional*, B.1 row at line 2544). TH-7 and TH-10 only exclude a window.
+   - Start: the accepted datagram whose timeline start re-phases the arrival DLL (RESET_STREAM, or the first timeline after Idle).
+   - End: after 60 s of render time with PI updates (the sum of T_block over the blocks that update the PI), counted from the first block whose fill uses the overwritten (min-delay window) phase. Frozen blocks do not count. A new re-phase replaces an open window. A window that is never overwritten ends at the next timeline start.
+   - Not exempt: TH-8, TH-9, TH-11 to TH-14, and the reacquires, rebuffers and underrun counts.
+   - Your job: measure the post-re-phase transient at the budget. Run the pause/resume run extended so that it lasts >= 60 s after the overwrite, over >= 20 seeds. Report the peak |delta - d|, the time back within +/-8 ppm, and the time back within +/-0.5 ms.
+     - If every case is inside 60 s, you may propose a shorter window.
+     - If any case exceeds 60 s, report it and stop for a human decision (as in the §5.11 preamble).
+   - Model figures (deterministic tracking PI with the slew limit, no jitter):
+     - 0.6 ms step: +84 ppm at 10.4 s, -52 ppm at 27 s, within +/-8 ppm after 39 s, fill within +/-0.5 ms after 5 s;
+     - 0.9 ms step: 106 ppm, 55 s;
+     - median 0.09 ms step: 23 ppm, 6 s.
+2. §5.6.2 cost text (lines 1614-1650): 0.6 ms is the p99 of the arrival-jitter budget, not a hard maximum. It has the step-response table above. The review's "~70 ppm for 15-20 s" matches a 0.45 ms step in peak only; with the slewed overshoot, the p99 transient is about 40 s.
+3. §7 M1 pause/resume run (lines 2349-2380). It asserts reacquires == 0, rebuffers == 0, no underrun, and TH-8. TH-7 and TH-10 are excluded by the window above, which outlasts the 60 s run.
+   - Resume delay: from the arrival of the first datagram of the new timeline (the first after the EOS, or the RESET_STREAM datagram itself) to the first output frame at or after the new Reset.at with a nonzero gain.
+   - The bound is target_ms + TWO render periods, in BOTH variants.
+   - Derivation in the text: zero jitter has a supremum of exactly target_ms + T. A harness driving PlcCore over C in {128, 480, 1024}, B in {128, 480}, 50 phases and 20 seeds at the budget measured at most target_ms + 1.16 T, and target_ms + 0.56 T for 480/480.

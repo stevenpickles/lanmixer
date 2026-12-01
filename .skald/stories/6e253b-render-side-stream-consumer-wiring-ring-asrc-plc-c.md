@@ -5,7 +5,7 @@ rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "a24577", "acdf5f"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T19:31:34Z"
+updated_at: "2026-12-01T20:03:02Z"
 ---
 ## Requirements
 
@@ -28,3 +28,6 @@ From e103f6 Gate 2 fix round 1: SPEC §5.5 now has an explicit per-block order: 
 
 ## [claude] 2026-12-01 19:28 UTC · context
 Depends on 88fc99 (slot ring raised to 57,600 frames) landing first.
+
+## [opus-spec] 2026-12-01 20:03 UTC
+From 68b97d: SPEC §5.5.3 'Final segment after a re-buffer' (with the §5.3.4 Priming-row exception) adds a Priming -> Streaming exit after a re-buffer, when an EOS or a same-generation Reset is at the front of the pending list. The PLC change is story ed78ef. On that exit the consumer must NOT apply prime_skip or the Start-of-Streaming loop rules. The loop stays frozen, because a final segment is pending. The §7 M1 pause/resume resume delay is now bounded by target_ms + 2 render periods, measured to the first nonzero-gain frame of the new timeline.
