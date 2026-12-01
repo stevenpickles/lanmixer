@@ -10,3 +10,11 @@ pub mod limiter;
 pub mod plc;
 pub mod ringbuf;
 pub mod slot;
+
+pub fn ci_proof_lint() -> usize {
+    let v: Vec<u8> = Vec::new();
+    if v.len() == 0 {
+        return 1;
+    }
+    0
+}
