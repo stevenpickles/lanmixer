@@ -153,6 +153,68 @@ fn every_rejection() {
     assert_eq!(mutate(&|d| d[20] = 11), DecodeError::LengthMismatch);
 }
 
+/// Builds a header-valid datagram of exactly `len` bytes (payload zeroed).
+fn header_valid_datagram(channels: u8, len: usize) -> Vec<u8> {
+    let payload = len - HEADER_LEN;
+    let frames = payload / (usize::from(channels) * 4);
+    assert_eq!(HEADER_LEN + frames * usize::from(channels) * 4, len);
+    let h = Header {
+        flags: 0,
+        client_id: 1,
+        channels,
+        session_id: 5,
+        seq: 0,
+        frame_index: 0,
+        frame_count: frames as u16,
+        stream_epoch: 0,
+    };
+    let samples = vec![0f32; frames * usize::from(channels)];
+    let mut out = vec![0u8; len];
+    assert_eq!(encode(&h, &samples, &mut out), Ok(len));
+    out
+}
+
+#[test]
+fn max_size_accepted_oversize_rejected_with_valid_headers() {
+    let ok = header_valid_datagram(2, MAX_DATAGRAM_LEN);
+    assert_eq!(ok.len(), 1400);
+    let (h, payload) = decode(&ok).unwrap();
+    assert_eq!(h.frame_count, 172);
+    assert_eq!(payload.len(), 1376);
+    // Header fields are valid; only the total length is over the limit.
+    for (channels, len) in [(1u8, 1404usize), (2, 1408)] {
+        let mut d = vec![0u8; len];
+        let h = Header {
+            flags: 0,
+            client_id: 1,
+            channels,
+            session_id: 5,
+            seq: 0,
+            frame_index: 0,
+            frame_count: ((len - HEADER_LEN) / (usize::from(channels) * 4)) as u16,
+            stream_epoch: 0,
+        };
+        let head = &ok[..HEADER_LEN];
+        d[..HEADER_LEN].copy_from_slice(head);
+        d[6] = channels;
+        d[20..22].copy_from_slice(&h.frame_count.to_le_bytes());
+        assert_eq!(h.datagram_len(), len);
+        assert_eq!(decode(&d), Err(DecodeError::TooLong));
+    }
+}
+
+#[test]
+fn encode_into_exact_size_out() {
+    let (h, _) = base();
+    let s = [0.25f32; 20];
+    let total = h.datagram_len();
+    let mut exact = vec![0u8; total];
+    assert_eq!(encode(&h, &s, &mut exact), Ok(total));
+    assert_eq!(decode(&exact).unwrap().0, h);
+    let mut short = vec![0u8; total - 1];
+    assert_eq!(encode(&h, &s, &mut short), Err(EncodeError::OutputTooShort));
+}
+
 #[test]
 fn encode_enforces_invariants() {
     let (h, _) = base();

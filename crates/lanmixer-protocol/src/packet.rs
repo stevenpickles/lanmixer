@@ -242,7 +242,9 @@ pub fn encode(header: &Header, samples: &[f32], out: &mut [u8]) -> Result<usize,
         return Err(EncodeError::SampleCountMismatch);
     }
     let dst = out.get_mut(..total).ok_or(EncodeError::OutputTooShort)?;
-    let (head, body) = dst.split_at_mut(HEADER_LEN);
+    let (head, body) = dst
+        .split_first_chunk_mut::<HEADER_LEN>()
+        .ok_or(EncodeError::OutputTooShort)?;
     let [c0, c1] = header.client_id.to_le_bytes();
     let [s0, s1, s2, s3] = header.session_id.to_le_bytes();
     let [q0, q1, q2, q3] = header.seq.to_le_bytes();
@@ -275,14 +277,14 @@ pub fn encode(header: &Header, samples: &[f32], out: &mut [u8]) -> Result<usize,
         header.stream_epoch,
         0,
     ];
-    head.copy_from_slice(&bytes);
+    *head = bytes;
     for (chunk, s) in body
         .as_chunks_mut::<SAMPLE_BYTES>()
         .0
         .iter_mut()
         .zip(samples)
     {
-        chunk.copy_from_slice(&s.to_le_bytes());
+        *chunk = s.to_le_bytes();
     }
     Ok(total)
 }
@@ -349,6 +351,8 @@ impl Packetizer {
         let nominal = (u64::from(fs_in) * u64::from(packet_duration_ms) + 500) / 1000;
         let max_dgram = (MAX_PAYLOAD_LEN / (usize::from(channels) * SAMPLE_BYTES)) as u64;
         let p = nominal.min(max_dgram);
+        // P <= MAX_PAYLOAD_LEN / 4 = 344 for mono (1376 B / 4 B), so this fits.
+        debug_assert!(p <= u64::from(u16::MAX));
         Ok(Self {
             p: u16::try_from(p).unwrap_or(u16::MAX),
         })
@@ -389,6 +393,8 @@ impl Iterator for Split {
         }
         let size = if self.i < self.r { self.q + 1 } else { self.q };
         self.i += 1;
+        // size <= P <= 344 (see `Packetizer::new`), so this fits.
+        debug_assert!(size <= usize::from(u16::MAX));
         Some(u16::try_from(size).unwrap_or(u16::MAX))
     }
 
