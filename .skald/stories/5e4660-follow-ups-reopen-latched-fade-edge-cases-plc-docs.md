@@ -1,11 +1,12 @@
 ---
 title: "Follow-ups: reopen/latched-fade edge cases, plc docs, flaky mock tests"
-status: "backlog"
-rank: 70
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: []
+assignee: "opus-fu"
 created_at: "2026-12-01T22:19:26Z"
-updated_at: "2026-12-01T22:30:44Z"
+updated_at: "2026-12-01T22:33:48Z"
 ---
 ## Requirements
 
@@ -23,3 +24,6 @@ Follow-ups from PR #54 (8cf6ce) Gate 2 and ed78ef handoff (Fable / workers):
 
 ## [claude] 2026-12-01 22:30 UTC · context
 Also from PR #55 (ed78ef) Gate 2: (a) run_random: assert no discard_to and unchanged pending count while a final segment is held; on FinalSegment assert inp.w >= zero_from. (b) held_final_segment liveness depends on ingest pushing at = W (ingest.rs ~716); document it or stop holding when another event is queued behind. (c) Pre-existing: an event arriving during a latched fade does not publish zero_from (plc.rs ~902 guard), so R can run past at with next-timeline frames at fading gain; publish zero_from for a front event even when a fade is latched, with a B=48 test. (d) SPEC §5.6.3 sentence: start_streaming() on a Primed plan with zero_from set is harmless (loop frozen). (e) SPEC §5.5.3 'exception ends' bullet: add 'or on a device (re)open'.
+
+## [claude] 2026-12-01 22:33 UTC · decision
+Gate 1: Fable-authored follow-ups (PR #54/#55 Gate 2); pre-reviewed. Prioritised before 6e253b because item (c) affects zero_from alignment that 6e253b asserts.
