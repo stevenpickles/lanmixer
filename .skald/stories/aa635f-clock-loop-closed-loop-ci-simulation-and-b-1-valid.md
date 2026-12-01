@@ -5,7 +5,7 @@ rank: 590
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["68b97d", "88fc99", "a24577"]
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-01T19:59:13Z"
+updated_at: "2026-12-01T20:58:33Z"
 ---
 ## Requirements
 
@@ -38,3 +38,6 @@ Seeds 1..=20, each XOR an FNV-1a hash of the scenario name; every run 60 s.
 ## Out of scope
 
 - Real ASRC and audio samples, 2 % loss and NaN injection, TH-13/TH-14, loop-driven TH-1/TH-2, mock-backend runs, telemetry, render wiring, SPEC edits beyond the B.1 notes.
+
+## [claude] 2026-12-01 20:58 UTC · context
+From PR #48 (68b97d) Gate 2 and human decision 2026-12-01 (60 s post-re-phase TH-7/TH-10 exclusion accepted for 0.1.0): acceptance must change at claim-time Gate 1 re-check: (1) pause/resume runs last >= 120 s (TH-16 exception), not 60 s; (2) TH-7/TH-10 asserted from window end to run end; (3) add rebuffers == 0 and no underrun to pause/resume; (4) resume delay <= target_ms + 2 render periods, measured per §7 M1 wording; (5) extend the stop rule to any post-window TH-7/TH-10 miss (report step size, peak, settle time); (6) add a B.1 note for the post-re-phase window row. This story is the named validator of the window (not a24577).
