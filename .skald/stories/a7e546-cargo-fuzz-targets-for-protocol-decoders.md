@@ -1,11 +1,12 @@
 ---
 title: "cargo-fuzz targets for protocol decoders"
-status: "ready"
-rank: 240
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["3c3e92", "8edbf8"]
+assignee: "sonnet-fuzz"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T15:06:51Z"
+updated_at: "2026-12-01T17:30:00Z"
 ---
 ## Requirements
 
