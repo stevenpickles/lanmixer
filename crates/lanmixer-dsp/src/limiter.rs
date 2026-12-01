@@ -82,12 +82,19 @@ pub struct MasterBus {
     max_gr: f32,
 }
 
+/// Largest `fs_out` honoured by [`MasterBus::new`] (safety net; SPEC 4.C bounds
+/// the real rate at 192 kHz).
+pub const FS_OUT_MAX: u32 = 768_000;
+
 impl MasterBus {
     /// Creates a bus at rest (0 dB gain reduction).
     ///
     /// A non-finite `ceiling_db` or `master_gain_db` falls back to its default
     /// (−0.3 dBFS, 0 dB); finite values are clamped to −20..=0 and −60..=+6.
-    /// `fs_out` of 0 is treated as 1.
+    /// `fs_out` is clamped to `1..=`[`FS_OUT_MAX`]: SPEC 4.C bounds it at
+    /// 192 kHz, so the upper clamp is a safety net. Without it the release
+    /// coefficient `exp(-1/(0.1*fs))` rounds to 1.0 in `f32` above ~3e8 Hz
+    /// and the gain would never release.
     #[must_use]
     pub fn new(fs_out: u32, ceiling_db: f32, master_gain_db: f32) -> Self {
         let c = if ceiling_db.is_finite() {
@@ -100,7 +107,7 @@ impl MasterBus {
         } else {
             MASTER_GAIN_DB_DEFAULT
         };
-        let fs = f64::from(fs_out.max(1));
+        let fs = f64::from(fs_out.clamp(1, FS_OUT_MAX));
         Self {
             ceiling_db: c,
             master_gain_db: m,
@@ -153,8 +160,9 @@ impl MasterBus {
             let l = sanitize(f[0]) * self.master_lin;
             let r = sanitize(f[1]) * self.master_lin;
             let peak = l.abs().max(r.abs());
-            // `!(peak >= knee_lin)`: NaN (impossible after sanitize) and zero
-            // both take the 0 dB branch, never the logarithm.
+            // Equivalent to `!(peak >= knee_lin)` (clippy rejects the negated
+            // form): zero and NaN (impossible after sanitize) both take the
+            // 0 dB branch, never the logarithm.
             let below_knee = peak < self.knee_lin || peak.is_nan();
             let (ol, or) = if below_knee && self.g == 0.0 {
                 // Fast path: exactly unity, no log/pow.
