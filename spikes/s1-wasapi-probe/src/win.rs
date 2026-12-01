@@ -53,6 +53,9 @@ impl<T> Ctx<T> for windows::core::Result<T> {
 
 // ---------------------------------------------------------------- Ctrl+C
 
+// Note: closing the console window (CTRL_CLOSE_EVENT) gives the process only a
+// few seconds, and the process exits when this handler returns, so `Drop`
+// guards do not run. RUN-ON-C.md tells the user to press Ctrl+C instead.
 static STOP: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn ctrl_handler(ctrl: u32) -> BOOL {
