@@ -18,8 +18,9 @@ From PR #33 (52b81c) Gate 2:
 4. §5.8: meters skip non-finite samples (`observe`).
 
 From ingest (42cc2c) handoff, once it merges:
-5. Overrun on a timeline-start datagram pushes no Reset and keeps `new_timeline = true`.
-6. `event_overflow` counts as an arrival, like overrun, and leaves tracking unchanged.
+5. Overrun or event overflow on a timeline-start datagram (pending `new_timeline`, a taken `restart_request`, or a `RESET_STREAM`-flagged datagram) pushes no Reset and leaves the start pending (`new_timeline = true`), so the next accepted datagram yields `Reset`.
+6. `event_overflow` counts as an arrival, like overrun; apart from item 5's pending start it leaves tracking unchanged.
+7a. Resync replays one duplicate: after 64 consecutive duplicate drops (`late_run >= 64`), the next copy is accepted as the new baseline (Reset plus its frames). This is what §5.4 step 4 specifies; state it explicitly and note it needs an on-path replayer.
 7. Any further SPEC gaps listed in 42cc2c's handoff note.
 
 Must not touch the S4 fold's sections (§5.5.1, §5.6.2–§5.6.4, §5.7, §5.11, OI-3..6).

@@ -3,9 +3,9 @@ title: "Slot lifecycle and mixer state"
 status: "ready"
 rank: 220
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
-blocked_by: ["42cc2c", "4b9a58"]
+blocked_by: ["42cc2c", "4b9a58", "acdf5f"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T16:18:22Z"
+updated_at: "2026-12-01T17:34:47Z"
 ---
 ## Requirements
 
