@@ -1,11 +1,12 @@
 ---
 title: "Control decoder: version-first for hello/welcome + doc/test follow-ups (e29aca)"
-status: "ready"
-rank: 530
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-versionfirst"
 created_at: "2026-12-01T18:21:12Z"
-updated_at: "2026-12-01T18:21:12Z"
+updated_at: "2026-12-01T18:28:33Z"
 ---
 ## Requirements
 
@@ -21,3 +22,6 @@ Follow-ups from the Gate 2 review of PR #37 (e29aca), `crates/lanmixer-protocol/
 
 - [ ] Items 1–5 done with tests
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
+
+## [claude] 2026-12-01 18:28 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
