@@ -77,6 +77,10 @@ pub struct Wake {
     pub clock_qpc_hns: u64,
 }
 
+/// Result of [`run`]: the init facts, the wake rows, and non-fatal warnings
+/// (fade-out timeout, fade tail) that the report must also show.
+pub type RunOut = (RenderInit, Vec<Wake>, Vec<String>);
+
 /// Starts the engine stream and keeps it fed until `deadline`, the global
 /// Ctrl+C flag or `stop` (whichever comes first). Must be called on a thread
 /// with COM initialised. `ready` is called once the stream is running.
@@ -87,7 +91,7 @@ pub fn run(
     deadline: Option<Instant>,
     stop: Option<Arc<AtomicBool>>,
     ready: &mut dyn FnMut(&RenderInit),
-) -> Res<(RenderInit, Vec<Wake>)> {
+) -> Res<RunOut> {
     let qpc = Qpc::new()?;
     let (client, fmt, path, period_frames) = init(device, req)?;
     let info = fmt.info();
@@ -146,6 +150,7 @@ pub fn run(
     // Wall-clock cap on the fade-out: if the engine stalls without an error,
     // `fill` never advances; give up after ~1 s instead of spinning forever.
     let mut fade_since: Option<Instant> = None;
+    let mut warnings: Vec<String> = Vec::new();
     loop {
         let stop_now = win::stop_requested()
             || stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
@@ -156,7 +161,9 @@ pub fn run(
                     t.begin_fade_out();
                     let since = *fade_since.get_or_insert_with(Instant::now);
                     if since.elapsed() > Duration::from_secs(1) {
-                        eprintln!("warning: tone fade-out did not finish in 1 s; stopping");
+                        let w = "tone fade-out did not finish in 1 s; stopped early".to_string();
+                        eprintln!("warning: {w}");
+                        warnings.push(w);
                         break;
                     }
                 }
@@ -224,12 +231,14 @@ pub fn run(
             Ok(())
         };
         if let Err(e) = tail() {
-            eprintln!("warning: tone fade tail: {e}");
+            let w = format!("tone fade tail: {e}");
+            eprintln!("warning: {w}");
+            warnings.push(w);
         }
         let drain_ms = (buffer_frames as f64 * 1000.0 / info.rate as f64).ceil() as u64 + 5;
         std::thread::sleep(Duration::from_millis(drain_ms));
     }
-    Ok((init, rows))
+    Ok((init, rows, warnings))
 }
 
 /// Stops the stream on drop (also on error paths and Ctrl+C).
