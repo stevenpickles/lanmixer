@@ -1,12 +1,12 @@
 ---
 title: "CI matrix workflow"
-status: "review"
-rank: 10
+status: "done"
+rank: 40
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-ci"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T16:02:52Z"
+updated_at: "2026-12-01T16:09:44Z"
 ---
 ## Requirements
 
@@ -66,3 +66,6 @@ Pinned action SHAs (resolved via gh api, tags dereferenced):
 - EmbarkStudios/cargo-deny-action bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
 No existing-code fixes were needed (decision 11). 2c441c item 7 ticked with note. CONTRIBUTING edited only from Local checks through CI checks.
+
+## [fable] 2026-12-01 16:09 UTC · decision
+Gate 2 (Fable): APPROVE, no blocking findings. Pinned SHAs independently re-resolved; ci-ok semantics verified (cancelled -> red). Queued macOS on HEAD run not blocking (HEAD differs from fully green 34f1e75 only in story files). Non-blocking items filed as b60a69.
