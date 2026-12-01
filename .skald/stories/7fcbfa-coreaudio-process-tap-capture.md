@@ -1,0 +1,23 @@
+---
+title: "CoreAudio Process Tap capture"
+status: "backlog"
+rank: 380
+tags: ["epic:m4-macos", "hw:mac-b", "model:opus", "release:0.4.0"]
+blocked_by: ["c2320d", "e33efc"]
+created_at: "2026-12-01T15:03:22Z"
+updated_at: "2026-12-01T15:03:22Z"
+---
+## Requirements
+
+Process Tap + aggregate device per S2, mute_local_output, permission-denial detection,
+bounded FFI module.
+
+Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
+
+> Coarse story: split and pass Gate 1 (Fable feature review, docs/PLAN.md §3) before moving to Ready.
+
+## Acceptance
+
+- [ ] Captures system audio; mutedWhenTapped honored
+- [ ] Denied permission reported clearly
+- [ ] Pre-merge hw smoke report from B

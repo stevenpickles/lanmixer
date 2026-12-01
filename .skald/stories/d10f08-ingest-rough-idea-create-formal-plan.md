@@ -1,11 +1,12 @@
 ---
 title: "Ingest Rough Idea, Create Formal Plan"
-status: "ready"
+status: "review"
 rank: 10
 tags: []
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-01T14:45:46Z"
-updated_at: "2026-12-01T14:47:07Z"
+updated_at: "2026-12-01T15:03:41Z"
 ---
 ## Requirements
 
@@ -284,3 +285,21 @@ After the implementing AI finishes each milestone, share the diff/files (or work
   * Linux: `pipewire` (`pipewire-rs`)
   * macOS: `coreaudio-sys` / `objc2` (or minimal Swift/C static shim linked via `build.rs` for `CATapDescription`)
 * **Discovery (M5):** `mdns-sd`
+
+## [claude] 2026-12-01 14:57 UTC
+Drafted docs/PLAN.md (branching, Skald facets, agent roles, 3 Fable review gates, spec amendments, work breakdown M0-M5). Fable adversarial refinement in progress.
+
+## [claude] 2026-12-01 14:57 UTC · question
+License: plan assumes MIT OR Apache-2.0 (Rust convention). Confirm or name another.
+
+## [claude] 2026-12-01 14:57 UTC · question
+After a clean Fable Gate-2 review + green CI, may the orchestrator merge PRs into dev itself, or does a human merge every PR? (release/* -> main assumed human-only.)
+
+## [claude] 2026-12-01 14:57 UTC · question
+Kickoff: once the plan is approved, should I immediately run Gate-1 Fable reviews on M0 stories and start workers, or wait for you to move stories to Ready?
+
+## [claude] 2026-12-01 15:03 UTC · question
+Approve the [D] spec amendments in docs/PLAN.md §6? (1) latency headline becomes 'adds <= N ms over local playback' with N from spike S1, adaptive buffer target; (4) UDP header swaps per-packet sample_rate for frame_index:u32 + stream_epoch:u8; (5) drop silence gate/SILENCE heartbeats in v1, WASAPI keepalive only; (6) polyphase windowed-sinc only, no Catmull-Rom. Story d28b0b (SPEC.md v1) waits on this.
+
+## [claude] 2026-12-01 15:03 UTC · handoff
+Plan v1 complete. docs/PLAN.md defines branching (merge-commits only, chore/skald grooming branches), Skald facets (epic/release/model/hw/lane), agent roles (Opus orchestrator+hard workers, Sonnet well-specified workers, Fable reviewer) and three Fable gates (pre-kickoff, every merge to dev, release->main). Fable adversarially reviewed the draft; its findings are folded into PLAN §6 (16 spec amendments + numeric thresholds) and the backlog: 46 stories across epics m0-project, spikes (S1-S4), m1-foundation (detailed acceptance criteria), m2..m5 (coarse, must split + pass Gate 1), post-1.0, all in Backlog with dependencies. skald check ok. Next: human answers Q1-Q4; then SPEC.md v1 (d28b0b) and repo hygiene (47cbe8) go through Gate 1.
