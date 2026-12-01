@@ -34,6 +34,33 @@ env:
   CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
+  lint:
+    name: lint (fuzz crate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nightly toolchain
+        run: |
+          rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal \
+            --component rustfmt --component clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          key: ${{ env.FUZZ_NIGHTLY }}-lint
+
+      - name: fmt and clippy
+        working-directory: fuzz
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+
   smoke:
     name: smoke (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -48,9 +75,7 @@ jobs:
           persist-credentials: false
 
       - name: Install nightly toolchain
-        run: |
-          rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal \
-            --component rustfmt --component clippy
+        run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -61,15 +86,6 @@ jobs:
         run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
         env:
           RUSTUP_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
-
-      - name: Lint fuzz crate
-        if: matrix.target == 'udp_decode'
-        working-directory: fuzz
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
 
       - name: Fuzz 60 s
         env:

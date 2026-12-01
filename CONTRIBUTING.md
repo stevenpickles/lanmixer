@@ -161,14 +161,18 @@ trip). Seeds live in `fuzz/seeds/<target>/`; `fuzz/corpus/` and
 
 Fuzzing needs a Linux nightly toolchain; do not try it with MSVC on Windows.
 Run it in Docker, with the target directory inside the container. The image
-and toolchain match `.github/workflows/fuzz.yml`: the image is pinned by
-digest (it ships a nightly of the same date as `FUZZ_NIGHTLY` in the
-workflow; bump both together), `nightly-2026-11-30` is installed explicitly
-so a newer image still gives the CI toolchain, and cargo-fuzz is `0.13.2`.
-`rust-toolchain.toml` pins stable, so `RUSTUP_TOOLCHAIN` selects the nightly.
+is pinned by digest for reproducibility, but its default nightly is not the
+one CI uses: `nightly-2026-11-30` (`FUZZ_NIGHTLY` in
+`.github/workflows/fuzz.yml`) is installed explicitly and selected through
+`RUSTUP_TOOLCHAIN`, and cargo-fuzz is `0.13.2` as in CI. Bump the toolchain
+and cargo-fuzz versions here and in the workflow together.
+`rust-toolchain.toml` pins stable, which is why `RUSTUP_TOOLCHAIN` is needed.
 
 ```
-docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work   -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly-2026-11-30   rustlang/rust:nightly@sha256:270d50d82026a9c5254059823901e47b9afb9b96898c646718b103a69079da97   sleep infinity
+docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work \
+  -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly-2026-11-30 \
+  rustlang/rust:nightly@sha256:270d50d82026a9c5254059823901e47b9afb9b96898c646718b103a69079da97 \
+  sleep infinity
 docker exec lanmixer-fuzz rustup toolchain install nightly-2026-11-30 --profile minimal
 docker exec lanmixer-fuzz cargo install cargo-fuzz --locked --version 0.13.2
 docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode &&
@@ -177,7 +181,7 @@ docker rm -f lanmixer-fuzz
 ```
 
 On Windows, run these from PowerShell (use `${PWD}` for `$PWD`, and a
-backtick instead of the trailing backslash to continue lines), or from Git Bash with
+backtick instead of the trailing `\` to continue lines), or from Git Bash with
 `MSYS_NO_PATHCONV=1` set so it does not rewrite `/work` and `/tmp/target`
 into Windows paths. Git Bash also needs the mount source as a Windows path
 when the repository is under a temp or symlinked directory (`$(pwd -W)`).

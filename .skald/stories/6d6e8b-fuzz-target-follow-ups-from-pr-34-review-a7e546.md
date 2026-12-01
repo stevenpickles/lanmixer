@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-fuzzfix"
 created_at: "2026-12-01T18:27:36Z"
-updated_at: "2026-12-01T18:54:06Z"
+updated_at: "2026-12-01T19:02:31Z"
 ---
 ## Requirements
 
@@ -22,7 +22,7 @@ Follow-ups from the Gate 2 review of PR #34 (fuzz targets, a7e546):
 
 ## Acceptance
 
-- [x] Items 1–6 done (7 optional); fuzz smoke CI green
+- [ ] Items 1–6 done (7 optional); fuzz smoke CI green
 
 ## [claude] 2026-12-01 18:41 UTC · decision
 Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
