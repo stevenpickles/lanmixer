@@ -5,7 +5,7 @@ rank: 250
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["891428"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T15:06:52Z"
+updated_at: "2026-12-01T18:37:58Z"
 ---
 ## Requirements
 
@@ -19,3 +19,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] Counters updated without allocation or locks on RT/network threads
 - [ ] Periodic summary logged from a non-RT thread
 - [ ] Values used by hw verification report template
+
+## [sonnet-specr2] 2026-12-01 18:37 UTC
+From 5bd3a9 Gate 2: per-slot ingest counters are not cleared on generation rebind (42cc2c ruling 5); telemetry must snapshot or reset them on rebind if §5.12 values are per session.

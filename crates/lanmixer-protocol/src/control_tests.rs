@@ -632,12 +632,20 @@ fn hostile_frames_allocate_little() {
     }
     foreign.push('}');
     assert_eq!(n_foreign, 17);
+    // (f) a valid hello (six own strings; two retaining passes plus the
+    // version pass) with a deeply nested unknown field.
+    let mut hello = HELLO.trim_end_matches('}').to_owned();
+    hello.push_str(r#","x":"#);
+    hello.push_str(&"[".repeat(1900));
+    hello.push_str(&"]".repeat(1900));
+    hello.push('}');
     for (name, p) in [
         ("deep", deep),
         ("wide", wide),
         ("keys", keys),
         ("dupes", dupes),
         ("foreign", foreign),
+        ("hello", hello),
     ] {
         let mut p = p.into_bytes();
         assert!(p.len() <= MAX_PAYLOAD, "{name}");
@@ -649,22 +657,21 @@ fn hostile_frames_allocate_little() {
         let (r, c) = count_allocs(|| d.decode(&mut inp));
         assert!(matches!(r, Ok(Some(_))), "{name}: {r:?}");
         eprintln!("{name}: {c:?}");
-        // Measured: skipped keys and values cost nothing, whether undeclared,
-        // declared by another message, or repeated. What remains is one
-        // vector per pass (the first pass retains `type` as a `String`, the
-        // second the ping's own fields, with `type` again a `String`), plus
-        // serde_json's one-byte-per-level skip stack, which doubles to under
-        // 4 KiB for the deepest nesting (reallocs). The old `Value` path made
-        // thousands of allocations per frame here.
-        // Measured: 4 allocs (6 with deep or many-object skipping, which
-        // adds serde_json's skip stack in each pass), 16 reallocs at most.
-        assert!(c.allocs <= 6, "{name}: {c:?}");
-        if name == "foreign" {
-            // 17 foreign string keys cost nothing: exactly the two vectors
-            // and two `type` strings (was 19 allocs when retained).
-            assert!(c.allocs <= 4, "{name}: {c:?}");
-        }
-        assert!(c.reallocs <= 18, "{name}: {c:?}");
+        // Measured (allocs/reallocs): skipped keys and values cost nothing,
+        // whether undeclared, declared by another message, or repeated. A
+        // non-hello frame costs the two pass vectors and pass 1's `type`
+        // `String` (3/0: wide, dupes, foreign), plus serde_json's skip stack
+        // where a pass skips deep or many-object values (deep 5/16, keys 5/0).
+        // A hello adds the version pass's vector, 4 retained `String`s and 3
+        // owned output strings, and skips the deep field in three passes:
+        // 14/24. The old `Value` path made thousands of allocations here.
+        let (max_allocs, max_reallocs) = match name {
+            "hello" => (14, 24),
+            "foreign" | "dupes" | "wide" => (3, 0),
+            _ => (5, 16),
+        };
+        assert!(c.allocs <= max_allocs, "{name}: {c:?}");
+        assert!(c.reallocs <= max_reallocs, "{name}: {c:?}");
     }
 }
 
@@ -887,5 +894,120 @@ fn every_message_field_is_in_known_fields() {
     // And every known field belongs to some message.
     for f in KNOWN_FIELDS {
         assert!(lists.iter().any(|l| l.contains(f)), "{f} declared by none");
+    }
+}
+
+#[test]
+fn version_is_checked_before_other_fields() {
+    let hello = |version: &str, rest: &str| {
+        dec(&format!(
+            r#"{{"type":"client_hello","protocol_version":{version}{rest}}}"#
+        ))
+    };
+    let welcome = |version: &str, rest: &str| {
+        dec(&format!(
+            r#"{{"type":"server_welcome","protocol_version":{version}{rest}}}"#
+        ))
+    };
+    let mismatch = Err(ProtocolError::VersionMismatch(2));
+    // A value another field could not decode must not mask the mismatch.
+    assert_eq!(hello("2", r#","os":1e999"#), mismatch);
+    assert_eq!(hello("2", r#","client_name":"a b""#), mismatch);
+    assert_eq!(hello("2", r#","client_name":7,"sample_rate":-1"#), mismatch);
+    assert_eq!(welcome("2", r#","udp_port":1e999"#), mismatch);
+    assert_eq!(welcome("2", r#","heartbeat_interval_ms":5"#), mismatch);
+    assert_eq!(welcome("2", r#","session_id":0"#), mismatch);
+    // Also when the bad field precedes the version.
+    assert_eq!(
+        dec(r#"{"os":1e999,"type":"client_hello","protocol_version":2}"#),
+        mismatch
+    );
+    // Syntax errors anywhere are still caught first, as is a repeated version.
+    assert_eq!(
+        hello("2", r#","os":[1,,]"#),
+        Err(ProtocolError::MalformedJson)
+    );
+    assert_eq!(
+        hello("2", r#","protocol_version":2"#),
+        Err(ProtocolError::DuplicateField("protocol_version"))
+    );
+    // Version 1 with a bad other field still reports that field.
+    assert_eq!(
+        hello("1", r#","os":1e999"#),
+        Err(ProtocolError::MalformedJson)
+    );
+    assert_eq!(
+        welcome("1", ""),
+        Err(ProtocolError::MissingField("client_id"))
+    );
+    assert_eq!(
+        hello("1", ""),
+        Err(ProtocolError::MissingField("client_uuid"))
+    );
+}
+
+#[test]
+fn pass_one_errors_precede_own_field_errors() {
+    // Duplicate `type` beats an own-field value error.
+    assert_eq!(
+        dec(r#"{"type":"ping","seq":1e999,"client_monotonic_us":1,"type":"ping"}"#),
+        Err(ProtocolError::DuplicateField("type"))
+    );
+    assert_eq!(
+        dec(r#"{"type":"ping","seq":"x","client_monotonic_us":1,"type":"pong"}"#),
+        Err(ProtocolError::DuplicateField("type"))
+    );
+    // Trailing data beats an own-field value error and a missing field.
+    assert_eq!(
+        dec(r#"{"type":"ping","seq":"x","client_monotonic_us":1} x"#),
+        Err(ProtocolError::TrailingData)
+    );
+    assert_eq!(
+        dec(r#"{"type":"ping"}{}"#),
+        Err(ProtocolError::TrailingData)
+    );
+    // Unknown type beats problems in the other fields, but not syntax errors
+    // or a repeated `type`.
+    assert_eq!(
+        dec(r#"{"type":"nope","seq":"x","os":1e999}"#),
+        Err(ProtocolError::UnknownType)
+    );
+    assert_eq!(
+        dec(r#"{"type":"nope","type":"nope"}"#),
+        Err(ProtocolError::DuplicateField("type"))
+    );
+    assert_eq!(
+        dec(r#"{"type":"nope","seq":[1,,]}"#),
+        Err(ProtocolError::MalformedJson)
+    );
+}
+
+#[test]
+fn own_field_container_with_lone_surrogate() {
+    // An own field holding an object has its keys decoded as strings, so a
+    // lone surrogate key is a syntax error; the same escape inside an array
+    // is skipped, and the array is merely the wrong type.
+    assert_eq!(
+        dec(r#"{"type":"ping","seq":{"\ud800":1},"client_monotonic_us":1}"#),
+        Err(ProtocolError::MalformedJson)
+    );
+    assert_eq!(
+        dec(r#"{"type":"ping","seq":["\ud800"],"client_monotonic_us":1}"#),
+        Err(ProtocolError::WrongType("seq"))
+    );
+}
+
+#[test]
+fn masks_exclude_type_and_cover_declared_fields() {
+    for (mask, fields) in [
+        (HELLO_MASK, HELLO_FIELDS),
+        (WELCOME_MASK, WELCOME_FIELDS),
+        (FORMAT_MASK, FORMAT_FIELDS),
+        (PING_MASK, PING_FIELDS),
+        (PONG_MASK, PONG_FIELDS),
+        (GOODBYE_MASK, GOODBYE_FIELDS),
+    ] {
+        assert_eq!(mask & TYPE_MASK, 0);
+        assert_eq!(mask.count_ones() as usize, fields.len() - 1);
     }
 }
