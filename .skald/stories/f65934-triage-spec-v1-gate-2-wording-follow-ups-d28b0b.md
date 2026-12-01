@@ -1,11 +1,12 @@
 ---
 title: "Triage: SPEC v1 Gate 2 wording follow-ups (d28b0b)"
-status: "ready"
-rank: 470
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-spectriage"
 created_at: "2026-12-01T15:49:53Z"
-updated_at: "2026-12-01T15:49:53Z"
+updated_at: "2026-12-01T15:50:40Z"
 ---
 ## Requirements
 
