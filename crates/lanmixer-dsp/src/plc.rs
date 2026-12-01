@@ -303,7 +303,11 @@ pub struct BlockPlan {
     /// Silent output frames after them; `render_frames + silent_frames = B`.
     pub silent_frames: u32,
     /// While rendering, input frames at or after this index read as zeros
-    /// (the final segment of a timeline, §5.5.1).
+    /// (the final segment of a timeline, §5.5.1). When the fade cannot end
+    /// exactly at `at` (a foreign-generation `Reset`, or an event seen with
+    /// less than a fade's notice, including `at ≤ R`), it runs over the
+    /// current level, so `R` can pass `at` by up to `F·ρ` frames: up to
+    /// 2 ms of the next timeline's head is consumed as zeros.
     pub zero_from: Option<u64>,
     /// After rendering: if `R` is below this index, discard up to it and
     /// set `φ = 0`. The ring may not hold all of it yet; the core repeats
@@ -317,7 +321,9 @@ pub struct BlockPlan {
     pub restart_request: Option<u32>,
     /// A `Reset` was applied (the last one, if several).
     pub rebind: Option<Rebind>,
-    /// The ratio used for this block (sanitized `ρ`); render with it.
+    /// The ratio used for this block; render with it. It is the input `ρ`
+    /// clamped to `nominal × [0.5, 2]` (`nominal = fs_in / fs_out`), or the
+    /// nominal ratio when the input is not finite and positive.
     pub rho: f64,
     env: Envelope,
 }
@@ -524,16 +530,30 @@ impl PlcCore {
         self.bound.is_some_and(|b| b.generation == generation)
     }
 
-    /// `ρ`, or the nominal ratio when it is not finite and positive.
+    /// `ρ` clamped to `nominal × [0.5, 2]`, or the nominal ratio
+    /// `fs_in / fs_out` when it is not finite and positive (1 if the
+    /// nominal ratio itself is unusable).
     fn rho(&self, rho: f64) -> f64 {
-        if rho.is_finite() && rho > 0.0 {
-            return rho;
-        }
         let nominal = f64::from(self.fs_in()) / f64::from(self.fs_out);
-        if nominal.is_finite() && nominal > 0.0 {
+        let nominal = if nominal.is_finite() && nominal > 0.0 {
             nominal
         } else {
             1.0
+        };
+        if rho.is_finite() && rho > 0.0 {
+            rho.max(nominal * 0.5).min(nominal * 2.0)
+        } else {
+            nominal
+        }
+    }
+
+    /// The re-buffer input applies only when no known end of timeline is
+    /// pending: the front event is absent or a foreign-generation `Reset`.
+    fn rebuffer_allowed(&self) -> bool {
+        match self.front() {
+            None => true,
+            Some(IngestEvent::Reset { generation, .. }) => !self.is_bound(generation),
+            Some(_) => false,
         }
     }
 
@@ -619,7 +639,8 @@ impl PlcCore {
         };
         let avail = inp.w.saturating_sub(*r) as f64;
         let covered = avail - self.debt >= self.w_low(inp.b, inp.h) as f64;
-        if final_segment || (covered && !inp.rebuffer) {
+        let rebuffer = inp.rebuffer && self.rebuffer_allowed();
+        if final_segment || (covered && !rebuffer) {
             // 1. Debt covered: discard the debt and fade in.
             let s = *phi + self.debt;
             let whole = s.floor();
@@ -629,8 +650,8 @@ impl PlcCore {
             *r = to;
             *phi = frac;
             self.enter_streaming(plan, Cause::Resumed, entered);
-        } else if inp.rebuffer {
-            // Re-buffer (not during a final segment): R kept.
+        } else if rebuffer {
+            // Re-buffer (no EOS or same-generation Reset pending): R kept.
             self.debt = 0.0;
             self.floor = self.floor.min(*r);
             self.state = StreamState::Priming;
@@ -689,7 +710,13 @@ impl PlcCore {
             StreamState::Priming => {
                 let start = r.max(self.floor);
                 let avail = inp.w.saturating_sub(start);
-                if inp.clocks_ready && start <= inp.w && avail >= inp.target_frames {
+                // Never exit in a block that rebound: the caller computed
+                // ρ, target, H and clocks_ready for the old binding.
+                if plan.rebind.is_none()
+                    && inp.clocks_ready
+                    && start <= inp.w
+                    && avail >= inp.target_frames
+                {
                     self.enter_streaming(plan, Cause::Primed, entered);
                     start
                 } else {
@@ -729,6 +756,11 @@ impl PlcCore {
     fn stream(&mut self, inp: &BlockInput, plan: &mut BlockPlan, r: u64, phi: f64, entered: bool) {
         let t0 = self.t;
         let b = u64::from(inp.b);
+        if self.fading_to == Some(Pending::Conceal) && inp.rebuffer && self.rebuffer_allowed() {
+            // A re-buffer during a latched watermark fade changes only the
+            // target; the fade keeps its timing.
+            self.fading_to = Some(Pending::Rebuffer);
+        }
         if self.fading_to.is_none() {
             if let Some(ev) = self.front() {
                 // A known end of timeline: exempt from the watermark and
@@ -938,6 +970,10 @@ mod tests {
             rig.push(reset(0, 1, 48_000));
             rig.write(fill);
             rig.target = fill;
+            // The rebind block holds Priming; the next one exits.
+            let p = rig.step();
+            assert_eq!(p.after, StreamState::Priming);
+            assert!(p.rebind.is_some());
             let p = rig.step();
             assert_eq!(p.after, StreamState::Streaming);
             assert_eq!(p.cause, Some(Cause::Primed));
@@ -1310,7 +1346,8 @@ mod tests {
         rig.push(reset(0, 1, 48_000));
         rig.write(2000);
         rig.target = 2000;
-        rig.step();
+        assert_eq!(rig.step().after, StreamState::Priming);
+        assert_eq!(rig.step().after, StreamState::Streaming);
         // EOS 150 output frames in (< 2F = 192): the ramps overlap.
         rig.write(1000);
         let at = rig.r + 150 - 48;
@@ -1516,6 +1553,165 @@ mod tests {
         let p = rig.step();
         assert_eq!(p.cause, Some(Cause::Resumed));
         assert!(!p.rebuffered);
+    }
+
+    #[test]
+    fn rebuffer_during_latched_watermark_fade_retargets_it() {
+        let mut rig = Rig::streaming(48, 3000);
+        let start = rig.levels.len();
+        // Drain until the watermark fade starts (B = 48 < F = 96).
+        loop {
+            let p = rig.step();
+            assert_eq!(p.after, StreamState::Streaming);
+            if p.level(47) < 96 {
+                break;
+            }
+        }
+        assert_eq!(rig.core.fading_to, Some(Pending::Conceal));
+        rig.rebuffer = true;
+        let mut p = rig.step();
+        while p.after == StreamState::Streaming {
+            p = rig.step();
+        }
+        assert_eq!(p.after, StreamState::Priming);
+        assert_eq!(p.cause, Some(Cause::Rebuffer));
+        assert!(p.rebuffered);
+        assert!(rig.plans.iter().all(|p| !p.underrun));
+        // The fade kept its timing: F frames from unity to 0.
+        let tail = &rig.levels[start..];
+        let first_drop = tail.iter().position(|&l| l < 96).unwrap();
+        let zero = tail.iter().position(|&l| l == 0).unwrap();
+        assert_eq!(zero - first_drop, 95);
+        assert_eq!(rig.max_step(), 1);
+    }
+
+    #[test]
+    fn rebuffer_is_tested_before_the_watermark_in_streaming() {
+        let mut rig = Rig::streaming(480, 3000);
+        while rig.w - rig.r >= rig.w_low() {
+            assert_eq!(rig.step().after, StreamState::Streaming);
+        }
+        rig.rebuffer = true;
+        let mut p = rig.step();
+        while p.after == StreamState::Streaming {
+            p = rig.step();
+        }
+        assert_eq!(p.after, StreamState::Priming);
+        assert_eq!(p.cause, Some(Cause::Rebuffer));
+        assert!(p.rebuffered);
+        assert!(rig.plans.iter().all(|p| !p.underrun));
+    }
+
+    #[test]
+    fn rebuffer_in_concealing_only_without_a_known_end() {
+        // EOS at <= R + debt pending: check 2, not a re-buffer.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        rig.push(eos(rig.r + 1));
+        rig.rebuffer = true;
+        let p = rig.step();
+        assert_eq!(p.after, StreamState::Idle);
+        assert_eq!(p.cause, Some(Cause::EndOfStream));
+        assert!(!p.rebuffered);
+        // Same-generation Reset pending: check 3, not a re-buffer.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        rig.push(reset(rig.r, 1, 48_000));
+        rig.rebuffer = true;
+        let p = rig.step();
+        assert_eq!(p.after, StreamState::Priming);
+        assert_eq!(p.cause, Some(Cause::Reset));
+        assert!(!p.rebuffered);
+        // A foreign-generation Reset does not block it.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.push(reset(rig.w, 2, 48_000));
+        rig.rebuffer = true;
+        let p = rig.step();
+        assert!(p.rebuffered);
+        assert_eq!(p.after, StreamState::Priming);
+        assert!(p.rebind.is_some_and(|b| b.new_session));
+    }
+
+    #[test]
+    fn checks_2_and_3_run_before_the_debt_limit() {
+        let g = f64::from(gap_limit_frames(48_000));
+        for ev in [0, 1] {
+            let mut rig = Rig::streaming(480, 3000);
+            rig.conceal();
+            while rig.core.debt() <= g {
+                assert_eq!(rig.step().after, StreamState::Concealing);
+            }
+            let at = rig.r;
+            rig.push(if ev == 0 {
+                eos(at)
+            } else {
+                reset(at, 1, 48_000)
+            });
+            let p = rig.step();
+            assert_eq!(p.restart_request, None);
+            if ev == 0 {
+                assert_eq!(
+                    (p.after, p.cause),
+                    (StreamState::Idle, Some(Cause::EndOfStream))
+                );
+            } else {
+                assert_eq!(
+                    (p.after, p.cause),
+                    (StreamState::Priming, Some(Cause::Reset))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rebind_block_never_exits_priming() {
+        // Idle -> Reset with enough frames: Priming for this block, because
+        // ρ, target, H and clocks_ready were computed for the old binding.
+        let mut rig = Rig::new(48_000, 480);
+        rig.write(10_000);
+        rig.push(reset(0, 1, 96_000));
+        rig.target = 1000;
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        assert!(p.rebind.is_some_and(|b| b.fs_in == 96_000));
+        assert_eq!(p.render_frames, 0);
+        rig.rho = 2.0;
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Streaming, Some(Cause::Primed))
+        );
+        assert_eq!(p.rebind, None);
+        assert_eq!(p.rho, 2.0);
+        // Concealing -> Reset -> Priming, not Streaming, in one block.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        rig.write(10_000);
+        rig.push(reset(rig.r, 1, 44_100));
+        rig.target = 1000;
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        assert_eq!(p.render_frames, 0);
+        assert_eq!(rig.step().after, StreamState::Streaming);
+    }
+
+    #[test]
+    fn absurd_rho_is_clamped_to_half_and_double_nominal() {
+        let mut rig = Rig::streaming(480, 3000);
+        for (rho, want) in [(1e-300, 0.5), (1e300, 2.0), (f64::MAX, 2.0), (1.5, 1.5)] {
+            rig.rho = rho;
+            assert_eq!(rig.step().rho, want);
+        }
     }
 
     // ---- Robustness ------------------------------------------------------------
@@ -1837,6 +2033,13 @@ mod tests {
                     "{plan:?}"
                 );
             }
+            assert!(
+                !(plan.cause == Some(Cause::Primed) && plan.rebind.is_some()),
+                "Primed in a rebind block: {plan:?}"
+            );
+            if plan.rebind.is_some() {
+                assert_ne!(plan.after, StreamState::Streaming, "{plan:?}");
+            }
             if let Some(g) = plan.restart_request {
                 assert_eq!(plan.before, StreamState::Concealing);
                 assert_eq!(plan.after, StreamState::Stalled);
@@ -1899,7 +2102,19 @@ mod tests {
                 phi = s.phi;
             }
             let t = phi + plan.rho * f64::from(plan.render_frames);
-            r = (r + t.floor() as u64).min(w);
+            let r_end = r + t.floor() as u64;
+            if plan.zero_from.is_none() {
+                // Outside a final segment rendering stays within the
+                // snapshot.
+                assert!(
+                    r_end <= inp.w,
+                    "seed {seed} fs_out {fs_out} b {b}: render to {r_end} past w {} {plan:?}",
+                    inp.w
+                );
+                r = r_end;
+            } else {
+                r = r_end.min(w);
+            }
             phi = t - t.floor();
             if let Some(x) = plan.discard_after
                 && x > r

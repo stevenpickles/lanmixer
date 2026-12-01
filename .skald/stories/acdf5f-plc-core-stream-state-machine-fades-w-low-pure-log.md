@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 assignee: "opus-plc"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T19:00:42Z"
+updated_at: "2026-12-01T19:13:59Z"
 ---
 ## Requirements
 
@@ -111,3 +111,18 @@ e103f6 is NOT merged yet (status ready). origin/dev, including 5bd3a9's SPEC rou
 6. §5.5.2 check 1, final-segment arm: compares `at > R + phi + debt` (the fractional position), not `R + debt`.
 7. Re-buffering before first lock: not decided here (input predicate, a24577).
 8. Full pending buffer (the SPEC is silent; practically unreachable): the newest Reset is kept and an EOS is dropped.
+
+## [opus-plc] 2026-12-01 19:13 UTC
+Gate 2 fixes (opus-plc), after merging origin/dev:
+- B1: Priming never exits in a block that rebound (`plan.rebind.is_some()`). The caller's rho/target/H/clocks_ready belong to the old binding, so Priming holds for at least one block after any Reset (Idle/Stalled/Priming/Concealing -> Reset). Table test `rebind_block_never_exits_priming` fails without the fix. The TH-14 property test now asserts that no plan has `Primed` with `rebind`, and that `rebind` implies `after != Streaming`.
+- N1: a re-buffer during a latched low-watermark fade switches the target Conceal -> Rebuffer and keeps the fade timing (`rebuffer_during_latched_watermark_fade_retargets_it`, B = 48).
+- N2: the re-buffer arm (Concealing, and the N1 retarget) applies only when the front pending event is absent or a foreign-generation Reset (`rebuffer_in_concealing_only_without_a_known_end`).
+- N3: new tests `rebuffer_is_tested_before_the_watermark_in_streaming` and `checks_2_and_3_run_before_the_debt_limit`. The property test's model consumer now asserts that rendering never passes the `w` snapshot outside a final segment (no clamp).
+- N4: `rho` is clamped to nominal x [0.5, 2]; a non-finite or non-positive rho uses the nominal ratio (documented on `BlockPlan::rho`; test `absurd_rho_is_clamped_to_half_and_double_nominal`).
+- N5 (corrects the earlier handoff): when the fade cannot end exactly at `at` (a foreign-generation Reset, or an event seen with less than a fade's notice, including at <= R), it runs over the current level. R can then pass `at` by up to F*rho frames, not ceil(rho): up to 2 ms of the next timeline's head is consumed as zeros (documented on `BlockPlan::zero_from`).
+
+For 6e253b:
+- Gap ramps must combine with `plan.level(k)` by taking the min of the integer levels, never by multiplying gains.
+- Apply `prime_skip` in the Primed block, between `discard_to` and the render.
+
+Verified with --locked: fmt, clippy -D warnings, test (debug and release), doc -D warnings. Results: 31 plc tests. TH-14 passed with the built-in seeds plus 42 extra seeds in release (2000..2040 and u64::MAX) and 2 in debug.
