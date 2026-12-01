@@ -236,7 +236,7 @@ fn per_datagram_and_per_block_paths_do_not_allocate() {
     let mut render = RenderDll::new(48_000);
     let mut slot = SlotClock::new(48_000, None);
     let mut plc = PlcCore::new(48_000);
-    let (mut y, mut rho, mut read, mut phi) = (0u64, 1.0f64, 0u64, 0.0f64);
+    let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
     let mut next_block = 0u64;
     let mut blocks = 0u32;
     let mut primed = 0u32;
@@ -270,7 +270,7 @@ fn per_datagram_and_per_block_paths_do_not_allocate() {
                     w,
                     r: read,
                     phi,
-                    rho,
+                    rho: pre.rho,
                     b: 480,
                     target_frames: pre.target_frames,
                     h: 32,
@@ -293,13 +293,14 @@ fn per_datagram_and_per_block_paths_do_not_allocate() {
                     read += s.floor() as u64;
                     phi = s - s.floor();
                 }
-                rho = slot.post_block(&PostBlockInput {
+                slot.post_block(&PostBlockInput {
                     after: plan.after,
                     cause: plan.cause,
                     rebuffered: plan.rebuffered,
                     r: read,
                     phi,
                     final_segment_pending: plc.final_segment_pending(),
+                    rebuffer_fade_latched: plc.rebuffer_fade_latched(),
                 });
                 let consumed = phi + plan.rho * f64::from(plan.render_frames);
                 read += consumed.floor() as u64;
@@ -324,6 +325,7 @@ fn per_datagram_and_per_block_paths_do_not_allocate() {
     });
     assert!(blocks > 500);
     assert!(primed >= 2, "primed {primed} times");
+    let rho = slot.rho();
     assert!(rho.is_finite() && (rho - 1.0).abs() < 0.01);
     // Sanity of the wiring (not a closed-loop validation, which is aa635f):
     // the loop locked, and the stall and the pause/RESET resume did not
