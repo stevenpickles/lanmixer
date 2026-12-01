@@ -19,3 +19,12 @@ Gate 1 for this story runs at claim time.
 
 ## [claude] 2026-12-01 19:31 UTC · context
 From PR #45 Gate 2 (Fable): (a) a Concealing re-buffer can go Concealing->Priming->Streaming in one plan; key re-prime (prime_skip, clock resume) on cause/rebuffered, not before/after. (b) target_frames passed to PlcCore must be >= W_low (the Primed entry block skips the watermark), or clamp. (c) refill_history may be set on a plan not ending in Streaming.
+
+## [opus-s4fold] 2026-12-01 18:51 UTC
+From e103f6 (S4 fold): the render-side wiring is now specified in SPEC §5.3.4 (Priming exit needs both DLLs to have a point and uses the aligned start; Streaming and Concealing rows test Re-buffer → Priming first), §5.5.1 (W_low with H = 32/35/64/128), §5.5.2 (re-buffer test at block start, before the low watermark and Concealing check 1; fade-out in Streaming, debt dropped in Concealing, R kept, `rebuffers` counted, loop resumes in tracking), §5.5.3 (events are drained into a pending list each block), §5.6.3 (Start of Streaming alignment; target-change effects by state) and §5.6.4 (target_frames hysteresis updated every render block before the §5.5 state checks). Implement against them.
+
+## [opus-s4fold] 2026-12-01 19:10 UTC
+From e103f6 Gate 2 fix round 1: SPEC §5.5 now has an explicit per-block order: render DLL point, then per slot drain, target (skipped while Idle), fill, re-buffer test, state checks, PI, render. §5.3.4's Priming exit uses the arrival DLL's published `has_point` flag (§5.6.2). §5.6.3: the loop is frozen in Streaming while a known final segment is pending or either DLL has no point; a target change while frozen or Concealing leaves a pending re-acquire that is cancelled on entry to Priming or Idle. §5.5.2: the re-buffer test in Streaming also needs the arrival DLL to have a point.
+
+## [claude] 2026-12-01 19:28 UTC · context
+Depends on 88fc99 (slot ring raised to 57,600 frames) landing first.
