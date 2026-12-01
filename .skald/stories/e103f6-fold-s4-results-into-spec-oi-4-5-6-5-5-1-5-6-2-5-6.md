@@ -1,11 +1,12 @@
 ---
 title: "Fold S4 results into SPEC (OI-4/5/6, §5.5.1, §5.6.2, §5.6.3, §5.7)"
-status: "ready"
-rank: 500
+status: "in_progress"
+rank: 10
 tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["f5826f", "f65934"]
+assignee: "opus-s4fold"
 created_at: "2026-12-01T15:53:39Z"
-updated_at: "2026-12-01T17:42:22Z"
+updated_at: "2026-12-01T18:33:03Z"
 ---
 ## Requirements
 
