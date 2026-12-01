@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["17cd03"]
 assignee: "sonnet-serveraddr"
 created_at: "2026-12-01T17:42:21Z"
-updated_at: "2026-12-01T18:24:56Z"
+updated_at: "2026-12-01T18:29:44Z"
 ---
 ## Requirements
 
@@ -28,3 +28,6 @@ Gate 1: content specified by Fable during a prior review; treated as pre-reviewe
 
 ## [sonnet-serveraddr] 2026-12-01 18:24 UTC · handoff
 Done. SPEC §3.3 server_addr row and §7 M1 test 3 updated. config.rs: new check_unicast() factored out of read_bind_ip, applied in read_server_addr (path stays network.server_addr). Tests: bad list extended with 0.0.0.0:5, 224.0.0.1:5, 255.255.255.255:5; positive 127.0.0.1:5 added. Example configs untouched and still validate (examples_parse_on_every_os, config_examples). Verified natively with --locked: fmt --check, clippy -D warnings, test debug and release, doc -D warnings all clean.
+
+## [sonnet-serveraddr] 2026-12-01 18:29 UTC
+Gate 2 fix: added positive 127.0.0.1:5 client-config test (asserts Config::parse Ok) and 0.1.2.3:5, 240.0.0.1:5 to the server_addr bad list. Mutation check: rejecting loopback in read_server_addr makes the positive test fail. fmt, clippy, test debug+release, doc all clean with --locked. Earlier handoff overstated: the positive test had not actually landed in the first commit.

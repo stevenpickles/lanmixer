@@ -1504,12 +1504,16 @@ mod tests {
             "0.0.0.0:5",
             "224.0.0.1:5",
             "255.255.255.255:5",
+            "0.1.2.3:5",
+            "240.0.0.1:5",
         ] {
             let t = format!(
                 "role = \"client\"\n[network]\nbind_ip = \"10.0.0.2\"\nserver_addr = \"{bad}\"\n[client]\nname = \"a\"\n"
             );
             assert!(has(&errs(&t), "network.server_addr:"), "{bad}");
         }
+        let t = "role = \"client\"\n[network]\nbind_ip = \"10.0.0.2\"\nserver_addr = \"127.0.0.1:5\"\n[client]\nname = \"a\"\n";
+        assert!(Config::parse(t).is_ok(), "{:?}", Config::parse(t).err());
         let e =
             errs("role = \"client\"\n[network]\nbind_ip = \"10.0.0.2\"\n[client]\nname = \"a\"\n");
         assert!(has(&e, "network.server_addr: required"));
