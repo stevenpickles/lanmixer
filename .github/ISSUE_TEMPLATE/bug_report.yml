@@ -1,0 +1,53 @@
+name: Bug report
+description: Report something that does not work as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        lanmixer is pre-alpha. For security issues, use the private
+        advisory form instead of this template.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role
+      options: ["Server", "Client", "Both", "Not applicable"]
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: Windows 11 23H2, macOS 14.4, Fedora 40 with PipeWire 1.0
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: lanmixer version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: device
+    attributes:
+      label: Audio device and format
+      description: Output or capture device, sample rate, channels.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and telemetry
+      description: Relevant log output. Remove anything private.
+      render: shell
