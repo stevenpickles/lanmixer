@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-noalloc"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:39:00Z"
+updated_at: "2026-12-01T15:41:25Z"
 ---
 ## Requirements
 
@@ -17,6 +17,32 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] Helper fails a test on any alloc/dealloc in scope
-- [ ] Self-test proves it catches Vec::push growth and Box::new
-- [ ] Documented in CONTRIBUTING; required for DSP, ingest, mixer and codec hot paths
+- [ ] `lanmixer_testkit::no_alloc` exports `assert_no_alloc<T>(f: impl FnOnce() -> T) -> T` (`#[track_caller]`), which panics after `f` returns if the current thread allocated, reallocated or deallocated inside it; the message carries the three counts
+- [ ] It also exports `count_allocs(f) -> (T, AllocCounts)`, the non-panicking form
+- [ ] Counting is per thread: a self-test shows another thread allocating concurrently does not trip the scope
+- [ ] Self-tests (using `std::hint::black_box`) pass for in-capacity `Vec::push` with the return value passed through, and `#[should_panic]` for each of: `Vec::push` growth, `Box::new`, dropping a pre-allocated `Box` in scope
+- [ ] Self-tests cover a nested scope and a panic inside `f` (state restored, no double panic)
+- [ ] `crates/lanmixer-dsp/tests/no_alloc_smoke.rs` uses the harness with no setup beyond the existing dev-dependency
+- [ ] No new dependencies; `Cargo.lock` changes at most trivially; `cargo deny check` still passes
+- [ ] fmt, clippy `-D warnings`, test and doc `-D warnings` are clean natively on Windows (and in the `rust:1.100` Linux container); every `unsafe` block has a `// SAFETY:` comment
+- [ ] CONTRIBUTING "Real-time rules" documents usage, limits, and that it is required for DSP, ingest, mixer and codec hot-path tests
+
+## Gate 1 decisions (Fable)
+
+1. Custom allocator, no crate (the `assert_no_alloc` crate aborts on violation, defeating `#[should_panic]` self-tests, and adds a dependency).
+2. Allocator: zero-sized `CountingAlloc` wrapping `std::alloc::System`, implementing `alloc`, `alloc_zeroed`, `realloc`, `dealloc`; each counts then forwards.
+3. Never panic, allocate or format inside the allocator. State lives in `thread_local!` statics with `const { Cell::new(..) }` initializers (no lazy init, no destructor), accessed through `try_with`. Count only while scope depth > 0.
+4. Opt-in is automatic: `#[global_allocator] static A: CountingAlloc` unconditionally in testkit. No feature, no install macro.
+5. Document in module docs: binaries linking testkit cannot define their own global allocator; testkit stays a dev-dependency only.
+6. Scope handling: RAII guard restores depth and counters on unwind; the check panics only when `!std::thread::panicking()`. Nested scopes allowed; an inner violation also fails the outer.
+7. Documented limits: threads spawned inside the scope are not covered; `println!`/panic formatting inside scope allocate; locks and syscalls are not detected (review still covers them, PLAN §4).
+8. Self-tests in `crates/lanmixer-testkit/tests/no_alloc.rs`; must pass with default parallel test threads.
+9. CONTRIBUTING: insert one paragraph after the "See docs/PLAN.md section 6, item 11." paragraph. Touch nothing from `## Local checks` down (01a000 owns that).
+10. Code is portable (`System` only, no cfg). Whichever of 01a000 / 1d69af merges second rebases on `dev` and must be green on all three OS.
+
+## Out of scope
+
+- Applying the harness to real DSP code (downstream stories), lock/syscall detection, allocation-site backtraces, the `analysis` module (d24d2d), Miri, root manifest or lint changes, CI workflow edits.
+
+## [fable] 2026-12-01 15:41 UTC · decision
+Gate 1: APPROVE WITH CHANGES. Acceptance replaced; decisions and out-of-scope recorded in story body.
