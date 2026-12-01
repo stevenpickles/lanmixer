@@ -3,9 +3,9 @@ title: "Clock loop closed-loop CI simulation and B.1 validation"
 status: "ready"
 rank: 590
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
-blocked_by: ["68b97d", "88fc99", "a24577"]
+blocked_by: ["64caf1", "68b97d", "88fc99", "a24577"]
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-01T21:29:14Z"
+updated_at: "2026-12-01T22:19:26Z"
 ---
 ## Requirements
 
@@ -57,3 +57,6 @@ From 070a65 Gate 2 round 1. Lines refer to post-change docs/SPEC.md.
 - §5.5 "One-block δ lag" (~1276-1305): model it on δ. Block j+1 renders with ρ_nom·(1+δ_j). TH-8 and TH-9 are judged on the δ and the mode as step 7 leaves them, not on the lagged applied value.
 - §5.6.3 (~1884-1893): with B < F (render 48 at 48 kHz), a re-buffer fade spans blocks, and no re-acquire may happen while it is latched. The merged code currently counts one (fixed by 8cf6ce), so the burst-step run at render 48 may show reacquires = 1 until 8cf6ce lands.
 - The k2 B.1 row wording is corrected: at the 3 s release, about 20 ppm for 0.3 ms and 45 ppm for 0.6 ms.
+
+## [steven] 2026-12-01 22:19 UTC · decision
+Human decisions 2026-12-01 on the stop rule: (1) TH-7 peak/rms judged from 5 s after each lock switch, ±16 ppm peak inside that window; (2) minimum head 2 ms (story 64caf1) — zero-re-acquire rule kept. After 64caf1 merges: merge origin/dev, apply the settle-window mask exactly as 64caf1's SPEC text defines it, re-run the full set (Fable predicts 1600/1600), then finish. Not before.

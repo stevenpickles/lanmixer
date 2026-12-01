@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #50 Gate 2 nits (clock ρ-lag docs, reopen fs_out, mutant tests)"
-status: "review"
-rank: 10
+status: "done"
+rank: 210
 tags: ["epic:m1-core", "model:opus", "release:0.1.0", "triage"]
 blocked_by: ["070a65"]
 assignee: "opus-clockfix"
 created_at: "2026-12-01T21:08:15Z"
-updated_at: "2026-12-01T22:01:24Z"
+updated_at: "2026-12-01T22:19:31Z"
 ---
 ## Requirements
 
@@ -69,3 +69,6 @@ SPEC gaps / notes (SPEC not edited):
 - PlcCore::on_device_open takes no R; it relies on floor <= R in Streaming/Concealing (the Concealing re-buffer path clamps floor.min(r) defensively). If 6e253b can reach Streaming with floor > R, add an `r` argument.
 - SPEC does not say what happens to a latched fade (watermark, re-buffer or final segment) at a reopen; the code drops it and lets the ordinary Priming discard pending events, which matches "a pending EndOfStream or Reset discards as in Priming".
 - Observation, not verified against other stories: PlcCore's Priming always applies pending events; the §5.5.3 "final-segment exit after a re-buffer" does not appear to be implemented in plc.rs.
+
+## [fable] 2026-12-01 22:19 UTC · decision
+Gate 2 (Fable): APPROVE. ρ uses current rates on all four paths; latched-fade, fs_in clear and reopen match SPEC; 8 key mutants killed; flaky wall-clock tests not reproduced on head or dev. Non-blocking: 5e4660.
