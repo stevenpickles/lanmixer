@@ -1,0 +1,21 @@
+---
+title: "Triage: PR #48 Gate 2 nits (PLAN 60 s wording, validator IDs)"
+status: "backlog"
+rank: 40
+tags: ["epic:m1-core", "model:sonnet", "release:0.1.0", "triage"]
+blocked_by: ["a24577"]
+created_at: "2026-12-01T21:04:43Z"
+updated_at: "2026-12-01T21:04:44Z"
+---
+## Requirements
+
+Non-blocking Gate 2 findings from PR #48 (68b97d), Fable round 2. Do after a24577 (PR #50) merges, so `aa635f` exists on dev.
+
+1. `docs/PLAN.md` ~239 (§6): "CI simulates 60 s per scenario" — add the TH-16 exception (pause/resume run ≥ 120 s).
+2. SPEC B.1 re-phase row (~2582) and the §5.11 validation scope still name `a24577` as validator; change to `aa635f` (closed-loop sim), consistent with row ~2583.
+3. SPEC §7 M1 ~2388: "inside the window the report-and-stop rule applies" → the rule tests the state at the window's end.
+4. Re-tag 00a8b9 to a post-M1 epic (or state in its body why it stays in epic:m1-core).
+
+## Acceptance
+
+- [ ] Items 1-4 applied; no other SPEC change; CI green
