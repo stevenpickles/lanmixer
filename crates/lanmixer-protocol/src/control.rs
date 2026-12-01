@@ -9,14 +9,27 @@
 //! [`ProtocolError::NotInteger`] rather than an out-of-range error. Both map
 //! to `protocol_error`.
 //!
-//! Values of unknown fields, and repeats of declared fields after the first,
-//! are skipped with `IgnoredAny`, which allocates almost nothing and is
+//! A payload is parsed twice. The first pass reads only `type` (its first
+//! occurrence, plus whether it repeats) and skips everything else; the second
+//! pass retains only the fields the identified message type declares. Every
+//! other key's value, whether the key is undeclared or declared only by a
+//! different message type, and every repeat of a retained field after the
+//! first, is skipped with `IgnoredAny`. That allocates almost nothing and is
 //! iterative, so serde_json's 128-level recursion limit does not apply to
-//! them; the 4096 B frame cap bounds their depth instead.
+//! skipped values; the 4096 B frame cap bounds their depth instead.
 //!
-//! Unknown fields are checked for JSON syntax only, not for value validity:
-//! `"x":1e999` (a number that overflows `f64`) and a lone surrogate escape
-//! such as `"x":"\ud800"` inside an unknown field both decode successfully.
+//! Skipped values are checked for JSON syntax only, not for value validity,
+//! and this does not depend on position or on which message type is being
+//! decoded: `"x":1e999` (a number that overflows `f64`) and a lone surrogate
+//! escape such as `"x":"\ud800"` decode successfully in an unknown field or
+//! in a field another message type declares (for example `"os":1e999` in a
+//! `ping`). Such values are still rejected where the message type itself
+//! declares the field. A repeated field is `DuplicateField` only if the
+//! message type declares it; a repeat of any other key is ignored.
+//!
+//! Allocation per frame is bounded by the number of retained fields: one
+//! vector per pass plus one `String` per retained string value, independent
+//! of the number of skipped keys.
 
 use std::fmt;
 
@@ -327,8 +340,9 @@ pub fn encode_frame(msg: &ControlMessage) -> Result<Vec<u8>, EncodeError> {
     Ok(out)
 }
 
-/// Every field name any message declares. Only these keys are retained when
-/// parsing; all other keys and their values are skipped without allocating.
+/// Every field name any message declares. A key is retained only if the
+/// identified message type declares it; all other keys and their values are
+/// skipped without allocating.
 const KNOWN_FIELDS: &[&str] = &[
     "type",
     "protocol_version",
@@ -427,20 +441,33 @@ impl<'de> Deserialize<'de> for Key {
     }
 }
 
-/// A JSON object reduced to the first value of each declared field, plus a
-/// bitmask (over the `KNOWN_FIELDS` index) of declared fields that appeared
-/// more than once, so duplicates stay detectable. Repeats and unknown keys
-/// are validated and skipped via `IgnoredAny`, so retained memory is bounded
-/// by `KNOWN_FIELDS.len()`; duplicates among unknown keys are ignored
-/// (recorded SPEC gap).
+/// A JSON object reduced to the first value of each field in `own`, plus a
+/// bitmask (over the `KNOWN_FIELDS` index) of `own` fields that appeared more
+/// than once, so duplicates stay detectable. Repeats, and every key outside
+/// `own`, are validated and skipped via `IgnoredAny`, so retained memory is
+/// bounded by `own`; duplicates among other keys are ignored (recorded SPEC
+/// gap).
 struct RawObject {
     pairs: Vec<(&'static str, Val)>,
     dups: u32,
 }
 
-impl<'de> Deserialize<'de> for RawObject {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
+/// Seed carrying `own`, the bitmask of `KNOWN_FIELDS` indices to retain.
+struct ObjectSeed {
+    own: u32,
+}
+
+fn mask_of(fields: &[&str]) -> u32 {
+    fields
+        .iter()
+        .filter_map(|f| KNOWN_FIELDS.iter().position(|k| k == f))
+        .fold(0, |m, i| m | (1 << i))
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for ObjectSeed {
+    type Value = RawObject;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<RawObject, D::Error> {
+        struct V(u32);
         impl<'de> serde::de::Visitor<'de> for V {
             type Value = RawObject;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -450,19 +477,21 @@ impl<'de> Deserialize<'de> for RawObject {
                 self,
                 mut m: A,
             ) -> Result<RawObject, A::Error> {
-                let mut pairs = Vec::with_capacity(KNOWN_FIELDS.len());
+                let own = self.0;
+                let mut pairs = Vec::with_capacity(own.count_ones() as usize);
                 let (mut seen, mut dups) = (0u32, 0u32);
                 while let Some(Key(k)) = m.next_key::<Key>()? {
                     match k {
-                        Some((i, name)) if seen & (1 << i) == 0 => {
-                            seen |= 1 << i;
-                            pairs.push((name, m.next_value::<Val>()?));
+                        Some((i, name)) if own & (1 << i) != 0 => {
+                            if seen & (1 << i) == 0 {
+                                seen |= 1 << i;
+                                pairs.push((name, m.next_value::<Val>()?));
+                            } else {
+                                dups |= 1 << i;
+                                m.next_value::<serde::de::IgnoredAny>()?;
+                            }
                         }
-                        Some((i, _)) => {
-                            dups |= 1 << i;
-                            m.next_value::<serde::de::IgnoredAny>()?;
-                        }
-                        None => {
+                        _ => {
                             m.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
@@ -470,7 +499,7 @@ impl<'de> Deserialize<'de> for RawObject {
                 Ok(RawObject { pairs, dups })
             }
         }
-        d.deserialize_map(V)
+        d.deserialize_map(V(self.own))
     }
 }
 
@@ -718,26 +747,47 @@ fn decode_goodbye(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
 /// # Errors
 /// [`ProtocolError`] describing the first violation found.
 pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
+    use serde::de::DeserializeSeed;
     let text = std::str::from_utf8(payload).map_err(|_| ProtocolError::InvalidUtf8)?;
-    let mut de = serde_json::Deserializer::from_str(text);
-    let raw = RawObject::deserialize(&mut de).map_err(|e| {
-        if e.classify() == serde_json::error::Category::Data {
-            ProtocolError::NotAnObject
-        } else {
-            ProtocolError::MalformedJson
-        }
-    })?;
-    de.end().map_err(|_| ProtocolError::TrailingData)?;
+    let parse = |own: u32| -> Result<RawObject, ProtocolError> {
+        let mut de = serde_json::Deserializer::from_str(text);
+        let raw = ObjectSeed { own }.deserialize(&mut de).map_err(|e| {
+            if e.classify() == serde_json::error::Category::Data {
+                ProtocolError::NotAnObject
+            } else {
+                ProtocolError::MalformedJson
+            }
+        })?;
+        de.end().map_err(|_| ProtocolError::TrailingData)?;
+        Ok(raw)
+    };
+    // Pass 1: only `type` is retained; this also checks the whole payload's
+    // syntax.
+    let raw = parse(mask_of(&["type"]))?;
     let pairs = &Pairs {
         pairs: &raw.pairs,
         dups: raw.dups,
     };
-
     check_duplicates(pairs, &["type"])?;
     let ty = str_value(
         find(pairs, "type").ok_or(ProtocolError::MissingField("type"))?,
         "type",
     )?;
+    let declared = match ty {
+        "client_hello" => HELLO_FIELDS,
+        "server_welcome" => WELCOME_FIELDS,
+        "format_update" => FORMAT_FIELDS,
+        "ping" => PING_FIELDS,
+        "pong" => PONG_FIELDS,
+        "goodbye" => GOODBYE_FIELDS,
+        _ => return Err(ProtocolError::UnknownType),
+    };
+    // Pass 2: retain only the fields this message type declares.
+    let raw = parse(mask_of(declared))?;
+    let pairs = &Pairs {
+        pairs: &raw.pairs,
+        dups: raw.dups,
+    };
     match ty {
         "client_hello" | "server_welcome" => {
             check_duplicates(pairs, &["protocol_version"])?;
