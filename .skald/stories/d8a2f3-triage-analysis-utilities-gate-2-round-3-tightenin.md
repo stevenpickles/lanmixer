@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-antriage"
 created_at: "2026-12-01T16:28:39Z"
-updated_at: "2026-12-01T17:00:02Z"
+updated_at: "2026-12-01T17:06:02Z"
 ---
 ## Requirements
 
@@ -46,3 +46,6 @@ Mutation sweep (NOTCH_BINS value, analysis tests failing out of 24, with the fai
 Every widening >= 13 fails at least one test. NOTCH_BINS reverted to 12, confirmed via git diff.
 
 Verified with --locked: fmt --check, clippy -D warnings, test (debug and release), doc -D warnings all clean (pre-existing unused-dependency manifest warnings only).
+
+## [sonnet-antriage] 2026-12-01 17:06 UTC
+Gate 2 fixes: every measurement now panics on zero/subnormal/non-finite power (thd_n_db checks notch and residual) and on a non-finite result, so no -inf or +inf is returned; tests at 1e-158, 1e-163, 1e-170 and 1e298 for all four functions. Underflow bullet rewritten (no 'around 1e-160'), garbled doc line fixed, review chatter removed, index asserted for all four non-finite tests, max_spur_db doc updated. NOTCH_BINS 13 and 40 still fail spur_16_bins; reverted to 12. fmt/clippy/test debug+release/doc clean with --locked.
