@@ -9,14 +9,23 @@
 //! [`ProtocolError::NotInteger`] rather than an out-of-range error. Both map
 //! to `protocol_error`.
 //!
-//! A payload is parsed twice. The first pass reads only `type` (its first
-//! occurrence, plus whether it repeats) and skips everything else; the second
-//! pass retains only the fields the identified message type declares. Every
-//! other key's value, whether the key is undeclared or declared only by a
-//! different message type, and every repeat of a retained field after the
-//! first, is skipped with `IgnoredAny`. That allocates almost nothing and is
-//! iterative, so serde_json's 128-level recursion limit does not apply to
-//! skipped values; the 4096 B frame cap bounds their depth instead.
+//! A payload is parsed up to three times. The first pass reads only `type`
+//! (its first occurrence, plus whether it repeats) and skips everything else.
+//! For `client_hello` and `server_welcome` a version-only pass follows, which
+//! retains just `protocol_version`, so the version check (SPEC §4.A.2) runs
+//! before any other field's value is decoded. The last pass retains only the
+//! fields the identified message type declares, except `type`, which pass 1
+//! settled. Every other key's value, whether the key is undeclared or declared
+//! only by a different message type, and every repeat of a retained field
+//! after the first, is skipped with `IgnoredAny`. That allocates almost
+//! nothing and is iterative, so serde_json's 128-level recursion limit does
+//! not apply to skipped values; the 4096 B frame cap bounds their depth
+//! instead.
+//!
+//! Every pass checks the whole payload's syntax, so the errors of pass 1
+//! precede any field-value error: malformed JSON, trailing data, and a
+//! repeated `type` (`DuplicateField`) are reported before an unknown type or
+//! a bad own-field value.
 //!
 //! Skipped values are checked for JSON syntax only, not for value validity,
 //! and this does not depend on position or on which message type is being
@@ -27,9 +36,18 @@
 //! declares the field. A repeated field is `DuplicateField` only if the
 //! message type declares it; a repeat of any other key is ignored.
 //!
-//! Allocation per frame is bounded by the number of retained fields: one
-//! vector per pass plus one `String` per retained string value, independent
-//! of the number of skipped keys.
+//! An own field (one the message type retains) holding an object has its keys
+//! decoded as strings, so `{"\ud800":1}` there is `MalformedJson`, whereas an
+//! array such as `["\ud800"]` is skipped and is merely `WrongType`. A skipped
+//! value never fails on a key's content.
+//!
+//! Allocation per frame is bounded by the number of retained fields and the
+//! number of passes, independent of the number of skipped keys: one vector per
+//! pass, one `String` per retained string value (plus one per owned output
+//! string), and serde_json's skip stack, which grows only while a pass skips
+//! deep nesting (one allocation plus up to 16 doubling reallocs per pass, under
+//! 4 KiB). Measured in `hostile_frames_allocate_little`: 3 to 5 allocations
+//! for a non-hello frame, 14 for a hello with deep nesting.
 
 use std::fmt;
 
@@ -457,12 +475,50 @@ struct ObjectSeed {
     own: u32,
 }
 
-fn mask_of(fields: &[&str]) -> u32 {
-    fields
-        .iter()
-        .filter_map(|f| KNOWN_FIELDS.iter().position(|k| k == f))
-        .fold(0, |m, i| m | (1 << i))
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
+
+/// Bitmask over `KNOWN_FIELDS` indices of the names in `fields`.
+const fn mask_of(fields: &[&str]) -> u32 {
+    let mut m = 0;
+    let mut f = 0;
+    while f < fields.len() {
+        let mut k = 0;
+        while k < KNOWN_FIELDS.len() {
+            if str_eq(fields[f], KNOWN_FIELDS[k]) {
+                m |= 1 << k;
+            }
+            k += 1;
+        }
+        f += 1;
+    }
+    m
+}
+
+/// Pass 1 retains `type` only.
+const TYPE_MASK: u32 = mask_of(&["type"]);
+/// The version-only pass for hello/welcome retains `protocol_version` only
+/// (`type` is already known, so it is not retained again).
+const VERSION_MASK: u32 = mask_of(&["protocol_version"]);
+/// Full-pass masks: every declared field except `type`, which pass 1 settled.
+const HELLO_MASK: u32 = mask_of(HELLO_FIELDS) & !TYPE_MASK;
+const WELCOME_MASK: u32 = mask_of(WELCOME_FIELDS) & !TYPE_MASK;
+const FORMAT_MASK: u32 = mask_of(FORMAT_FIELDS) & !TYPE_MASK;
+const PING_MASK: u32 = mask_of(PING_FIELDS) & !TYPE_MASK;
+const PONG_MASK: u32 = mask_of(PONG_FIELDS) & !TYPE_MASK;
+const GOODBYE_MASK: u32 = mask_of(GOODBYE_FIELDS) & !TYPE_MASK;
 
 impl<'de> serde::de::DeserializeSeed<'de> for ObjectSeed {
     type Value = RawObject;
@@ -740,9 +796,12 @@ fn decode_goodbye(p: &Pairs<'_>) -> Result<ControlMessage, ProtocolError> {
 
 /// Decode one JSON payload (no length prefix) into a message.
 ///
-/// Two stages: `type` is probed first (typed `UnknownType`); for
-/// `client_hello` and `server_welcome`, `protocol_version` is probed before
-/// the full decode so that a version mismatch wins over any other error.
+/// Passes: `type` is probed first (typed `UnknownType`); for `client_hello`
+/// and `server_welcome`, a version-only pass retaining just
+/// `protocol_version` runs before the full decode, so a version mismatch wins
+/// over any error in another field's value (SPEC §4.A.2). Every pass checks
+/// the payload's syntax in full, so malformed JSON, trailing data and a
+/// repeated `type` are reported before the type or any field is judged.
 ///
 /// # Errors
 /// [`ProtocolError`] describing the first violation found.
@@ -763,7 +822,7 @@ pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
     };
     // Pass 1: only `type` is retained; this also checks the whole payload's
     // syntax.
-    let raw = parse(mask_of(&["type"]))?;
+    let raw = parse(TYPE_MASK)?;
     let pairs = &Pairs {
         pairs: &raw.pairs,
         dups: raw.dups,
@@ -773,43 +832,48 @@ pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
         find(pairs, "type").ok_or(ProtocolError::MissingField("type"))?,
         "type",
     )?;
-    let declared = match ty {
-        "client_hello" => HELLO_FIELDS,
-        "server_welcome" => WELCOME_FIELDS,
-        "format_update" => FORMAT_FIELDS,
-        "ping" => PING_FIELDS,
-        "pong" => PONG_FIELDS,
-        "goodbye" => GOODBYE_FIELDS,
+    let mask = match ty {
+        "client_hello" => HELLO_MASK,
+        "server_welcome" => WELCOME_MASK,
+        "format_update" => FORMAT_MASK,
+        "ping" => PING_MASK,
+        "pong" => PONG_MASK,
+        "goodbye" => GOODBYE_MASK,
         _ => return Err(ProtocolError::UnknownType),
     };
-    // Pass 2: retain only the fields this message type declares.
-    let raw = parse(mask_of(declared))?;
+    if matches!(ty, "client_hello" | "server_welcome") {
+        // Version-only pass (SPEC §4.A.2): nothing but `type` and
+        // `protocol_version` is decoded before the version check, so a bad
+        // value in any other field cannot mask a version mismatch.
+        let raw = parse(VERSION_MASK)?;
+        let pairs = &Pairs {
+            pairs: &raw.pairs,
+            dups: raw.dups,
+        };
+        check_duplicates(pairs, &["protocol_version"])?;
+        let v = find(pairs, "protocol_version")
+            .ok_or(ProtocolError::MissingField("protocol_version"))?;
+        let Val::Num(n) = v else {
+            return Err(ProtocolError::WrongType("protocol_version"));
+        };
+        match n.as_u64() {
+            Some(v) if v == u64::from(PROTOCOL_VERSION) => {}
+            Some(other) => return Err(ProtocolError::VersionMismatch(other)),
+            None if n.is_i64() => {
+                return Err(ProtocolError::OutOfRange("protocol_version"));
+            }
+            None => return Err(ProtocolError::NotInteger("protocol_version")),
+        }
+    }
+    // Full pass: retain only the fields this message type declares.
+    let raw = parse(mask)?;
     let pairs = &Pairs {
         pairs: &raw.pairs,
         dups: raw.dups,
     };
     match ty {
-        "client_hello" | "server_welcome" => {
-            check_duplicates(pairs, &["protocol_version"])?;
-            let v = find(pairs, "protocol_version")
-                .ok_or(ProtocolError::MissingField("protocol_version"))?;
-            let Val::Num(n) = v else {
-                return Err(ProtocolError::WrongType("protocol_version"));
-            };
-            match n.as_u64() {
-                Some(v) if v == u64::from(PROTOCOL_VERSION) => {}
-                Some(other) => return Err(ProtocolError::VersionMismatch(other)),
-                None if n.is_i64() => {
-                    return Err(ProtocolError::OutOfRange("protocol_version"));
-                }
-                None => return Err(ProtocolError::NotInteger("protocol_version")),
-            }
-            if ty == "client_hello" {
-                decode_hello(pairs)
-            } else {
-                decode_welcome(pairs)
-            }
-        }
+        "client_hello" => decode_hello(pairs),
+        "server_welcome" => decode_welcome(pairs),
         "format_update" => decode_format_update(pairs),
         "ping" => decode_ping(pairs),
         "pong" => decode_pong(pairs),
