@@ -6,15 +6,15 @@ fn fr(i: usize) -> [f32; 2] {
 
 #[test]
 fn capacity_is_exact() {
-    assert_eq!(SLOT_RING_FRAMES, 38_400);
+    assert_eq!(SLOT_RING_FRAMES, 57_600);
     assert_eq!(SLOT_EVENT_CAPACITY, 256);
     let (mut p, c) = frame_ring(SLOT_RING_FRAMES);
-    assert_eq!(p.capacity(), 38_400);
-    assert_eq!(c.capacity(), 38_400);
-    assert_eq!(p.free_frames(), 38_400);
-    assert!(p.push_zeros(38_400));
+    assert_eq!(p.capacity(), 57_600);
+    assert_eq!(c.capacity(), 57_600);
+    assert_eq!(p.free_frames(), 57_600);
+    assert!(p.push_zeros(57_600));
     assert_eq!(p.free_frames(), 0);
-    assert_eq!(c.available_frames(), 38_400);
+    assert_eq!(c.available_frames(), 57_600);
     assert!(!p.push_zeros(1));
 }
 
