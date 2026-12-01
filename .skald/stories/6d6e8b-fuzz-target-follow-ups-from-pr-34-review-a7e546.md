@@ -1,12 +1,12 @@
 ---
 title: "Fuzz target follow-ups from PR #34 review (a7e546)"
-status: "review"
-rank: 10
+status: "done"
+rank: 140
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-fuzzfix"
 created_at: "2026-12-01T18:27:36Z"
-updated_at: "2026-12-01T19:14:27Z"
+updated_at: "2026-12-01T19:23:43Z"
 ---
 ## Requirements
 
@@ -45,3 +45,6 @@ N1-N3 fixed (CONTRIBUTING wording and multi-line recipe; fmt/clippy of fuzz/ now
 
 ## [sonnet-fuzzfix] 2026-12-01 19:14 UTC
 CI green on 632c545 incl. macOS, lint and 3 smoke jobs; acceptance ticked.
+
+## [fable] 2026-12-01 19:23 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Fuzz evidence tied to post-#40 code via libFuzzer counter counts (5393/6068 match CI on head); no protocol/fuzz changes after c17d4c7; fuzz.yml lint job correct; CI green on all jobs. Non-blocking nits filed as a triage story.
