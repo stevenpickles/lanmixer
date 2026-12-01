@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-limnits"
 created_at: "2026-12-01T17:11:16Z"
-updated_at: "2026-12-01T18:25:34Z"
+updated_at: "2026-12-01T18:32:13Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Items 1-3 done in crates/lanmixer-dsp (src/limiter.rs, tests/limiter.rs).
    DEVIATION: the literal "ratio <= 2 vs a fresh limiter on the same segment" cannot hold. A fresh limiter at rest takes the log/pow-free fast path (Gate 1 decision 8), while a releasing limiter pays one pow per sample, so 6x is inherent and not subnormal slowdown. The test therefore asserts ratio <= 2 against a fresh limiter held on the full path (constant +6 dBFS input) and prints the at-rest ratio as informational. Reviewer: confirm this baseline is acceptable.
 3. Guard comment now says it is equivalent to !(peak >= knee_lin) (clippy rejects the negated form).
 Verified with --locked: fmt, clippy -D warnings, test debug and release, --ignored timed test, doc -D warnings all clean. No manifest/lock/SPEC changes.
+
+## [sonnet-limnits] 2026-12-01 18:32 UTC
+Gate 2 fixes: releasing assert tightened to rel_ratio <= 1.0 (clean 0.55-0.56 over 3 runs; mutation forcing a subnormal gain state through the release segment, snap disabled, measured 1.23 and fails the assert). Rationale documented in the test. absurd_fs_out_still_releases now also asserts u32::MAX output is bit-identical to FS_OUT_MAX over burst plus release. Stray spaces in the println removed. Merged origin/dev. fmt, clippy, test debug+release, --ignored x3, doc all clean with --locked.

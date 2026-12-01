@@ -465,9 +465,14 @@ fn timed_denormal_tail_is_not_slow() {
     let rest_ratio = best_rel.as_secs_f64() / best_rel_fresh.as_secs_f64();
     let rel_ratio = best_rel.as_secs_f64() / best_rel_full.as_secs_f64();
     println!(
-        "timed denormal: releasing 0-1.7 s {best_rel:?}, fresh at rest {best_rel_fresh:?} (ratio {rest_ratio:.3}, informational),          fresh full path {best_rel_full:?} (ratio {rel_ratio:.3})"
+        "timed denormal: releasing 0-1.7 s {best_rel:?}, fresh at rest {best_rel_fresh:?} (ratio {rest_ratio:.3}, informational), fresh full path {best_rel_full:?} (ratio {rel_ratio:.3})"
     );
-    assert!(rel_ratio <= 2.0, "releasing ratio {rel_ratio}");
+    // The bound is 1.0, not 2.0: the full-path baseline does log + pow per
+    // sample while the releasing path does only a pow, so a clean run sits
+    // near 0.55. Forcing a subnormal gain state through the release segment
+    // measures ~1.6 (about 3x slower in absolute terms), which a 2.0 bound
+    // would let through.
+    assert!(rel_ratio <= 1.0, "releasing ratio {rel_ratio}");
 }
 
 #[test]
@@ -482,4 +487,17 @@ fn absurd_fs_out_still_releases() {
         m.process(&mut z);
         assert!(m.gain_db() > g0, "fs {fs}: gain froze at {}", m.gain_db());
     }
+    // The clamp is pinned: u32::MAX behaves bit-identically to FS_OUT_MAX.
+    let run = |fs: u32| {
+        let mut m = MasterBus::new(fs, -0.3, 0.0);
+        let mut b: Vec<Frame> = (0..2000)
+            .map(|i| [lin(18.0) * (i as f32).sin(), lin(12.0)])
+            .collect();
+        b.extend(vec![[0.1f32, -0.1]; 50_000]);
+        m.process(&mut b);
+        b.iter()
+            .flat_map(|f| f.map(f32::to_bits))
+            .collect::<Vec<u32>>()
+    };
+    assert_eq!(run(u32::MAX), run(FS_OUT_MAX));
 }
