@@ -5,7 +5,7 @@ rank: 520
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 created_at: "2026-12-01T16:54:25Z"
-updated_at: "2026-12-01T16:54:25Z"
+updated_at: "2026-12-01T16:59:12Z"
 ---
 ## Requirements
 
@@ -41,3 +41,9 @@ From test infrastructure (d24d2d, 1d69af):
 
 - [ ] Items 1–13 folded into SPEC.md with no unintended behaviour change; item 14 coordinated with e103f6
 - [ ] Appendix A/B updated where relevant
+
+## [fable] 2026-12-01 16:59 UTC
+From PR #23 Gate 2: items 7 and 8 rest on notes in PRs #13/#15 — fold after they merge. Item 5 is a behaviour change (config accepts any IPv4 server_addr today; 17cd03 covered only bind_ip) — fold must pair with a config code change or a code story. Item 6 second half is already in SPEC §3.2.
+
+## [fable] 2026-12-01 16:59 UTC · decision
+Gate 2 for PR #23 (Fable): APPROVE.
