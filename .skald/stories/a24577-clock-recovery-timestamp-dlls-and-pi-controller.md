@@ -1,11 +1,12 @@
 ---
-title: "Clock recovery: timestamp DLLs and PI controller"
-status: "ready"
-rank: 190
+title: "Clock recovery: DLLs, burst estimator, PI and target (pure logic)"
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "e103f6", "f5826f"]
+assignee: "opus-clock"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T19:28:19Z"
+updated_at: "2026-12-01T19:59:24Z"
 ---
 ## Requirements
 
@@ -17,11 +18,38 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] Lock within 10 s and steady trim within ±5 ppm of true drift under block I/O 48/128/480/1024
-- [ ] Trim clamped (±500 ppm tracking, ±2000 ppm acquisition) and slew ≤ 10 ppm/s after lock
-- [ ] Filtered fill within ±0.5 ms of target after lock
-- [ ] Reset re-primes without NaN
-- [ ] No allocation (harness)
+Rescoped at Gate 1 (Fable): this story is **Part A — pure logic** (`lanmixer-dsp::clock`, ingest hook, unit tests). The closed-loop CI simulation and B.1 validation moved to the Part B story (see blockers of 2bacdb).
+
+- [ ] `Dll` per §5.6.2: form, seed, least-squares start-up, 0.5 ms burst merge, min-delay window, `σ_r`; unit test K1 = 0.2147, K2 = 0.02351, hand-over ≈ 18.6 s
+- [ ] Timeline starts: one unit test per row — shift; re-phase (provisional phase, overwrite without a loop step, `S` not updated); re-init; re-phase of an unseeded DLL stays re-initialised; `fd` plausibility bound at both edges
+- [ ] PI per §5.6.3: gains 4603/8277 and 349.0/21.15, update order, anti-windup, lock criterion and hold, lock switch `δ = I = d̂`, freeze rules, pending re-acquire and its cancel, start-of-Streaming modes, `reacquires`
+- [ ] Target per §5.6.4: worked examples 1047 / 1136 / 432 / 480, head ≤ 25 ms, pre-lock, rise, 20 s fall, Idle skip
+- [ ] Burst estimator: 10 s window, hint capped at 50 ms, median with n < 8 fallback, pause freeze, u32-ns packing
+- [ ] Re-buffer predicate feeds `plc::BlockInput::rebuffer`; `clocks_ready` from both `has_point` flags
+- [ ] Publication: two-thread test shows no torn tuple; ordering tests show DLL state published before the `Reset` push and the burst word before `W`
+- [ ] Real-time: every per-datagram and per-block call under `assert_no_alloc`; no locks; seqlock reader bounded
+- [ ] Reset/re-init never yields NaN; non-finite inputs leave `ρ = ρ_nom`
+- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
+
+## Gate 1 decisions (Fable)
+
+SPEC gaps the worker must not guess at — resolved here:
+- "Filtered fill" (TH-10, §5.12) = the §5.6.2 DLL fill (as in the spike).
+- Estimators (both DLLs' arrival side, burst window) are cleared on a new generation; the burst window is kept across an epoch change.
+- Publication happens only at arrivals (the spike evaluated at render time; production does not).
+
+1. **Numerics.** All state f64. Timestamps u64 ns; `Δt` is an integer-ns difference converted to seconds. Published fields are `AtomicU64` holding `to_bits`. No libm call other than `sqrt` in production clock code.
+2. **Spike reuse.** Port `Dll` and `ClockLoop` from `spikes/s4-clock-asrc/src/clock.rs`. Drop Blend, `rate_ff`, `bumpless`, `ls_max_s` and the single-point `reseed`. Port `BurstEst` buckets (100 × 100 ms) and the hysteresis from `sim.rs` 456–514. Constants are fixed, not parameters.
+3. **Ingest hook.** `SlotIngest::on_datagram` gains `sink: &mut impl ArrivalSink` with `pre(&ArrivalPre)` and `post(&Arrival)`; `()` is a no-op impl. `pre` runs after classification and before any `Reset` push or `W` store, and carries: RESET_STREAM flag, idle-before-this-datagram, resync baseline, new generation/epoch, `fd`, `frame_count`, `interval_valid`. Ingest must compute `fd` even when a start is already pending and must not clear `idle` before `pre`.
+4. **Publication.** `ClockShared`: atomics with a seqlock over `has_point, p, r, t_p, σ_r` plus the burst word. Reader retries at most 4 times, then keeps the previous snapshot. No `unsafe` (crate is `forbid(unsafe_code)`).
+5. **Burst window runs on active time:** each accepted arrival advances it by its interval unless the record was idle.
+6. **API for 6e253b.** `RenderDll::on_block(timestamp_ns, y)` (one per output device); `SlotClock::pre_block(..) -> { target_frames, fill_frames: Option<f64>, clocks_ready, rebuffer }`; `SlotClock::post_block(state, cause, ..) -> ρ`; getters for a34ce8: `δ` ppm, fill ms, target ms, mode, `reacquires`. `on_device_open()` with unit tests only (B.1 row stays provisional).
+7. **Time base.** The clock module never reads a clock; callers pass timestamps.
+8. Tests in-module plus `crates/lanmixer-dsp/tests/` as needed; no new dependencies.
+
+## Out of scope
+
+- Closed-loop simulation, matrix runs, TH-6..TH-12/TH-15 assertions and B.1 validation (Part B story); real ASRC (0b18ec); render wiring (6e253b); telemetry atomics (a34ce8); mock-backend runs (2bacdb); SPEC edits.
 
 ## [claude] 2026-12-01 17:34 UTC
 From 42cc2c Gate 1: the clock story owns the burst estimator and arrival DLL; ingest returns an `Arrival { t_ns, w_after, frames_written, interval_valid }` record per accepted datagram for it to consume.
@@ -71,3 +99,6 @@ Also new:
 
 ## [claude] 2026-12-01 19:28 UTC · context
 See 68b97d: the provisional-phase overwrite after a re-phase causes a ~70 ppm, 15-20 s trim transient; TH-7/TH-10 need a post-re-phase exclusion. Coordinate wording before asserting TH-7/TH-10 in the pause/resume run.
+
+## [fable] 2026-12-01 19:59 UTC · decision
+Gate 1 (Fable): split. This story is Part A (pure logic); closed-loop sim and B.1 validation moved to aa635f. Acceptance and decisions 1-8 written into the body. READY.

@@ -5,7 +5,7 @@ rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "a24577", "acdf5f"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T19:31:34Z"
+updated_at: "2026-12-01T19:59:14Z"
 ---
 ## Requirements
 
@@ -28,3 +28,6 @@ From e103f6 Gate 2 fix round 1: SPEC §5.5 now has an explicit per-block order: 
 
 ## [claude] 2026-12-01 19:28 UTC · context
 Depends on 88fc99 (slot ring raised to 57,600 frames) landing first.
+
+## [claude] 2026-12-01 19:59 UTC · context
+From 0b18ec Gate 1: AsrcKernel is built off the render thread; 6e253b (with 891428) owns kernel caching. Keep ring read index == Asrc::next_input(); map discard_to/refill_history to Asrc::seek, foreign Reset/format change/Stalled to Asrc::reset; check max_out against WASAPI periods. From a24577 Gate 1: use SlotClock::pre_block/post_block and RenderDll::on_block; ingest gains an ArrivalSink hook.
