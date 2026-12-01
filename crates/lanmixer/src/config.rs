@@ -322,6 +322,32 @@ fn kind(v: &Value) -> &'static str {
     }
 }
 
+/// `s` as a TOML basic string: quoted, with `"` and `\` escaped and control
+/// characters written as `\b \t \n \f \r` or `\uXXXX`. Other characters
+/// (including non-ASCII) are kept as is.
+fn toml_basic_string(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// A table being consumed. Keys are removed as they are read; whatever is
 /// left in [`Reader::finish`] is unknown.
 struct Reader {
@@ -347,7 +373,7 @@ impl Reader {
         let key = if bare {
             key.to_owned()
         } else {
-            format!("{key:?}")
+            toml_basic_string(key)
         };
         if self.path.is_empty() {
             key
@@ -1239,6 +1265,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_role_is_the_only_error_in_examples() {
+        for example in [SERVER, CLIENT] {
+            let text: String = example
+                .lines()
+                .filter(|l| !l.starts_with("role"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_eq!(errs(&text), ["role: required"]);
+        }
+    }
+
+    #[test]
+    fn toml_basic_string_escaping() {
+        assert_eq!(toml_basic_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(
+            toml_basic_string("\u{8}\t\n\u{c}\r\u{1}\u{7f}é"),
+            "\"\\b\\t\\n\\f\\r\\u0001\\u007Fé\""
+        );
+    }
+
+    #[test]
     fn unknown_keys_full_paths() {
         let cases = [
             (
@@ -1419,6 +1466,10 @@ mod tests {
         ] {
             let t = format!("role = \"server\"\n[network]\nbind_ip = \"{bad}\"\n[server]\n");
             assert!(has(&errs(&t), "network.bind_ip:"), "{bad}");
+        }
+        for ok in ["223.255.255.255", "127.0.0.1"] {
+            let t = format!("role = \"server\"\n[network]\nbind_ip = \"{ok}\"\n[server]\n");
+            assert!(Config::parse(&t).is_ok(), "{ok}");
         }
         for bad in [
             "10.0.0.1:55102",
@@ -1778,7 +1829,13 @@ mod tests {
 
     #[test]
     fn execute_server_example_on_linux_exits_2() {
-        let dir = std::env::temp_dir().join("lanmixer_cfg_unit");
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "lanmixer_cfg_unit_{}_{}_{}",
+            std::process::id(),
+            "execute_server_example_on_linux_exits_2",
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("server.toml");
         std::fs::write(&file, SERVER).unwrap();
@@ -1795,6 +1852,7 @@ mod tests {
         assert_eq!(code, 2, "{err}");
         assert!(err.contains("server.output_backend"), "{err}");
         assert!(out.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
