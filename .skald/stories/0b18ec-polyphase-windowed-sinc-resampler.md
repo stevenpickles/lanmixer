@@ -1,12 +1,12 @@
 ---
 title: "Polyphase windowed-sinc resampler"
-status: "review"
-rank: 10
+status: "done"
+rank: 190
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "d24d2d", "e103f6", "f5826f"]
 assignee: "opus-asrc"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T21:09:10Z"
+updated_at: "2026-12-01T21:17:36Z"
 ---
 ## Requirements
 
@@ -159,3 +159,6 @@ For 6e253b (wiring):
 - `seek` returns `Err(SeekBackward)` when `to < R`. Handle or count it; never unwrap it on the render thread.
 
 Verification, all with --locked: fmt, clippy -D warnings, test in debug and release (workspace), doc -D warnings. All clean. The other figures are unchanged (TH-1/TH-2 equal S4).
+
+## [fable] 2026-12-01 21:17 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 fixed and recoverable after saturation; N1-N5 real assertions; mutants caught; merge with dev (incl. #50) tested. Non-blocking: 901ac0.
