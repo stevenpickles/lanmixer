@@ -96,6 +96,12 @@ pushes to `dev` and `main`:
 * `ci-ok`: succeeds only if `check` and `deny` both succeeded. **`ci-ok` is
   the single required check** for merging.
 
+Typical run time with a warm `Swatinem/rust-cache` (cache restored, PR
+#18, 2026-12-01): `check` on ubuntu-latest about 30 s and on windows-latest
+about 45 s, `deny` about 30 s. macOS runner queue time is unbounded and
+not counted here; see story b60a69 for the macOS figure. A cold cache
+(first run for a new `Cargo.lock`) takes several times longer.
+
 ## Release process
 
 Not defined yet. This section is filled in by story 3aea44.
