@@ -1,12 +1,12 @@
 ---
 title: "SPEC wording gaps collected from M1 reviews"
-status: "review"
-rank: 10
+status: "done"
+rank: 100
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-specgaps"
 created_at: "2026-12-01T16:54:25Z"
-updated_at: "2026-12-01T17:45:37Z"
+updated_at: "2026-12-01T17:48:49Z"
 ---
 ## Requirements
 
@@ -117,3 +117,6 @@ Verification:
 - The e103f6 hand-off note (item 14 plus the §4.D reference) was already present (17:42 UTC), so no new note was added. Item 5 is in code story 3bd533.
 
 Left alone on purpose: §4.A.5 still says "protocol_version ≠ 1 (decoded first, §4.A.2)" in server step 2 and client step 2. It defers to §4.A.2, and the ruling named only "Version first" and the §4.A.3 row. §7 M1 still says "round-trip property test", which describes the kind of test, not the crate.
+
+## [fable] 2026-12-01 17:48 UTC · decision
+Gate 2 (Fable): APPROVE. Every folded item matches its ruling and the code (control.rs, packet.rs, channel.rs, monotonic_ns, limiter branch constants); scope disjoint from e103f6. Minor nits filed as 5bd3a9.
