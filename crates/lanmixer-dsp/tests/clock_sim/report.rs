@@ -75,6 +75,7 @@ pub fn matrix_table(d: Drift, results: &[RunResult], out: &mut String) {
         "B",
         "pass",
         "lock max s",
+        "TH-7 settle",
         "TH-7 peak",
         "TH-7 rms",
         "TH-8 ppm/s",
@@ -110,6 +111,7 @@ pub fn matrix_table(d: Drift, results: &[RunResult], out: &mut String) {
                 b.to_string(),
                 format!("{pass}/{}", rs.len()),
                 f(max(&|r| r.stats.lock_s.unwrap_or(f64::INFINITY)), 2),
+                f(max(&|r| r.stats.th7_settle_peak), 2),
                 f(max(&|r| r.stats.th7_peak), 2),
                 f(max(&|r| r.stats.th7_rms), 2),
                 f(max(&|r| r.stats.th8_max), 2),
@@ -131,6 +133,7 @@ pub fn matrix_worst(all: &[(Drift, Vec<RunResult>)], out: &mut String) {
     let mut t = Table::new(&[
         "scenario",
         "lock s",
+        "TH-7 settle",
         "TH-7 peak",
         "TH-7 rms",
         "TH-10 fill ms",
@@ -142,6 +145,7 @@ pub fn matrix_worst(all: &[(Drift, Vec<RunResult>)], out: &mut String) {
         t.row(vec![
             d.name().into(),
             f(max(&|r| r.stats.lock_s.unwrap_or(f64::INFINITY)), 2),
+            f(max(&|r| r.stats.th7_settle_peak), 2),
             f(max(&|r| r.stats.th7_peak), 2),
             f(max(&|r| r.stats.th7_rms), 2),
             f(max(&|r| r.stats.th10_fill), 4),

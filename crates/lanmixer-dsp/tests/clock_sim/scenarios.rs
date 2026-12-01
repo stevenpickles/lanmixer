@@ -271,8 +271,11 @@ impl RunResult {
 pub struct Stats {
     /// Lock time from the first Primed block, s.
     pub lock_s: Option<f64>,
+    /// Steady-state TH-7 peak (outside the settle window), ppm.
     pub th7_peak: f64,
     pub th7_rms: f64,
+    /// TH-7 peak inside the post-lock settle window, ppm.
+    pub th7_settle_peak: f64,
     pub th7_n: usize,
     pub th8_max: f64,
     /// Largest `|δ|` over its mode's clamp (TH-9 holds at ≤ 1).
@@ -295,6 +298,9 @@ pub struct Stats {
 struct Class {
     after_lock: bool,
     th8: bool,
+    /// The lock criterion moved the loop from acquisition to tracking in
+    /// this block (§5.6.3; a Primed block resuming in tracking is not one).
+    lock_switch: bool,
 }
 
 fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
@@ -329,6 +335,7 @@ fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
         out.push(Class {
             after_lock,
             th8: after_lock && !lock_switch && !primed && i > 0,
+            lock_switch,
         });
         prev_tracking = b.tracking;
         prev_reacq = b.reacquires;
@@ -368,8 +375,16 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> Stats {
         s.lock_s = Some(secs(l.t_ns) - secs(p.t_ns));
     }
     let mut sq = 0.0;
+    // Post-lock settle window (§5.11): from a lock-switch block j, every
+    // block i with the sum of B over blocks j..i-1 below 5·fs_out.
+    let settle_frames = 5 * u64::from(FS_OUT);
+    let mut since_switch: Option<u64> = None;
     for (i, b) in tr.blocks.iter().enumerate() {
         let c = cls[i];
+        if c.lock_switch {
+            since_switch = Some(0);
+        }
+        let settle = since_switch.is_some_and(|f| f < settle_frames);
         let t = secs(b.t_ns);
         let clamp = if b.tracking { TRK_CLAMP } else { ACQ_CLAMP };
         s.th9_ratio = s.th9_ratio.max(b.delta.abs() / clamp);
@@ -389,12 +404,22 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> Stats {
             let d = (b.delta - tr.blocks[i - 1].delta).abs() * 1e6 / tb;
             s.th8_max = s.th8_max.max(d);
         }
+        if let Some(f) = &mut since_switch {
+            *f += u64::from(tr.cfg.render);
+        }
+        // TH-7, first matching rule: (1) not after lock or excluded;
+        // (2) post-re-phase window; (3) settle window: ±16 ppm peak only;
+        // (4) steady state. TH-10 applies in (3) and (4) alike.
         let th7_ok = th7_mask.is_none_or(|m| m[i]);
         if c.after_lock && th7_ok {
             let e = trim_err(tr, i);
-            s.th7_peak = s.th7_peak.max(e);
-            sq += e * e;
-            s.th7_n += 1;
+            if settle {
+                s.th7_settle_peak = s.th7_settle_peak.max(e);
+            } else {
+                s.th7_peak = s.th7_peak.max(e);
+                sq += e * e;
+                s.th7_n += 1;
+            }
             if let Some(f) = b.fill_err_ms {
                 s.th10_fill = s.th10_fill.max(f.abs());
             }
@@ -423,6 +448,7 @@ fn common_checks(s: &Stats, checks: &mut Vec<Check>) {
 
 fn th7_checks(s: &Stats, ramp: bool, checks: &mut Vec<Check>) {
     checks.push(Check::ge("TH-7 samples", s.th7_n as f64, 1.0));
+    checks.push(Check::le("TH-7 settle peak", s.th7_settle_peak, 16.0));
     if ramp {
         checks.push(Check::le("TH-7 peak (ramp)", s.th7_peak, 10.0));
     } else {
@@ -626,9 +652,10 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
             info.push(("tracking after step (s)", fmt_opt(settled, 2)));
             info.push(("reacquires", s.reacquires.to_string()));
             info.push((
-                "max |delta-d| after lock (ppm)",
-                format!("{:.2}", s.th7_peak),
+                "TH-7 settle peak (ppm)",
+                format!("{:.2}", s.th7_settle_peak),
             ));
+            info.push(("TH-7 steady peak (ppm)", format!("{:.2}", s.th7_peak)));
         }
         EventRun::PauseEos | EventRun::PauseReset => {
             let eos = e == EventRun::PauseEos;

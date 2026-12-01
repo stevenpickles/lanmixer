@@ -304,7 +304,9 @@ pub struct Blk {
     pub cause: Option<Cause>,
     pub underrun: bool,
     pub rebuffered: bool,
-    /// `δ` after `post_block` (the trim of the next block's `ρ`).
+    /// `SlotClock::delta()` after `post_block`: the `δ` step 7 left, which
+    /// the next block renders with (§5.5 one-block `δ` lag) and on which
+    /// TH-8 and TH-9 are judged.
     pub delta: f64,
     pub tracking: bool,
     pub locked_once: bool,
@@ -327,8 +329,8 @@ pub struct Blk {
     pub rho_plan: f64,
     /// The `ρ` that advanced `R + φ` in this block.
     pub rho_adv: f64,
-    /// `post_block`'s return value.
-    pub rho_out: f64,
+    /// `PlcCore::fs_in` as passed to `pre_block`, Hz.
+    pub fs_in: u32,
     /// The burst word loaded in this block.
     pub burst: (u32, u32),
 }
@@ -478,7 +480,7 @@ pub fn run(cfg: &Config) -> Trace {
         finite: true,
     };
 
-    let (mut y, mut rho, mut read, mut phi) = (0u64, slot.rho(), 0u64, 0.0f64);
+    let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
     let mut last_wake = 0u64;
     let mut next_poll = 0u64;
     let mut resume_primed = false;
@@ -587,6 +589,7 @@ pub fn run(cfg: &Config) -> Trace {
         let state0 = plc.state();
         let fsp0 = plc.final_segment_pending();
         let (r0, phi0) = (read, phi);
+        let fs_in_pre = plc.fs_in();
         let pre = slot.pre_block(
             &clock,
             &render,
@@ -595,7 +598,7 @@ pub fn run(cfg: &Config) -> Trace {
                 y,
                 state: plc.state(),
                 generation: plc.generation(),
-                fs_in: plc.fs_in(),
+                fs_in: fs_in_pre,
                 b,
                 h: H,
                 r: read,
@@ -607,7 +610,7 @@ pub fn run(cfg: &Config) -> Trace {
             w,
             r: read,
             phi,
-            rho,
+            rho: pre.rho,
             b,
             target_frames: pre.target_frames,
             h: H,
@@ -632,13 +635,14 @@ pub fn run(cfg: &Config) -> Trace {
             phi = s - s.floor();
         }
         let (r_render, phi_render) = (read, phi);
-        let rho_out = slot.post_block(&PostBlockInput {
+        slot.post_block(&PostBlockInput {
             after: plan.after,
             cause: plan.cause,
             rebuffered: plan.rebuffered,
             r: read,
             phi,
             final_segment_pending: plc.final_segment_pending(),
+            rebuffer_fade_latched: plc.rebuffer_fade_latched(),
         });
         let pi_updated = plan.after == StreamState::Streaming
             && !plc.final_segment_pending()
@@ -677,11 +681,11 @@ pub fn run(cfg: &Config) -> Trace {
             }
         }
 
-        let delta = slot.pi().delta();
+        let delta = slot.delta();
         let fill_err_ms = slot.fill_ms().map(|f| f - slot.target_ms());
         let e_f_ms = slot.pi().filtered_error();
         if !(delta.is_finite()
-            && rho_out.is_finite()
+            && pre.rho.is_finite()
             && e_f_ms.is_finite()
             && fill_err_ms.is_none_or(f64::is_finite))
         {
@@ -704,14 +708,12 @@ pub fn run(cfg: &Config) -> Trace {
             pi_updated,
             raw_margin,
             reacquires: slot.reacquires(),
-            rho_in: rho,
+            rho_in: pre.rho,
             rho_plan: plan.rho,
             rho_adv,
-            rho_out,
+            fs_in: fs_in_pre,
             burst,
         });
-        // One-block ρ lag: post_block's ρ is the next block's input.
-        rho = rho_out;
         y += u64::from(b);
         j += 1;
 

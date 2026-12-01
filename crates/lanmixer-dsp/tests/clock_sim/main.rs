@@ -147,45 +147,50 @@ fn frame_index_jump() {
     event_test(EventRun::Jump);
 }
 
-/// The one-block `ρ` lag: each block's `BlockInput::rho` is the previous
-/// block's `post_block` result, and `R + φ` advances with that lagged
-/// value. Fails if the harness renders a block with its own `post_block`
-/// `ρ`.
+/// The one-block `δ` lag (SPEC §5.5): block `j + 1` renders with
+/// `ρ = ρ_nom·(1 + δ_j)`, where `δ_j` is the trim step 7 of block `j` left
+/// (`SlotClock::delta()`), and `R + φ` advances with that `ρ`. Fails if a
+/// block renders with its own block's `δ`: the check discriminates because
+/// `δ` moves between consecutive blocks in most blocks of the run.
 #[test]
-fn rho_lags_one_block() {
-    let mut cfg = scenarios::matrix_config(Drift::Plus100, 480, 480, 1);
+fn delta_lags_one_block() {
+    let mut cfg = scenarios::matrix_config(Drift::In44k1, 480, 480, 1);
     cfg.duration_s = 20.0;
     let tr = sim::run(&cfg);
-    let mut changed = 0usize;
-    let mut same_block_differs = 0usize;
+    let ratio = |fs_in: u32, delta: f64| f64::from(fs_in) / f64::from(sim::FS_OUT) * (1.0 + delta);
+    let mut checked = 0usize;
+    let mut discriminating = 0usize;
     for w in tr.blocks.windows(2) {
         let (prev, b) = (&w[0], &w[1]);
         assert_eq!(
-            b.rho_in.to_bits(),
-            prev.rho_out.to_bits(),
-            "rho_in is the previous rho_out"
-        );
-        assert_eq!(
             b.rho_adv.to_bits(),
-            b.rho_plan.to_bits(),
-            "R advances by plan.rho"
+            b.rho_in.to_bits(),
+            "R + phi advances by the block's input rho"
         );
         assert_eq!(
             b.rho_plan.to_bits(),
             b.rho_in.to_bits(),
             "plan.rho is the input (in range)"
         );
-        if b.rho_out != prev.rho_out {
-            changed += 1;
+        if b.fs_in != cfg.fs_in {
+            continue;
         }
-        if b.rho_adv != b.rho_out {
-            same_block_differs += 1;
+        let lagged = ratio(b.fs_in, prev.delta);
+        assert_eq!(
+            b.rho_in.to_bits(),
+            lagged.to_bits(),
+            "block renders with rho_nom * (1 + previous block's delta)"
+        );
+        checked += 1;
+        if ratio(b.fs_in, b.delta) != lagged {
+            discriminating += 1;
         }
     }
-    // The check discriminates: ρ moves block to block, so a harness using
-    // the same block's ρ would differ from the lagged one.
-    assert!(changed > 1000, "rho changed in {changed} blocks");
-    assert!(same_block_differs > 1000, "{same_block_differs}");
+    assert!(checked > 1900, "checked {checked} blocks");
+    assert!(
+        discriminating > 1000,
+        "same-block delta would match in all but {discriminating} blocks"
+    );
 }
 
 fn digest(tr: &sim::Trace) -> u64 {
@@ -195,7 +200,7 @@ fn digest(tr: &sim::Trace) -> u64 {
         for v in [
             b.t_ns,
             b.delta.to_bits(),
-            b.rho_out.to_bits(),
+            b.rho_in.to_bits(),
             b.target_frames,
             burst,
         ] {
