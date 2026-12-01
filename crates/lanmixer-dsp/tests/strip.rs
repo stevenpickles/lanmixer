@@ -246,27 +246,42 @@ fn meter_window_resets_and_empty_reads_zero() {
 
 #[test]
 fn meter_thread_smoke() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // The writer runs until the reader has counted MIN_READINGS, so the floor
+    // holds by construction, not by scheduling luck. The cap keeps the
+    // increasing signal below 2^24 (exact in f32): 16 frames per block.
+    const MIN_READINGS: u32 = 50;
+    const MAX_BLOCKS: u32 = 1_000_000;
     let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    let readings = AtomicU32::new(0);
     std::thread::scope(|sc| {
-        let h = sc.spawn(move || {
-            // Strictly increasing signal 1, 2, 3, ... (exact in f32), so
-            // consecutive windows are ordered and a torn or stale read
-            // (peak and rms from different windows) breaks the ordering.
+        let h = sc.spawn(|| {
+            // Strictly increasing signal 1, 2, 3, ... so consecutive windows
+            // are ordered and a torn or stale read (peak and rms from
+            // different windows) breaks the ordering.
             let mut next = 1u32;
-            for _ in 0..200_000 {
+            for blk in 0..MAX_BLOCKS {
+                if readings.load(Ordering::Acquire) >= MIN_READINGS {
+                    return;
+                }
                 let mut b = [[0.0f32; 2]; 16];
                 for f in &mut b {
                     *f = [next as f32; 2];
                     next += 1;
                 }
                 s.process(&mut b);
+                if blk % 64 == 0 {
+                    std::thread::yield_now();
+                }
             }
+            panic!(
+                "block cap hit with only {} of {MIN_READINGS} readings",
+                readings.load(Ordering::Acquire)
+            );
         });
         let mut prev_peak = [0.0f32; 2];
-        let mut readings = 0u32;
         while !h.is_finished() {
             if let Some(m) = r.read() {
-                readings += 1;
                 // Identical channels must read identically.
                 assert_eq!(m.peak[0], m.peak[1], "{m:?}");
                 for c in 0..2 {
@@ -276,11 +291,13 @@ fn meter_thread_smoke() {
                     assert!(m.rms[c] <= m.peak[c] * (1.0 + 1e-6), "{m:?}");
                 }
                 prev_peak = m.peak;
+                readings.fetch_add(1, Ordering::Release);
+            } else {
+                std::thread::yield_now();
             }
         }
-        // Guard against passing vacuously on a slow reader.
-        assert!(readings >= 10, "only {readings} readings");
     });
+    assert!(readings.load(Ordering::Acquire) >= MIN_READINGS);
 }
 
 #[test]

@@ -158,6 +158,11 @@ impl StripParams {
 }
 
 /// Per-channel strip: ramped gain/mute/pan plus optional meters.
+///
+/// Inf/NaN input is not sanitised: it passes through (scaled) while the gain
+/// is non-zero, including during the 5 ms mute ramp, and the output becomes
+/// exactly 0 only once the gain reaches exactly 0 (the final ramp frame).
+/// Meters ignore non-finite samples.
 #[derive(Debug)]
 pub struct ChannelStrip {
     ramp_n: u32,
@@ -419,10 +424,10 @@ impl MeterReader {
     /// `read` earlier. If the reader pauses (no calls for a while), the
     /// request armed by the last call stays pending and is answered at the
     /// next block end. The first `read` after the pause therefore returns a
-    /// normal-length window from before the pause; the second `read` is the
-    /// one that spans the whole pause (everything since that publish). The
-    /// UI should discard the second reading after a pause and use the
-    /// following ones.
+    /// normal-length window, but an old one from before the pause; the second
+    /// `read` is the one that spans the whole pause (everything since that
+    /// publish). The UI should discard the second reading after a pause and
+    /// use the following ones.
     pub fn read(&mut self) -> Option<MeterReading> {
         let mut out = None;
         if self.outstanding && self.shared.ack.load(Ordering::Acquire) == self.requested {
