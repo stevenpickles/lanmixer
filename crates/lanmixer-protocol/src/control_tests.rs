@@ -639,6 +639,20 @@ fn hostile_frames_allocate_little() {
     hello.push_str(&"[".repeat(1900));
     hello.push_str(&"]".repeat(1900));
     hello.push('}');
+    // (g) a valid hello followed by one ~3 KiB unknown key made of `\u0041`
+    // escapes: serde_json decodes it into its scratch buffer, which grows in
+    // every pass that reads the key.
+    let mut esc = HELLO.trim_end_matches('}').to_owned();
+    esc.push_str(",\"");
+    esc.push_str(&"\x5cu0041".repeat(500));
+    esc.push_str("\":1}");
+    // (h) a goodbye with both retained strings plus a deeply nested unknown
+    // field.
+    let mut bye = BYE.trim_end_matches('}').to_owned();
+    bye.push_str(r#","x":"#);
+    bye.push_str(&"[".repeat(1900));
+    bye.push_str(&"]".repeat(1900));
+    bye.push('}');
     for (name, p) in [
         ("deep", deep),
         ("wide", wide),
@@ -646,6 +660,8 @@ fn hostile_frames_allocate_little() {
         ("dupes", dupes),
         ("foreign", foreign),
         ("hello", hello),
+        ("hello_esc", esc),
+        ("goodbye", bye),
     ] {
         let mut p = p.into_bytes();
         assert!(p.len() <= MAX_PAYLOAD, "{name}");
@@ -664,11 +680,19 @@ fn hostile_frames_allocate_little() {
         // where a pass skips deep or many-object values (deep 5/16, keys 5/0).
         // A hello adds the version pass's vector, 4 retained `String`s and 3
         // owned output strings, and skips the deep field in three passes:
-        // 14/24. The old `Value` path made thousands of allocations here.
+        // 14/24; with a long escaped unknown key instead, the scratch buffer
+        // grows in each pass (hello_esc 14/18). A goodbye retains two strings
+        // and owns two (reason, message) plus two passes' vectors, `type` and
+        // the skip stack (8/16). The old `Value` path made thousands of
+        // allocations here.
         let (max_allocs, max_reallocs) = match name {
             "hello" => (14, 24),
+            "hello_esc" => (14, 18),
+            "goodbye" => (8, 16),
             "foreign" | "dupes" | "wide" => (3, 0),
-            _ => (5, 16),
+            "keys" => (5, 0),
+            "deep" => (5, 16),
+            _ => unreachable!("{name}"),
         };
         assert!(c.allocs <= max_allocs, "{name}: {c:?}");
         assert!(c.reallocs <= max_reallocs, "{name}: {c:?}");

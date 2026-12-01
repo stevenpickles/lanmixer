@@ -1,12 +1,12 @@
 ---
 title: "Control decoder alloc-bound doc/test nits (2c49b9)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-allocnits"
 created_at: "2026-12-01T18:44:26Z"
-updated_at: "2026-12-01T18:47:41Z"
+updated_at: "2026-12-01T18:51:39Z"
 ---
 ## Requirements
 
@@ -19,8 +19,15 @@ Doc/test follow-ups from the Gate 2 review of PR #40 (2c49b9), `crates/lanmixer-
 
 ## Acceptance
 
-- [ ] Items 1–4 done
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
+- [x] Items 1–4 done
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
 
 ## [claude] 2026-12-01 18:47 UTC · decision
 Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
+
+## [sonnet-allocnits] 2026-12-01 18:51 UTC · handoff
+Items 1-4 done in control.rs / control_tests.rs; no manifest, lock or SPEC changes. Gates (all --locked, Windows MSVC): fmt --check, clippy --workspace --all-targets -D warnings, test --workspace debug and --release, RUSTDOCFLAGS=-D warnings doc --no-deps all clean.
+1-2: module doc now says the scratch buffer also grows for escaped keys and escaped retained strings, and lists per-shape bounds (ping 3/0 to 5/16, goodbye 8/16, hello 14/24) instead of the wrong "3 to 5 for non-hello".
+3: hostile_frames_allocate_little gains hello_esc (valid hello + one ~3 KiB unknown key of 500 \u0041 escapes) and goodbye (BYE + 1900-deep unknown field), each with its own bound; the shared fallback is now unreachable!().
+Measured allocs/reallocs (identical debug and release, 4096 B frames) and asserted bounds: deep 5/16 (<=5/16), wide 3/0 (<=3/0), keys 5/0 (<=5/0), dupes 3/0 (<=3/0), foreign 3/0 (<=3/0), hello 14/24 (<=14/24), hello_esc 14/18 (<=14/18), goodbye 8/16 (<=8/16). Note my hello_esc shape differs from the reviewer's (14/27), so its reallocs are 18.
+4: tests/fuzz_seeds.rs runs and passes; seeds unaffected, nothing regenerated.

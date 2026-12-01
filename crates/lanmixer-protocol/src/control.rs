@@ -44,10 +44,13 @@
 //! Allocation per frame is bounded by the number of retained fields and the
 //! number of passes, independent of the number of skipped keys: one vector per
 //! pass, one `String` per retained string value (plus one per owned output
-//! string), and serde_json's skip stack, which grows only while a pass skips
-//! deep nesting (one allocation plus up to 16 doubling reallocs per pass, under
-//! 4 KiB). Measured in `hostile_frames_allocate_little`: 3 to 5 allocations
-//! for a non-hello frame, 14 for a hello with deep nesting.
+//! string), and serde_json's growing scratch buffer. That buffer grows while
+//! a pass skips deep nesting (its skip stack: one allocation plus up to 16
+//! doubling reallocs per pass, under 4 KiB), and also while it decodes
+//! escaped keys and escaped retained strings. Measured (allocations/reallocs)
+//! in `hostile_frames_allocate_little`: 3/0 to 5/16 for a ping, 8/16 for a
+//! goodbye (reason and message retained) with deep nesting, and 14/24 for a
+//! hello with deep nesting (14/18 with a long escaped unknown key).
 
 use std::fmt;
 
