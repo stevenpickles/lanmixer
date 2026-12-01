@@ -15,7 +15,7 @@ Default-device change triggers FormatUpdate.
 
 Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
 
-> Coarse story: split and pass Gate 1 (Fable feature review, docs/PLAN.md §3) before moving to Ready.
+> Coarse story: split and pass Gate 1 (Fable feature review, docs/PLAN.md §3) at claim time, before a worker is spawned.
 
 ## Acceptance
 

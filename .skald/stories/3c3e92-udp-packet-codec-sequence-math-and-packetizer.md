@@ -10,7 +10,7 @@ updated_at: "2026-12-01T15:06:46Z"
 ## Requirements
 
 Implement the 24-byte header encode/decode in lanmixer-protocol per SPEC.md (including
-frame_index/stream_epoch if amendment 4 is approved), wrapping seq/frame_index deltas, and a
+frame_index/stream_epoch per approved amendment 4), wrapping seq/frame_index deltas, and a
 packetizer that splits any callback size into evenly sized MTU-safe packets.
 
 Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.

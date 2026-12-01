@@ -15,10 +15,10 @@ Fable review; that review's findings are folded in below.
 
 | Branch | Purpose | Merges in from | Protected |
 | :--- | :--- | :--- | :--- |
-| `main` | Released code only. Every commit on `main` is a tagged release `vX.Y.Z`. | `release/vX.Y.Z` | yes |
+| `main` | Released code only. Every first-parent merge on `main` is a tagged release `vX.Y.Z`. | `release/vX.Y.Z` | yes |
 | `dev` | Integration branch; GitHub default branch. Always green in CI. | `feature/*`, `fix/*`, `chore/*` | yes |
 | `feature/<story-id>/<slug>` | One Skald story per branch (e.g. `feature/a3f2c1/udp-packet-codec`). | — | no |
-| `chore/skald-<topic>` | Backlog grooming: Gate 1 notes, Backlog → Ready moves, new stories. | — | no |
+| `chore/skald-<topic>` | Backlog grooming: new stories, splits, re-prioritization. | — | no |
 | `release/vX.Y.Z` | Version bump, `skald release`, changelog. | `dev` | no |
 
 * **Merge commits only** (no squash, no rebase-merge). Squash loses
@@ -27,7 +27,8 @@ Fable review; that review's findings are folded in below.
 * Story file changes ride in the same commit as the code they describe,
   with a `Skald-Story: <id>` trailer (see `.skald/AGENTS.md`).
 * After a release merges to `main`, `main` is merged back into `dev`.
-* Branch protection: required status checks (CI) + human merge. Do **not**
+* Branch protection: required status checks (CI). The orchestrator merges to
+  `dev`; only the human merges to `main`. Do **not**
   require approving reviews: agent reviews post from the owner's account and
   cannot approve.
 
@@ -49,7 +50,7 @@ Fable review; that review's findings are folded in below.
 * Every story has `## Acceptance` as a checklist; workers tick items only
   after verifying them.
 * M2–M5 stories are intentionally coarse. Each must be split and pass
-  Gate 1 before moving to Ready.
+  Gate 1 at claim time, before a worker is spawned.
 
 ## 3. Agent Roles & Review Gates
 
@@ -73,7 +74,8 @@ the story waits.
 
 ### Gate 2 — Adversarial review of every merge to `dev`
 1. Worker finishes on `feature/<id>/<slug>`, moves the story to Review.
-2. Orchestrator opens the PR. CI must be green.
+2. Orchestrator opens the PR. CI must be green (bootstrap exception: PRs
+   merged before the CI story `01a000` lands have no CI to run).
 3. A **fresh** Fable context reviews the diff, the story, and the CI results.
    It is not given the worker's handoff claims. Findings are *blocking* or
    *non-blocking*.
@@ -87,7 +89,8 @@ the story waits.
    machine. The output is pasted as a Skald note using the template in
    `docs/hw-report-template.md`.
 8. After a clean review and green CI, the orchestrator moves the story to
-   Done as the last commit on the branch and merges the PR into `dev` with a
+   Done as the last commit on the branch (a story-file-only commit; any other
+   change after review needs re-review) and merges the PR into `dev` with a
    merge commit (§8 Q2).
 
 ### Gate 3 — `release/*` → `main`
@@ -147,7 +150,7 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
 
 1. **[D] Latency goal.** Shared-mode WASAPI is common, and many USB DAC
    drivers report a 10 ms minimum engine period. With 10 ms bursts in and
-   10 ms pulls out, sub-10 ms end-to-end is not achievable. Proposal: the
+   10 ms pulls out, sub-10 ms end-to-end is not achievable. Approved: the
    headline becomes "lanmixer adds ≤ N ms over local playback", with N set
    by spike S1. The per-client buffer target becomes adaptive:
    `max(configured, observed_burst + render_period + 2 ms)`. That works out

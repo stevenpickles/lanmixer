@@ -21,4 +21,5 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] Every [D] amendment reflects the human's recorded answer on d10f08
 - [ ] UDP header table, control messages and config schema are internally consistent (field sizes sum to 24 B; example TOMLs match schema)
 - [ ] Numeric thresholds from PLAN.md §6 appear as testable requirements in §5/§7
+- [ ] FormatUpdate.stream_epoch reconciled with the u8 header epoch; SILENCE flag and silence_gate_db removed per amendment 5
 - [ ] Fable review recorded as a decision note

@@ -1,5 +1,4 @@
 # Rust build output
-/target/
 **/target/
 
 # Fuzzing artifacts (cargo-fuzz)
@@ -11,7 +10,7 @@
 /lanmixer.toml
 
 # Audio captures and probe output from tests/spikes
-*.wav
+/*.wav
 /spikes/**/out/
 
 # macOS packaging output

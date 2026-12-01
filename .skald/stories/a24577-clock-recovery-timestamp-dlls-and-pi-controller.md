@@ -18,7 +18,7 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 ## Acceptance
 
 - [ ] Lock within 10 s and steady trim within ±5 ppm of true drift under block I/O 48/128/480/1024
-- [ ] Trim clamped (±500 ppm tracking, ±2000 ppm acquisition) and slew ≤ 10 ppm/s
+- [ ] Trim clamped (±500 ppm tracking, ±2000 ppm acquisition) and slew ≤ 10 ppm/s after lock
 - [ ] Filtered fill within ±0.5 ms of target after lock
 - [ ] Reset re-primes without NaN
 - [ ] No allocation (harness)

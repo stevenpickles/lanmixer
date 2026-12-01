@@ -3,9 +3,9 @@ title: "Multi-client mismatched-rate validation (C + D → A)"
 status: "ready"
 rank: 370
 tags: ["epic:m3-linux", "hw:linux-d", "hw:win-a", "hw:win-c", "owner:human", "release:0.3.0"]
-blocked_by: ["907c1a"]
+blocked_by: ["7793e1", "907c1a"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T15:06:58Z"
+updated_at: "2026-12-01T15:09:47Z"
 ---
 ## Requirements
 

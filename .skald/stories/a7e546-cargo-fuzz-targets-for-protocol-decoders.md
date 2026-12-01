@@ -9,7 +9,7 @@ updated_at: "2026-12-01T15:06:51Z"
 ---
 ## Requirements
 
-Fuzz targets for UDP header decode and control-frame decoder; corpus seeded from tests.
+Fuzz targets for UDP header decode and control-frame decoder; seed inputs committed under fuzz/seeds/ (fuzz/corpus/ is gitignored).
 
 Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
 

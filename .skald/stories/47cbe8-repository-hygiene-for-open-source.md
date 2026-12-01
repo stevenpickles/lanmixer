@@ -9,8 +9,8 @@ updated_at: "2026-12-01T15:06:41Z"
 ---
 ## Requirements
 
-Add LICENSE file(s), README, CONTRIBUTING, CODE_OF_CONDUCT, SECURITY.md, CLAUDE.md,
-.gitignore, GitHub issue and PR templates, and `docs/hw-report-template.md`.
+Add README, CONTRIBUTING, CODE_OF_CONDUCT, SECURITY.md, CLAUDE.md,
+.gitattributes (LF normalization), GitHub issue and PR templates, and `docs/hw-report-template.md`.
 
 Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
 
