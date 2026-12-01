@@ -1,12 +1,12 @@
 ---
 title: "Lock-free ring wrapper and channel strip"
-status: "review"
-rank: 10
+status: "done"
+rank: 60
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["1d69af"]
 assignee: "sonnet-strip"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T16:11:49Z"
+updated_at: "2026-12-01T16:18:25Z"
 ---
 ## Requirements
 
@@ -48,3 +48,6 @@ Command word layout: gen u32 [63:32], pan Q15 i16 [31:16], gain centi-dB 15-bit 
 Notes for slot story: slot compares StripCommand.generation itself; MeterWriter is owned by the strip.
 SPEC gaps: none blocking. SPEC 5.5.4 says round(fs*0.005) (44.1k -> 220 by round-half-even/up ambiguity 220.5); story/acceptance fixes (fs*5+500)/1000 = 221, which I followed.
 Verification (native Windows MSVC, --locked): cargo fmt --check ok; clippy --workspace --all-targets -D warnings ok; cargo test --workspace ok in debug and --release (ring two-thread 2M-frame stress run 8x across both profiles, no-alloc tests pass in both); RUSTDOCFLAGS=-D warnings cargo doc ok.
+
+## [fable] 2026-12-01 16:18 UTC · decision
+Gate 2 (Fable): APPROVE. All 4 deviations accepted (ramp length is not a deviation: SPEC round = half away from zero). Ramp, command word and meter race verified with exhaustive/9M-window probes. Non-blocking items filed as 638d5a; publish-validation constraint noted on 891428.
