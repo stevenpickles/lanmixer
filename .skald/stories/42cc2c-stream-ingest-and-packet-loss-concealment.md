@@ -1,12 +1,12 @@
 ---
 title: "Stream ingest, network side (§5.4)"
-status: "review"
-rank: 10
+status: "done"
+rank: 120
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["3c3e92", "4b9a58"]
 assignee: "opus-ingest"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T18:24:20Z"
+updated_at: "2026-12-01T18:29:56Z"
 ---
 ## Requirements
 
@@ -96,3 +96,6 @@ N3 (for SPEC round-2 story 5bd3a9): after a late_run resync caused by 64 duplica
 N4: an unparseable LANMIXER_INGEST_SEED now panics.
 
 Verification (Windows MSVC, Rust 1.100, --locked): fmt --check, clippy --workspace --all-targets -D warnings, test --workspace debug and --release (38 ingest tests), doc -D warnings all pass. The randomized test also passed with extra seeds 11, 4242, 987654321 and 314159 (20k steps each).
+
+## [fable] 2026-12-01 18:29 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 fixed on both drop paths; all six mutations caught by the intended tests; hostile probes clean under assert_no_alloc; extra seeds pass. 5bd3a9 items 5-6 corrected and the resync-duplicate ruling (N3) carried over.
