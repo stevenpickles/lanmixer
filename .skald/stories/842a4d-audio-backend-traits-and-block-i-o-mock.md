@@ -1,12 +1,12 @@
 ---
 title: "Audio backend traits and block-I/O mock"
-status: "review"
-rank: 10
+status: "done"
+rank: 60
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["2c441c", "d28b0b"]
 assignee: "opus-traits"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T16:11:09Z"
+updated_at: "2026-12-01T16:17:23Z"
 ---
 ## Requirements
 
@@ -100,3 +100,6 @@ FOR REVIEW / FOLLOW-UPS
 - monotonic_ns() is a new shared time base that 9e8f77 / the network thread must adopt; consider recording it in SPEC §5.6.2.
 - Wall-clock WavSink does file I/O on its render thread (after the callback). Fine for a test backend; flagged against §5.1.
 - Sine samples are bit-identical per platform, not across OSes (platform libm sin).
+
+## [fable] 2026-12-01 16:17 UTC · decision
+Gate 2 (Fable): APPROVE (conditional on macOS CI green). Determinism, drift (exact 2,880,288 at B=48), stop-during-callback, WAV header bytes verified. Worker design decisions all accepted. Follow-ups filed as 897dfc, which now blocks the OS backend stories (9e27ae, 534d97, 907c1a, 7fcbfa). SPEC follow-up: record monotonic_ns() time base in §5.6.2.
