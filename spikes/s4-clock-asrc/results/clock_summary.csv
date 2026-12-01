@@ -1,0 +1,8 @@
+Threshold,Scenarios passing,Worst value,Limit
+TH-6 lock,47/96,17.7 s,<= 10 s
+TH-7 trim error,37/96,18.5 ppm,<= 5 ppm
+TH-8 slew,96/96,8.00 ppm/s,<= 10 ppm/s
+TH-9 clamp,96/96,2000 / 310 ppm,2000 / 500 ppm
+TH-10 fill vs loop target,96/96,0.127 ms (vs target_ms: 1.232 ms),<= 0.5 ms
+TH-11 raw fill,96/96,136 frames above one block,>= 0
+TH-12 underruns,96/96,0 underruns,0 after 10 s

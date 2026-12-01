@@ -1,0 +1,19 @@
+Item,Value,Derivation
+PI design damping acq / trk,0.80 / 1.20,trk set above target: the error low-pass lowers it
+"kappa(zeta) = f3dB / fn, acq / trk",2.1840 / 2.8083,sqrt(1+2z^2+sqrt((1+2z^2)^2+1))
+Acquisition f3dB / fn / wn,1.000 Hz / 0.4579 Hz / 2.8770 rad/s,
+Acquisition Kp,4603.2 ppm per ms,2 zeta wn / 1000
+Acquisition Ki,8277.0 ppm per ms.s,wn^2 / 1000
+Tracking f3dB / fn / wn,0.065 Hz / 0.0231 Hz / 0.1454 rad/s,
+Tracking Kp,349.02 ppm per ms,2 zeta wn / 1000
+Tracking Ki,21.149 ppm per ms.s,wn^2 / 1000
+Clamp acq / trk,2000 / 500 ppm,SPEC 5.6.3
+Tracking error low-pass,1.00 s (glides in during the blend),keeps DLL noise out of Kp
+Slew acq / trk,20000 / 8 ppm/s,trk <= 10 (TH-8)
+Lock criterion,>= 1.0 s in acq; |e| (0.5 s avg) <= 0.050 ms; DLL rate s.e. <= 3.0 ppm; held 0.5 s,
+Blend,"3.0 s, wn and slew geometric, integrator seeded from DLL rate ratio",lock = end of blend
+Target after lock,"starts at the fill at lock, slews <= 0.002 ms/s; re-acquire if target_ms rises > 2.0 ms above it",
+DLL f3dB / zeta,0.020 Hz / 0.70,both DLLs
+DLL K1 / K2,0.08586 1/s / 0.003761 1/s^2,"per unit time, times dt"
+DLL start-up,"least-squares gains k1=2(2n-1)/(n(n+1)), k2=6/(n(n+1)Tavg) until below K1 dt",
+Arrival burst merge,0.50 ms,tracks W after each burst

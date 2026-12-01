@@ -1,0 +1,9 @@
+Pair / C / B / drift,Policy,Lock (s),Max |delta-d| (ppm),rms (ppm),Max slew (ppm/s),Max |fill - loop target| (ms),Max |fill - target_ms| (ms),Underruns
+48->48 / 480 / 480 / 100,target_ms (as written),11.4,60.0,26.3,8.00,0.790,0.790,0
+48->48 / 480 / 480 / 100,slewed effective target,11.4,3.1,1.7,2.55,0.012,0.592,0
+44.1->48 / 1024 / 128 / -100,target_ms (as written),14.1,88.4,37.4,8.00,0.558,0.558,0
+44.1->48 / 1024 / 128 / -100,slewed effective target,14.1,7.3,3.5,8.00,0.084,0.425,0
+48->48 / 128 / 128 / 300,target_ms (as written),9.3,134.8,76.8,8.00,1.445,1.445,0
+48->48 / 128 / 128 / 300,slewed effective target,9.3,4.0,2.6,2.01,0.009,1.196,0
+48->48 / 480 / 480 / -30+1/s,target_ms (as written),12.5,77.6,34.0,8.00,0.981,0.981,0
+48->48 / 480 / 480 / -30+1/s,slewed effective target,12.5,10.7,6.9,3.29,0.050,0.931,0

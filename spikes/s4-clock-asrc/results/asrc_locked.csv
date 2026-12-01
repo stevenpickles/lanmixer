@@ -1,0 +1,5 @@
+Resampler,Conversion,Lock (s),rho spread after lock (ppm p-p),"997 Hz THD+N, +-12 bins = +-0.55 Hz notch (dB)",TH-1,"997 Hz THD+N, +-2 Hz notch (dB)",TH-1 (+-2 Hz)
+custom N=64 L=256,48k+100ppm->48k (loop),11.4,6.25,-84.7,FAIL,-114.8,pass
+rubato len=64 os=256 BH2,48k+100ppm->48k (loop),11.4,6.25,-84.7,FAIL,-114.8,pass
+custom N=64 L=256,44.1k-100ppm->48k (loop),12.4,9.51,-87.6,FAIL,-112.5,pass
+rubato len=64 os=256 BH2,44.1k-100ppm->48k (loop),12.4,9.51,-87.6,FAIL,-113.6,pass

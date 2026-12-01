@@ -1,0 +1,7 @@
+Dropout,Variant,Stalls / re-primes,Underruns (concealing entries),Fill within +-0.5 ms of loop target after (s),Fill within +-0.5 ms of target_ms after (s),Max |delta| after (ppm),Clamp reached,TH-15
+200 ms,"proposed (DLL shift, resume tracking, align)",1 / 1,1,0.02,17.50,102.8,no,pass
+200 ms,re-prime in acquisition (SPEC 5.3.4 as written),1 / 1,1,0.02,17.50,107.7,no,pass
+200 ms,arrival DLL re-seeded instead of shifted,1 / 1,1,none,none,320.5,no,FAIL
+20 ms,"proposed (DLL shift, resume tracking, align)",0 / 0,1,0.01,0.01,101.7,no,pass
+20 ms,re-prime in acquisition (SPEC 5.3.4 as written),0 / 0,1,0.01,0.01,101.7,no,pass
+20 ms,arrival DLL re-seeded instead of shifted,0 / 0,1,0.01,0.01,101.7,no,pass
