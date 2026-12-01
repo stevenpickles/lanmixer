@@ -1,11 +1,12 @@
 ---
 title: "Triage: ring/strip Gate 2 non-blocking fixes (4b9a58)"
-status: "ready"
-rank: 490
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-striptriage"
 created_at: "2026-12-01T16:18:22Z"
-updated_at: "2026-12-01T16:18:22Z"
+updated_at: "2026-12-01T16:54:51Z"
 ---
 ## Requirements
 
@@ -24,3 +25,6 @@ Constraint recorded for the slot (891428) and control/API stories: `StripCommand
 
 - [ ] Items 1–6 done with tests where applicable
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`; no manifest/lock changes
+
+## [claude] 2026-12-01 16:54 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
