@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "lane:workspace", "model:sonnet", "release:0.1.0"]
 blocked_by: ["47cbe8"]
 assignee: "sonnet-workspace"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:31:51Z"
+updated_at: "2026-12-01T15:36:33Z"
 ---
 ## Requirements
 
@@ -64,3 +64,6 @@ Done. Verification (Linux container rust:1.100, `docker run -v <worktree>:/w rus
 - cargo check -p lanmixer-audio --target x86_64-apple-darwin and x86_64-pc-windows-msvc: OK.
 Dependency versions (workspace.dependencies): clap 4.6.10 (derive), rtrb 0.4.1, serde 1.0.229 (derive on protocol), serde_json 1.0.154, socket2 0.6.5, toml 1.2.3, tracing 0.1.44, tracing-subscriber 0.3.23; plus 5 internal path crates.
 Notes: rust 1.100 emits a cargo `unused_dependencies` warning for protocol serde/serde_json, dsp rtrb and lanmixer deps (not yet used; not -D'd, and I added no extra lints per decisions). Item 7 unticked (see blocker). lanmixer-testkit has dev-deps on protocol/dsp/lanmixer only. Cargo.lock committed, target/ not.
+
+## [sonnet-workspace] 2026-12-01 15:36 UTC
+Gate 2 fix: testkit no longer depends on tested crates; protocol, dsp and lanmixer now dev-depend on lanmixer-testkit. Removed lanmixer from workspace.dependencies (internal path crates: protocol, dsp, audio, testkit). Re-ran fmt, clippy -D warnings, test, doc -D warnings, cargo deny in rust:1.100 container: all pass.

@@ -11,3 +11,6 @@ workspace = true
 
 [dependencies]
 rtrb = { workspace = true }
+
+[dev-dependencies]
+lanmixer-testkit = { workspace = true }

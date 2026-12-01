@@ -149,6 +149,7 @@ name = "lanmixer"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "lanmixer-testkit",
  "serde",
  "socket2",
  "toml",
@@ -164,6 +165,7 @@ version = "0.0.0"
 name = "lanmixer-dsp"
 version = "0.0.0"
 dependencies = [
+ "lanmixer-testkit",
  "rtrb",
 ]
 
@@ -171,6 +173,7 @@ dependencies = [
 name = "lanmixer-protocol"
 version = "0.0.0"
 dependencies = [
+ "lanmixer-testkit",
  "serde",
  "serde_json",
 ]
@@ -178,11 +181,6 @@ dependencies = [
 [[package]]
 name = "lanmixer-testkit"
 version = "0.0.0"
-dependencies = [
- "lanmixer",
- "lanmixer-dsp",
- "lanmixer-protocol",
-]
 
 [[package]]
 name = "lazy_static"

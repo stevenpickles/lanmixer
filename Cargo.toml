@@ -9,7 +9,6 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-lanmixer = { path = "crates/lanmixer" }
 lanmixer-audio = { path = "crates/lanmixer-audio" }
 lanmixer-dsp = { path = "crates/lanmixer-dsp" }
 lanmixer-protocol = { path = "crates/lanmixer-protocol" }

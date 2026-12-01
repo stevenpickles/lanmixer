@@ -12,3 +12,6 @@ workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+lanmixer-testkit = { workspace = true }
