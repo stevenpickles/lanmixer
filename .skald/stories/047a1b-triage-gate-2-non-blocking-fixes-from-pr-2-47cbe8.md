@@ -1,12 +1,12 @@
 ---
 title: "Triage: Gate 2 non-blocking fixes from PR #2 (47cbe8)"
-status: "review"
-rank: 10
+status: "done"
+rank: 30
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-triage"
 created_at: "2026-12-01T15:19:12Z"
-updated_at: "2026-12-01T15:23:19Z"
+updated_at: "2026-12-01T15:24:23Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Gate 1: APPROVE with one clarification (README edit scope, no BOM).
 
 ## [sonnet-triage] 2026-12-01 15:23 UTC · handoff
 Made the four edits: CODE_OF_CONDUCT.md trailing blank line removed, README latency sentence reworded with ≤, README single-binary line qualified for macOS, hw-report-template example now has --as. git diff --check clean; README is UTF-8 without BOM, LF endings.
+
+## [fable] 2026-12-01 15:24 UTC · decision
+Gate 2 (Fable): APPROVE, no blocking findings. Non-blocking (line wrap width, trailer order) accepted as cosmetic; no triage story.
