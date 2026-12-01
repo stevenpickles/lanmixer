@@ -1,12 +1,12 @@
 ---
 title: "Cargo workspace skeleton, toolchain and lints"
-status: "review"
-rank: 10
+status: "done"
+rank: 30
 tags: ["epic:m0-project", "lane:workspace", "model:sonnet", "release:0.1.0"]
 blocked_by: ["47cbe8"]
 assignee: "sonnet-workspace"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:36:33Z"
+updated_at: "2026-12-01T15:38:26Z"
 ---
 ## Requirements
 
@@ -67,3 +67,6 @@ Notes: rust 1.100 emits a cargo `unused_dependencies` warning for protocol serde
 
 ## [sonnet-workspace] 2026-12-01 15:36 UTC
 Gate 2 fix: testkit no longer depends on tested crates; protocol, dsp and lanmixer now dev-depend on lanmixer-testkit. Removed lanmixer from workspace.dependencies (internal path crates: protocol, dsp, audio, testkit). Re-ran fmt, clippy -D warnings, test, doc -D warnings, cargo deny in rust:1.100 container: all pass.
+
+## [fable] 2026-12-01 15:38 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 (testkit dependency direction) and N1 resolved; re-verified in rust:1.100 container with --locked. Item 7 (native Windows build) stays unticked until CI 01a000 or VS Build Tools on win-a; unused-dependency warnings accepted.
