@@ -42,7 +42,8 @@ exe (section 0), which can take 30 minutes or more on a fresh PC.
   workload (needs admin rights and several GB of disk);
 - network access, to download crates from crates.io.
 
-For the posting step in section 5 you also need **`skald`**
+For the posting step in section 5 you also need **PowerShell 7**
+(`pwsh`; <https://aka.ms/powershell>) and **`skald`**
 (`pip install skald-kanban`, which needs Python and pip).
 
 **After installing Git, rustup and the Build Tools, close PowerShell and
@@ -55,13 +56,23 @@ cd lanmixer
 git switch dev
 git pull
 git log --oneline -1
-if (git merge-base --is-ancestor 8e57168 HEAD) { "OK: checkout contains the PR #21 merge" } else { "STOP: checkout is too old, run git pull" }
+git merge-base --is-ancestor 8e57168 HEAD; if ($LASTEXITCODE -eq 0) { "OK: checkout contains the PR #21 merge" } else { "STOP: checkout is too old, run git pull" }
 cd spikes\s1-wasapi-probe
 cargo build --release --locked
 ```
 
 The `if` line must print `OK: ...`. If it prints `STOP`, do not use this
 build: the fixes this kit relies on are missing.
+
+If linking fails with `LNK1104` on a long path (deep checkout folders hit
+the 260-character limit), point the intermediate build directory at a
+short path and build again (PowerShell syntax; the exe still ends up in
+`target` as below):
+
+```
+$env:CARGO_BUILD_BUILD_DIR='C:\s1b'
+cargo build --release --locked
+```
 
 Write down the `git log --oneline -1` output (the short commit hash): it
 goes in the report header as "lanmixer commit". The
@@ -80,15 +91,6 @@ cd C:\s1
 
 Run every command in sections 1-4 from `C:\s1`. Reports and CSVs are
 written next to the exe; `--out <dir>` writes them elsewhere.
-
-If linking fails with `LNK1104` on a long path (deep checkout folders hit
-the 260-character limit), point the intermediate build directory at a
-short path and build again (PowerShell syntax):
-
-```
-$env:CARGO_BUILD_BUILD_DIR='C:\s1b'
-cargo build --release --locked
-```
 
 **Fallback: copy a prebuilt exe.** An exe built on A is not in git, and
 it normally sits in a temporary worktree that may have been deleted. Only
