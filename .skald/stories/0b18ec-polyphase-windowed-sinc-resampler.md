@@ -1,12 +1,12 @@
 ---
 title: "Polyphase windowed-sinc resampler"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "d24d2d", "e103f6", "f5826f"]
 assignee: "opus-asrc"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T19:59:04Z"
+updated_at: "2026-12-01T20:14:20Z"
 ---
 ## Requirements
 
@@ -19,23 +19,23 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 Signals are deterministic (no seeds): tones f64 at −1 dBFS cast to f32, first 4096 output frames discarded, band 20 Hz–20 kHz, `process` in blocks of 480 unless stated.
 
-- [ ] TH-1: 997 Hz THD+N ≤ −100 dB (`thd_n_db`, ±12 bins) for 48k → 48k at ρ = 1.0001 (N_fft = 2^20) and 44.1k → 48k (N_fft = 2^18)
-- [ ] TH-2: 19 kHz THD+N ≤ −90 dB for the same two conversions and N_fft
-- [ ] Handoff reports all four figures vs S4 (−141.5, −118.9, −112.0, −106.2 dB); any figure > 3 dB worse is explained
-- [ ] TH-3: gain by least-squares sine fit at the 31 one-third-octave centres 20 Hz–20 kHz, max − min ≤ 0.1 dB, for 48k+100 ppm → 48k, 44.1k → 48k, 96k → 48k, 48k → 44.1k
-- [ ] TH-4: 96k → 48k, N_fft = 2^16, one tone at a time at 24.5, 25, 26, 28, 30, 34, 40, 47 kHz plus a 1 kHz pilot at −20 dBFS: `max_spur_db` over 20 Hz–20 kHz excluding the pilot ≤ −90 dB re the tone; pilot level within 0.01 dB; 20–24 kHz level reported, not asserted
-- [ ] Rate matrix: all 36 §4.C pairs at 997 Hz, N_fft = 2^16: finite output, THD+N ≤ −90 dB, gain within 0.01 dB; values reported
-- [ ] Step test (997 Hz, 48k+100 ppm → 48k, block 480): ρ steps of +500, +2000, −2000 ppm; peak residual vs ideal `A·sin(2πf·P_k/fs_in)` within ±2048 frames ≤ −120 dBFS and within 3 dB of the residual away from the step
-- [ ] Per-block ρ change (triangle ±5 ppm at 8 ppm/s) meets the same residual bound for blocks 48, 128, 480, 1024
-- [ ] Position agreement with `plc`: property test over random (R, φ, ρ ∈ ρ_nom × [0.5, 2], n ≤ 4096): `R' − R = floor(φ + ρ·n)`; `out_frames_until(R, φ, ρ, R') ≤ n < out_frames_until(R, φ, ρ, R'+1)`; φ′ ∈ [0, 1)
-- [ ] Seek/history: a tone rendered straight through is bit-identical to the same tone with `seek(R, φ)` inserted between blocks; after a forward seek by d, output equals a fresh instance fed the same absolute frames; `reset` gives zero history
-- [ ] `zero_from`: output equals a reference whose input is zero from `at`; a short input is accepted only when missing frames are ≥ `at`; frames ≥ `at` stay intact for a later `seek` (non-destructive mask)
-- [ ] ρ guard: non-finite or ≤ 0 → ρ_nom, else clamp to ρ_nom × [0.5, 2] (as `BlockPlan::rho`); no panic; finite output for input within ±4.0
-- [ ] `crates/lanmixer-dsp/tests/no_alloc_asrc.rs`: `process`, `seek`, `reset` under `assert_no_alloc`, 1000 blocks with ρ changing each block, for 48→48, 44.1→48, 96→48, 192→44.1
-- [ ] Render path: no locks, syscalls, logging or `Arc` drops; checked indexing; `#![forbid(unsafe_code)]` kept
-- [ ] Performance: `#[ignore]` release test prints ns per stereo output frame at B = 480 (reported, not CI-gated). Targets: ≤ 60 ns for 64 taps; ≤ 2× the 64-tap per-tap cost when downsampling (≈125 ns 96→48, ≈250 ns 192→48). One `floor` per output frame, no per-tap f64 work
-- [ ] No new dependencies; testkit additions have their own tests incl. the spike's blind-zone self-test (spur at f0 + 5 Hz, −40 dBc, read within 0.1 dB at 2^20)
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`; report quality-test run time in debug (if > ~60 s, propose `#[ignore]` + release CI step; never lower N_fft)
+- [x] TH-1: 997 Hz THD+N ≤ −100 dB (`thd_n_db`, ±12 bins) for 48k → 48k at ρ = 1.0001 (N_fft = 2^20) and 44.1k → 48k (N_fft = 2^18)
+- [x] TH-2: 19 kHz THD+N ≤ −90 dB for the same two conversions and N_fft
+- [x] Handoff reports all four figures vs S4 (−141.5, −118.9, −112.0, −106.2 dB); any figure > 3 dB worse is explained
+- [x] TH-3: gain by least-squares sine fit at the 31 one-third-octave centres 20 Hz–20 kHz, max − min ≤ 0.1 dB, for 48k+100 ppm → 48k, 44.1k → 48k, 96k → 48k, 48k → 44.1k
+- [x] TH-4: 96k → 48k, N_fft = 2^16, one tone at a time at 24.5, 25, 26, 28, 30, 34, 40, 47 kHz plus a 1 kHz pilot at −20 dBFS: `max_spur_db` over 20 Hz–20 kHz excluding the pilot ≤ −90 dB re the tone; pilot level within 0.01 dB; 20–24 kHz level reported, not asserted
+- [x] Rate matrix: all 36 §4.C pairs at 997 Hz, N_fft = 2^16: finite output, THD+N ≤ −90 dB, gain within 0.01 dB; values reported
+- [x] Step test (997 Hz, 48k+100 ppm → 48k, block 480): ρ steps of +500, +2000, −2000 ppm; peak residual vs ideal `A·sin(2πf·P_k/fs_in)` within ±2048 frames ≤ −120 dBFS and within 3 dB of the residual away from the step
+- [x] Per-block ρ change (triangle ±5 ppm at 8 ppm/s) meets the same residual bound for blocks 48, 128, 480, 1024
+- [x] Position agreement with `plc`: property test over random (R, φ, ρ ∈ ρ_nom × [0.5, 2], n ≤ 4096): `R' − R = floor(φ + ρ·n)`; `out_frames_until(R, φ, ρ, R') ≤ n < out_frames_until(R, φ, ρ, R'+1)`; φ′ ∈ [0, 1)
+- [x] Seek/history: a tone rendered straight through is bit-identical to the same tone with `seek(R, φ)` inserted between blocks; after a forward seek by d, output equals a fresh instance fed the same absolute frames; `reset` gives zero history
+- [x] `zero_from`: output equals a reference whose input is zero from `at`; a short input is accepted only when missing frames are ≥ `at`; frames ≥ `at` stay intact for a later `seek` (non-destructive mask)
+- [x] ρ guard: non-finite or ≤ 0 → ρ_nom, else clamp to ρ_nom × [0.5, 2] (as `BlockPlan::rho`); no panic; finite output for input within ±4.0
+- [x] `crates/lanmixer-dsp/tests/no_alloc_asrc.rs`: `process`, `seek`, `reset` under `assert_no_alloc`, 1000 blocks with ρ changing each block, for 48→48, 44.1→48, 96→48, 192→44.1
+- [x] Render path: no locks, syscalls, logging or `Arc` drops; checked indexing; `#![forbid(unsafe_code)]` kept
+- [x] Performance: `#[ignore]` release test prints ns per stereo output frame at B = 480 (reported, not CI-gated). Targets: ≤ 60 ns for 64 taps; ≤ 2× the 64-tap per-tap cost when downsampling (≈125 ns 96→48, ≈250 ns 192→48). One `floor` per output frame, no per-tap f64 work
+- [x] No new dependencies; testkit additions have their own tests incl. the spike's blind-zone self-test (spur at f0 + 5 Hz, −40 dBc, read within 0.1 dB at 2^20)
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`; report quality-test run time in debug (if > ~60 s, propose `#[ignore]` + release CI step; never lower N_fft)
 
 ## Gate 1 decisions (Fable)
 
@@ -68,3 +68,73 @@ From e103f6 (S4 fold): SPEC §5.7 now specifies the custom polyphase windowed-si
 
 ## [fable] 2026-12-01 19:59 UTC · decision
 Gate 1 (Fable): READY. Acceptance and decisions 1-17 written into the body; custom polyphase resampler per SPEC §5.7 (not rubato).
+
+## [opus-asrc] 2026-12-01 20:14 UTC · handoff
+Implementation done; all 17 acceptance items verified. Ready for Gate 2.
+
+What changed
+- crates/lanmixer-dsp/src/asrc.rs: AsrcDesign (SPEC 5.7 rule), AsrcKernel (one (L+1) x 2H polyphase table for every ratio, row q = s*h((j+1-H-q/L)*s), f64 design, f32 storage, unit mean DC gain), Asrc state (R: u64, phi: f64, history buffer, next_input), const fn lookahead_frames, guard_rho, seek, reset, input_needed, process(kernel, rho, input, zero_from, out). Ported from the spike: design, proto, bessel_i0, dot2, run_poly structure. Not ported: run_flat, StopRule::StrictNyquist.
+- crates/lanmixer-testkit/src/analysis.rs: thd_n_db_notch, close_in_dbc, sine_fit (SineFit: amplitude, phase, offset, peak_residual). thd_n_db unchanged (its body moved into a shared helper, so the result is identical). Each has its own tests, including the S4 blind-zone self-test at 2^20.
+- crates/lanmixer-dsp/tests/asrc.rs (quality, behaviour, timing) and tests/no_alloc_asrc.rs.
+
+Measured (debug and release give the same figures)
+- TH-1/TH-2 against S4:
+  - 48k+100ppm->48k at 2^20: 997 Hz -141.5 dB (S4 -141.5); 19 kHz -112.0 dB (S4 -112.0).
+  - 44.1k->48k at 2^18: 997 Hz -118.9 dB (S4 -118.9); 19 kHz -106.2 dB (S4 -106.2).
+  - All four equal S4.
+- TH-3 ripple, 31 third-octave centres (19.95 Hz to 19.95 kHz), sine fit:
+  - 48k+100ppm->48k: 0.0001 dB
+  - 44.1k->48k: 0.0001 dB
+  - 96k->48k: 0.0000 dB
+  - 48k->44.1k: 0.0001 dB
+- TH-4, 96k->48k at 2^16, max spur 20 Hz-20 kHz in dB re tone:
+  - 24.5 kHz: -157.3; 25: -148.5; 26: -153.4; 28: -141.4; 30: -151.6; 34: -150.4; 40: -152.6; 47: -150.6. Worst -141.4.
+  - Pilot -20.0000 dBFS every time.
+  - 20-24 kHz level in dB re tone (reported, not asserted): -18.2, -27.8, -58.6, -143.2, -148.2, -154.6, -152.4, -151.4. This matches S4: the alias of tones at 24-26.9 kHz lands in the transition band at 20-24 kHz.
+- Rate matrix, 36 pairs at 2^16:
+  - All outputs finite.
+  - THD+N from -115.7 dB (48k->44.1k) to -152.0 dB (192k->192k). 44.1k->48k is -118.9 dB; every other pair is below -130 dB.
+  - |gain| <= 0.00004 dB.
+  - Taps range from 64 to 280 (192k->44.1k).
+- Step test, 48k+100ppm, block 480. Constant-ratio residual is -129.4 dBFS.
+  - +500 ppm: -131.2 dBFS near the step, -131.3 away
+  - +2000 ppm: -130.8 near, -131.3 away
+  - -2000 ppm: -131.1 near, -131.3 away
+- Per-block rho, triangle ±5 ppm at 8 ppm/s, one 2.5 s period. Constant-rho baseline is -129.4 dBFS.
+  - Block 48: -128.7 dBFS
+  - Block 128: -128.9
+  - Block 480: -129.1
+  - Block 1024: -128.9
+- zero_from vs a reference with zeroed input: max |diff| is 6e-8, one f32 ulp. The two differ only in how the dot product's partial sums are grouped. When no tap is masked, the output is bit-identical.
+- rho guard, alternating ±4.0 input at every guarded rho: finite, peak |out| 0.98.
+
+Performance, release, this machine, best of 5, B = 480, ns per stereo output frame:
+- 48->48: 32.1 ns (64 taps)
+- 44.1->48: 34.2 ns (64 taps)
+- 48->44.1: 38.5 ns (70 taps)
+- 96->48: 53.7 ns (128 taps; target about 125)
+- 192->48: 97.9 ns (256 taps; target about 250)
+- 192->44.1: 109.5 ns (280 taps)
+- Per tap: 0.50 ns at 64 taps, 0.38-0.42 ns when downsampling.
+- One floor per output frame. Per-tap work is f32 only: blend, then dot2.
+
+Run times
+- tests/asrc.rs in debug: 15.5 s with the default parallel threads, 36 s with --test-threads 1.
+- no_alloc_asrc in debug: 5 s.
+- Workspace `cargo test` in debug: 59 s wall, including the build. In release: 41 s.
+- Quality tests are under 60 s, so they are not #[ignore]d and no CI change is needed. The timing test is #[ignore] (run with `cargo test --release -p lanmixer-dsp --test asrc timed -- --ignored --nocapture`).
+
+Verification: cargo fmt --check, clippy --workspace --all-targets --locked -D warnings, test --workspace --locked (debug and release), and doc with RUSTDOCFLAGS=-D warnings. All clean. The only warnings are the existing manifest unused-dependency warnings.
+
+Interpretations and small departures from the decisions
+1. Unbound state (decision 12). Asrc::new(max_out) binds no kernel. process and seek return Err(NotBound), and input_needed returns 0, until the first reset(kernel, to, phi). After a reset, every index below `to` reads as zero, including negative indices when to < H-1.
+2. input_needed(n, rho) keeps the decision-10 signature. It takes H and rho_nom from the kernel bound at reset, since Asrc never owns the kernel. process checks that the kernel it is given matches the bound one (fs_in, fs_out, H, T, rho_nom) and otherwise returns KernelMismatch. A format change therefore goes through reset.
+3. seek returns Result: NotBound, or SeekBackward if to < R. AsrcKernel::new and AsrcDesign::new return Result::Err(UnsupportedRates) in three cases: a rate is 0, min(fs_in, fs_out) <= 40 kHz (no room for the 20 kHz pass band), or fs_in/fs_out > 192/44.1. The last keeps H <= 140 and rho <= MAX_RHO = 2*192/44.1, the sizes decision 12 allocates for.
+4. Errors leave the state unchanged and do not write `out`. A short input is accepted only when next_input + len >= zero_from. Frames that were not supplied are asked for again in the next input_needed call.
+5. When R passes next_input (a short input followed by a long advance), next_input jumps to R-H+1, as seek does. The caller skips its ring to match.
+6. The guard test checks the rule (NaN/inf/<=0 -> rho_nom, clamp to rho_nom x [0.5, 2]) through AsrcKernel::guard_rho. It does not compare against a PlcCore-generated BlockPlan::rho.
+
+SPEC wording to change (no edits made here)
+- §5.7 Phases: "(L + 1) × N f32 coefficients, 64 KiB" holds only for fs_in <= fs_out. In general the table is (L + 1) × 2H. That is 64.25 KiB for upsampling, 70.3 KiB for 48->44.1, 128.5 KiB for 96->48, 257 KiB for 192->48, and 281 KiB for 192->44.1 (the largest).
+- §5.7 Cutoff scaling: state that each row is s·h((j - φ)·s) at integer tap offsets j from -H+1 to H. This is the single table used for every ratio (decision 2), not per-tap evaluation of the prototype.
+- §5.7 Interface: add that ratios fs_in/fs_out above 192/44.1, or a reference rate at or below 40 kHz, are unsupported. No §4.C pair hits this.
