@@ -1,12 +1,12 @@
 ---
 title: "Triage: CI workflow Gate 2 hardening (01a000)"
-status: "review"
-rank: 10
+status: "done"
+rank: 70
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-citriage"
 created_at: "2026-12-01T16:09:38Z"
-updated_at: "2026-12-01T16:42:22Z"
+updated_at: "2026-12-01T16:43:52Z"
 ---
 ## Requirements
 
@@ -29,3 +29,6 @@ Draft PR #18 (https://github.com/stevenpickles/lanmixer/pull/18). Items 1-2 appl
 Run 1 (46690884672, https://github.com/stevenpickles/lanmixer/actions/runs/46690884672): ubuntu, windows, deny green; macOS got no runner for 15 min and was cancelled, so ci-ok failed. I reran --failed; that run was superseded by the next push.
 Run 2 (46694102020, https://github.com/stevenpickles/lanmixer/actions/runs/46694102020), warm cache, all three OS plus deny green: macos check 36 s, windows 52 s, ubuntu 60 s, deny 33 s.
 NOT verified: acceptance 1 also asks for the post-merge push run on dev; that cannot happen before merge, so that item is left unticked. Note the PR-run half is green on all three OS. The per-SHA push group is only exercisable after merge.
+
+## [fable] 2026-12-01 16:43 UTC · decision
+Gate 2 (Fable): APPROVE (conditional on ci-ok green for HEAD). Concurrency semantics, persist-credentials, pins and warm-cache timing note verified. Acceptance item 1 (post-merge push run on dev) to be ticked by the orchestrator after merge, linking that run.
