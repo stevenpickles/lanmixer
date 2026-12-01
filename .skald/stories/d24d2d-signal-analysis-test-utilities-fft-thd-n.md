@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 assignee: "sonnet-analysis"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T16:09:51Z"
+updated_at: "2026-12-01T16:18:19Z"
 ---
 ## Requirements
 
@@ -46,3 +46,6 @@ Method per Gate 1: f64 radix-2, periodic BH7 (Albrecht coefficients; a3=0.065925
 Measured: THD+N floor f64 997 Hz -1 dBFS fs48k N=2^16 = -165.0 dB (f32-rounded input -153.4 dB). Harmonics -60/-80/-100 dBc -> -60.0000/-80.0000/-100.0000 dB. Seeded noise rms 1e-3/1e-4/1e-5 measured -56.807/-76.796/-96.814 vs expected -56.790/-76.790/-96.790 (<=0.025 dB). tone_level_db worst error 1.0e-7 dB over 120 off-bin tones 20 Hz-20 kHz at 48k/96k plus half-bin cases (limit 0.01). 30 kHz at fs 96k excluded from 20-20k THD+N and read within 0.1 dB.
 Caveat: max_spur_db reports a lobe-summed level, so it suits tonal spurs; on a noise floor it over-reads (documented). band_power_db treats DC/Nyquist bins like others (irrelevant in practice).
 Timings (analysis tests only): debug 3.8 s, release 0.9 s; full workspace debug test ~19 s wall including compile. Below the 10 s threshold. fmt/clippy/test (debug+release)/doc all clean with --locked. CONTRIBUTING: new "Signal analysis" section before "Local checks" only.
+
+## [sonnet-analysis] 2026-12-01 16:18 UTC
+Gate 2 fixes: blind-zone docs + 2^20 pinned spur test (+5 Hz -40 dBc: -40.0000 dB at 2^20, hidden at -133.2 dB at 2^16; max_spur -41.0000 dBFS); asserts for fs, band, N>=2^16, tone 8 bins from DC/Nyquist (should_panic tests); max_spur sums full lobe; docs for band edges/DC/Nyquist; tightened tests (floor <=-155, harmonics 0.01 dB, tone level 1e-6 dB, DC-offset case -165.0 dB). Debug analysis tests 3.6 s.

@@ -8,15 +8,41 @@
 //!
 //! All levels are in dB where a full-scale (amplitude 1.0) sine is 0 dB.
 //! This module allocates freely; never call it inside `assert_no_alloc`.
+//!
+//! # Limits
+//!
+//! - **Close-in blind zone.** The notch hides everything within
+//!   `12 * fs / N` Hz of the fundamental (8.8 Hz at fs 48 kHz, N = 2^16),
+//!   plus the +/-7-bin window main lobe of whatever sits next to it. A
+//!   product closer than 19 bins to `f0` is counted as signal (reads
+//!   optimistic), and [`max_spur_db`] cannot see it either. Choose `N` so
+//!   expected products sit at least 19 bins from `f0`; for a 48 kHz +100 ppm
+//!   resampler (images at `f0 +/- k * 4.8 Hz`) that needs `N >= 2^18`;
+//!   use 2^20.
+//! - **Minimum record.** The four measurement functions panic below
+//!   `N = 2^16`.
+//! - **Band edges.** Bin ranges are inclusive and DC is excluded by any
+//!   `f_lo > 0`. A component exactly at a band edge straddles bins and reads
+//!   about 3.6 dB low.
+//! - **Tone level.** [`tone_level_db`] is inaccurate within ~6 bins of DC or
+//!   Nyquist (the window image overlaps) and panics within 8 bins of either;
+//!   tones must be at least 11 bins apart.
+//! - **Band power.** [`band_power_db`] counts the DC and Nyquist bins at half
+//!   weight relative to a tone, i.e. it halves their power.
+//! - Invalid input (non-finite or non-positive `fs`, a band that is swapped,
+//!   empty or above Nyquist) panics rather than returning `-inf`.
 
 use std::f64::consts::PI;
 
 /// Notch half-width in bins around the fundamental for [`thd_n_db`].
 pub const NOTCH_BINS: usize = 12;
-/// Bins on each side of a peak summed to get a tone's power (main lobe is +/-4).
+/// Bins on each side of a peak summed to get a tone's power. The window main
+/// lobe is +/-7 bins wide, but its energy outside +/-5 is below 1e-7 dB.
 pub const LOBE_BINS: usize = 5;
 /// Search half-width in bins when locating a peak near a nominal frequency.
 const PEAK_SEARCH_BINS: usize = 3;
+/// Minimum record length for the measurement functions.
+pub const MIN_N: usize = 1 << 16;
 
 /// Published 7-term Blackman-Harris coefficients (Albrecht, -180 dB sidelobes).
 const BH7: [f64; 7] = [
@@ -146,8 +172,9 @@ impl Spectrum {
         let n = signal.len();
         assert!(
             n >= 8 && n.is_power_of_two(),
-            "signal length must be a power of two"
+            "signal length must be a power of two and at least 8"
         );
+        assert!(fs.is_finite() && fs > 0.0, "fs must be finite and > 0");
         let w = blackman_harris7(n);
         let sum_w2 = w.iter().map(|v| v * v).sum();
         let mut re: Vec<f64> = signal.iter().zip(&w).map(|(s, w)| s * w).collect();
@@ -160,6 +187,17 @@ impl Spectrum {
             fs,
             sum_w2,
         }
+    }
+
+    /// As [`Spectrum::new`], but also enforces `N >= 2^16` (the measurement
+    /// functions use this).
+    fn measure(signal: &[f64], fs: f64) -> Self {
+        assert!(
+            signal.len() >= MIN_N,
+            "analysis needs N >= 2^16 samples, got {}",
+            signal.len()
+        );
+        Self::new(signal, fs)
     }
 
     /// Bin spacing in Hz.
@@ -198,9 +236,15 @@ impl Spectrum {
 
     /// Inclusive bin range covering `f_lo..=f_hi` Hz.
     fn band_bins(&self, f_lo: f64, f_hi: f64) -> (usize, usize) {
+        assert!(
+            f_lo >= 0.0 && f_lo < f_hi && f_hi <= self.fs / 2.0,
+            "band must satisfy 0 <= f_lo < f_hi <= fs/2, got {f_lo}..{f_hi} at fs {}",
+            self.fs
+        );
         let df = self.bin_hz();
         let lo = (f_lo / df).ceil().max(0.0) as usize;
         let hi = ((f_hi / df).floor().max(0.0) as usize).min(self.len() - 1);
+        assert!(lo <= hi, "band {f_lo}..{f_hi} Hz contains no bins");
         (lo, hi)
     }
 
@@ -221,7 +265,7 @@ impl Spectrum {
 /// THD+N in dB: power in `f_lo..=f_hi` outside a +/-12 bin notch around the
 /// fundamental `f0`, relative to the power inside the notch.
 pub fn thd_n_db(signal: &[f64], fs: f64, f0: f64, f_lo: f64, f_hi: f64) -> f64 {
-    let s = Spectrum::new(signal, fs);
+    let s = Spectrum::measure(signal, fs);
     let pk = s.peak_bin(f0);
     let n_lo = pk.saturating_sub(NOTCH_BINS);
     let n_hi = (pk + NOTCH_BINS).min(s.len() - 1);
@@ -240,8 +284,12 @@ pub fn thd_n_db(signal: &[f64], fs: f64, f0: f64, f_lo: f64, f_hi: f64) -> f64 {
 /// over the window main lobe around the peak bin, so the result does not
 /// depend on where the tone falls between bins.
 pub fn tone_level_db(signal: &[f64], fs: f64, f: f64) -> f64 {
-    let s = Spectrum::new(signal, fs);
+    let s = Spectrum::measure(signal, fs);
     let pk = s.peak_bin(f);
+    assert!(
+        pk >= 8 && pk + 8 < s.len(),
+        "tone at {f} Hz is within 8 bins of DC or Nyquist"
+    );
     s.to_db(s.sum(
         pk.saturating_sub(LOBE_BINS),
         (pk + LOBE_BINS).min(s.len() - 1),
@@ -249,19 +297,23 @@ pub fn tone_level_db(signal: &[f64], fs: f64, f: f64) -> f64 {
 }
 
 /// Total power in `f_lo..=f_hi` in dB re the power of a full-scale sine.
+/// Bins are inclusive; DC and Nyquist bins count at half weight (halved).
 pub fn band_power_db(signal: &[f64], fs: f64, f_lo: f64, f_hi: f64) -> f64 {
-    let s = Spectrum::new(signal, fs);
+    let s = Spectrum::measure(signal, fs);
     let (lo, hi) = s.band_bins(f_lo, f_hi);
     s.to_db(s.sum(lo, hi))
 }
 
-/// Level (dBFS, main-lobe-summed like [`tone_level_db`]) of the strongest
-/// spur in `f_lo..=f_hi`, ignoring bins within +/-12 of each frequency in
-/// `exclude`. Intended for tonal spurs (alias/imaging products); on a noise
-/// floor it over-reads by roughly the lobe's noise bandwidth. Returns
-/// `f64::NEG_INFINITY` if no bin is eligible.
+/// Absolute level in dBFS (not relative to the fundamental: TH-4 callers must
+/// subtract the tone level) of the strongest spur in `f_lo..=f_hi`, ignoring
+/// peak bins within +/-12 of each frequency in `exclude`. The level sums the
+/// full +/-5-bin lobe like [`tone_level_db`], including bins outside the band
+/// or inside an exclusion zone, so it errs pessimistic. Intended for tonal
+/// spurs; on a noise floor it over-reads by roughly the lobe's noise
+/// bandwidth. Cannot see spurs within the close-in blind zone (module docs).
+/// Returns `f64::NEG_INFINITY` for silence or if no bin is eligible.
 pub fn max_spur_db(signal: &[f64], fs: f64, f_lo: f64, f_hi: f64, exclude: &[f64]) -> f64 {
-    let s = Spectrum::new(signal, fs);
+    let s = Spectrum::measure(signal, fs);
     let (lo, hi) = s.band_bins(f_lo, f_hi);
     let excl: Vec<usize> = exclude.iter().map(|&f| s.peak_bin(f)).collect();
     let eligible = |k: usize| excl.iter().all(|&e| k.abs_diff(e) > NOTCH_BINS);
@@ -272,7 +324,6 @@ pub fn max_spur_db(signal: &[f64], fs: f64, f_lo: f64, f_hi: f64, exclude: &[f64
         return f64::NEG_INFINITY;
     };
     let sum: f64 = (pk.saturating_sub(LOBE_BINS)..=(pk + LOBE_BINS).min(s.len() - 1))
-        .filter(|&k| k >= lo && k <= hi && eligible(k))
         .map(|k| s.power[k])
         .sum();
     s.to_db(sum)
@@ -327,7 +378,7 @@ mod tests {
         let x = sine(FS, 997.0, lin(-1.0), N);
         let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
         println!("thd+n floor f64 = {v:.2} dB");
-        assert!(v <= -140.0, "{v}");
+        assert!(v <= -155.0, "{v}");
     }
 
     #[test]
@@ -348,7 +399,7 @@ mod tests {
             let x = multi_tone(FS, &[(997.0, a), (1994.0, a * lin(dbc))], N);
             let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
             println!("harmonic {dbc} dBc -> {v:.4} dB");
-            assert!((v - dbc).abs() < 0.5, "{dbc}: {v}");
+            assert!((v - dbc).abs() < 0.01, "{dbc}: {v}");
         }
     }
 
@@ -377,10 +428,10 @@ mod tests {
         let a = lin(-1.0);
         let x = multi_tone(fs, &[(997.0, a), (30_000.0, a * lin(-40.0))], N);
         let v = thd_n_db(&x, fs, 997.0, 20.0, 20_000.0);
-        assert!(v < -140.0, "30 kHz leaked into band: {v}");
+        assert!(v < -155.0, "30 kHz leaked into band: {v}");
         let l = tone_level_db(&x, fs, 30_000.0);
         let expect = -1.0 - 40.0;
-        assert!((l - expect).abs() < 0.1, "{l} vs {expect}");
+        assert!((l - expect).abs() < 0.01, "{l} vs {expect}");
         let bp = band_power_db(&x, fs, 25_000.0, 35_000.0);
         assert!((bp - expect).abs() < 0.1, "{bp}");
     }
@@ -408,7 +459,76 @@ mod tests {
             }
         }
         println!("tone_level worst error = {worst:.2e} dB");
-        assert!(worst <= 0.01, "{worst}");
+        assert!(worst <= 1e-6, "{worst}");
+    }
+
+    #[test]
+    fn dc_offset_does_not_disturb_thd_n_or_level() {
+        let mut x = sine(FS, 997.0, lin(-1.0), N);
+        for v in &mut x {
+            *v += 0.2;
+        }
+        let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
+        println!("dc offset thd+n = {v:.2} dB");
+        assert!(v <= -155.0, "{v}");
+        assert!((tone_level_db(&x, FS, 997.0) + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn close_in_spur_blind_zone_is_pinned() {
+        // +5 Hz spur at -40 dBc, f0 997 Hz, fs 48 kHz.
+        let a = lin(-1.0);
+        let tones = [(997.0, a), (1002.0, a * lin(-40.0))];
+        // N = 2^16: 5 Hz is ~6.8 bins, inside the notch, so it is hidden.
+        let hidden = thd_n_db(&multi_tone(FS, &tones, N), FS, 997.0, 20.0, 20_000.0);
+        println!("spur +5 Hz @2^16 thd+n = {hidden:.2} dB");
+        assert!(hidden < -120.0, "expected hidden at 2^16, got {hidden}");
+        // N = 2^20: 5 Hz is ~109 bins away and is measured.
+        let n = 1 << 20;
+        let x = multi_tone(FS, &tones, n);
+        let v = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
+        let sp = max_spur_db(&x, FS, 20.0, 20_000.0, &[997.0]);
+        println!("spur +5 Hz @2^20 thd+n = {v:.4} dB, max_spur = {sp:.4} dBFS");
+        assert!((v + 40.0).abs() < 0.01, "{v}");
+        assert!((sp - (-41.0)).abs() < 0.01, "{sp}");
+        let t = tone_level_db(&x, FS, 997.0);
+        assert!((t + 1.0).abs() < 1e-6, "{t}");
+    }
+
+    #[test]
+    #[should_panic(expected = "0 <= f_lo < f_hi")]
+    fn swapped_band_panics() {
+        thd_n_db(&sine(FS, 997.0, 0.5, N), FS, 997.0, 20_000.0, 20.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "0 <= f_lo < f_hi")]
+    fn band_above_nyquist_panics() {
+        band_power_db(&sine(FS, 997.0, 0.5, N), FS, 20.0, 30_000.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "fs must be finite")]
+    fn zero_fs_panics() {
+        tone_level_db(&sine(FS, 997.0, 0.5, N), 0.0, 997.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "fs must be finite")]
+    fn nan_fs_panics() {
+        tone_level_db(&sine(FS, 997.0, 0.5, N), f64::NAN, 997.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "N >= 2^16")]
+    fn short_record_panics() {
+        thd_n_db(&sine(FS, 997.0, 0.5, 1 << 14), FS, 997.0, 20.0, 20_000.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "within 8 bins")]
+    fn tone_near_dc_panics() {
+        tone_level_db(&sine(FS, 2.0, 0.5, N), FS, 2.0);
     }
 
     #[test]
