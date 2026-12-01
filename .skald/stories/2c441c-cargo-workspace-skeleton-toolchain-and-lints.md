@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "lane:workspace", "model:sonnet", "release:0.1.0"]
 blocked_by: ["47cbe8"]
 assignee: "sonnet-workspace"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:38:26Z"
+updated_at: "2026-12-01T16:02:38Z"
 ---
 ## Requirements
 
@@ -24,7 +24,7 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [x] Every crate has `[lints] workspace = true`; `[workspace.lints]` denies `unsafe_op_in_unsafe_fn` and `clippy::undocumented_unsafe_blocks`
 - [x] `#![forbid(unsafe_code)]` in the `lib.rs` of protocol and dsp
 - [x] `#![warn(clippy::unwrap_used)]` in protocol `lib.rs` and lanmixer `lib.rs` + `main.rs`; `clippy.toml` sets `allow-unwrap-in-tests = true`
-- [ ] OS backend modules are `#[cfg(target_os = …)]`-gated and no OS-specific dependency is added; Windows build verified locally, macOS/Linux deferred to CI (01a000)
+- [x] OS backend modules are `#[cfg(target_os = …)]`-gated and no OS-specific dependency is added; Windows build verified locally, macOS/Linux deferred to CI (01a000)
 - [x] `[profile.release] panic = "abort"`; dev and test profiles untouched
 - [x] `deny.toml` present and `cargo deny check` passes
 - [x] `Cargo.lock` committed
@@ -70,3 +70,6 @@ Gate 2 fix: testkit no longer depends on tested crates; protocol, dsp and lanmix
 
 ## [fable] 2026-12-01 15:38 UTC · decision
 Gate 2 round 2 (Fable): APPROVE. B1 (testkit dependency direction) and N1 resolved; re-verified in rust:1.100 container with --locked. Item 7 (native Windows build) stays unticked until CI 01a000 or VS Build Tools on win-a; unused-dependency warnings accepted.
+
+## [sonnet-ci] 2026-12-01 16:02 UTC
+Item 7 verified by 01a000: green windows-latest run https://github.com/stevenpickles/lanmixer/actions/runs/46682384530 (fmt, clippy -D warnings, test, doc on rustc 1.100.1).
