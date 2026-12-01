@@ -1,11 +1,12 @@
 ---
 title: "Config: server_addr must be unicast (SPEC + code)"
-status: "ready"
-rank: 540
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["17cd03"]
+assignee: "sonnet-serveraddr"
 created_at: "2026-12-01T17:42:21Z"
-updated_at: "2026-12-01T17:42:21Z"
+updated_at: "2026-12-01T18:21:50Z"
 ---
 ## Requirements
 
@@ -21,3 +22,6 @@ Blocked by 17cd03 (PR #19), which also edits config.rs.
 
 - [ ] SPEC row and code change land together with tests
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
+
+## [claude] 2026-12-01 18:21 UTC · decision
+Gate 1: content specified by Fable during a prior review; treated as pre-reviewed (orchestrator decision).
