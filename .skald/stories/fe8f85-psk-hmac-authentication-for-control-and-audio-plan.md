@@ -1,11 +1,11 @@
 ---
 title: "PSK/HMAC authentication for control and audio planes"
-status: "backlog"
+status: "ready"
 rank: 460
 tags: ["epic:post-1.0", "model:opus"]
 blocked_by: []
 created_at: "2026-12-01T15:03:23Z"
-updated_at: "2026-12-01T15:03:23Z"
+updated_at: "2026-12-01T15:07:02Z"
 ---
 ## Requirements
 

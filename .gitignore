@@ -1,0 +1,31 @@
+# Rust build output
+/target/
+**/target/
+
+# Fuzzing artifacts (cargo-fuzz)
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/coverage/
+
+# Local runtime config (examples live in config/)
+/lanmixer.toml
+
+# Audio captures and probe output from tests/spikes
+*.wav
+/spikes/**/out/
+
+# macOS packaging output
+*.app/
+*.dSYM/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code local settings
+.claude/settings.local.json

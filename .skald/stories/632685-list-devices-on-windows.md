@@ -1,11 +1,11 @@
 ---
 title: "--list-devices on Windows"
-status: "backlog"
+status: "ready"
 rank: 300
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.0"]
 blocked_by: ["9e8f77"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-01T15:03:21Z"
+updated_at: "2026-12-01T15:06:54Z"
 ---
 ## Requirements
 

@@ -1,11 +1,11 @@
 ---
 title: "Spike S1: WASAPI latency probe"
-status: "backlog"
+status: "ready"
 rank: 60
 tags: ["epic:spikes", "hw:win-a", "hw:win-c", "model:opus", "release:0.1.0"]
 blocked_by: ["2c441c"]
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:03:18Z"
+updated_at: "2026-12-01T15:06:43Z"
 ---
 ## Requirements
 

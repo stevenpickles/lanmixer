@@ -1,11 +1,11 @@
 ---
 title: "Release workflow"
-status: "backlog"
+status: "ready"
 rank: 100
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["01a000", "e33efc"]
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:03:18Z"
+updated_at: "2026-12-01T15:06:45Z"
 ---
 ## Requirements
 

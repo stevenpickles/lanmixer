@@ -1,11 +1,11 @@
 ---
 title: "Telemetry counters"
-status: "backlog"
+status: "ready"
 rank: 250
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["891428"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T15:03:20Z"
+updated_at: "2026-12-01T15:06:52Z"
 ---
 ## Requirements
 

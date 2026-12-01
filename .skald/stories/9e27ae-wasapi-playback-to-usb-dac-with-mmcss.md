@@ -1,11 +1,11 @@
 ---
 title: "WASAPI playback to USB DAC with MMCSS"
-status: "backlog"
+status: "ready"
 rank: 270
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.0"]
 blocked_by: ["9e8f77", "f69926"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-01T15:03:21Z"
+updated_at: "2026-12-01T15:06:53Z"
 ---
 ## Requirements
 

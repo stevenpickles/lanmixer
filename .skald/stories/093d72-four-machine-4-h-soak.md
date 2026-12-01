@@ -1,11 +1,11 @@
 ---
 title: "Four-machine 4 h soak"
-status: "backlog"
+status: "ready"
 rank: 410
 tags: ["epic:m4-macos", "hw:linux-d", "hw:mac-b", "hw:win-a", "hw:win-c", "owner:human", "release:0.4.0"]
 blocked_by: ["749c91", "7fcbfa"]
 created_at: "2026-12-01T15:03:23Z"
-updated_at: "2026-12-01T15:03:23Z"
+updated_at: "2026-12-01T15:07:00Z"
 ---
 ## Requirements
 

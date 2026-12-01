@@ -1,11 +1,11 @@
 ---
 title: "Signal-analysis test utilities (FFT, THD+N)"
-status: "backlog"
+status: "ready"
 rank: 110
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["2c441c"]
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:03:18Z"
+updated_at: "2026-12-01T15:06:45Z"
 ---
 ## Requirements
 

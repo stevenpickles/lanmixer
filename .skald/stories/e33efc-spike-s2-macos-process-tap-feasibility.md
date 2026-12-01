@@ -1,11 +1,11 @@
 ---
 title: "Spike S2: macOS Process Tap feasibility"
-status: "backlog"
+status: "ready"
 rank: 70
 tags: ["epic:spikes", "hw:mac-b", "model:opus", "release:0.1.0"]
 blocked_by: ["2c441c"]
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:03:18Z"
+updated_at: "2026-12-01T15:06:43Z"
 ---
 ## Requirements
 

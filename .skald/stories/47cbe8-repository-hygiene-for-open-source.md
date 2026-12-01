@@ -1,11 +1,11 @@
 ---
 title: "Repository hygiene for open source"
-status: "backlog"
+status: "ready"
 rank: 20
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:03:17Z"
+updated_at: "2026-12-01T15:06:41Z"
 ---
 ## Requirements
 
@@ -16,7 +16,7 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] License texts match the SPDX expression chosen on d10f08 (and later used in Cargo.toml)
+- [ ] LICENSE is MIT (added in d10f08); Cargo.toml license = "MIT"
 - [ ] SECURITY.md states the trusted-LAN threat model and a private reporting channel
 - [ ] README states the honest latency goal, platform minimums (macOS 14.2+), and project status
 - [ ] CONTRIBUTING documents branching, merge-commit policy, Skald workflow, review gates, RT rules

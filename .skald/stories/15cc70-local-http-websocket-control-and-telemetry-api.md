@@ -1,11 +1,11 @@
 ---
 title: "Local HTTP/WebSocket control and telemetry API"
-status: "backlog"
+status: "ready"
 rank: 430
 tags: ["epic:m5-ui", "model:sonnet", "release:1.0.0"]
 blocked_by: ["7793e1"]
 created_at: "2026-12-01T15:03:23Z"
-updated_at: "2026-12-01T15:03:23Z"
+updated_at: "2026-12-01T15:07:01Z"
 ---
 ## Requirements
 

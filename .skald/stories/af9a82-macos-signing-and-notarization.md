@@ -1,11 +1,11 @@
 ---
 title: "macOS signing and notarization"
-status: "backlog"
+status: "ready"
 rank: 390
 tags: ["epic:m4-macos", "model:sonnet", "release:0.4.0"]
 blocked_by: ["3aea44", "7fcbfa"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T15:03:22Z"
+updated_at: "2026-12-01T15:06:59Z"
 ---
 ## Requirements
 

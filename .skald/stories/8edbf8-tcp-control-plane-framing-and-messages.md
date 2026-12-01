@@ -1,11 +1,11 @@
 ---
 title: "TCP control-plane framing and messages"
-status: "backlog"
+status: "ready"
 rank: 140
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["d28b0b"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T15:03:19Z"
+updated_at: "2026-12-01T15:06:47Z"
 ---
 ## Requirements
 

@@ -1,11 +1,11 @@
 ---
 title: "PipeWire virtual sink capture"
-status: "backlog"
+status: "ready"
 rank: 360
 tags: ["epic:m3-linux", "hw:linux-d", "model:opus", "release:0.3.0"]
 blocked_by: ["0c461d", "c2320d"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T15:03:22Z"
+updated_at: "2026-12-01T15:06:57Z"
 ---
 ## Requirements
 

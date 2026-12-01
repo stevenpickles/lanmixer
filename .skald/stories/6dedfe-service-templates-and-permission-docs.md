@@ -1,11 +1,11 @@
 ---
 title: "Service templates and permission docs"
-status: "backlog"
+status: "ready"
 rank: 400
 tags: ["epic:m4-macos", "model:sonnet", "release:0.4.0"]
 blocked_by: ["7fcbfa"]
 created_at: "2026-12-01T15:03:23Z"
-updated_at: "2026-12-01T15:03:23Z"
+updated_at: "2026-12-01T15:06:59Z"
 ---
 ## Requirements
 

@@ -1,6 +1,6 @@
 # lanmixer — Project Plan
 
-Status: **v1, pending human decisions in §8** (Skald story `d10f08`).
+Status: **v1, approved** (Skald story `d10f08`; decisions in §8).
 The preliminary technical spec lives in story `d10f08`; it becomes
 `docs/SPEC.md` (with the amendments in §6) as the first M0 story.
 
@@ -59,15 +59,17 @@ Fable review; that review's findings are folded in below.
 | Worker (hard) | **Opus** | `unsafe` FFI (WASAPI/COM, CoreAudio/ObjC, PipeWire), DSP/clock math, ingest, concurrency, runtime orchestration, trait design. |
 | Worker (well-specified) | **Sonnet** | Codecs with a fixed spec, config/CLI, CI, docs, packaging, test utilities, HTTP API plumbing. |
 | Reviewer | **Fable** | Gate 1 (feature review before kickoff), Gate 2 (every merge to `dev`), Gate 3 (`release/*` → `main`). |
-| Human | Steven | Answers Skald questions, runs `hw:*` verification, merges PRs. |
+| Human | Steven | Answers Skald questions, runs `hw:*` verification, merges `release/*` → `main`. |
 
 ### Gate 1 — Feature review before kickoff
-On a `chore/skald-<topic>` branch, a Fable agent reviews each candidate
+All stories were moved to Ready by the human's decision (§8 Q3), so Gate 1
+runs at **claim time**, before a worker is spawned. A Fable agent reviews the
 story's requirements and acceptance criteria against `SPEC.md` and the §5
-rubric. Required changes are applied to the story body; the verdict is a
-`--kind decision` note authored `fable`; approved stories move to Ready.
-Unresolvable issues become `--kind question` notes for the human. The
-grooming branch merges to `dev` by PR like any other change.
+rubric. Coarse M2–M5 stories are split first. Required changes go into the
+story body, and the verdict is a `--kind decision` note authored `fable`.
+These story edits are committed on the feature branch. Problems the
+reviewer cannot resolve become `--kind question` notes for the human, and
+the story waits.
 
 ### Gate 2 — Adversarial review of every merge to `dev`
 1. Worker finishes on `feature/<id>/<slug>`, moves the story to Review.
@@ -84,8 +86,9 @@ grooming branch merges to `dev` by PR like any other change.
    runs the CI artifact (`lanmixer selftest` once it exists) on the named
    machine. The output is pasted as a Skald note using the template in
    `docs/hw-report-template.md`.
-8. If the human has delegated it (§8 Q2), the story moves to Done as the last
-   commit on the branch, so the human's merge is the approval.
+8. After a clean review and green CI, the orchestrator moves the story to
+   Done as the last commit on the branch and merges the PR into `dev` with a
+   merge commit (§8 Q2).
 
 ### Gate 3 — `release/*` → `main`
 Fable reviews the whole `main...release/vX.Y.Z` diff. It checks
@@ -140,7 +143,7 @@ SPEC §8 verbatim, plus:
 
 ## 6. Spec Amendments (to fold into SPEC.md v1)
 
-Items marked **[D]** need a human decision (§8). The rest are corrections.
+Items marked **[D]** were human decisions; all were approved (§8). The rest are corrections.
 
 1. **[D] Latency goal.** Shared-mode WASAPI is common, and many USB DAC
    drivers report a 10 ms minimum engine period. With 10 ms bursts in and
@@ -268,15 +271,12 @@ The full backlog is in Skald (`skald ls --all`, `skald epics`). Summary:
 * **M5 — UI**: mDNS discovery, HTTP/WS API, tray UI, final review (Fable).
 * **Post-1.0**: PSK/HMAC authentication.
 
-## 8. Decisions Needed from the Human
+## 8. Decisions (recorded on story `d10f08`)
 
-Tracked as `--kind question` notes on story `d10f08`.
-
-1. License: `MIT OR Apache-2.0`?
-2. Merge and Done authority: may the orchestrator merge to `dev` after a
-   clean Gate 2, or move stories to Done on the branch so the human's merge
-   is the approval?
-3. Kickoff: start Gate 1 + workers on M0 and spikes right away, or wait?
-4. Accept the [D] amendments in §6: latency headline (1), header
-   `frame_index`/`stream_epoch` (4), dropping the silence gate (5), and
-   windowed-sinc only (6).
+1. License: **MIT**.
+2. The orchestrator **may merge PRs into `dev`** after a clean Gate 2 and
+   green CI, and may move stories to Done itself. `release/*` → `main`
+   still needs the human's merge.
+3. All backlog stories move to **Ready** now. Gate 1 runs at claim time.
+4. All [D] amendments in §6 are **approved**: latency headline, header
+   `frame_index`/`stream_epoch`, no silence gate, windowed-sinc only.

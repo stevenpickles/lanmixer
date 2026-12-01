@@ -1,11 +1,11 @@
 ---
 title: "Clock recovery: timestamp DLLs and PI controller"
-status: "backlog"
+status: "ready"
 rank: 190
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "842a4d", "f5826f"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T15:03:19Z"
+updated_at: "2026-12-01T15:06:49Z"
 ---
 ## Requirements
 

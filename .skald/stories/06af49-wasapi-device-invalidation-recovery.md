@@ -1,11 +1,11 @@
 ---
 title: "WASAPI device invalidation recovery"
-status: "backlog"
+status: "ready"
 rank: 280
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.0"]
 blocked_by: ["9e27ae"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-01T15:03:21Z"
+updated_at: "2026-12-01T15:06:53Z"
 ---
 ## Requirements
 

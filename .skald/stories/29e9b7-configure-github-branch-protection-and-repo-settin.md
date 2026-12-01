@@ -1,11 +1,11 @@
 ---
 title: "Configure GitHub branch protection and repo settings"
-status: "backlog"
+status: "ready"
 rank: 50
 tags: ["epic:m0-project", "owner:human", "release:0.1.0"]
 blocked_by: ["01a000"]
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:03:17Z"
+updated_at: "2026-12-01T15:06:42Z"
 ---
 ## Requirements
 

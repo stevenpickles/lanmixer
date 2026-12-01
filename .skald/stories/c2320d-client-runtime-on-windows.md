@@ -1,11 +1,11 @@
 ---
 title: "Client runtime on Windows"
-status: "backlog"
+status: "ready"
 rank: 320
 tags: ["epic:m2-windows", "hw:win-c", "model:opus", "release:0.2.0"]
 blocked_by: ["534d97"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-01T15:03:21Z"
+updated_at: "2026-12-01T15:06:55Z"
 ---
 ## Requirements
 

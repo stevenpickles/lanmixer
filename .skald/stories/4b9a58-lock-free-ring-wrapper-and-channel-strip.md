@@ -1,11 +1,11 @@
 ---
 title: "Lock-free ring wrapper and channel strip"
-status: "backlog"
+status: "ready"
 rank: 170
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["1d69af"]
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T15:03:19Z"
+updated_at: "2026-12-01T15:06:48Z"
 ---
 ## Requirements
 
