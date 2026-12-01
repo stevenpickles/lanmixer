@@ -1,12 +1,12 @@
 ---
 title: "Audio mock doc/test nits from PR #30 review (897dfc)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-mocknits"
 created_at: "2026-12-01T17:28:48Z"
-updated_at: "2026-12-01T17:39:02Z"
+updated_at: "2026-12-01T17:41:51Z"
 ---
 ## Requirements
 
@@ -20,8 +20,11 @@ Nits from the Gate 2 review of PR #30 (897dfc), `crates/lanmixer-audio`:
 
 ## Acceptance
 
-- [ ] Items 1–5 done
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
+- [x] Items 1–5 done
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
 
 ## [claude] 2026-12-01 17:39 UTC · decision
 Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
+
+## [sonnet-mocknits] 2026-12-01 17:41 UTC · handoff
+Items 1-5 done in crates/lanmixer-audio: wav.rs patch_sizes truncates partial tail via set_len (+ tests for truncation and finalize flush failure using a read-only handle); lib.rs marks CoreAudio/PipeWire examples as candidates to be confirmed by backend stories; stale docs fixed (engine.rs rng, mock.rs header, rng.rs); WavSink doc notes NaN under-fill on virtual clock; mock.rs doc notes wall-clock cross-stream stop deadlock; new tests start_from_own_callback and wall_clock_variable_blocks. fmt, clippy -D warnings, test debug+release, doc -D warnings all clean with --locked. No manifest/lock/SPEC changes.
