@@ -1,12 +1,12 @@
 ---
 title: "CI: macOS off required PR checks until M4 (nightly instead)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-macci"
 created_at: "2026-12-01T19:20:40Z"
-updated_at: "2026-12-01T19:20:44Z"
+updated_at: "2026-12-01T19:44:51Z"
 ---
 ## Requirements
 
@@ -23,10 +23,16 @@ Gate 1: waived — human-directed change with explicit requirements (orchestrato
 
 ## Acceptance
 
-- [ ] PR CI runs only Windows + Ubuntu + deny; `ci-ok` passes without macOS
-- [ ] Nightly/on-demand macOS workflow exists and was triggered once via `workflow_dispatch` (link the run in a note); not part of `ci-ok`
-- [ ] Pins, permissions, persist-credentials, concurrency, `--locked` unchanged
-- [ ] CONTRIBUTING updated; note on 7fcbfa added
+- [x] PR CI runs only Windows + Ubuntu + deny; `ci-ok` passes without macOS
+- [x] Nightly/on-demand macOS workflow exists and was triggered once via `workflow_dispatch` (link the run in a note); not part of `ci-ok`
+- [x] Pins, permissions, persist-credentials, concurrency, `--locked` unchanged
+- [x] CONTRIBUTING updated; note on 7fcbfa added
 
 ## [claude] 2026-12-01 19:20 UTC · decision
 Gate 1 waived: human-directed change with explicit requirements (orchestrator decision); Gate 2 applies.
+
+## [sonnet-macci] 2026-12-01 19:44 UTC
+workflow_dispatch verified: macOS nightly run https://github.com/stevenpickles/lanmixer/actions/runs/46728621583 succeeded (dispatched via gh workflow run --ref on the branch, no temp trigger needed). An earlier dispatch (https://github.com/stevenpickles/lanmixer/actions/runs/46725702992) was cancelled after ~15 min queued for a macOS runner. PR #46 CI (run https://github.com/stevenpickles/lanmixer/actions/runs/46726386488): check windows+ubuntu, deny, ci-ok all pass, no macOS job.
+
+## [sonnet-macci] 2026-12-01 19:44 UTC · handoff
+Draft PR #46. ci.yml matrix is now [windows-latest, ubuntu-latest]; ci-ok needs check+deny (unchanged). New .github/workflows/macos-nightly.yml (cron 03:17 UTC + workflow_dispatch; same pins, permissions, persist-credentials, --locked, rust-cache, timeout 20; not in ci-ok). CONTRIBUTING CI checks updated; note added on 7fcbfa. Verified runs: PR CI https://github.com/stevenpickles/lanmixer/actions/runs/46726386488, macOS dispatch https://github.com/stevenpickles/lanmixer/actions/runs/46728621583. fuzz.yml untouched. Not merged, still draft.
