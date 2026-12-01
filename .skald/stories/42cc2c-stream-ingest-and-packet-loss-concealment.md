@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["3c3e92", "4b9a58"]
 assignee: "opus-ingest"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T17:50:50Z"
+updated_at: "2026-12-01T18:24:20Z"
 ---
 ## Requirements
 
@@ -85,3 +85,14 @@ SPEC-gap rulings (for 52b81c; SPEC not edited):
 Notes for the consumer/PLC stories: EventConsumer has no peek. Snapshot available frames first, then drain events into a fixed pending buffer. Reset and Gap are pushed before their frames, EndOfStream after them.
 
 Verification (Windows MSVC, Rust 1.100, --locked): cargo fmt --check; clippy --workspace --all-targets -D warnings; cargo test --workspace debug and --release (all pass, 34 ingest tests); RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps. Every on_datagram/poll call in the tests runs under assert_no_alloc. The seeded randomized test runs 8 fixed seeds x 3000 steps (loss, dup, reorder, RESET_STREAM, skips <= G and > G, EOS + triple markers, epoch changes, slot reuse, restart requests, stalls, consumer pauses). Across the seeds it hit every outcome (about 19.6k written, 1.2k overrun, 760 event_overflow, 1.7k late, 690 duplicate, 330 wrong_epoch, 150 unknown_session, 353 timeline_reset, 96 stalls, 38 generations). It checks that timelines tile the ring, that position - Reset.at equals the frame_index delta, that gaps are zeros with len <= G, that every sample is finite with |x| <= 4, and that the counters match the outcomes. It also passed with extra seeds 7, 99, 31337, 2718281828 and 18446744073709551557 via LANMIXER_INGEST_SEED (20k steps each). A deliberate gap-length mutation was caught.
+
+## [opus-ingest] 2026-12-01 18:24 UTC
+Gate 2 fixes (opus-ingest), after merging origin/dev.
+
+B1 fixed: an overrun or event overflow on a RESET_STREAM datagram now keeps new_timeline = true, so the next accepted datagram starts a timeline with a Reset and is never spliced onto the old one as a Gap. Ruling 1 (Gate 1 ruling 8, extended) now reads: an overrun or overflow on a timeline-start datagram keeps the start pending, whether it came from new_timeline or from RESET_STREAM. A start forced by the step-5 table leaves tracking unchanged. Tests overrun_on_reset_stream_keeps_it_pending and event_overflow_on_reset_stream_keeps_it_pending (the reviewer's repro: ring 30, seq0 fc20, seq1 RESET fc48, drain, seq2 fi48 fc2 gives Reset{at:20}). Both fail without the fix.
+N1: bitmap_jump_of_64_or_more_clears_history (ds = 64 and 200 after a full bitmap; replays are Late). It catches the wrapping_shl mutant.
+N2: gap_that_exactly_fits_is_filled (fd + frame_count == free gives Gap). It catches the > to >= mutant.
+N3 (for SPEC round-2 story 5bd3a9): after a late_run resync caused by 64 duplicate drops, the next copy of a duplicate seq is accepted as the new baseline and starts a timeline. One duplicate is replayed into the ring, as §5.4 step 4 specifies (seq check skipped when seq_synced = false).
+N4: an unparseable LANMIXER_INGEST_SEED now panics.
+
+Verification (Windows MSVC, Rust 1.100, --locked): fmt --check, clippy --workspace --all-targets -D warnings, test --workspace debug and --release (38 ingest tests), doc -D warnings all pass. The randomized test also passed with extra seeds 11, 4242, 987654321 and 314159 (20k steps each).

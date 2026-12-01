@@ -47,8 +47,11 @@
 //! **Rulings where the SPEC is silent** (recorded for the SPEC follow-up):
 //!
 //! * An overrun or event overflow on a datagram that would start a timeline
-//!   pushes no `Reset`; a pending `new_timeline = true` stays set, so the
-//!   next accepted datagram starts the timeline. `timeline_reset` and
+//!   pushes no `Reset`. If the start came from a pending `new_timeline` or
+//!   from `RESET_STREAM`, `new_timeline = true` is kept, so the next
+//!   accepted datagram starts the timeline. A start forced by the step-5
+//!   table leaves tracking unchanged and the next datagram is classified
+//!   again. `timeline_reset` and
 //!   `lost` are only counted when the action is carried out.
 //! * `event_overflow` counts as an arrival, exactly like an overrun.
 //! * A `restart_request` taken by a datagram that is then dropped for
@@ -550,13 +553,22 @@ impl SlotIngest {
             Action::Gap(len) => u64::from(len) + fc,
             _ => fc,
         };
-        if self.events.free() < events_needed {
-            self.counters.event_overflow = self.counters.event_overflow.wrapping_add(1);
-            return IngestOutcome::EventOverflow(self.publish(shared, now_ns, 0, interval_valid));
-        }
-        if free < frames_needed {
-            self.counters.overrun = self.counters.overrun.wrapping_add(1);
-            return IngestOutcome::Overrun(self.publish(shared, now_ns, 0, interval_valid));
+        let overflow = self.events.free() < events_needed;
+        if overflow || free < frames_needed {
+            // A timeline start requested by RESET_STREAM stays pending, as
+            // one from `new_timeline` does, so the next accepted datagram
+            // is never spliced onto the old timeline.
+            if header.flags & FLAG_RESET_STREAM != 0 {
+                self.t.new_timeline = true;
+            }
+            let arrival = self.publish(shared, now_ns, 0, interval_valid);
+            return if overflow {
+                self.counters.event_overflow = self.counters.event_overflow.wrapping_add(1);
+                IngestOutcome::EventOverflow(arrival)
+            } else {
+                self.counters.overrun = self.counters.overrun.wrapping_add(1);
+                IngestOutcome::Overrun(arrival)
+            };
         }
 
         // Commit. The checks above guarantee every push succeeds; `W` only
@@ -1065,6 +1077,20 @@ mod tests {
     }
 
     #[test]
+    fn gap_that_exactly_fits_is_filled() {
+        let mut r = Rig::with(slot(48_000, 2), 200, 16);
+        written(r.feed(&dg(0, 0, 48, 0)));
+        // free = 152 = gap 104 + 48 payload frames.
+        written(r.feed(&dg(1, 48 + 104, 48, 0)));
+        assert_eq!(
+            r.events(),
+            [reset_at(0), IngestEvent::Gap { at: 48, len: 104 }]
+        );
+        assert_eq!(r.ing.write_index(), 200);
+        assert_eq!(r.ing.counters().timeline_reset, 0);
+    }
+
+    #[test]
     fn gap_that_does_not_fit_resets() {
         let mut r = Rig::with(slot(48_000, 2), 200, 16);
         written(r.feed(&dg(0, 0, 48, 0)));
@@ -1109,6 +1135,36 @@ mod tests {
         let far = 79u32.wrapping_add(0x8000_0000);
         assert_eq!(r.feed(&dg(far, 0, 48, 0)), IngestOutcome::Dropped(l));
         assert_eq!(r.ing.counters().lost, 1 + 70);
+    }
+
+    #[test]
+    fn bitmap_jump_of_64_or_more_clears_history() {
+        for jump in [64u32, 200] {
+            let mut r = Rig::new();
+            r.prime(0, 0, 64); // seq 0..=63 received: bitmap full
+            let seq = 64 + jump; // ds = jump
+            written(r.feed(&dg(seq, seq * 48, 48, 0)));
+            let expected = seq + 1;
+            // Every seq in the bitmap window except `seq` itself was never
+            // received, so each replay is late, not a duplicate. (Sampled:
+            // 64 consecutive drops would trigger the late_run resync.)
+            for back in [1u32, 8, 9, 10, 32, 62, 63] {
+                assert_eq!(
+                    r.feed(&dg(expected - 1 - back, 0, 48, 0)),
+                    IngestOutcome::Dropped(DropReason::Late),
+                    "jump {jump}, back {back}"
+                );
+            }
+            // A seq that was received before the jump is late too.
+            assert_eq!(
+                r.feed(&dg(63, 0, 48, 0)),
+                IngestOutcome::Dropped(DropReason::Late)
+            );
+            assert_eq!(
+                r.feed(&dg(seq, 0, 48, 0)),
+                IngestOutcome::Dropped(DropReason::Duplicate)
+            );
+        }
     }
 
     #[test]
@@ -1736,6 +1792,36 @@ mod tests {
     }
 
     #[test]
+    fn overrun_on_reset_stream_keeps_it_pending() {
+        let mut r = Rig::with(slot(48_000, 2), 30, 16);
+        written(r.feed(&dg(0, 0, 20, 0)));
+        assert!(matches!(
+            r.feed(&dg(1, 0, 48, RESET)),
+            IngestOutcome::Overrun(_)
+        ));
+        assert!(r.ing.timeline_pending());
+        r.frames();
+        written(r.feed(&dg(2, 48, 2, 0)));
+        assert_eq!(r.events(), [reset_at(0), reset_at(20)]);
+        assert_eq!(r.ing.write_index(), 22);
+    }
+
+    #[test]
+    fn event_overflow_on_reset_stream_keeps_it_pending() {
+        let mut r = Rig::with(slot(48_000, 2), SLOT_RING_FRAMES, 1);
+        written(r.feed(&dg(0, 0, 20, 0))); // Reset fills the queue
+        assert!(matches!(
+            r.feed(&dg(1, 0, 48, RESET)),
+            IngestOutcome::EventOverflow(_)
+        ));
+        assert!(r.ing.timeline_pending());
+        assert_eq!(r.events(), [reset_at(0)]);
+        written(r.feed(&dg(2, 48, 2, 0)));
+        assert_eq!(r.events(), [reset_at(20)]);
+        assert_eq!(r.ing.write_index(), 22);
+    }
+
+    #[test]
     fn overrun_keeps_restart_request() {
         let mut r = Rig::with(slot(48_000, 2), 100, 16);
         r.prime(0, 0, 2);
@@ -2167,10 +2253,10 @@ mod tests {
         }
         assert!(t.generations > 8, "{t:?}");
         // Optional extra seed: LANMIXER_INGEST_SEED=<u64>.
-        if let Some(seed) = std::env::var("LANMIXER_INGEST_SEED")
-            .ok()
-            .and_then(|s| s.parse().ok())
-        {
+        if let Ok(s) = std::env::var("LANMIXER_INGEST_SEED") {
+            let seed: u64 = s
+                .parse()
+                .unwrap_or_else(|e| panic!("LANMIXER_INGEST_SEED={s:?} is not a u64: {e}"));
             run_random(seed, 20_000);
         }
     }
