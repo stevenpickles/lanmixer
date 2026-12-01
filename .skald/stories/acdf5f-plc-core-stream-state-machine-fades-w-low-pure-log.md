@@ -1,11 +1,12 @@
 ---
 title: "PLC core: stream-state machine, fades, W_low (pure logic)"
-status: "ready"
-rank: 530
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c"]
+assignee: "opus-plc"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T17:34:46Z"
+updated_at: "2026-12-01T18:33:11Z"
 ---
 ## Requirements
 
