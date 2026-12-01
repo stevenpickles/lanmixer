@@ -1,11 +1,12 @@
 ---
 title: "Master bus summing and soft limiter"
-status: "ready"
-rank: 210
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "d24d2d"]
+assignee: "opus-limiter"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T15:06:50Z"
+updated_at: "2026-12-01T16:54:43Z"
 ---
 ## Requirements
 
