@@ -1,11 +1,12 @@
 ---
 title: "Audio mock doc/test nits from PR #30 review (897dfc)"
-status: "ready"
-rank: 530
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-mocknits"
 created_at: "2026-12-01T17:28:48Z"
-updated_at: "2026-12-01T17:28:48Z"
+updated_at: "2026-12-01T17:39:02Z"
 ---
 ## Requirements
 
@@ -21,3 +22,6 @@ Nits from the Gate 2 review of PR #30 (897dfc), `crates/lanmixer-audio`:
 
 - [ ] Items 1–5 done
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
+
+## [claude] 2026-12-01 17:39 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
