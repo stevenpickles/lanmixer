@@ -1,11 +1,12 @@
 ---
 title: "UDP packet codec, sequence math and packetizer"
-status: "ready"
-rank: 130
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["1d69af", "d28b0b"]
+assignee: "sonnet-codec"
 created_at: "2026-12-01T15:03:19Z"
-updated_at: "2026-12-01T15:06:46Z"
+updated_at: "2026-12-01T16:00:40Z"
 ---
 ## Requirements
 
