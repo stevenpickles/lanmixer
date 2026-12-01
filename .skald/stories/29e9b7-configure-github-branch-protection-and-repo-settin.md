@@ -19,6 +19,7 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] dev and main protected with required CI checks
 - [ ] Squash and rebase merge disabled in repo settings
 - [ ] Default branch is dev
+- [ ] GitHub private vulnerability reporting enabled (SECURITY.md and the issue template link to it)
 
 ## [claude] 2026-12-01 15:15 UTC
 Also enable GitHub private vulnerability reporting (Settings > Security); SECURITY.md from 47cbe8 points to it.

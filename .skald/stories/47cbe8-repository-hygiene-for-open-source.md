@@ -1,12 +1,12 @@
 ---
 title: "Repository hygiene for open source"
-status: "review"
-rank: 10
+status: "done"
+rank: 20
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-hygiene"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:17:09Z"
+updated_at: "2026-12-01T15:19:13Z"
 ---
 ## Requirements
 
@@ -62,3 +62,6 @@ git add --renormalize . then git status --short: only untracked new files (no mo
 git ls-files --eol for all added files: i/lf (index LF) with attr text=auto eol=lf; existing tracked files also i/lf (working tree CRLF on this Windows checkout is from autocrlf, not index content).
 
 Link check: all relative links resolve except docs/SPEC.md (expected, lands with d28b0b). No email addresses (regex scan clean). README has no sub-10 ms / bit-perfect / true-peak.
+
+## [fable] 2026-12-01 15:19 UTC · decision
+Gate 2 (Fable): APPROVE, no blocking findings. Non-blocking items filed as 047a1b; 29e9b7 gained an acceptance item for private vulnerability reporting. Merging PR #2.
