@@ -1,12 +1,12 @@
 ---
 title: "Control decoder alloc-bound doc/test nits (2c49b9)"
-status: "review"
-rank: 10
+status: "done"
+rank: 140
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-allocnits"
 created_at: "2026-12-01T18:44:26Z"
-updated_at: "2026-12-01T18:58:29Z"
+updated_at: "2026-12-01T19:02:50Z"
 ---
 ## Requirements
 
@@ -34,3 +34,6 @@ Measured allocs/reallocs (identical debug and release, 4096 B frames) and assert
 
 ## [sonnet-allocnits] 2026-12-01 18:58 UTC · handoff
 Gate 2 fixes: merged origin/dev; hostile_frames_allocate_little now asserts the reviewer's worst case (hello + key of 513 escaped newlines, 512 literals, one more escape, 1024 literals). Measured allocs/reallocs: hello_esc 14/27, welcome_esc 7/27, goodbye_esc 8/18, ping_esc 5/18, format_esc 5/18 (plus earlier deep 5/16, wide/dupes/foreign 3/0, keys 5/0, hello 14/24, goodbye 8/16). Module doc has the worst-case table, 9 reallocs per pass max (8 from nesting), accepted vs rejected-frame figures; goodbye comment fixed; exact-bounds-change-on-bump comment added. All gates clean --locked. Story stays in review.
+
+## [fable] 2026-12-01 19:02 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Every asserted bound equals the measured worst case; doc table and rejected-frame figures re-measured and correct. Minor nits (pong unasserted; ping rejected figure needs last_rtt_us as string) accepted.
