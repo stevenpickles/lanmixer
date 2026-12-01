@@ -1,12 +1,12 @@
 ---
 title: "PLC core: stream-state machine, fades, W_low (pure logic)"
-status: "review"
-rank: 10
+status: "done"
+rank: 150
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c"]
 assignee: "opus-plc"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T19:22:00Z"
+updated_at: "2026-12-01T19:31:38Z"
 ---
 ## Requirements
 
@@ -135,3 +135,6 @@ S4-fold review follow-ups (opus-plc). origin/dev was merged before this; it brou
 4. Front-only handling is unchanged.
 5. dropped_events is documented as SPEC §5.12 pending_overflow. Gap-drop-on-overflow is the consumer's (6e253b) rule.
 Verified with --locked: fmt, clippy -D warnings, test (debug and release), doc -D warnings. The TH-14 test passed with 5 extra seeds in release. There are 32 plc tests.
+
+## [fable] 2026-12-01 19:31 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1, N1-N5 fixed; foreign-Reset+re-buffer path traced and probed; conforms to final §5.5/§5.3.4 (d6c4625); 7/7 mutations caught. Non-blocking: 99844c (tests/docs), notes on 6e253b and 68b97d.
