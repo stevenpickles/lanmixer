@@ -23,6 +23,24 @@
 //!    `underrun` / `rebuffered`, and freezes, resets or resumes the clock loop
 //!    from the reported `before` / `after` states and `rebind`.
 //!
+//! On an output device (re)open the consumer calls
+//! [`PlcCore::on_device_open`] before the first block on the new device
+//! (SPEC §5.6.2): Streaming and Concealing re-prime with `R` kept.
+//!
+//! **Final segment after a re-buffer** (SPEC §5.3.4, §5.5.3). A re-buffer
+//! keeps `R` inside a timeline that has not ended. While the core is in a
+//! Priming entered by a re-buffer and an `EndOfStream{at}` or
+//! same-generation `Reset{at}` with `at > R + φ` is at the front of the
+//! pending list, the event is not applied in Priming and nothing past `R`
+//! is discarded. In the first block whose snapshot has `W ≥ at` the core
+//! enters Streaming with [`Cause::FinalSegment`]: a fade-in from `R`, then
+//! the usual play-out to `at`. Until then the ordinary Priming exit
+//! ([`Cause::Primed`]) may still be taken, and Streaming then plays through
+//! to `at` as well. A foreign-generation `Reset`, or an event with
+//! `at ≤ R + φ`, is handled as in any Priming. The exception ends when the
+//! core leaves Priming or applies an event; an output device (re)open
+//! ends it too.
+//!
 //! The canonical position mapping is [`out_frames_until`]: output frame `k`
 //! of a block that starts at `(R, φ)` sits at input position `R + φ + ρ·k`,
 //! and rendering `k` frames advances `R` by `floor(φ + ρ·k)`.
@@ -169,8 +187,27 @@ pub enum StreamState {
 /// Why the state changed (the last change in a block).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cause {
-    /// Priming → Streaming: enough frames and both clocks ready.
+    /// Priming → Streaming: enough frames and both clocks ready. This is a
+    /// Start of Streaming (SPEC §5.6.3): the consumer applies
+    /// [`prime_skip`] and the start-of-Streaming loop rules. When the plan
+    /// has `zero_from` set (a final segment is already pending, possible
+    /// after a re-buffer), the fade-out was latched from the position before
+    /// any skip, so the consumer applies no skip on such a plan.
     Primed,
+    /// Priming → Streaming: the final segment after a re-buffer (SPEC
+    /// §5.5.3). An `EndOfStream{at}` or same-generation `Reset{at}` with
+    /// `at > R + φ` reached a Priming entered by a re-buffer, and the
+    /// snapshot has `W ≥ at`. Streaming starts from `R` with a fade-in and
+    /// plays out to `at`. This is **not** a Start of Streaming (§5.6.3):
+    /// the consumer applies no [`prime_skip`], no mode change and no reset
+    /// of loop state; the loop stays frozen
+    /// ([`PlcCore::final_segment_pending`]) and `ρ` comes from the held
+    /// `δ`. `target_frames` and `clocks_ready` are not required. Never in
+    /// a plan with `rebind`. A segment short enough to end in its entry
+    /// block reports the event's cause instead (the last change), with
+    /// `before` Priming, `refill_history` and `render_frames > 0`; like
+    /// this cause, that is never `Primed`, so no skip applies.
+    FinalSegment,
     /// Concealing → Streaming: the debt was covered (§5.5.2 check 1).
     Resumed,
     /// Streaming → Concealing: the low watermark faded the output out.
@@ -407,6 +444,10 @@ pub struct PlcCore {
     /// Discard floor: the latest `Reset.at` (Priming) or
     /// `EndOfStream.at` (Idle).
     floor: u64,
+    /// In a Priming entered by a re-buffer (the final-segment exit of
+    /// SPEC §5.5.3 applies). Cleared on every Priming exit, every applied
+    /// event and on a device (re)open.
+    rebuffered_priming: bool,
 }
 
 impl PlcCore {
@@ -431,6 +472,7 @@ impl PlcCore {
             zero_from: None,
             debt: 0.0,
             floor: 0,
+            rebuffered_priming: false,
         }
     }
 
@@ -510,6 +552,12 @@ impl PlcCore {
     /// and any latched fade dropped, and no `rebuffered` count. Priming,
     /// Stalled and Idle keep their state. Pending events are kept. Call it
     /// before the first block on the new device.
+    ///
+    /// The re-prime is not a Priming entered by a re-buffer, so the
+    /// final-segment exit (§5.5.3) does not apply after a reopen: a pending
+    /// `EndOfStream` or `Reset` discards as in any Priming. This also holds
+    /// for a slot that was already in a re-buffered Priming, whose held
+    /// tail is a stale backlog after the reopen.
     pub fn on_device_open(&mut self, fs_out: u32) {
         self.fs_out = fs_out;
         self.f = fade_frames(fs_out).max(1);
@@ -522,6 +570,7 @@ impl PlcCore {
         self.fading_to = None;
         self.zero_from = None;
         self.last_level = 0;
+        self.rebuffered_priming = false;
     }
 
     /// `W_low` for block size `b` and look-ahead `h` at the bound rate.
@@ -635,14 +684,24 @@ impl PlcCore {
         if self.state == StreamState::Concealing {
             self.conceal_checks(inp, &mut plan, &mut r, &mut phi, &mut entered);
         }
-        if matches!(
+        if let Some(at) = self.held_final_segment(r) {
+            // §5.5.3, final segment after a re-buffer: the event stays at
+            // the front, and nothing past R is discarded.
+            self.floor = self.floor.min(r);
+            if inp.w >= at {
+                self.enter_streaming(&mut plan, Cause::FinalSegment, &mut entered);
+            } else {
+                // The ordinary Priming exit may still come first.
+                self.silent_exit(inp, &mut plan, &mut r, &mut phi, &mut entered);
+            }
+        } else if matches!(
             self.state,
             StreamState::Priming | StreamState::Stalled | StreamState::Idle
         ) {
             while let Some(ev) = self.pop_front() {
                 self.apply_event(ev, &mut plan);
             }
-            self.silent_exit(inp, &mut plan, r, &mut entered);
+            self.silent_exit(inp, &mut plan, &mut r, &mut phi, &mut entered);
         }
 
         // The binding may have changed; render with the current ratio.
@@ -699,6 +758,7 @@ impl PlcCore {
             self.debt = 0.0;
             self.floor = self.floor.min(*r);
             self.state = StreamState::Priming;
+            self.rebuffered_priming = true;
             plan.rebuffered = true;
             plan.cause = Some(Cause::Rebuffer);
         } else if let Some(ev) = front {
@@ -715,8 +775,25 @@ impl PlcCore {
         }
     }
 
+    /// In a Priming entered by a re-buffer, the `at` of an `EndOfStream`
+    /// or same-generation `Reset` at the front of the pending list with
+    /// `at > R + φ` (§5.5.3, final segment after a re-buffer). With `at`
+    /// and `R` integers and `φ < 1`, `at > R + φ` is `at > R`.
+    fn held_final_segment(&self, r: u64) -> Option<u64> {
+        if self.state != StreamState::Priming || !self.rebuffered_priming {
+            return None;
+        }
+        let at = match self.front()? {
+            IngestEvent::EndOfStream { at } => at,
+            IngestEvent::Reset { at, generation, .. } if self.is_bound(generation) => at,
+            _ => return None,
+        };
+        (at > r).then_some(at)
+    }
+
     /// Applies an `EndOfStream` or `Reset` in a silent state (§5.5.3).
     fn apply_event(&mut self, ev: IngestEvent, plan: &mut BlockPlan) {
+        self.rebuffered_priming = false;
         match ev {
             IngestEvent::EndOfStream { at } => {
                 self.floor = at;
@@ -748,11 +825,21 @@ impl PlcCore {
         }
     }
 
-    /// Priming exit and the discards of the silent states.
-    fn silent_exit(&mut self, inp: &BlockInput, plan: &mut BlockPlan, r: u64, entered: &mut bool) {
+    /// Priming exit and the discards of the silent states. A discard moves
+    /// `(r, phi)` to the new read position, so a Streaming entered here
+    /// latches its fades from the position it renders from.
+    fn silent_exit(
+        &mut self,
+        inp: &BlockInput,
+        plan: &mut BlockPlan,
+        r: &mut u64,
+        phi: &mut f64,
+        entered: &mut bool,
+    ) {
+        let r0 = *r;
         let to = match self.state {
             StreamState::Priming => {
-                let start = r.max(self.floor);
+                let start = r0.max(self.floor);
                 let avail = inp.w.saturating_sub(start);
                 // No Priming exit in the block that applies a rebind: the
                 // caller computed ρ, target, H and clocks_ready for the old
@@ -770,15 +857,18 @@ impl PlcCore {
             }
             StreamState::Idle => self.floor.min(inp.w),
             StreamState::Stalled => inp.w,
-            _ => r,
+            _ => r0,
         };
-        if to > r {
+        if to > r0 {
             plan.discard_to = Some(Seek { to, phi: 0.0 });
+            *r = to;
+            *phi = 0.0;
         }
     }
 
     fn enter_streaming(&mut self, plan: &mut BlockPlan, cause: Cause, entered: &mut bool) {
         self.state = StreamState::Streaming;
+        self.rebuffered_priming = false;
         self.debt = 0.0;
         self.up_start = Some(self.t);
         self.zero_at = None;
@@ -870,6 +960,7 @@ impl PlcCore {
         match then {
             Some(Pending::Rebuffer) => {
                 self.state = StreamState::Priming;
+                self.rebuffered_priming = true;
                 plan.rebuffered = true;
                 plan.cause = Some(Cause::Rebuffer);
             }
@@ -1905,6 +1996,508 @@ mod tests {
         }
     }
 
+    // ---- Final segment after a re-buffer (§5.5.3) ----------------------------
+
+    impl Rig {
+        /// Streaming at 48 kHz with block `b`, then a re-buffer: returns in
+        /// the Priming it entered, with an unreachable target, the re-buffer
+        /// input off and the clocks ready.
+        fn rebuffered(b: u32) -> Self {
+            let mut rig = Self::streaming(b, 3000);
+            rig.rebuffer = true;
+            let mut p = rig.stream_block();
+            while p.after == StreamState::Streaming {
+                p = rig.stream_block();
+            }
+            assert_eq!(
+                (p.after, p.cause),
+                (StreamState::Priming, Some(Cause::Rebuffer))
+            );
+            assert!(p.rebuffered);
+            assert!(rig.core.rebuffered_priming);
+            rig.rebuffer = false;
+            rig.target = 1 << 40;
+            rig
+        }
+
+        /// Steps until the core leaves Streaming; returns the last plan and
+        /// the ASRC frames rendered.
+        fn play_out(&mut self) -> (BlockPlan, u64) {
+            let mut frames = 0;
+            for _ in 0..10_000 {
+                let p = self.step();
+                frames += u64::from(p.render_frames);
+                if p.after != StreamState::Streaming {
+                    return (p, frames);
+                }
+            }
+            panic!("never left Streaming");
+        }
+    }
+
+    /// The plan that entered Streaming with `FinalSegment` is well formed:
+    /// from Priming, no rebind, no discard, a fade-in from the read
+    /// position, and the fade-out latched to `at`. A segment that ends in
+    /// the same block reports the last change (the event) as its cause.
+    fn assert_final_segment_entry(p: &BlockPlan, at: u64) {
+        assert_eq!(p.before, StreamState::Priming, "{p:?}");
+        if p.after == StreamState::Streaming {
+            assert_eq!(p.cause, Some(Cause::FinalSegment), "{p:?}");
+        } else {
+            assert!(p.render_frames > 0, "{p:?}");
+        }
+        assert_eq!(p.rebind, None);
+        assert_eq!(p.discard_to, None, "nothing discarded: {p:?}");
+        assert!(p.refill_history);
+        assert!(!p.rebuffered);
+        assert_eq!(p.zero_from, Some(at));
+        assert_eq!(p.level(0), 1);
+    }
+
+    #[test]
+    fn final_segment_after_rebuffer_from_streaming_plays_out_eos() {
+        for (b, rho) in [(48, 1.0), (480, 1.0), (128, 0.918_75), (1024, 1.000_3)] {
+            let mut rig = Rig::rebuffered(b);
+            rig.rho = rho;
+            rig.phi = 0.25;
+            let (r0, phi0) = (rig.r, rig.phi);
+            let at = rig.w;
+            assert!(at - r0 > 2000, "a real tail is buffered");
+            rig.push(eos(at));
+            let start = rig.levels.len();
+            let p = rig.step();
+            assert_final_segment_entry(&p, at);
+            let (last, frames) = rig.play_out();
+            let frames = frames + u64::from(p.render_frames);
+            assert_eq!(
+                (last.after, last.cause),
+                (StreamState::Idle, Some(Cause::EndOfStream)),
+                "b {b}"
+            );
+            assert_eq!(last.discard_after, Some(at));
+            assert_eq!(rig.r, at);
+            // Every frame from R to `at` was rendered: the level is 0 from
+            // the first output frame at or past `at`.
+            let z = out_frames_until(r0, phi0, rho, at);
+            assert_eq!(frames, z, "b {b}");
+            let tail = &rig.levels[start..];
+            assert_eq!(tail[0], 1, "fade-in from 0");
+            assert!(tail.contains(&96), "reached unity");
+            assert_eq!(tail[z as usize - 1], 1);
+            assert_eq!(tail[z as usize], 0);
+            assert_eq!(rig.max_step(), 1);
+            assert!(!rig.core.rebuffered_priming);
+            assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 1);
+            assert!(rig.plans.iter().all(|p| !p.underrun));
+        }
+    }
+
+    #[test]
+    fn final_segment_after_rebuffer_from_concealing_plays_out_reset() {
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        rig.write(5000);
+        rig.rebuffer = true;
+        rig.target = 1 << 40;
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Rebuffer))
+        );
+        rig.rebuffer = false;
+        let (r0, phi0) = (rig.r, rig.phi);
+        let at = rig.w;
+        rig.push(reset(at, 1, 44_100));
+        let p = rig.step();
+        assert_final_segment_entry(&p, at);
+        let (last, frames) = rig.play_out();
+        assert_eq!(
+            (last.after, last.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        let rb = last.rebind.unwrap();
+        assert_eq!(
+            (rb.generation, rb.fs_in, rb.new_session),
+            (1, 44_100, false)
+        );
+        assert_eq!(rig.r, at);
+        let frames = frames + u64::from(p.render_frames);
+        assert_eq!(frames, out_frames_until(r0, phi0, 1.0, at));
+        assert_eq!(rig.max_step(), 1);
+        // The rebound stream primes and exits normally.
+        assert!(!rig.core.rebuffered_priming);
+        rig.write(1000);
+        rig.target = 500;
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Streaming, Some(Cause::Primed))
+        );
+    }
+
+    #[test]
+    fn eos_during_latched_rebuffer_fade_dips_then_plays_out() {
+        let mut rig = Rig::streaming(48, 3000);
+        let start = rig.levels.len();
+        rig.rebuffer = true;
+        let p = rig.stream_block();
+        assert_eq!(
+            p.after,
+            StreamState::Streaming,
+            "B < F: the fade is latched"
+        );
+        assert_eq!(rig.core.fading_to, Some(Pending::Rebuffer));
+        rig.rebuffer = false;
+        rig.target = 1 << 40;
+        let at = rig.w;
+        rig.push(eos(at));
+        // The latched re-buffer fade keeps its timing and ends in Priming.
+        let mut p = rig.step();
+        while p.after == StreamState::Streaming {
+            p = rig.step();
+        }
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Rebuffer))
+        );
+        assert!(p.silent_frames > 0, "silence to the end of the block");
+        let p = rig.step();
+        assert_final_segment_entry(&p, at);
+        let (last, _) = rig.play_out();
+        assert_eq!(last.after, StreamState::Idle);
+        assert_eq!(rig.r, at);
+        let tail = &rig.levels[start..];
+        // The dip: F frames from unity to 0, silence, then a fade-in.
+        let first_drop = tail.iter().position(|&l| l < 96).unwrap();
+        let zero = tail.iter().position(|&l| l == 0).unwrap();
+        assert_eq!(zero - first_drop, 95);
+        let back = zero + tail[zero..].iter().position(|&l| l > 0).unwrap();
+        assert_eq!(back % 48, 0, "the fade-in starts a block");
+        assert!(tail[back..].contains(&96));
+        assert_eq!(rig.max_step(), 1);
+    }
+
+    #[test]
+    fn final_segment_waits_for_w_to_reach_at() {
+        let mut rig = Rig::rebuffered(480);
+        let r0 = rig.r;
+        // Ingest pushed the EOS after this block's snapshot.
+        let at = rig.w + 100;
+        rig.push(eos(at));
+        for _ in 0..3 {
+            let p = rig.step();
+            assert_eq!(p.after, StreamState::Priming);
+            assert_eq!(p.cause, None);
+            assert_eq!(p.discard_to, None);
+            assert_eq!(rig.r, r0);
+            assert_eq!(rig.core.pending_events(), 1);
+            assert!(rig.core.final_segment_pending());
+        }
+        rig.write(100);
+        let p = rig.step();
+        assert_final_segment_entry(&p, at);
+        let (last, _) = rig.play_out();
+        assert_eq!(last.after, StreamState::Idle);
+        assert_eq!(rig.r, at);
+    }
+
+    #[test]
+    fn foreign_reset_after_rebuffer_discards() {
+        let mut rig = Rig::rebuffered(480);
+        let at = rig.w;
+        rig.push(reset(at, 2, 48_000));
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        assert!(p.rebind.is_some_and(|b| b.new_session && b.generation == 2));
+        assert_eq!(p.discard_to, Some(Seek { to: at, phi: 0.0 }));
+        assert_eq!(p.render_frames, 0);
+        assert!(!rig.core.rebuffered_priming);
+        // An EOS of the new session is handled as in any Priming.
+        rig.write(100);
+        rig.push(eos(rig.w));
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Idle, Some(Cause::EndOfStream))
+        );
+        assert_eq!(p.render_frames, 0);
+    }
+
+    #[test]
+    fn short_final_segment_after_rebuffer_uses_min_of_ramps() {
+        for b in [48, 480] {
+            let mut rig = Rig::rebuffered(b);
+            // 150 output frames (< 2F): the fade-in and fade-out overlap.
+            let at = rig.r + 150;
+            rig.push(eos(at));
+            let start = rig.levels.len();
+            let p = rig.step();
+            assert_final_segment_entry(&p, at);
+            if p.after == StreamState::Streaming {
+                rig.play_out();
+            }
+            assert_eq!(rig.core.state(), StreamState::Idle);
+            let tail = &rig.levels[start..];
+            assert_eq!(*tail.iter().max().unwrap(), 75, "b {b}");
+            assert_eq!(tail.iter().filter(|&&l| l > 0).count(), 150);
+            assert_eq!(rig.max_step(), 1);
+            assert_eq!(rig.r, at);
+        }
+    }
+
+    #[test]
+    fn ordinary_priming_exit_while_w_below_at_plays_through() {
+        let mut rig = Rig::rebuffered(480);
+        rig.phi = 0.25;
+        rig.target = 100;
+        let (r0, phi0) = (rig.r, rig.phi);
+        let at = rig.w + 50;
+        rig.push(eos(at));
+        let t0 = rig.core.t;
+        let p = rig.step();
+        // A Start of Streaming, but with the final segment already latched
+        // from the position before any skip (6e253b applies no skip then).
+        assert_eq!(
+            (p.before, p.after),
+            (StreamState::Priming, StreamState::Streaming)
+        );
+        assert_eq!(p.cause, Some(Cause::Primed));
+        assert_eq!(p.discard_to, None);
+        assert_eq!(p.zero_from, Some(at));
+        let z = out_frames_until(r0, phi0, 1.0, at);
+        assert_eq!(rig.core.zero_at, Some(t0 + z));
+        rig.write(50);
+        let (last, frames) = rig.play_out();
+        assert_eq!(last.after, StreamState::Idle);
+        assert_eq!(frames + u64::from(p.render_frames), z);
+        assert_eq!(rig.r, at);
+        assert_eq!(rig.max_step(), 1);
+        assert!(
+            rig.plans
+                .iter()
+                .all(|p| p.cause != Some(Cause::FinalSegment))
+        );
+    }
+
+    #[test]
+    fn primed_exit_latches_the_final_segment_from_the_pre_skip_position() {
+        let mut rig = Rig::rebuffered(480);
+        rig.phi = 0.75;
+        rig.target = 100;
+        rig.rho = 1.000_3;
+        let (r0, phi0) = (rig.r, rig.phi);
+        let at = rig.w + 1;
+        rig.push(eos(at));
+        let t0 = rig.core.t;
+        let p = rig.step();
+        assert_eq!(p.cause, Some(Cause::Primed));
+        assert!(p.zero_from.is_some());
+        assert_eq!(p.discard_to, None);
+        let z = t0 + out_frames_until(r0, phi0, p.rho, at);
+        assert_eq!(rig.core.zero_at, Some(z));
+        assert_eq!(p.env.zero_at, Some(z));
+    }
+
+    #[test]
+    fn eos_then_reset_after_rebuffer_plays_out_then_primes() {
+        let mut rig = Rig::rebuffered(480);
+        let at1 = rig.w;
+        rig.push(eos(at1));
+        rig.write(700);
+        let at2 = rig.w;
+        rig.push(reset(at2, 1, 48_000));
+        let p = rig.step();
+        assert_final_segment_entry(&p, at1);
+        let (last, _) = rig.play_out();
+        assert_eq!(
+            (last.after, last.cause),
+            (StreamState::Idle, Some(Cause::EndOfStream))
+        );
+        assert_eq!(rig.r, at1);
+        assert_eq!(rig.core.pending_events(), 1);
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        assert!(p.rebind.is_some_and(|b| !b.new_session));
+        assert_eq!(p.discard_to, Some(Seek { to: at2, phi: 0.0 }));
+        assert!(!rig.core.rebuffered_priming);
+    }
+
+    #[test]
+    fn event_at_or_below_position_after_rebuffer_fade_discards() {
+        for ev in [0, 1] {
+            let mut rig = Rig::streaming(48, 3000);
+            rig.rebuffer = true;
+            assert_eq!(rig.stream_block().after, StreamState::Streaming);
+            rig.rebuffer = false;
+            rig.target = 1 << 40;
+            // Latched re-buffer fade; the event's `at` is passed by R.
+            let at = rig.r;
+            rig.push(if ev == 0 {
+                eos(at)
+            } else {
+                reset(at, 1, 48_000)
+            });
+            while rig.step().after == StreamState::Streaming {}
+            assert_eq!(rig.core.state(), StreamState::Priming);
+            assert!(rig.r > at);
+            rig.phi = 0.5;
+            let p = rig.step();
+            assert_eq!(p.render_frames, 0);
+            assert_eq!(p.discard_to, None);
+            if ev == 0 {
+                assert_eq!(
+                    (p.after, p.cause),
+                    (StreamState::Idle, Some(Cause::EndOfStream))
+                );
+            } else {
+                assert_eq!(
+                    (p.after, p.cause),
+                    (StreamState::Priming, Some(Cause::Reset))
+                );
+            }
+            assert!(!rig.core.rebuffered_priming);
+        }
+        // at = R exactly, φ > 0: at ≤ R + φ, so not a final segment.
+        let mut rig = Rig::rebuffered(480);
+        rig.phi = 0.5;
+        let at = rig.r;
+        rig.push(eos(at));
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Idle, Some(Cause::EndOfStream))
+        );
+        assert_eq!(p.render_frames, 0);
+        assert!(!p.refill_history, "never entered Streaming: {p:?}");
+        // at = R + 1 is past R + φ: a final segment of one frame.
+        let mut rig = Rig::rebuffered(480);
+        rig.phi = 0.5;
+        let at = rig.r + 1;
+        rig.push(eos(at));
+        let p = rig.step();
+        assert_eq!(p.cause, Some(Cause::EndOfStream));
+        assert_eq!(p.after, StreamState::Idle);
+        assert!(p.render_frames > 0, "{p:?}");
+        assert_eq!(rig.r, at);
+    }
+
+    #[test]
+    fn primed_exit_to_the_floor_streams_from_the_discarded_position() {
+        let mut rig = Rig::new(48_000, 480);
+        rig.write(50);
+        rig.push(reset(80, 1, 48_000));
+        rig.target = 10_000;
+        assert_eq!(rig.step().discard_to, Some(Seek { to: 50, phi: 0.0 }));
+        rig.phi = 0.5;
+        rig.write(1000);
+        rig.target = 500;
+        let p = rig.step();
+        assert_eq!(p.cause, Some(Cause::Primed));
+        assert_eq!(p.discard_to, Some(Seek { to: 80, phi: 0.0 }));
+        assert_eq!(rig.r, 80 + 480);
+        assert_eq!(p.level(0), 1);
+        // A front event latched in such a block would be timed from the
+        // discarded position: check the core's view directly.
+        let mut core = PlcCore::new(48_000);
+        assert_no_alloc(|| core.push_event(reset(80, 1, 48_000)));
+        let mut inp = BlockInput {
+            w: 50,
+            r: 50,
+            phi: 0.5,
+            rho: 1.0,
+            b: 480,
+            target_frames: 10_000,
+            h: H,
+            clocks_ready: true,
+            rebuffer: false,
+        };
+        let mut plan = assert_no_alloc(|| core.block(&inp));
+        assert_eq!(core.state(), StreamState::Priming);
+        plan.rebind = None;
+        inp.w = 1050;
+        inp.target_frames = 500;
+        let (mut r, mut phi, mut entered) = (50u64, 0.5f64, false);
+        assert_no_alloc(|| core.silent_exit(&inp, &mut plan, &mut r, &mut phi, &mut entered));
+        assert_eq!(core.state(), StreamState::Streaming);
+        assert!(entered);
+        assert_eq!(plan.discard_to, Some(Seek { to: 80, phi: 0.0 }));
+        assert_eq!((r, phi), (80, 0.0));
+    }
+
+    // ---- Output device (re)open (§5.6.2) ---------------------------------------
+
+    #[test]
+    fn rebuffer_then_device_open_then_eos_discards_the_tail() {
+        for held in [false, true] {
+            // Re-buffer, then reopen, then an EOS with at > R + φ (W ≥ at).
+            let mut rig = Rig::rebuffered(480);
+            rig.phi = 0.25;
+            let r0 = rig.r;
+            let at = rig.w;
+            assert!(at > r0 + 2000, "a real tail is buffered");
+            if held {
+                // The EOS was already held in the re-buffered Priming
+                // (snapshot before ingest's write) when the device reopened.
+                rig.w -= 10;
+                rig.push(eos(at));
+                assert_eq!(rig.step().after, StreamState::Priming);
+                rig.w += 10;
+            }
+            rig.core.on_device_open(48_000);
+            assert!(!rig.core.rebuffered_priming);
+            if !held {
+                rig.push(eos(at));
+            }
+            let start = rig.levels.len();
+            let p = rig.step();
+            // An ordinary Priming: discard to `at`, Idle, nothing played.
+            assert_eq!(
+                (p.before, p.after, p.cause),
+                (
+                    StreamState::Priming,
+                    StreamState::Idle,
+                    Some(Cause::EndOfStream)
+                )
+            );
+            assert_eq!(p.render_frames, 0);
+            assert!(!p.refill_history);
+            assert_eq!(p.discard_to, Some(Seek { to: at, phi: 0.0 }));
+            assert_eq!(rig.r, at);
+            assert!(rig.levels[start..].iter().all(|&l| l == 0));
+            assert!(
+                rig.plans
+                    .iter()
+                    .all(|p| p.cause != Some(Cause::FinalSegment))
+            );
+        }
+    }
+
+    #[test]
+    fn device_open_during_a_latched_final_segment_discards_it() {
+        // Streaming with a final segment latched: the reopen drops the fade
+        // and the EOS then discards as in Priming.
+        let mut rig = Rig::streaming(48, 3000);
+        let at = rig.w;
+        rig.push(eos(at));
+        assert_eq!(rig.step().after, StreamState::Streaming);
+        rig.core.on_device_open(48_000);
+        assert_eq!(rig.core.state(), StreamState::Priming);
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Idle, Some(Cause::EndOfStream))
+        );
+        assert_eq!(p.render_frames, 0);
+        assert_eq!(rig.r, at);
+    }
+
     // ---- Robustness ------------------------------------------------------------
 
     #[test]
@@ -2014,7 +2607,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct Coverage {
         states: [u64; 5],
-        causes: [u64; 7],
+        causes: [u64; 8],
+        device_opens: u64,
         restarts: u64,
         rebinds: u64,
         new_sessions: u64,
@@ -2034,6 +2628,7 @@ mod tests {
             Cause::EndOfStream => 4,
             Cause::Reset => 5,
             Cause::DebtLimit => 6,
+            Cause::FinalSegment => 7,
         }
     }
 
@@ -2042,7 +2637,8 @@ mod tests {
     /// TH-14 on the integer numerators and the structural invariants.
     fn run_random(seed: u64, fs_out: u32, b: u32, blocks: usize, cov: &mut Coverage) {
         let mut rng = Rng(seed ^ (u64::from(fs_out) << 20) ^ u64::from(b));
-        let f = fade_frames(fs_out);
+        let mut fs_out = fs_out;
+        let mut f = fade_frames(fs_out);
         let mut core = PlcCore::new(fs_out);
         let mut queue: VecDeque<IngestEvent> = VecDeque::new();
         let (mut w, mut r, mut phi) = (0u64, 0u64, 0.0f64);
@@ -2077,6 +2673,27 @@ mod tests {
         };
 
         for _ in 0..blocks {
+            // Output device (re)open between blocks, sometimes at a new rate.
+            if rng.permille(3) {
+                fs_out = [44_100, 48_000, 96_000][rng.below(3) as usize];
+                f = fade_frames(fs_out);
+                let before = core.state();
+                {
+                    let core = &mut core;
+                    assert_no_alloc(|| core.on_device_open(fs_out));
+                }
+                let want = match before {
+                    StreamState::Streaming | StreamState::Concealing => StreamState::Priming,
+                    s => s,
+                };
+                assert_eq!(core.state(), want);
+                assert_eq!(core.level(), 0);
+                assert_eq!(core.fade_len(), f);
+                assert!(!core.rebuffered_priming);
+                // The new device starts silent.
+                prev_level = 0;
+                cov.device_opens += 1;
+            }
             // Writer, before the snapshot.
             let ratio = f64::from(fs_in) / f64::from(fs_out);
             if silent_for > 0 {
@@ -2186,6 +2803,7 @@ mod tests {
                 rebuffer: rng.permille(10),
             };
             let before_gen = core.generation();
+            let flag_before = core.rebuffered_priming;
             let events: Vec<IngestEvent> = queue.drain(..).collect();
             {
                 let core = &mut core;
@@ -2230,6 +2848,24 @@ mod tests {
             );
             if plan.rebind.is_some() {
                 assert_ne!(plan.after, StreamState::Streaming, "{plan:?}");
+            }
+            // §5.5.3 final segment after a re-buffer: only from a Priming
+            // entered by a re-buffer, never with a rebind, no discard.
+            if plan.cause == Some(Cause::FinalSegment) {
+                assert!(flag_before, "{plan:?}");
+                assert_eq!(plan.before, StreamState::Priming);
+                assert_eq!(plan.rebind, None);
+                assert_eq!(plan.discard_to, None);
+                assert!(plan.refill_history && plan.zero_from.is_some());
+                assert!(!plan.rebuffered);
+            }
+            // The flag lives only in a Priming entered by a re-buffer, and
+            // is cleared by every Priming exit and every applied event.
+            if core.rebuffered_priming {
+                assert_eq!(plan.after, StreamState::Priming, "{plan:?}");
+                assert!(flag_before || plan.rebuffered, "{plan:?}");
+                assert!(plan.rebind.is_none(), "{plan:?}");
+                assert_ne!(plan.cause, Some(Cause::EndOfStream));
             }
             if let Some(g) = plan.restart_request {
                 assert_eq!(plan.before, StreamState::Concealing);
@@ -2341,12 +2977,14 @@ mod tests {
             total.rebinds += c.rebinds;
             total.new_sessions += c.new_sessions;
             total.multi_block_fades += c.multi_block_fades;
+            total.device_opens += c.device_opens;
         }
         // Every state and cause was exercised.
         assert!(total.states.iter().all(|&n| n > 0), "{total:?}");
         assert!(total.causes.iter().all(|&n| n > 0), "{total:?}");
         assert!(total.restarts > 0 && total.new_sessions > 0, "{total:?}");
         assert!(total.multi_block_fades > 0, "{total:?}");
+        assert!(total.device_opens > 0, "{total:?}");
         // Optional extra seed: LANMIXER_PLC_SEED=<u64>.
         if let Ok(s) = std::env::var("LANMIXER_PLC_SEED") {
             let seed: u64 = s
