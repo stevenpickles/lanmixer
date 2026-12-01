@@ -1,11 +1,12 @@
 ---
 title: "Triage: analysis utilities Gate 2 round 3 tightening (d24d2d)"
-status: "ready"
-rank: 490
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-antriage"
 created_at: "2026-12-01T16:28:39Z"
-updated_at: "2026-12-01T16:28:39Z"
+updated_at: "2026-12-01T16:54:55Z"
 ---
 ## Requirements
 
@@ -20,3 +21,6 @@ Non-blocking findings from Gate 2 round 3 of PR #14 (analysis utilities, story d
 
 - [ ] Items 1–4 done with tests; mutation sweep recorded in a note
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings clean with `--locked`
+
+## [claude] 2026-12-01 16:54 UTC · decision
+Gate 1: content authored by Fable during the parent story's Gate 2 review; treated as pre-reviewed (orchestrator decision).
