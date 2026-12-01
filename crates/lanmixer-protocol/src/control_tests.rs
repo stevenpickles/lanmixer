@@ -639,13 +639,29 @@ fn hostile_frames_allocate_little() {
     hello.push_str(&"[".repeat(1900));
     hello.push_str(&"]".repeat(1900));
     hello.push('}');
-    // (g) a valid hello followed by one ~3 KiB unknown key made of `\u0041`
-    // escapes: serde_json decodes it into its scratch buffer, which grows in
-    // every pass that reads the key.
-    let mut esc = HELLO.trim_end_matches('}').to_owned();
-    esc.push_str(",\"");
-    esc.push_str(&"\x5cu0041".repeat(500));
-    esc.push_str("\":1}");
+    // (g) a valid hello followed by one unknown key of 513 `\n` escapes, a
+    // literal run of 512, one more escape and a literal run of 1024. Every
+    // pass decodes the key into serde_json's scratch buffer, which doubles
+    // from 8 to 4096 bytes (9 reallocs per pass): the worst case for
+    // allocation, worse than nesting (8 per pass). Reaching all nine needs
+    // the buffer to grow in small steps, hence the escape between the runs.
+    let esc_key = format!(
+        "{}{}{}{}",
+        "\\n".repeat(513),
+        "a".repeat(512),
+        "\\n",
+        "b".repeat(1024)
+    );
+    let with_key = |m: &str| {
+        let mut p = m.trim_end_matches('}').to_owned();
+        p.push_str(&format!(r#","{esc_key}":1}}"#));
+        p
+    };
+    let esc = with_key(HELLO);
+    let bye_esc = with_key(BYE);
+    let ping_esc = with_key(PING);
+    let welcome_esc = with_key(WELCOME);
+    let format_esc = with_key(FORMAT);
     // (h) a goodbye with both retained strings plus a deeply nested unknown
     // field.
     let mut bye = BYE.trim_end_matches('}').to_owned();
@@ -661,7 +677,11 @@ fn hostile_frames_allocate_little() {
         ("foreign", foreign),
         ("hello", hello),
         ("hello_esc", esc),
+        ("welcome_esc", welcome_esc),
         ("goodbye", bye),
+        ("goodbye_esc", bye_esc),
+        ("ping_esc", ping_esc),
+        ("format_esc", format_esc),
     ] {
         let mut p = p.into_bytes();
         assert!(p.len() <= MAX_PAYLOAD, "{name}");
@@ -681,14 +701,21 @@ fn hostile_frames_allocate_little() {
         // A hello adds the version pass's vector, 4 retained `String`s and 3
         // owned output strings, and skips the deep field in three passes:
         // 14/24; with a long escaped unknown key instead, the scratch buffer
-        // grows in each pass (hello_esc 14/18). A goodbye retains two strings
-        // and owns two (reason, message) plus two passes' vectors, `type` and
-        // the skip stack (8/16). The old `Value` path made thousands of
-        // allocations here.
+        // grows in each pass (hello_esc 14/27, welcome 7/27, goodbye 8/18,
+        // ping and format_update 5/18). A goodbye retains `reason` and
+        // `message`; only `message` is owned (`reason` becomes an enum), plus
+        // two passes' vectors, `type` and the scratch buffer (8/16 nested).
+        // The old `Value` path made thousands of allocations here.
+        //
+        // The bounds are exact measurements, so they will change on a
+        // serde_json or toolchain bump; adjusting them then is expected.
         let (max_allocs, max_reallocs) = match name {
             "hello" => (14, 24),
-            "hello_esc" => (14, 18),
+            "hello_esc" => (14, 27),
+            "welcome_esc" => (7, 27),
             "goodbye" => (8, 16),
+            "goodbye_esc" => (8, 18),
+            "ping_esc" | "format_esc" => (5, 18),
             "foreign" | "dupes" | "wide" => (3, 0),
             "keys" => (5, 0),
             "deep" => (5, 16),

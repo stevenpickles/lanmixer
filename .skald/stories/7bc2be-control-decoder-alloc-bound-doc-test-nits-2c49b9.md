@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-allocnits"
 created_at: "2026-12-01T18:44:26Z"
-updated_at: "2026-12-01T18:51:39Z"
+updated_at: "2026-12-01T18:58:29Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Items 1-4 done in control.rs / control_tests.rs; no manifest, lock or SPEC chang
 3: hostile_frames_allocate_little gains hello_esc (valid hello + one ~3 KiB unknown key of 500 \u0041 escapes) and goodbye (BYE + 1900-deep unknown field), each with its own bound; the shared fallback is now unreachable!().
 Measured allocs/reallocs (identical debug and release, 4096 B frames) and asserted bounds: deep 5/16 (<=5/16), wide 3/0 (<=3/0), keys 5/0 (<=5/0), dupes 3/0 (<=3/0), foreign 3/0 (<=3/0), hello 14/24 (<=14/24), hello_esc 14/18 (<=14/18), goodbye 8/16 (<=8/16). Note my hello_esc shape differs from the reviewer's (14/27), so its reallocs are 18.
 4: tests/fuzz_seeds.rs runs and passes; seeds unaffected, nothing regenerated.
+
+## [sonnet-allocnits] 2026-12-01 18:58 UTC · handoff
+Gate 2 fixes: merged origin/dev; hostile_frames_allocate_little now asserts the reviewer's worst case (hello + key of 513 escaped newlines, 512 literals, one more escape, 1024 literals). Measured allocs/reallocs: hello_esc 14/27, welcome_esc 7/27, goodbye_esc 8/18, ping_esc 5/18, format_esc 5/18 (plus earlier deep 5/16, wide/dupes/foreign 3/0, keys 5/0, hello 14/24, goodbye 8/16). Module doc has the worst-case table, 9 reallocs per pass max (8 from nesting), accepted vs rejected-frame figures; goodbye comment fixed; exact-bounds-change-on-bump comment added. All gates clean --locked. Story stays in review.
