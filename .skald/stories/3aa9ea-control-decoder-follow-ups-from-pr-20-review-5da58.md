@@ -1,12 +1,12 @@
 ---
 title: "Control decoder follow-ups from PR #20 review (5da587)"
-status: "review"
-rank: 10
+status: "done"
+rank: 90
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-ctlfix"
 created_at: "2026-12-01T16:35:44Z"
-updated_at: "2026-12-01T17:17:36Z"
+updated_at: "2026-12-01T17:23:14Z"
 ---
 ## Requirements
 
@@ -30,3 +30,6 @@ Items 1-3 done in control.rs / control_tests.rs; fmt --check, clippy --workspace
 1. RawObject now keeps the first value of each declared key (bitmask `seen` over the KNOWN_FIELDS index, Vec::with_capacity(KNOWN_FIELDS.len())), skips repeats with IgnoredAny and records them in a `dups` mask; check_duplicates reads the mask (Pairs is now a small struct of first-values slice + mask), so DuplicateField is still reported for every declared field of the message type, while repeats of fields declared only by other messages are ignored without accumulating. A const assert guards KNOWN_FIELDS.len() <= 32. hostile_frames_allocate_little gained a 4 KiB `"os":"a",` run ending in a valid ping with the same bounds (allocs <= 4, reallocs <= 10). Measured (count_allocs, per 4096 B frame): deep 3 allocs / 8 reallocs; wide 2/0; keys 3/0; dupes 3/0 (was 451 allocs before the fix). New test repeated_declared_keys_keep_first_and_flag_own_duplicates pins own-field duplicates (seq, type, last_rtt_us with differing value types, hello os) and the ignored foreign `os` repeat in a ping.
 2. Module doc now states unknown fields are syntax-checked only; unknown_fields_are_syntax_checked_only pins that "x":1e999 and a lone surrogate "x":"\ud800" decode, and that real syntax errors still give MalformedJson.
 3. goodbye_reason_matching_is_exact_and_unknown_is_receivable pins "Timeout", "TIMEOUT", "unknown" and "from_the_future" all decode as GoodbyeReason::Unknown.
+
+## [fable] 2026-12-01 17:23 UTC · decision
+Gate 2 (Fable): APPROVE. 15,543 decode probes: DuplicateField for every declared field in every spelling; foreign keys ignored; bitmask sound; SPEC examples hold. Non-blocking follow-ups filed as e29aca.
