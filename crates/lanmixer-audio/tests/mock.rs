@@ -1,0 +1,921 @@
+//! Tests for the audio traits and the mock backend.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use lanmixer_audio::mock::{
+    MockCapture, MockCaptureParams, MockPlayback, MockPlaybackParams, Pacing, VirtualClock,
+    WavSink, WavSinkParams,
+};
+use lanmixer_audio::{
+    AudioCapture, AudioError, AudioPlayback, BlockInfo, DeviceInfo, StreamFormat,
+};
+use lanmixer_testkit::no_alloc::assert_no_alloc;
+
+const SECOND: u64 = 1_000_000_000;
+
+type Log = Arc<Mutex<Vec<(u64, Vec<f32>)>>>;
+
+/// Starts a capture whose callback records `(timestamp, samples)`.
+fn recording_capture(params: &MockCaptureParams, clock: &VirtualClock) -> (MockCapture, Log) {
+    let mut cap = MockCapture::new(params, &Pacing::Virtual(clock.clone())).unwrap();
+    let log: Log = Arc::default();
+    let l = Arc::clone(&log);
+    cap.start(Box::new(move |s, info| {
+        l.lock().unwrap().push((info.timestamp_ns, s.to_vec()));
+    }))
+    .unwrap();
+    (cap, log)
+}
+
+fn run_capture(params: &MockCaptureParams, duration_ns: u64) -> Vec<(u64, Vec<f32>)> {
+    let clock = VirtualClock::new();
+    let (_cap, log) = recording_capture(params, &clock);
+    clock.run_for(duration_ns);
+    log.lock().unwrap().clone()
+}
+
+fn ns_per_frame(rate: u32, drift_ppm: f64) -> f64 {
+    1e9 / (f64::from(rate) * (1.0 + drift_ppm * 1e-6))
+}
+
+fn temp_path(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join("lanmixer-audio-tests");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(format!("{name}-{}.wav", std::process::id()))
+}
+
+fn u32_at(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+
+fn u16_at(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes(b[i..i + 2].try_into().unwrap())
+}
+
+// ---- Traits and types -------------------------------------------------------
+
+#[test]
+fn trait_objects_and_types() {
+    let clock = VirtualClock::new();
+    let pacing = Pacing::Virtual(clock.clone());
+    let cap: Box<dyn AudioCapture + Send> =
+        Box::new(MockCapture::new(&MockCaptureParams::default(), &pacing).unwrap());
+    let play: Box<dyn AudioPlayback + Send> =
+        Box::new(MockPlayback::new(&MockPlaybackParams::default(), &pacing).unwrap());
+    assert_eq!(
+        cap.format(),
+        StreamFormat {
+            sample_rate: 48_000,
+            channels: 2
+        }
+    );
+    assert_eq!(cap.period_frames(), 480);
+    assert_eq!(play.period_frames(), 480);
+    assert!(cap.is_default());
+    assert!(!cap.name().is_empty() && !cap.id().is_empty());
+    assert_eq!(BlockInfo::new(7).timestamp_ns, 7);
+
+    let e = MockCaptureParams {
+        block_frames: 2000,
+        ..Default::default()
+    }
+    .validate()
+    .unwrap_err();
+    assert!(matches!(
+        e,
+        AudioError::InvalidParameter {
+            name: "block_frames",
+            ..
+        }
+    ));
+    assert!(
+        e.to_string()
+            .starts_with("block_frames: 2000 is outside 16..=1920")
+    );
+}
+
+#[test]
+fn lifecycle_start_stop_drop() {
+    let clock = VirtualClock::new();
+    let pacing = Pacing::Virtual(clock.clone());
+    let mut cap = MockCapture::new(&MockCaptureParams::default(), &pacing).unwrap();
+    let count = Arc::new(AtomicU64::new(0));
+
+    // Stopping a never-started stream is fine; it is then single-use.
+    let mut idle = MockCapture::new(&MockCaptureParams::default(), &pacing).unwrap();
+    idle.stop().unwrap();
+    assert!(matches!(
+        idle.start(Box::new(|_, _| {})),
+        Err(AudioError::Stopped)
+    ));
+
+    let c = Arc::clone(&count);
+    cap.start(Box::new(move |_, _| {
+        c.fetch_add(1, Ordering::Relaxed);
+    }))
+    .unwrap();
+    assert!(matches!(
+        cap.start(Box::new(|_, _| {})),
+        Err(AudioError::AlreadyStarted)
+    ));
+    clock.run_for(SECOND / 10);
+    assert_eq!(count.load(Ordering::Relaxed), 10);
+
+    cap.stop().unwrap();
+    // The callback has been dropped: only the test holds `count` now.
+    assert_eq!(Arc::strong_count(&count), 1);
+    assert_eq!(clock.run_for(SECOND), 0);
+    assert_eq!(count.load(Ordering::Relaxed), 10);
+    cap.stop().unwrap();
+    assert!(matches!(
+        cap.start(Box::new(|_, _| {})),
+        Err(AudioError::Stopped)
+    ));
+
+    // Drop while running: no further callbacks.
+    let mut play = MockPlayback::new(&MockPlaybackParams::default(), &pacing).unwrap();
+    let c = Arc::clone(&count);
+    play.start(Box::new(move |out, _| {
+        out.fill(0.0);
+        c.fetch_add(1, Ordering::Relaxed);
+    }))
+    .unwrap();
+    clock.run_for(SECOND / 100);
+    let before = count.load(Ordering::Relaxed);
+    assert!(before > 10);
+    drop(play);
+    assert_eq!(Arc::strong_count(&count), 1);
+    assert_eq!(clock.run_for(SECOND), 0);
+    assert_eq!(count.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn stop_from_another_callback() {
+    let clock = VirtualClock::new();
+    let pacing = Pacing::Virtual(clock.clone());
+    let cap = Arc::new(Mutex::new(
+        MockCapture::new(&MockCaptureParams::default(), &pacing).unwrap(),
+    ));
+    let count = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&count);
+    cap.lock()
+        .unwrap()
+        .start(Box::new(move |_, _| {
+            c.fetch_add(1, Ordering::Relaxed);
+        }))
+        .unwrap();
+    let mut play = MockPlayback::new(&MockPlaybackParams::default(), &pacing).unwrap();
+    let cap2 = Arc::clone(&cap);
+    play.start(Box::new(move |out, info| {
+        out.fill(0.0);
+        if info.timestamp_ns == 50_000_000 {
+            cap2.lock().unwrap().stop().unwrap();
+        }
+    }))
+    .unwrap();
+    clock.run_for(SECOND / 10);
+    // Captures at 10..=50 ms fire (capture before playback at 50 ms).
+    assert_eq!(count.load(Ordering::Relaxed), 5);
+}
+
+#[test]
+#[should_panic(expected = "re-entrantly")]
+fn reentrant_run_panics() {
+    let clock = VirtualClock::new();
+    let inner = clock.clone();
+    let mut cap = MockCapture::new(
+        &MockCaptureParams::default(),
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    cap.start(Box::new(move |_, _| {
+        inner.run_for(1);
+    }))
+    .unwrap();
+    clock.run_for(SECOND);
+}
+
+// ---- Parameter validation ---------------------------------------------------
+
+#[test]
+fn capture_params_ranges() {
+    let ok = MockCaptureParams::default();
+    assert!(ok.validate().is_ok());
+    let bad = |p: MockCaptureParams, name: &str| match p.validate() {
+        Err(AudioError::InvalidParameter { name: n, .. }) => assert_eq!(n, name, "{p:?}"),
+        other => panic!("{p:?}: expected {name} error, got {other:?}"),
+    };
+    let good = |p: MockCaptureParams| assert!(p.validate().is_ok(), "{p:?}");
+
+    for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+        good(MockCaptureParams {
+            sample_rate: rate,
+            ..ok
+        });
+    }
+    for rate in [0, 8_000, 32_000, 47_999, 384_000] {
+        bad(
+            MockCaptureParams {
+                sample_rate: rate,
+                ..ok
+            },
+            "sample_rate",
+        );
+    }
+    good(MockCaptureParams { channels: 1, ..ok });
+    bad(MockCaptureParams { channels: 0, ..ok }, "channels");
+    bad(MockCaptureParams { channels: 3, ..ok }, "channels");
+    for f in [1.0, 20_000.0] {
+        good(MockCaptureParams {
+            frequency_hz: f,
+            ..ok
+        });
+    }
+    for f in [0.99, 20_000.1, f64::NAN, f64::INFINITY] {
+        bad(
+            MockCaptureParams {
+                frequency_hz: f,
+                ..ok
+            },
+            "frequency_hz",
+        );
+    }
+    for l in [-120.0, 0.0] {
+        good(MockCaptureParams {
+            level_dbfs: l,
+            ..ok
+        });
+    }
+    for l in [-120.1, 0.1, f64::NAN] {
+        bad(
+            MockCaptureParams {
+                level_dbfs: l,
+                ..ok
+            },
+            "level_dbfs",
+        );
+    }
+    for d in [-1000.0, 1000.0] {
+        good(MockCaptureParams { drift_ppm: d, ..ok });
+    }
+    for d in [-1000.1, 1000.1, f64::NAN] {
+        bad(MockCaptureParams { drift_ppm: d, ..ok }, "drift_ppm");
+    }
+    // block_frames: 16-4096 and <= 40 ms.
+    for (rate, max) in [
+        (44_100, 1764),
+        (48_000, 1920),
+        (88_200, 3528),
+        (96_000, 3840),
+        (176_400, 4096),
+        (192_000, 4096),
+    ] {
+        good(MockCaptureParams {
+            sample_rate: rate,
+            block_frames: 16,
+            ..ok
+        });
+        good(MockCaptureParams {
+            sample_rate: rate,
+            block_frames: max,
+            ..ok
+        });
+        bad(
+            MockCaptureParams {
+                sample_rate: rate,
+                block_frames: max + 1,
+                ..ok
+            },
+            "block_frames",
+        );
+        bad(
+            MockCaptureParams {
+                sample_rate: rate,
+                block_frames: 15,
+                ..ok
+            },
+            "block_frames",
+        );
+    }
+    good(MockCaptureParams {
+        jitter_ns: 40_000_000,
+        ..ok
+    });
+    bad(
+        MockCaptureParams {
+            jitter_ns: 40_000_001,
+            ..ok
+        },
+        "jitter_ns",
+    );
+    // Constructors reject too.
+    let clock = Pacing::Virtual(VirtualClock::new());
+    assert!(
+        MockCapture::new(
+            &MockCaptureParams {
+                block_frames: 4097,
+                ..ok
+            },
+            &clock
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn playback_and_wav_params_ranges() {
+    let pacing = Pacing::Virtual(VirtualClock::new());
+    let ok = MockPlaybackParams::default();
+    for ch in [1, 32] {
+        assert!(MockPlayback::new(&MockPlaybackParams { channels: ch, ..ok }, &pacing).is_ok());
+    }
+    for p in [
+        MockPlaybackParams { channels: 0, ..ok },
+        MockPlaybackParams { channels: 33, ..ok },
+        MockPlaybackParams {
+            sample_rate: 22_050,
+            ..ok
+        },
+        MockPlaybackParams {
+            block_frames: 1921,
+            ..ok
+        },
+        MockPlaybackParams {
+            block_frames: 15,
+            ..ok
+        },
+        MockPlaybackParams {
+            drift_ppm: 2000.0,
+            ..ok
+        },
+        MockPlaybackParams {
+            jitter_ns: u64::MAX,
+            ..ok
+        },
+    ] {
+        assert!(MockPlayback::new(&p, &pacing).is_err(), "{p:?}");
+    }
+
+    let path = temp_path("invalid-params");
+    let _ = std::fs::remove_file(&path);
+    for (rate, frames) in [(48_000, 1921), (44_100, 1765), (48_000, 15), (12_345, 480)] {
+        let r = WavSink::open(
+            WavSinkParams {
+                path: path.clone(),
+                sample_rate: rate,
+                block_frames: frames,
+            },
+            &pacing,
+        );
+        assert!(
+            matches!(r, Err(AudioError::InvalidParameter { .. })),
+            "{rate} {frames}"
+        );
+    }
+    assert!(!path.exists(), "invalid params must not create the file");
+    assert!(
+        WavSink::open(
+            WavSinkParams {
+                path: PathBuf::new(),
+                sample_rate: 48_000,
+                block_frames: 480
+            },
+            &pacing
+        )
+        .is_err()
+    );
+}
+
+// ---- Virtual clock and scheduler --------------------------------------------
+
+#[test]
+fn virtual_clock_basics() {
+    let clock = VirtualClock::new();
+    assert_eq!(clock.now_ns(), 0);
+    assert_eq!(clock.run_for(5), 0);
+    assert_eq!(clock.now_ns(), 5);
+    clock.run_until(3);
+    assert_eq!(clock.now_ns(), 5, "time never moves backwards");
+    let other = clock.clone();
+    other.run_until(100);
+    assert_eq!(clock.now_ns(), 100, "clones share one timeline");
+
+    // A stream started later is scheduled from the current time, and
+    // `now_ns` inside a callback equals the block timestamp.
+    let (_cap, log) = recording_capture(&MockCaptureParams::default(), &clock);
+    let inner = clock.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = Arc::clone(&seen);
+    let mut cap2 = MockCapture::new(
+        &MockCaptureParams::default(),
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    cap2.start(Box::new(move |_, info| {
+        s.lock().unwrap().push((info.timestamp_ns, inner.now_ns()));
+    }))
+    .unwrap();
+    assert_eq!(clock.run_until(100 + 10_000_000), 2);
+    assert_eq!(log.lock().unwrap()[0].0, 10_000_100);
+    assert_eq!(*seen.lock().unwrap(), vec![(10_000_100, 10_000_100)]);
+    assert_eq!(clock.now_ns(), 10_000_100);
+}
+
+#[test]
+fn tie_break_is_capture_first_then_creation_order() {
+    let clock = VirtualClock::new();
+    let pacing = Pacing::Virtual(clock.clone());
+    let order = Arc::new(Mutex::new(Vec::new()));
+    // Created in the order: playback, capture A, capture B. All 480 frames
+    // at 48 kHz: captures at (k+1)*10 ms, playback at k*10 ms.
+    let mut play = MockPlayback::new(&MockPlaybackParams::default(), &pacing).unwrap();
+    let mut a = MockCapture::new(&MockCaptureParams::default(), &pacing).unwrap();
+    let mut b = MockCapture::new(&MockCaptureParams::default(), &pacing).unwrap();
+    let o = Arc::clone(&order);
+    play.start(Box::new(move |out, i| {
+        out.fill(0.0);
+        o.lock().unwrap().push(("P", i.timestamp_ns));
+    }))
+    .unwrap();
+    // Start B before A: creation order, not start order, breaks ties.
+    let o = Arc::clone(&order);
+    b.start(Box::new(move |_, i| {
+        o.lock().unwrap().push(("B", i.timestamp_ns))
+    }))
+    .unwrap();
+    let o = Arc::clone(&order);
+    a.start(Box::new(move |_, i| {
+        o.lock().unwrap().push(("A", i.timestamp_ns))
+    }))
+    .unwrap();
+    clock.run_until(20_000_000);
+    let ms = 1_000_000;
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec![
+            ("P", 0),
+            ("A", 10 * ms),
+            ("B", 10 * ms),
+            ("P", 10 * ms),
+            ("A", 20 * ms),
+            ("B", 20 * ms),
+            ("P", 20 * ms),
+        ]
+    );
+}
+
+/// Records the order of capture and render events and compares it with an
+/// independent merge of the expected schedules.
+fn check_interleave(capture_frames: u32, render_frames: u32) {
+    let clock = VirtualClock::new();
+    let pacing = Pacing::Virtual(clock.clone());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut cap = MockCapture::new(
+        &MockCaptureParams {
+            block_frames: capture_frames,
+            ..Default::default()
+        },
+        &pacing,
+    )
+    .unwrap();
+    let mut play = MockPlayback::new(
+        &MockPlaybackParams {
+            block_frames: render_frames,
+            ..Default::default()
+        },
+        &pacing,
+    )
+    .unwrap();
+    // Capture counts frames; render checks it sees every capture due at or
+    // before its own instant.
+    let captured = Arc::new(AtomicU64::new(0));
+    let (e, c) = (Arc::clone(&events), Arc::clone(&captured));
+    play.start(Box::new(move |out, i| {
+        assert_eq!(out.len(), render_frames as usize * 2);
+        out.fill(0.0);
+        e.lock()
+            .unwrap()
+            .push((i.timestamp_ns, 1u8, c.load(Ordering::Relaxed)));
+    }))
+    .unwrap();
+    let (e, c) = (Arc::clone(&events), Arc::clone(&captured));
+    cap.start(Box::new(move |s, i| {
+        assert_eq!(s.len(), capture_frames as usize * 2);
+        let n = c.fetch_add(s.len() as u64 / 2, Ordering::Relaxed) + s.len() as u64 / 2;
+        e.lock().unwrap().push((i.timestamp_ns, 0u8, n));
+    }))
+    .unwrap();
+
+    let horizon = SECOND / 2;
+    clock.run_until(horizon);
+
+    // Independent expectation in integer math (48 kHz, no drift).
+    let at = |frames: u64| (frames * SECOND + 24_000) / 48_000;
+    let mut expected = Vec::new();
+    for k in 0.. {
+        let t = at((k + 1) * u64::from(capture_frames));
+        if t > horizon {
+            break;
+        }
+        expected.push((t, 0u8));
+    }
+    for k in 0.. {
+        let t = at(k * u64::from(render_frames));
+        if t > horizon {
+            break;
+        }
+        expected.push((t, 1u8));
+    }
+    expected.sort_unstable();
+    let got = events.lock().unwrap().clone();
+    let got_order: Vec<(u64, u8)> = got.iter().map(|&(t, kind, _)| (t, kind)).collect();
+    assert_eq!(got_order, expected);
+    // Each render sees exactly the frames captured at or before it.
+    for &(t, kind, n) in &got {
+        if kind == 1 {
+            let due = expected
+                .iter()
+                .filter(|&&(tc, k)| k == 0 && tc <= t)
+                .count() as u64;
+            assert_eq!(n, due * u64::from(capture_frames), "render at {t}");
+        }
+    }
+}
+
+#[test]
+fn interleave_capture_480_render_128() {
+    check_interleave(480, 128);
+}
+
+#[test]
+fn interleave_capture_48_render_1024() {
+    check_interleave(48, 1024);
+}
+
+// ---- Determinism, timing and samples ----------------------------------------
+
+#[test]
+fn same_seed_is_bit_identical_and_seed_changes_jitter() {
+    let p = MockCaptureParams {
+        jitter_ns: 3_000_000,
+        drift_ppm: 37.5,
+        block_frames: 128,
+        seed: 1234,
+        ..Default::default()
+    };
+    let a = run_capture(&p, SECOND);
+    let b = run_capture(&p, SECOND);
+    assert!(!a.is_empty());
+    assert_eq!(a.len(), b.len());
+    for ((ta, sa), (tb, sb)) in a.iter().zip(&b) {
+        assert_eq!(ta, tb);
+        let bits = |s: &[f32]| s.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(sa), bits(sb));
+    }
+    let c = run_capture(&MockCaptureParams { seed: 1235, ..p }, SECOND);
+    let ta: Vec<u64> = a.iter().map(|x| x.0).collect();
+    let tc: Vec<u64> = c.iter().map(|x| x.0).collect();
+    assert_ne!(ta, tc, "different seed with jitter must change timestamps");
+}
+
+#[test]
+fn drift_60s_frame_count_is_computed_not_accumulated() {
+    let p = MockCaptureParams {
+        drift_ppm: 100.0,
+        block_frames: 480,
+        ..Default::default()
+    };
+    let clock = VirtualClock::new();
+    let mut cap = MockCapture::new(&p, &Pacing::Virtual(clock.clone())).unwrap();
+    let frames = Arc::new(AtomicU64::new(0));
+    let stamps = Arc::new(Mutex::new(Vec::with_capacity(7000)));
+    let (f, s) = (Arc::clone(&frames), Arc::clone(&stamps));
+    cap.start(Box::new(move |x, i| {
+        f.fetch_add(x.len() as u64 / 2, Ordering::Relaxed);
+        s.lock().unwrap().push(i.timestamp_ns);
+    }))
+    .unwrap();
+    clock.run_for(60 * SECOND);
+    let n = frames.load(Ordering::Relaxed);
+    let expected: u64 = 2_880_288; // 48000 * 60 * 1.0001
+    assert!(n.abs_diff(expected) <= 480, "{n} frames");
+
+    // Every timestamp is exactly the closed-form ideal for its block.
+    let npf = ns_per_frame(48_000, 100.0);
+    for (k, &t) in stamps.lock().unwrap().iter().enumerate() {
+        let ideal = ((k as f64 + 1.0) * 480.0 * npf).round() as u64;
+        assert_eq!(t, ideal, "block {k}");
+    }
+}
+
+#[test]
+fn jitter_moves_timestamps_only() {
+    let base = MockCaptureParams {
+        block_frames: 64,
+        drift_ppm: -250.0,
+        seed: 99,
+        ..Default::default()
+    };
+    let jitter = 2_000_000; // > one 64-frame block (1.33 ms): forces clamping
+    let plain = run_capture(&base, 2 * SECOND);
+    let jittered = run_capture(
+        &MockCaptureParams {
+            jitter_ns: jitter,
+            ..base
+        },
+        2 * SECOND + jitter,
+    );
+    assert!(jittered.len() >= plain.len());
+    let npf = ns_per_frame(48_000, -250.0);
+    let mut prev = 0;
+    let mut moved = 0;
+    for (k, ((tp, sp), (tj, sj))) in plain.iter().zip(&jittered).enumerate() {
+        let ideal = ((k as f64 + 1.0) * 64.0 * npf).round() as u64;
+        assert_eq!(*tp, ideal);
+        assert!(*tj >= ideal && *tj <= ideal + jitter, "block {k}");
+        assert!(*tj >= prev, "monotone");
+        prev = *tj;
+        moved += usize::from(tj != tp);
+        assert_eq!(sp, sj, "samples unchanged by jitter");
+    }
+    assert!(moved > plain.len() / 2);
+}
+
+#[test]
+fn sine_samples_match_formula() {
+    let p = MockCaptureParams {
+        channels: 2,
+        frequency_hz: 1000.0,
+        level_dbfs: -6.0,
+        block_frames: 100,
+        seed: 5,
+        ..Default::default()
+    };
+    let blocks = run_capture(&p, SECOND / 10);
+    let samples: Vec<f32> = blocks.iter().flat_map(|b| b.1.iter().copied()).collect();
+    assert_eq!(samples.len(), 4800 * 2);
+    let amp = 10f64.powf(-6.0 / 20.0);
+    // 1 kHz at 48 kHz has a 48-frame period.
+    let (frames, rest) = samples.as_chunks::<2>();
+    assert!(rest.is_empty());
+    for (n, [l, r]) in frames.iter().enumerate() {
+        assert_eq!(l.to_bits(), r.to_bits(), "channels identical");
+        assert!(f64::from(*l).abs() <= amp + 1e-6);
+        if n >= 48 {
+            assert!((l - frames[n - 48][0]).abs() < 1e-5);
+        }
+    }
+    let peak = samples.iter().fold(0f32, |m, x| m.max(x.abs()));
+    assert!((f64::from(peak) - amp).abs() < 0.01);
+}
+
+// ---- Performance and RT ------------------------------------------------------
+
+#[test]
+fn sixty_virtual_seconds_run_fast() {
+    let clock = VirtualClock::new();
+    let pacing = Pacing::Virtual(clock.clone());
+    let mut cap = MockCapture::new(
+        &MockCaptureParams {
+            block_frames: 48,
+            ..Default::default()
+        },
+        &pacing,
+    )
+    .unwrap();
+    let mut play = MockPlayback::new(
+        &MockPlaybackParams {
+            block_frames: 128,
+            ..Default::default()
+        },
+        &pacing,
+    )
+    .unwrap();
+    let sum = Arc::new(AtomicU64::new(0));
+    let s = Arc::clone(&sum);
+    cap.start(Box::new(move |x, _| {
+        s.fetch_add(x.len() as u64, Ordering::Relaxed);
+    }))
+    .unwrap();
+    play.start(Box::new(|out, _| out.fill(0.25))).unwrap();
+    let t = Instant::now();
+    let fired = clock.run_for(60 * SECOND);
+    let elapsed = t.elapsed();
+    assert_eq!(fired, 60_000 + 22_501);
+    assert_eq!(sum.load(Ordering::Relaxed), 2_880_000 * 2);
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+}
+
+#[test]
+fn steady_state_stepping_is_allocation_free() {
+    let clock = VirtualClock::new();
+    let pacing = Pacing::Virtual(clock.clone());
+    let mut cap = MockCapture::new(
+        &MockCaptureParams {
+            jitter_ns: 500_000,
+            drift_ppm: 50.0,
+            ..Default::default()
+        },
+        &pacing,
+    )
+    .unwrap();
+    let mut play = MockPlayback::new(
+        &MockPlaybackParams {
+            block_frames: 128,
+            channels: 8,
+            jitter_ns: 100_000,
+            ..Default::default()
+        },
+        &pacing,
+    )
+    .unwrap();
+    let wav_path = temp_path("no-alloc");
+    let mut wav = WavSink::open(
+        WavSinkParams {
+            path: wav_path.clone(),
+            sample_rate: 48_000,
+            block_frames: 256,
+        },
+        &pacing,
+    )
+    .unwrap();
+    let level = Arc::new(AtomicU64::new(0));
+    let l = Arc::clone(&level);
+    cap.start(Box::new(move |x, _| {
+        let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        l.store(u64::from(peak.to_bits()), Ordering::Relaxed);
+    }))
+    .unwrap();
+    let taps = Arc::new(AtomicU64::new(0));
+    let t = Arc::clone(&taps);
+    play.set_output_tap(Box::new(move |x, _| {
+        t.fetch_add(x.len() as u64, Ordering::Relaxed);
+    }));
+    play.start(Box::new(|out, _| out.fill(0.1))).unwrap();
+    wav.start(Box::new(|out, _| out.fill(-0.1))).unwrap();
+
+    clock.run_for(SECOND / 10); // warm-up
+    let fired = assert_no_alloc(|| clock.run_for(SECOND));
+    assert!(fired > 500);
+    assert!(taps.load(Ordering::Relaxed) > 0);
+    assert_ne!(level.load(Ordering::Relaxed), 0);
+    wav.stop().unwrap();
+    let _ = std::fs::remove_file(wav_path);
+}
+
+// ---- WAV sink ----------------------------------------------------------------
+
+#[test]
+fn wav_sink_writes_and_finalizes_header() {
+    let path = temp_path("virtual");
+    let clock = VirtualClock::new();
+    let mut sink = WavSink::open(
+        WavSinkParams {
+            path: path.clone(),
+            sample_rate: 44_100,
+            block_frames: 441,
+        },
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        sink.format(),
+        StreamFormat {
+            sample_rate: 44_100,
+            channels: 2
+        }
+    );
+    assert_eq!(sink.period_frames(), 441);
+    assert_eq!(sink.id(), path.display().to_string());
+
+    // Header on open, with placeholder sizes.
+    let header = std::fs::read(&path).unwrap();
+    assert_eq!(header.len(), 58);
+    assert_eq!(&header[0..4], b"RIFF");
+    assert_eq!(u32_at(&header, 54), 0);
+
+    let mut block = 0u32;
+    sink.start(Box::new(move |out, _| {
+        for (i, [l, r]) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *l = block as f32;
+            *r = -(i as f32);
+        }
+        block += 1;
+    }))
+    .unwrap();
+    // Blocks at 0, 10, ..., 90 ms: 10 blocks.
+    clock.run_until(95_000_000);
+    sink.stop().unwrap();
+
+    let b = std::fs::read(&path).unwrap();
+    let frames = 10 * 441;
+    let data = frames * 2 * 4;
+    assert_eq!(b.len(), 58 + data);
+    assert_eq!(&b[0..4], b"RIFF");
+    assert_eq!(u32_at(&b, 4) as usize, b.len() - 8);
+    assert_eq!(&b[8..16], b"WAVEfmt ");
+    assert_eq!(u32_at(&b, 16), 18);
+    assert_eq!(u16_at(&b, 20), 3, "IEEE float");
+    assert_eq!(u16_at(&b, 22), 2, "channels");
+    assert_eq!(u32_at(&b, 24), 44_100);
+    assert_eq!(u32_at(&b, 28), 44_100 * 8, "byte rate");
+    assert_eq!(u16_at(&b, 32), 8, "block align");
+    assert_eq!(u16_at(&b, 34), 32, "bits");
+    assert_eq!(u16_at(&b, 36), 0, "cbSize");
+    assert_eq!(&b[38..42], b"fact");
+    assert_eq!(u32_at(&b, 42), 4);
+    assert_eq!(u32_at(&b, 46) as usize, frames);
+    assert_eq!(&b[50..54], b"data");
+    assert_eq!(u32_at(&b, 54) as usize, data);
+    let sample = |i: usize| f32::from_le_bytes(b[58 + i * 4..62 + i * 4].try_into().unwrap());
+    assert_eq!(sample(0), 0.0);
+    assert_eq!(sample(3), -1.0);
+    let last_frame = frames - 1;
+    assert_eq!(sample(last_frame * 2), 9.0);
+    assert_eq!(sample(last_frame * 2 + 1), -440.0);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn wav_sink_drop_finalizes() {
+    let path = temp_path("drop");
+    let clock = VirtualClock::new();
+    let mut sink = WavSink::open(
+        WavSinkParams {
+            path: path.clone(),
+            sample_rate: 48_000,
+            block_frames: 480,
+        },
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    sink.start(Box::new(|out, _| out.fill(0.5))).unwrap();
+    clock.run_until(5_000_000); // one block at t = 0
+    drop(sink);
+    let b = std::fs::read(&path).unwrap();
+    assert_eq!(u32_at(&b, 54), 480 * 8);
+    assert_eq!(u32_at(&b, 4) as usize, b.len() - 8);
+    let _ = std::fs::remove_file(path);
+}
+
+// ---- Wall-clock driver (smoke) ----------------------------------------------
+
+#[test]
+fn wall_clock_driver_smoke() {
+    let mut cap = MockCapture::new(
+        &MockCaptureParams {
+            block_frames: 240,
+            drift_ppm: 1000.0,
+            ..Default::default()
+        },
+        &Pacing::WallClock,
+    )
+    .unwrap();
+    let path = temp_path("wall");
+    let mut sink = WavSink::open(
+        WavSinkParams {
+            path: path.clone(),
+            sample_rate: 48_000,
+            block_frames: 480,
+        },
+        &Pacing::WallClock,
+    )
+    .unwrap();
+
+    let stamps = Arc::new(Mutex::new(Vec::new()));
+    let s = Arc::clone(&stamps);
+    let thread = Arc::new(Mutex::new(None));
+    let th = Arc::clone(&thread);
+    cap.start(Box::new(move |x, i| {
+        assert_eq!(x.len(), 480);
+        s.lock().unwrap().push(i.timestamp_ns);
+        *th.lock().unwrap() = Some(std::thread::current().id());
+    }))
+    .unwrap();
+    sink.start(Box::new(|out, _| out.fill(0.25))).unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    cap.stop().unwrap();
+    sink.stop().unwrap();
+
+    let n = stamps.lock().unwrap().len();
+    // ~24 blocks of 5 ms in 120 ms; be lenient for loaded CI machines.
+    assert!((3..=40).contains(&n), "{n} blocks");
+    assert!(stamps.lock().unwrap().is_sorted());
+    assert_ne!(
+        thread.lock().unwrap().unwrap(),
+        std::thread::current().id(),
+        "callbacks run on the driver thread"
+    );
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(stamps.lock().unwrap().len(), n, "no callbacks after stop");
+
+    let b = std::fs::read(&path).unwrap();
+    let data = u32_at(&b, 54) as usize;
+    assert!(data > 0 && data.is_multiple_of(480 * 8), "{data}");
+    assert_eq!(b.len(), 58 + data);
+    assert_eq!(f32::from_le_bytes(b[58..62].try_into().unwrap()), 0.25);
+    let _ = std::fs::remove_file(path);
+}

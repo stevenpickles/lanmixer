@@ -19,7 +19,8 @@ fn ring_paths_do_not_allocate() {
             assert_eq!(c.skip(10), 10);
             assert!(p.push_with(50, |i| [i as f32; 2]));
             assert!(p.push_zeros(0));
-            assert_eq!(c.skip(1000), 55);
+            assert!(p.push_zeros(5));
+            assert_eq!(c.skip(1000), 60);
         }
     });
 }

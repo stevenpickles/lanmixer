@@ -8,17 +8,22 @@
 //! indistinguishable from floats once parsed, so they report
 //! [`ProtocolError::NotInteger`] rather than an out-of-range error. Both map
 //! to `protocol_error`.
+//!
+//! Values of unknown fields are skipped with `IgnoredAny`, which allocates
+//! almost nothing and is iterative, so serde_json's 128-level recursion limit
+//! does not apply to them; the 4096 B frame cap bounds their depth instead.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::Number;
 
 /// Maximum control frame payload in bytes (SPEC §4.A.1).
 pub const MAX_PAYLOAD: usize = 4096;
 /// The only supported protocol version.
 pub const PROTOCOL_VERSION: u32 = 1;
-/// Maximum `goodbye.message` length in characters.
+/// Maximum `goodbye.message` length in characters. The message must also
+/// contain no C0 control characters (U+0000..=U+001F).
 pub const MAX_GOODBYE_MESSAGE_CHARS: usize = 256;
 
 /// Reason code carried by `goodbye` (SPEC §4.A.3).
@@ -195,6 +200,8 @@ pub enum EncodeError {
     PayloadTooLarge(usize),
     /// `GoodbyeReason::Unknown` is receive-only.
     UnsendableReason,
+    /// A field breaks the stateless rules the decoder enforces.
+    InvalidField(&'static str),
     /// Serialization failed (not expected for these types).
     Serialize,
 }
@@ -204,6 +211,7 @@ impl fmt::Display for EncodeError {
         match self {
             Self::PayloadTooLarge(n) => write!(f, "payload of {n} bytes exceeds {MAX_PAYLOAD}"),
             Self::UnsendableReason => write!(f, "goodbye reason `unknown` is never sent"),
+            Self::InvalidField(n) => write!(f, "field `{n}` is invalid"),
             Self::Serialize => write!(f, "serialization failed"),
         }
     }
@@ -230,20 +238,69 @@ fn is_valid_uuid(s: &str) -> bool {
         })
 }
 
+fn check_message(m: &str) -> bool {
+    m.chars().count() <= MAX_GOODBYE_MESSAGE_CHARS && !m.chars().any(|c| c < ' ')
+}
+
+fn validate_outgoing(msg: &ControlMessage) -> Result<(), EncodeError> {
+    let bad = |n: &'static str| Err(EncodeError::InvalidField(n));
+    match msg {
+        ControlMessage::ClientHello(h) => {
+            if h.protocol_version != PROTOCOL_VERSION {
+                return bad("protocol_version");
+            }
+            if !is_valid_uuid(&h.client_uuid) {
+                return bad("client_uuid");
+            }
+            if !is_valid_client_name(&h.client_name) {
+                return bad("client_name");
+            }
+        }
+        ControlMessage::ServerWelcome(w) => {
+            if w.protocol_version != PROTOCOL_VERSION {
+                return bad("protocol_version");
+            }
+            if w.session_id == 0 {
+                return bad("session_id");
+            }
+            if !(100..=10_000).contains(&w.heartbeat_interval_ms) {
+                return bad("heartbeat_interval_ms");
+            }
+        }
+        ControlMessage::FormatUpdate(f) => {
+            if f.session_id == 0 {
+                return bad("session_id");
+            }
+        }
+        ControlMessage::Ping(_) | ControlMessage::Pong(_) => {}
+        ControlMessage::Goodbye(g) => {
+            if g.reason == GoodbyeReason::Unknown {
+                return Err(EncodeError::UnsendableReason);
+            }
+            if g.session_id == Some(0) {
+                return bad("session_id");
+            }
+            if g.message.as_deref().is_some_and(|m| !check_message(m)) {
+                return bad("message");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Serialize a message to its JSON payload (no length prefix).
 ///
+/// The stateless field rules are the same ones the decoder enforces
+/// (SPEC §4.A): non-zero `session_id`, `heartbeat_interval_ms` in 100..=10000,
+/// `goodbye.message` at most 256 characters without C0 control characters,
+/// UUID form, client-name rule, and `protocol_version` equal to
+/// [`PROTOCOL_VERSION`]. Format fields are not validated, as on decode.
+///
 /// # Errors
-/// [`EncodeError`] if the payload exceeds 4096 bytes or the reason is `Unknown`.
+/// [`EncodeError`] if the payload exceeds 4096 bytes, the reason is `Unknown`,
+/// or a field breaks a stateless rule ([`EncodeError::InvalidField`]).
 pub fn encode_payload(msg: &ControlMessage) -> Result<Vec<u8>, EncodeError> {
-    if matches!(
-        msg,
-        ControlMessage::Goodbye(Goodbye {
-            reason: GoodbyeReason::Unknown,
-            ..
-        })
-    ) {
-        return Err(EncodeError::UnsendableReason);
-    }
+    validate_outgoing(msg)?;
     let payload = serde_json::to_vec(msg).map_err(|_| EncodeError::Serialize)?;
     if payload.len() > MAX_PAYLOAD {
         return Err(EncodeError::PayloadTooLarge(payload.len()));
@@ -265,8 +322,106 @@ pub fn encode_frame(msg: &ControlMessage) -> Result<Vec<u8>, EncodeError> {
     Ok(out)
 }
 
-/// A JSON object kept as ordered pairs so duplicate keys stay visible.
-struct RawObject(Vec<(String, Value)>);
+/// Every field name any message declares. Only these keys are retained when
+/// parsing; all other keys and their values are skipped without allocating.
+const KNOWN_FIELDS: &[&str] = &[
+    "type",
+    "protocol_version",
+    "client_uuid",
+    "client_name",
+    "os",
+    "sample_rate",
+    "channels",
+    "sample_format",
+    "packet_duration_ms",
+    "capture_block_frames",
+    "client_id",
+    "session_id",
+    "udp_port",
+    "server_sample_rate",
+    "heartbeat_interval_ms",
+    "stream_epoch",
+    "seq",
+    "client_monotonic_us",
+    "last_rtt_us",
+    "reason",
+    "message",
+];
+
+/// A retained field value. Numbers and strings are kept; any other JSON
+/// value (null, bool, array, object) is skipped and recorded as `Other`, so a
+/// hostile nested value never gets materialized.
+enum Val {
+    Num(Number),
+    Str(String),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Val {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Val;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_u64<E>(self, n: u64) -> Result<Val, E> {
+                Ok(Val::Num(n.into()))
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<Val, E> {
+                Ok(Val::Num(n.into()))
+            }
+            fn visit_f64<E>(self, n: f64) -> Result<Val, E> {
+                Ok(Number::from_f64(n).map_or(Val::Other, Val::Num))
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Val, E> {
+                Ok(Val::Str(s.to_owned()))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Val, E> {
+                Ok(Val::Other)
+            }
+            fn visit_unit<E>(self) -> Result<Val, E> {
+                Ok(Val::Other)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<Val, A::Error> {
+                while a.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Val::Other)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Val, A::Error> {
+                while m
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(Val::Other)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// A key, resolved to its declared name if it is one.
+struct Key(Option<&'static str>);
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = Key;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string key")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Key, E> {
+                Ok(Key(KNOWN_FIELDS.iter().copied().find(|&k| k == s)))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+/// A JSON object reduced to its declared fields, in order, so duplicate
+/// declared keys stay visible. Unknown keys are validated and skipped via
+/// `IgnoredAny`; duplicates among them are ignored (recorded SPEC gap).
+struct RawObject(Vec<(&'static str, Val)>);
 
 impl<'de> Deserialize<'de> for RawObject {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -281,8 +436,13 @@ impl<'de> Deserialize<'de> for RawObject {
                 mut m: A,
             ) -> Result<RawObject, A::Error> {
                 let mut v = Vec::new();
-                while let Some(kv) = m.next_entry::<String, Value>()? {
-                    v.push(kv);
+                while let Some(Key(k)) = m.next_key::<Key>()? {
+                    match k {
+                        Some(name) => v.push((name, m.next_value::<Val>()?)),
+                        None => {
+                            m.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
                 }
                 Ok(RawObject(v))
             }
@@ -291,23 +451,23 @@ impl<'de> Deserialize<'de> for RawObject {
     }
 }
 
-type Pairs = [(String, Value)];
+type Pairs = [(&'static str, Val)];
 
-fn find<'a>(p: &'a Pairs, name: &str) -> Option<&'a Value> {
-    p.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+fn find<'a>(p: &'a Pairs, name: &str) -> Option<&'a Val> {
+    p.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
 }
 
 fn check_duplicates(p: &Pairs, declared: &[&'static str]) -> Result<(), ProtocolError> {
     for &name in declared {
-        if p.iter().filter(|(k, _)| k == name).count() > 1 {
+        if p.iter().filter(|(k, _)| *k == name).count() > 1 {
             return Err(ProtocolError::DuplicateField(name));
         }
     }
     Ok(())
 }
 
-fn uint_value(v: &Value, name: &'static str, max: u64) -> Result<u64, ProtocolError> {
-    let Value::Number(n) = v else {
+fn uint_value(v: &Val, name: &'static str, max: u64) -> Result<u64, ProtocolError> {
+    let Val::Num(n) = v else {
         return Err(ProtocolError::WrongType(name));
     };
     if let Some(u) = n.as_u64() {
@@ -335,14 +495,20 @@ fn req_u16(p: &Pairs, n: &'static str) -> Result<u16, ProtocolError> {
     u16::try_from(req_uint(p, n, u64::from(u16::MAX))?).map_err(|_| ProtocolError::OutOfRange(n))
 }
 fn req_u32(p: &Pairs, n: &'static str) -> Result<u32, ProtocolError> {
-    u32::try_from(req_uint(p, n, u64::from(u32::MAX))?).map_err(|_| ProtocolError::OutOfRange(n))
+    u32_from(find(p, n).ok_or(ProtocolError::MissingField(n))?, n)
+}
+fn u32_from(v: &Val, n: &'static str) -> Result<u32, ProtocolError> {
+    u32::try_from(uint_value(v, n, u64::from(u32::MAX))?).map_err(|_| ProtocolError::OutOfRange(n))
 }
 fn req_u64(p: &Pairs, n: &'static str) -> Result<u64, ProtocolError> {
     req_uint(p, n, u64::MAX)
 }
 
-fn str_value<'a>(v: &'a Value, name: &'static str) -> Result<&'a str, ProtocolError> {
-    v.as_str().ok_or(ProtocolError::WrongType(name))
+fn str_value<'a>(v: &'a Val, name: &'static str) -> Result<&'a str, ProtocolError> {
+    match v {
+        Val::Str(s) => Ok(s),
+        _ => Err(ProtocolError::WrongType(name)),
+    }
 }
 
 fn req_str<'a>(p: &'a Pairs, name: &'static str) -> Result<&'a str, ProtocolError> {
@@ -409,8 +575,12 @@ fn decode_hello(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
     if !is_valid_client_name(client_name) {
         return Err(ProtocolError::InvalidField("client_name"));
     }
-    let os = Os::deserialize(Value::String(os_s.to_owned()))
-        .map_err(|_| ProtocolError::InvalidField("os"))?;
+    let os = match os_s {
+        "windows" => Os::Windows,
+        "macos" => Os::Macos,
+        "linux" => Os::Linux,
+        _ => return Err(ProtocolError::InvalidField("os")),
+    };
     Ok(ControlMessage::ClientHello(ClientHello {
         protocol_version,
         client_uuid: client_uuid.to_owned(),
@@ -479,25 +649,27 @@ fn decode_pong(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
 fn decode_goodbye(p: &Pairs) -> Result<ControlMessage, ProtocolError> {
     check_duplicates(p, GOODBYE_FIELDS)?;
     let reason_v = find(p, "reason").ok_or(ProtocolError::MissingField("reason"))?;
-    let reason =
-        GoodbyeReason::deserialize(Value::String(str_value(reason_v, "reason")?.to_owned()))
-            .map_err(|_| ProtocolError::WrongType("reason"))?;
+    let reason = match str_value(reason_v, "reason")? {
+        "version_mismatch" => GoodbyeReason::VersionMismatch,
+        "server_full" => GoodbyeReason::ServerFull,
+        "bad_format" => GoodbyeReason::BadFormat,
+        "timeout" => GoodbyeReason::Timeout,
+        "protocol_error" => GoodbyeReason::ProtocolError,
+        "name_in_use" => GoodbyeReason::NameInUse,
+        "replaced" => GoodbyeReason::Replaced,
+        "shutdown" => GoodbyeReason::Shutdown,
+        _ => GoodbyeReason::Unknown,
+    };
     let session_id = match find(p, "session_id") {
-        Some(v) => {
-            let id = u32::try_from(uint_value(v, "session_id", u64::from(u32::MAX))?)
-                .map_err(|_| ProtocolError::OutOfRange("session_id"))?;
-            Some(nonzero_session(id)?)
-        }
+        Some(v) => Some(nonzero_session(u32_from(v, "session_id")?)?),
         None => None,
     };
     let message = match find(p, "message") {
         Some(v) => Some(str_value(v, "message")?.to_owned()),
         None => None,
     };
-    if message
-        .as_deref()
-        .is_some_and(|m| m.chars().count() > MAX_GOODBYE_MESSAGE_CHARS)
-    {
+    // At most 256 characters, no C0 control characters (U+0000..=U+001F).
+    if message.as_deref().is_some_and(|m| !check_message(m)) {
         return Err(ProtocolError::InvalidField("message"));
     }
     Ok(ControlMessage::Goodbye(Goodbye {
@@ -538,11 +710,11 @@ pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
             check_duplicates(pairs, &["protocol_version"])?;
             let v = find(pairs, "protocol_version")
                 .ok_or(ProtocolError::MissingField("protocol_version"))?;
-            let Value::Number(n) = v else {
+            let Val::Num(n) = v else {
                 return Err(ProtocolError::WrongType("protocol_version"));
             };
             match n.as_u64() {
-                Some(1) => {}
+                Some(v) if v == u64::from(PROTOCOL_VERSION) => {}
                 Some(other) => return Err(ProtocolError::VersionMismatch(other)),
                 None if n.is_i64() => {
                     return Err(ProtocolError::OutOfRange("protocol_version"));

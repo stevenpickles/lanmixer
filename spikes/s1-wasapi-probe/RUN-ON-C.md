@@ -7,7 +7,8 @@ loopback chunk sizes with and without the silent keepalive, and whether
 endpoint volume and mute change the loopback data.
 
 The total hands-on time is about **10 minutes**: four commands, run one
-after another.
+after another. That excludes installing the build tools and building the
+exe (section 0), which can take 30 minutes or more on a fresh PC.
 
 ## What the probe does and does not do
 
@@ -21,41 +22,68 @@ after another.
   with 50 ms fades. `--tone` is refused with `--label win-a`.
 - Each command finishes in under 5 minutes. **Ctrl+C** stops it at any
   time and releases every stream; the report then holds partial results.
-- It needs no admin rights, registry access, network or installer. The exe
-  is statically linked, so the VC++ redistributable is not needed.
+  Do not close the console window instead: that skips the cleanup.
+- The *probe* needs no admin rights, registry access, network access or
+  installer. The exe is statically linked, so the VC++ redistributable is
+  not needed. (The *build* in section 0 does need admin rights, the
+  network and an installer; see its prerequisites.)
 - Reports never contain the host name or user name. Device names are
   redacted if they contain either.
 
 ## 0. Get the exe onto C
 
-The exe is built on A and is not in git. Its location on A is in the
-handoff note on story `f69926`. Normally it is:
+**Primary route: build it from source on C.** The probe is built from the
+`dev` branch of lanmixer, at or after the merge of PR #21 (story
+`b09243`, the fixes this kit relies on). Building needs, on C:
+
+- **Git** (<https://git-scm.com/download/win>);
+- **rustup** (<https://rustup.rs>), which installs Rust;
+- **Visual Studio Build Tools** with the "Desktop development with C++"
+  workload (needs admin rights and several GB of disk);
+- network access, to download crates from crates.io.
+
+Open **PowerShell** and run:
 
 ```
-spikes\s1-wasapi-probe\target\x86_64-pc-windows-msvc\release\s1-wasapi-probe.exe
-```
-
-That path is inside the checkout or worktree that built it. Copy the exe
-to a new folder on C, for example `C:\s1\`. Open **PowerShell** or
-**cmd** in that folder. Reports and CSVs are written next to the exe;
-`--out <dir>` writes them elsewhere.
-
-To rebuild it instead (any Windows machine with Rust 1.100 and the MSVC
-Build Tools):
-
-```
+git clone https://github.com/stevenpickles/lanmixer.git
+cd lanmixer
+git switch dev
+git pull
+git log --oneline -1
 cd spikes\s1-wasapi-probe
-cargo build --release
+cargo build --release --locked
 ```
 
-If linking fails with `LNK1104` on a long path (deep worktree folders hit
+Write down the `git log --oneline -1` output (the short commit hash): it
+goes in the report header as "lanmixer commit". The
+first build downloads and compiles dependencies, which takes a few minutes.
+
+The exe is at
+`spikes\s1-wasapi-probe\target\x86_64-pc-windows-msvc\release\s1-wasapi-probe.exe`
+inside the checkout. Copy it to a new short folder such as `C:\s1\`, then
+open PowerShell in that folder. Reports and CSVs are written next to the
+exe; `--out <dir>` writes them elsewhere.
+
+If linking fails with `LNK1104` on a long path (deep checkout folders hit
 the 260-character limit), point the intermediate build directory at a
-short path:
+short path and build again (PowerShell syntax):
 
 ```
-set CARGO_BUILD_BUILD_DIR=C:\s1b
-cargo build --release
+$env:CARGO_BUILD_BUILD_DIR='C:\s1b'
+cargo build --release --locked
 ```
+
+**Fallback: copy a prebuilt exe.** An exe built on A is not in git, and
+it normally sits in a temporary worktree that may have been deleted. Only
+use it if the handoff note on `f69926` or `9ccfe2` says where it is. After
+copying it to C, run:
+
+```
+Get-FileHash .\s1-wasapi-probe.exe -Algorithm SHA256
+```
+
+Record that SHA-256 in the header's "lanmixer commit" line, next to the
+commit that built it, so the exe can be matched to its source.
 
 ## 1. List endpoints (2 s)
 
@@ -93,12 +121,19 @@ it playing. Then run:
 
 ## 4. Volume / mute phase (interactive, about 2 min)
 
-Keep the music playing. Use the Windows volume flyout or Sound settings
-for **this endpoint**, not the player's own volume. Then run:
+**First stop the music from step 3** (pause the player), otherwise it
+swamps the quiet tone. **Then use the probe's own quiet tone.** It is a steady 1 kHz
+tone at -40 dBFS, so the result does not depend on what the music does.
+Use the Windows volume flyout or Sound settings for **this endpoint**,
+not a player's own volume. Then run:
 
 ```
-.\s1-wasapi-probe.exe --label win-c volume
+.\s1-wasapi-probe.exe --label win-c volume --tone
 ```
+
+(Music works too: start it, keep it playing, and run the same command
+without `--tone`. Prefer `--tone`: music has quiet passages that make the
+level comparison between steps noisy.)
 
 The probe asks for four steps, one at a time, and captures 5 s after each
 Enter:
@@ -108,14 +143,11 @@ Enter:
 3. Mute the endpoint without moving the slider.
 4. Unmute it again.
 
-Type `q` and Enter to stop early. Steps 1–3 are the required minimum.
-
-If you cannot play music, run the same command with a quiet probe tone
-instead:
-
-```
-.\s1-wasapi-probe.exe --label win-c volume --tone
-```
+Type `q` and Enter to stop early. Steps 1-3 are the required minimum.
+You will hear a faint tone during the captures (nothing while muted).
+Do not close the console window while it runs: closing it kills the probe
+without cleanup, and the stream is only released when Windows tears the
+process down. Press **Ctrl+C** instead.
 
 ## 5. Paste the results back
 
@@ -130,7 +162,8 @@ Machine (hw:* tag):     hw:win-c
 OS and build:           <from the "OS:" line of the report>
 Audio device:           <endpoint name and driver>
 Audio format:           <mix format line; engine periods default/min>
-lanmixer commit:        <git SHA of spikes/s1-wasapi-probe used to build the exe>
+lanmixer commit:        <git SHA of the probe source the exe was built from (git log --oneline -1);
+                         if you copied a prebuilt exe, also its SHA-256 from Get-FileHash>
 Commands run:           <the commands above, as run>
 Duration:               <total minutes>
 
@@ -138,21 +171,38 @@ Telemetry
   Underruns:            n/a (probe)
   Overruns:             n/a (probe)
   Buffer fill:          n/a (probe)
-  Trim (ppm):           <"rate vs nominal ppm" of row (b), render min>
+  Trim (ppm):           <"rate vs nominal ppm" of row (b), render min; the report shows it as "≈ +8 ±1", i.e. about 1 ppm precision>
   Added latency:        n/a (probe)
 
 Verdict:                PASS | INCONCLUSIVE   (PASS = all runs completed)
 Notes:                  <anything odd: errors, glitches heard, Ctrl+C>
 ```
 
-To do this from a shell with `skald`, put the header in `header.txt`,
-then run (PowerShell):
+**Before pasting, skim every `.md` for personal names.** Device names
+can contain a person's name (for example "X's AirPods"), and paths can
+contain your Windows profile folder. The probe redacts the host and user
+name, but not other names. Edit them out by hand if you see any.
+
+To post from a shell with `skald`, use **PowerShell 7 (`pwsh`)**. `skald`
+must run **inside the lanmixer checkout** (it finds the story there),
+while the reports are in `C:\s1`. Put the header in `C:\s1\header.txt`, then
+run from the checkout:
 
 ```
-Get-Content header.txt, s1-win-c-*.md | skald note 9ccfe2 - --as human
+cd <path to the lanmixer checkout>
+Get-Content C:\s1\header.txt, C:\s1\s1-win-c-*.md | skald note 9ccfe2 - --as human
 ```
 
-Pasting the same text into the chat works too. Keep the CSVs: they are
+The `s1-win-c-*.md` pattern also matches reports from earlier re-runs.
+Delete or move any old reports out of `C:\s1` first, so only the runs you
+want are posted.
+
+Do **not** do this in Windows PowerShell 5.1 (the blue `powershell.exe`):
+it re-encodes piped text and mangles non-ASCII characters such as the
+"≈" and "±" in the reports. If you only have 5.1, paste the text by hand
+into the chat instead.
+
+Keep the CSVs: they are
 needed only if a number looks wrong.
 
 ## What the numbers are for (expected, from A's dry run)

@@ -47,10 +47,17 @@ fn ramp_is_exact_linear_monotonic_and_lands() {
             assert_eq!(f[0].to_bits(), f[1].to_bits());
             prev = f[0];
         }
-        // Linear: equal steps within float error.
-        let d0 = b[0][0] - 1.0;
-        let d1 = b[n / 2][0] - b[n / 2 - 1][0];
-        assert!((d0 - d1).abs() < 1e-6);
+        // Linear: every frame sits on the ideal line, every step is equal.
+        let step = (target - 1.0) / n as f32;
+        for (i, f) in b.iter().take(n).enumerate() {
+            let ideal = 1.0 + step * (i + 1) as f32;
+            assert!((f[0] - ideal).abs() < 2e-6, "fs {fs} frame {i}");
+        }
+        let mut prev = 1.0f32;
+        for (i, f) in b.iter().take(n).enumerate() {
+            assert!((f[0] - prev - step).abs() < 2e-6, "fs {fs} step {i}");
+            prev = f[0];
+        }
     }
 }
 
@@ -242,19 +249,59 @@ fn meter_thread_smoke() {
     let (mut s, mut r) = ChannelStrip::new_metered(FS);
     std::thread::scope(|sc| {
         let h = sc.spawn(move || {
+            // Strictly increasing signal 1, 2, 3, ... (exact in f32), so
+            // consecutive windows are ordered and a torn or stale read
+            // (peak and rms from different windows) breaks the ordering.
+            let mut next = 1u32;
             for _ in 0..200_000 {
-                s.process(&mut [[0.5, -0.5]; 16]);
+                let mut b = [[0.0f32; 2]; 16];
+                for f in &mut b {
+                    *f = [next as f32; 2];
+                    next += 1;
+                }
+                s.process(&mut b);
             }
         });
+        let mut prev_peak = [0.0f32; 2];
         while !h.is_finished() {
             if let Some(m) = r.read() {
-                // Windows either hold whole blocks of the constant signal or
-                // are empty; a torn read would mix the two words.
-                assert!(m.peak == [0.5, 0.5] || m.peak == [0.0, 0.0]);
-                assert!((m.rms[0] - m.peak[0]).abs() < 1e-6);
+                for c in 0..2 {
+                    // Every sample of this window exceeds the previous
+                    // window's peak, so rms > prev_peak; and rms <= peak.
+                    assert!(prev_peak[c] < m.rms[c], "{prev_peak:?} {m:?}");
+                    assert!(m.rms[c] <= m.peak[c] * (1.0 + 1e-6), "{m:?}");
+                }
+                prev_peak = m.peak;
             }
         }
     });
+}
+
+#[test]
+fn command_word_round_trips_exhaustively() {
+    let cell = StripCommandCell::new();
+    // Every centi-dB step.
+    for cdb in -6000i32..=1200 {
+        let gain = cdb as f32 / 100.0;
+        cell.publish(&StripCommand {
+            generation: 1,
+            params: params(gain, 0.0, false),
+        });
+        assert_eq!(
+            cell.load().params.gain_db.to_bits(),
+            gain.to_bits(),
+            "{cdb}"
+        );
+    }
+    // Every Q15 pan value.
+    for q in -32767i32..=32767 {
+        let pan = q as f32 / 32767.0;
+        cell.publish(&StripCommand {
+            generation: 1,
+            params: params(0.0, pan, false),
+        });
+        assert_eq!(cell.load().params.pan.to_bits(), pan.to_bits(), "{q}");
+    }
 }
 
 #[test]
@@ -297,4 +344,59 @@ fn command_word_round_trips() {
         params: params(f32::NAN, f32::NAN, false),
     });
     assert_eq!(cell.load().params, params(0.0, 0.0, false));
+}
+
+const NASTY: [f32; 5] = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1.0, -0.5];
+
+fn nasty_block() -> Vec<[f32; 2]> {
+    (0..50)
+        .map(|i| [NASTY[i % 5], NASTY[(i + 2) % 5]])
+        .collect()
+}
+
+#[test]
+fn muted_output_is_exactly_zero_for_any_input() {
+    // Muted from reset, and muted after a completed ramp.
+    let mut a = ChannelStrip::new(FS);
+    a.reset_to(params(0.0, 0.0, true));
+    let mut b = ChannelStrip::new(FS);
+    b.set_params(params(0.0, 0.0, true));
+    b.process(&mut ones(ramp_frames(FS) as usize + 1));
+    for s in [&mut a, &mut b] {
+        for _ in 0..3 {
+            let mut blk = nasty_block();
+            s.process(&mut blk);
+            assert!(blk.iter().flatten().all(|x| x.to_bits() == 0), "{blk:?}");
+        }
+    }
+    // A fully panned-away side is silent too.
+    let mut s = ChannelStrip::new(FS);
+    s.reset_to(params(0.0, 1.0, false));
+    let mut blk = nasty_block();
+    s.process(&mut blk);
+    assert!(blk.iter().all(|f| f[0].to_bits() == 0));
+}
+
+#[test]
+fn non_finite_samples_do_not_corrupt_meter_windows() {
+    // Muted metered strip: window reads exactly 0.
+    let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    s.reset_to(params(0.0, 0.0, true));
+    let m = read_window(&mut s, &mut r, &mut nasty_block());
+    assert_eq!(m.peak, [0.0, 0.0]);
+    assert_eq!(m.rms, [0.0, 0.0]);
+
+    // Unmuted: non-finite samples pass through but are ignored by the meter
+    // (counted as silence), and the next window is unaffected.
+    let (mut s, mut r) = ChannelStrip::new_metered(FS);
+    let mut blk = vec![[f32::NAN, f32::INFINITY], [0.5, f32::NEG_INFINITY]];
+    let m = read_window(&mut s, &mut r, &mut blk);
+    assert!(m.peak.iter().chain(&m.rms).all(|x| x.is_finite()), "{m:?}");
+    assert_eq!(m.peak, [0.5, 0.0]);
+    let want = (0.25f32 / 2.0).sqrt();
+    assert!((m.rms[0] - want).abs() < 1e-6, "{m:?}");
+    assert_eq!(m.rms[1], 0.0);
+    let m = read_window(&mut s, &mut r, &mut [[0.25f32, 0.25]; 8]);
+    assert_eq!(m.peak, [0.25, 0.25]);
+    assert!((m.rms[0] - 0.25).abs() < 1e-6);
 }
