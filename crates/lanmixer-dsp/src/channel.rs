@@ -417,10 +417,12 @@ impl MeterReader {
     /// A reading covers the window from the render side's previous publish
     /// to the first block end after the request that this call armed one
     /// `read` earlier. If the reader pauses (no calls for a while), the
-    /// request armed by the last call stays pending, is answered at the next
-    /// block end, and the window then spans everything since the last
-    /// publish; the next `read` returns that stale window. The UI should
-    /// discard the first reading after a pause and use the following ones.
+    /// request armed by the last call stays pending and is answered at the
+    /// next block end. The first `read` after the pause therefore returns a
+    /// normal-length window from before the pause; the second `read` is the
+    /// one that spans the whole pause (everything since that publish). The
+    /// UI should discard the second reading after a pause and use the
+    /// following ones.
     pub fn read(&mut self) -> Option<MeterReading> {
         let mut out = None;
         if self.outstanding && self.shared.ack.load(Ordering::Acquire) == self.requested {
