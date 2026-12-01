@@ -142,6 +142,8 @@ pub const PLAUSIBLE_MARGIN_NS: u64 = 10_000_000;
 pub const PLAN_CAP_NS: u64 = 100_000_000;
 /// `plan_ms` margin, ns (§5.6.4).
 pub const PLAN_MARGIN_NS: u64 = 2_000_000;
+/// Minimum fresh head, ns (§5.6.4; 64caf1 raised it from 1 ms).
+pub const MIN_HEAD_NS: u64 = 2_000_000;
 /// Fall hold of the target hysteresis, s (§5.6.4).
 pub const FALL_HOLD_S: u64 = 20;
 /// Seqlock reader retries after the first attempt (a24577 decision 4).
@@ -1074,14 +1076,17 @@ pub fn required_frames(
 }
 
 /// The fresh head of §5.6.4: `(fresh frames, burst-size change)`.
-/// `head = ceil(4·max(1 ms, 1.5·excess))/4`, `excess = 0` during a size
+/// `head = ceil(4·max(2 ms, 1.5·excess))/4`, `excess = 0` during a size
 /// change, else `max(0, observed − period)`.
 #[must_use]
 pub fn fresh_head(observed_ns: u32, period_ns: u32, fs_in: u32) -> (u64, bool) {
     let (o, p) = (u128::from(observed_ns), u128::from(period_ns));
     let size_change = 2 * o > 3 * p && o > p + 5_000_000;
     let excess = if size_change { 0 } else { o.saturating_sub(p) };
-    let quarters = (3 * excess).max(2_000_000).div_ceil(500_000);
+    // head / 0.25 ms = max(2·MIN_HEAD, 3·excess) / 0.5 ms, rounded up.
+    let quarters = (3 * excess)
+        .max(2 * u128::from(MIN_HEAD_NS))
+        .div_ceil(500_000);
     (frames_ceil(quarters * 250_000, fs_in), size_change)
 }
 
