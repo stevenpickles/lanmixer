@@ -1,12 +1,12 @@
 ---
 title: "Raise slot ring to 57,600 frames (Priming fit at 192 kHz)"
-status: "review"
-rank: 10
+status: "done"
+rank: 160
 tags: ["epic:m1-core", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-ring"
 created_at: "2026-12-01T19:28:19Z"
-updated_at: "2026-12-01T19:57:31Z"
+updated_at: "2026-12-01T20:00:51Z"
 ---
 ## Requirements
 
@@ -36,3 +36,6 @@ Literals changed: SLOT_RING_FRAMES 38_400 -> 57_600 and its doc comment (200 ms 
 
 Arithmetic (scratchpad s4ring2.py; bound target + 2 bursts + one render period; 192 kHz in, 44.1 kHz out, 50 ms bursts): 10 ms 38,156 (margin 19,444); 20 ms 41,996 (15,604); 40 ms 49,676 (7,924). fs_in <= 96 kHz at 40 ms: 24,838. Streaming steady worst at 40 ms: 32,396.
 Note: a periods above 40 ms (WASAPI not bounded by SPEC) would need a new fit check.
+
+## [fable] 2026-12-01 20:00 UTC · decision
+Gate 2 (Fable): APPROVE. Arithmetic recomputed (38,156/41,996/49,676; Streaming margin 25,204); rtrb exact capacity, no index-width issue; ~461 KB/slot, ~7.4 MB at 16 slots; clippy transient did not reproduce. Non-blocking: 03efa8.
