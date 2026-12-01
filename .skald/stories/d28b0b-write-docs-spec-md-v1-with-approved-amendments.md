@@ -1,12 +1,12 @@
 ---
 title: "Write docs/SPEC.md v1 with approved amendments"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec"
 created_at: "2026-12-01T15:03:17Z"
-updated_at: "2026-12-01T15:13:56Z"
+updated_at: "2026-12-01T15:31:56Z"
 ---
 ## Requirements
 
@@ -18,19 +18,19 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] SPEC.md keeps the preliminary spec's section numbers 1–9 (PLAN cites SPEC §5, §7, §8), revised per PLAN §6
-- [ ] Appendix table maps each of amendments 1–16 to the SPEC section that implements it; no superseded text remains (sub-10 ms, "bit-perfect", EMA fill, ±5000 ppm, Catmull-Rom, "true-peak", 64 KiB, ±15 % fill, root `tests/`)
-- [ ] UDP header table gives offset/size/type for every field and sums to 24 B: `frame_index: u32` at offset 16, `stream_epoch: u8` at 22, `reserved: u8` at 23 (must be 0); flag bits enumerated, undefined bits must be 0; no SILENCE flag; `frame_count` ≥ 1
-- [ ] Normative semantics for `seq`, `frame_index`, `stream_epoch`, RESET_STREAM and END_OF_STREAM, including receiver accept/drop rules and the FormatUpdate-vs-UDP race
-- [ ] Packetizer rule stated as a formula (nominal packet frames per rate, max frames per datagram, even split) with worked examples for 44.1/48/96/192 kHz, mono and stereo
-- [ ] Every control message: JSON type discriminator, direction, each field's type/range, unknown-field policy, 4 KiB frame cap, version-mismatch and server-full behaviour, timeouts
-- [ ] Config schema table: every key with type, default, range, required/optional, role; `silence_gate_db` removed; `target_latency_ms` has no default and is documented as a floor to the adaptive target; both example TOMLs match the table
-- [ ] Supported stream sample rates and channel counts listed; max rate × channels for slot pre-allocation is normative
-- [ ] PLAN §6 numeric thresholds appear in §5/§7 as numbered, testable requirements, replacing the old M1 test numbers
-- [ ] Slot lifecycle and ingest sections state the states, the transitions, 50 ms stall fade, 3 s slot free, and the sanitize rule (NaN/Inf→0, clamp ±4.0, on the network thread)
-- [ ] Spike-dependent values are marked `TBD (spike Sx)` and collected in an "Open items" list; none are invented
-- [ ] §8 rubric updated for amendment 11 wording and kept as a single table
-- [ ] Worker handoff note lists any deviation from PLAN §6
+- [x] SPEC.md keeps the preliminary spec's section numbers 1–9 (PLAN cites SPEC §5, §7, §8), revised per PLAN §6
+- [x] Appendix table maps each of amendments 1–16 to the SPEC section that implements it; no superseded text remains (sub-10 ms, "bit-perfect", EMA fill, ±5000 ppm, Catmull-Rom, "true-peak", 64 KiB, ±15 % fill, root `tests/`)
+- [x] UDP header table gives offset/size/type for every field and sums to 24 B: `frame_index: u32` at offset 16, `stream_epoch: u8` at 22, `reserved: u8` at 23 (must be 0); flag bits enumerated, undefined bits must be 0; no SILENCE flag; `frame_count` ≥ 1
+- [x] Normative semantics for `seq`, `frame_index`, `stream_epoch`, RESET_STREAM and END_OF_STREAM, including receiver accept/drop rules and the FormatUpdate-vs-UDP race
+- [x] Packetizer rule stated as a formula (nominal packet frames per rate, max frames per datagram, even split) with worked examples for 44.1/48/96/192 kHz, mono and stereo
+- [x] Every control message: JSON type discriminator, direction, each field's type/range, unknown-field policy, 4 KiB frame cap, version-mismatch and server-full behaviour, timeouts
+- [x] Config schema table: every key with type, default, range, required/optional, role; `silence_gate_db` removed; `target_latency_ms` has no default and is documented as a floor to the adaptive target; both example TOMLs match the table
+- [x] Supported stream sample rates and channel counts listed; max rate × channels for slot pre-allocation is normative
+- [x] PLAN §6 numeric thresholds appear in §5/§7 as numbered, testable requirements, replacing the old M1 test numbers
+- [x] Slot lifecycle and ingest sections state the states, the transitions, 50 ms stall fade, 3 s slot free, and the sanitize rule (NaN/Inf→0, clamp ±4.0, on the network thread)
+- [x] Spike-dependent values are marked `TBD (spike Sx)` and collected in an "Open items" list; none are invented
+- [x] §8 rubric updated for amendment 11 wording and kept as a single table
+- [x] Worker handoff note lists any deviation from PLAN §6
 
 ## Gate 1 decisions (Fable)
 
@@ -57,3 +57,38 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## [fable] 2026-12-01 15:13 UTC · decision
 Gate 1: APPROVE WITH CHANGES. Acceptance replaced; decisions and out-of-scope recorded in story body.
+
+## [opus-spec] 2026-12-01 15:31 UTC · question
+Packetizer granularity: Gate 1 decision 5 gives the rule for one nominal chunk but not how capture blocks of any size (e.g. a 1024-frame PipeWire quantum) map to packets. Provisional (SPEC §4.B.6): each drained block of n frames is split into ceil(n/P) datagrams with P = min(nominal, max_dgram), sizes differing by <= 1 frame, no hold-back. This reduces to the Gate rule when n = nominal (192k stereo 1 ms -> 2 x 96). Alternative: re-chunk into nominal-sized packets and hold back the remainder (adds up to one capture period of latency). Confirm?
+
+## [opus-spec] 2026-12-01 15:31 UTC · question
+Config keys not in PLAN or the preliminary spec, added provisionally to close gaps (SPEC §3.3/§3.6/§5.8): (a) server.output_backend = wasapi|wav plus a [server.wav] table, and client capture_mode = mock plus a [client.mock] table, so the walking skeleton (9e8f77) can run real runtimes on all CI OSes; (b) server.master_gain_db (-60..+6, default 0; the preliminary spec applies master gain but had no key); (c) server.clients.<name>.pan with a unity-center balance law; (d) IPv4-only bind_ip/server_addr; (e) api_bind must be loopback. Approve or amend?
+
+## [opus-spec] 2026-12-01 15:31 UTC · question
+Stall and slot-free semantics (SPEC §5.3.4, §4.B.4): provisional reading of amendment 7. Output fades via the consumer low watermark (always silent by 50 ms + 2 ms after the last datagram). At 50 ms the timeline is abandoned and the next datagram re-primes. At 3 s without datagrams the server sends goodbye timeout and frees the slot. After END_OF_STREAM the stream is Idle and the stall timers are suspended, so a client whose capture legitimately stops (e.g. a suspended PipeWire node) keeps its slot. Also provisional: goodbye reason name_in_use (same name, different uuid) and reasons protocol_error/replaced/shutdown beyond the four Gate 1 codes. Confirm?
+
+## [opus-spec] 2026-12-01 15:31 UTC · question
+Client formats outside SPEC §4.C (provisional): more than 2 capture channels are downmixed to stereo client-side (FL/FR + 0.7071 FC + 0.7071 SL/SR, LFE dropped); unsupported rates make the client log an error and retry capture init every 5 s. macOS TCC denial (method TBD S2): log an error, send END_OF_STREAM, re-check every 5 s. Confirm or prefer another behavior?
+
+## [opus-spec] 2026-12-01 15:31 UTC · handoff
+docs/SPEC.md v1 is written. It keeps sections 1-9 of the preliminary spec. Structure:
+- §1 overview: lossless transport, the "adds <= N ms" headline (N TBD S1), the trust model (§1.3) and non-goals.
+- §2 workspace tree: matches the 2c441c Gate 1 layout the orchestrator sent, including the ingest/slot modules in lanmixer-dsp, the lanmixer-testkit crate, and integration tests in crates/lanmixer/tests/.
+- §3 CLI, lookup and exit codes; validation rules; full key table; inline server and client example TOMLs. The examples match the table: target_latency_ms has no default and is shown commented out; there is no silence_gate_db.
+- §4.A control plane: 4 KiB framing, JSON tagging rules, every message with direction and field ranges, goodbye reason codes, session state machines, and the timeouts/caps table.
+- §4.B UDP: header table (24 B; frame_index @16, stream_epoch @22, reserved @23), flags, decode rejections, seq/frame_index/timeline rules, RESET/EOS, epoch race, packetizer formula with worked tables.
+- §4.C formats (192k x 2 slot sizing is normative); §4.D socket options and threads.
+- §5 RT rules, numerics/sanitize, slot allocation and atomics, ingest events, slot and stream state tables (50 ms / 3 s), the ingest algorithm, concealment with low watermark and debt, clock DLL/PI, adaptive target, ASRC, strip and balance law, limiter curve, output mapping, TH-1..TH-16, telemetry.
+- §6 backends; §7 M0-M5, with M1 tests citing TH; §8 single rubric table; §9 crates.
+- Appendix A maps amendments 1-16; Appendix B lists open items OI-1..OI-11.
+
+Deviations from and interpretations of PLAN §6 (none contradict it):
+- Amendment 7, "stall fades at 50 ms": output fades earlier, through the consumer low watermark, and is always silent by 50 ms + 2 ms. At 50 ms the timeline is abandoned (re-prime). The 3 s free sends goodbye timeout. Stall timers are suspended after END_OF_STREAM (Idle). See Q3.
+- Amendment 4 / Gate decision 5, packetizer: generalized to arbitrary drained blocks with P = min(nominal, max_dgram) and no hold-back. It is identical to the Gate rule when n = nominal. See Q1.
+- Amendment 3: slew-limit values are TBD S4. Only the tracking value is constrained (<= 10 ppm/s, from TH-8).
+- TH-4 is interpreted as "relative to the input tone level".
+- Added provisional keys and behaviors (see Q2 and Q4): the wav/mock test backends, master_gain_db, pan, IPv4-only, a loopback-only api_bind, goodbye reason codes beyond the four Gate codes (protocol_error, name_in_use, replaced, shutdown), an optional last_rtt_us field in ping, capture_block_frames in client_hello, the client >2ch downmix, and the TCC-denial behavior.
+
+Open items: OI-1 latency N (S1); OI-2 WASAPI periods, loopback chunk size, volume effect, jitter (S1); OI-3 render timestamp source (S1/S4); OI-4 DLL coefficients (S4); OI-5 PI gains, lock criterion, mode switch, slew values (S4); OI-6 rubato vs custom, filter params, look-ahead H (S4); OI-7 macOS packaging, signing, TCC, denial detection, tap format (S2); OI-8 PipeWire quantum, rate, suspend, restart (S3); OI-9 mDNS record format (placeholder); OI-10 HTTP API schema (placeholder); OI-11 PSK/HMAC (placeholder).
+
+Verified: grep finds none of the superseded strings; packetizer and MTU tables recomputed with a script; header hex example checked byte by byte (24 bytes).

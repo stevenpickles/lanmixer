@@ -106,9 +106,9 @@ section.
 
 * Virtual workspace: root `Cargo.toml` has `members = ["crates/*"]`,
   edition 2024, `rust-version = "1.100"`, license MIT.
-* Root `tests/` is **not** used, because a virtual manifest has no package
-  to own it. Integration tests live in `crates/lanmixer/tests/`
-  (amendment 16).
+* There is no workspace-level test directory, because a virtual manifest
+  has no package to own one. Integration tests live in
+  `crates/lanmixer/tests/` (amendment 16).
 
 ```text
 lanmixer/
