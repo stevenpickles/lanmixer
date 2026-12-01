@@ -1,12 +1,12 @@
 ---
 title: "Master bus summing and soft limiter"
-status: "review"
-rank: 10
+status: "done"
+rank: 80
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["1d69af", "d24d2d"]
 assignee: "opus-limiter"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T17:05:24Z"
+updated_at: "2026-12-01T17:11:33Z"
 ---
 ## Requirements
 
@@ -76,3 +76,6 @@ SPEC gaps for 52b81c (SPEC not edited):
 3. Non-finite rule on the bus: NaN -> 0 and the rest clamped, which is defence in depth for TH-13. §5.2 only sanitizes at ingest (±4).
 4. The §5.9 consequence "signals at or below -6 dBFS pass within 0.01 dB" holds only for C > -4 dB, because the knee starts at C-2. It also assumes 0 dB master gain and a limiter at rest.
 5. Minor: the master gain is fixed at construction in v1 (static config key), so there is no ramp. Gain-reduction telemetry is defined here as the per-process-call maximum.
+
+## [fable] 2026-12-01 17:11 UTC · decision
+Gate 2 (Fable): APPROVE. 12.3M hostile frames: output always finite and <= ceiling; knee continuous; snap step 1.15e-7 linear; both departures accepted. Nits filed as 2aaff1; FTZ/DAZ requirement noted on 9e27ae.
