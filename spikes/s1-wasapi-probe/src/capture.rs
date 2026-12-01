@@ -40,6 +40,9 @@ pub struct Loopback {
     pub buffer_frames: u32,
     pub keepalive: Option<RenderInit>,
     pub tone: Option<RenderInit>,
+    /// Side-stream (keepalive/tone) failures and warnings seen during or at
+    /// the end of the capture; the report must show them.
+    pub side_issues: Vec<String>,
     pub packets: Vec<Packet>,
     pub events: u64,
     pub timeouts: u64,
@@ -52,26 +55,33 @@ pub struct Loopback {
 
 /// A render stream on its own COM thread, stopped via a flag.
 struct Side {
+    name: &'static str,
     stop: Arc<AtomicBool>,
-    handle: Option<JoinHandle<Res<()>>>,
+    handle: Option<JoinHandle<Res<Vec<String>>>>,
 }
 
 impl Side {
-    fn start(endpoint_id: &str, req: PeriodReq, content: Content) -> Res<(Self, RenderInit)> {
+    fn start(
+        name: &'static str,
+        endpoint_id: &str,
+        req: PeriodReq,
+        content: Content,
+    ) -> Res<(Self, RenderInit)> {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<RenderInit>();
         let id = endpoint_id.to_string();
         let s2 = stop.clone();
-        let handle = std::thread::spawn(move || -> Res<()> {
+        let handle = std::thread::spawn(move || -> Res<Vec<String>> {
             let _com = ComGuard::init()?;
             let en = win::enumerator()?;
             let dev = win::device_by_id(&en, &id)?;
             let mut on_ready = |i: &RenderInit| {
                 let _ = tx.send(i.clone());
             };
-            render::run(&dev, req, content, None, Some(s2), &mut on_ready).map(|_| ())
+            render::run(&dev, req, content, None, Some(s2), &mut on_ready).map(|r| r.2)
         });
         let mut side = Side {
+            name,
             stop,
             handle: Some(handle),
         };
@@ -87,11 +97,11 @@ impl Side {
         }
     }
 
-    fn finish(&mut self) -> Res<()> {
+    fn finish(&mut self) -> Res<Vec<String>> {
         self.stop.store(true, Ordering::SeqCst);
         match self.handle.take() {
             Some(h) => h.join().map_err(|_| "render thread panicked".to_string())?,
-            None => Ok(()),
+            None => Ok(Vec::new()),
         }
     }
 }
@@ -99,7 +109,7 @@ impl Side {
 impl Drop for Side {
     fn drop(&mut self) {
         if let Err(e) = self.finish() {
-            eprintln!("warning: side stream: {e}");
+            eprintln!("warning: side stream ({}): {e}", self.name);
         }
     }
 }
@@ -114,7 +124,7 @@ pub fn run(
     let qpc = Qpc::new()?;
     let mut sides = Vec::new();
     let ka = if keepalive {
-        let (s, i) = Side::start(endpoint_id, PeriodReq::Min, Content::Silence)
+        let (s, i) = Side::start("keepalive", endpoint_id, PeriodReq::Min, Content::Silence)
             .map_err(|e| format!("keepalive: {e}"))?;
         sides.push(s);
         Some(i)
@@ -123,7 +133,7 @@ pub fn run(
     };
     let tone_init = match tone {
         Some(c) => {
-            let (s, i) = Side::start(endpoint_id, PeriodReq::Default, c)
+            let (s, i) = Side::start("tone", endpoint_id, PeriodReq::Default, c)
                 .map_err(|e| format!("tone: {e}"))?;
             sides.push(s);
             Some(i)
@@ -153,6 +163,7 @@ pub fn run(
         buffer_frames,
         keepalive: ka,
         tone: tone_init,
+        side_issues: Vec::new(),
         packets: Vec::with_capacity(200_000),
         events: 0,
         timeouts: 0,
@@ -230,8 +241,15 @@ pub fn run(
     drop(_running);
     // Best-effort: a side-stream error must not discard a completed capture.
     for mut s in sides {
-        if let Err(e) = s.finish() {
-            eprintln!("warning: side stream: {e}");
+        match s.finish() {
+            Ok(ws) => out
+                .side_issues
+                .extend(ws.into_iter().map(|w| format!("{}: {w}", s.name))),
+            Err(e) => {
+                eprintln!("warning: side stream ({}): {e}", s.name);
+                out.side_issues
+                    .push(format!("{} stream FAILED: {e}", s.name));
+            }
         }
     }
     Ok(out)
