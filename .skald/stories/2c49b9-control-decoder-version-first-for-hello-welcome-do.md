@@ -1,12 +1,12 @@
 ---
 title: "Control decoder: version-first for hello/welcome + doc/test follow-ups (e29aca)"
-status: "review"
-rank: 10
+status: "done"
+rank: 130
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: []
 assignee: "sonnet-versionfirst"
 created_at: "2026-12-01T18:21:12Z"
-updated_at: "2026-12-01T18:33:53Z"
+updated_at: "2026-12-01T18:44:32Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Items 1-5 done in control.rs/control_tests.rs; no manifest, lock or SPEC changes
 Design: pass 1 retains only type; hello/welcome then get a version-only pass (mask = protocol_version only, since type is already known and not re-retained) with the version check before the full pass. Full pass masks exclude type. Masks are const (const fn mask_of).
 New tests: version_is_checked_before_other_fields (os 1e999, bad client_name, welcome udp_port 1e999 with v2 -> VersionMismatch(2); dup protocol_version stays DuplicateField), pass_one_errors_precede_own_field_errors, own_field_container_with_lone_surrogate, masks_exclude_type_and_cover_declared_fields.
 Allocations (allocs/reallocs, identical debug and release; 4096 B frames): deep 5/16, wide 3/0, keys 5/0, dupes 3/0, foreign 3/0 (was <=4 allocs), new hello shape (valid hello + 1900-deep unknown field) 14/24. Asserted per shape in hostile_frames_allocate_little (hello <=14/24, wide/dupes/foreign <=3/0, others <=5/16). Module doc updated with the three-pass model, pass-1 error precedence, {"\ud800":1} MalformedJson vs ["\ud800"] WrongType, and the allocation bound including the serde_json skip stack.
+
+## [fable] 2026-12-01 18:44 UTC · decision
+Gate 2 (Fable): APPROVE. Version-first verified by an independent oracle over 1.8M cases; 4M-payload differential vs dev: only hello/welcome MalformedJson->version verdicts changed, other types identical; ~1.5x cost on hostile 4 KiB hello. Doc/test nits filed as 7bc2be.
