@@ -806,6 +806,11 @@ fn read_bind_ip(n: &mut Reader, e: &mut Vec<String>) -> Option<Ipv4Addr> {
             return None;
         }
     };
+    check_unicast(&path, ip, e)
+}
+
+/// Accepts only unicast or loopback addresses, pushing an error otherwise.
+fn check_unicast(path: &str, ip: Ipv4Addr, e: &mut Vec<String>) -> Option<Ipv4Addr> {
     if ip.is_unspecified() {
         e.push(format!("{path}: 0.0.0.0 is not allowed"));
     } else if ip.is_multicast() {
@@ -841,7 +846,7 @@ fn read_server_addr(n: &mut Reader, e: &mut Vec<String>) -> Option<ServerAddr> {
         return Some(ServerAddr::Auto);
     }
     match parse_socket_addr(&s) {
-        Ok(a) => Some(ServerAddr::Addr(a)),
+        Ok(a) => check_unicast(&path, *a.ip(), e).map(|_| ServerAddr::Addr(a)),
         Err(m) => {
             e.push(format!("{path}: {m} (expected \"IPv4:port\" or \"auto\")"));
             None
@@ -1490,7 +1495,16 @@ mod tests {
             "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\ncontrol_port = 5000\n[server]\napi_bind = \"127.0.0.1:5000\"\n",
         );
         assert!(has(&e, "server.api_bind: must not equal"), "{e:?}");
-        for bad in ["1.2.3.4", "1.2.3.4:0", "1.2.3.4:70000", "host:5", "AUTO"] {
+        for bad in [
+            "1.2.3.4",
+            "1.2.3.4:0",
+            "1.2.3.4:70000",
+            "host:5",
+            "AUTO",
+            "0.0.0.0:5",
+            "224.0.0.1:5",
+            "255.255.255.255:5",
+        ] {
             let t = format!(
                 "role = \"client\"\n[network]\nbind_ip = \"10.0.0.2\"\nserver_addr = \"{bad}\"\n[client]\nname = \"a\"\n"
             );
