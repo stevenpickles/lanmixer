@@ -1,12 +1,12 @@
 ---
 title: "Spike S4: clock recovery and ASRC design note with simulation"
-status: "review"
-rank: 10
+status: "done"
+rank: 120
 tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["2c441c", "d28b0b"]
 assignee: "opus-s4"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T17:36:55Z"
+updated_at: "2026-12-01T18:20:25Z"
 ---
 ## Requirements
 
@@ -31,7 +31,7 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [x] Timestamp-jitter sensitivity at 0.1, 1 and 3 ms p99 for arrival and render wake, with tolerable render-timestamp jitter stated for OI-3
 - [x] Note specifies with derivations: DLL coefficients, `Kp`/`Ki` for both modes, lock criterion, mode-switch blend, slew values (tracking ≤ 10 ppm/s), phases, β, taps, transition band, `H`, and the resulting `W_low`
 - [x] Note ends with "Proposed SPEC changes": exact replacement text for OI-4/5/6, §5.5.1, §5.6.2, §5.6.3 and §5.7; SPEC.md is not edited
-- [ ] Fable review recorded as a Skald note
+- [x] Fable review recorded as a Skald note
 
 ## Gate 1 decisions (Fable)
 
@@ -105,3 +105,9 @@ Other changes:
 - Analyzer N rule fixed, and the peak search widened for loop-driven 19 kHz.
 
 Checks: fmt and clippy clean; cargo deny licenses ok (rust:1.100); Linux reproduces every table except 2 rubato len=256 cells (0.1 dB); `all` runs in about 50 s.
+
+## [fable] 2026-12-01 18:20 UTC · decision
+Gate 2 round 2 (Fable): CHANGES REQUIRED — headline TH-6/TH-7 pass counts were seed-specific (multi-seed: ~1% over 10 s / 5 ppm at budget), and every post-lock target rise re-buffers (uncounted audible gaps). Design itself (min-delay DLLs, direct lock switch, custom ASRC) sound. Fix rounds exhausted -> escalated.
+
+## [steven] 2026-12-01 18:20 UTC · decision
+Human decision 2026-12-01: merge S4 as-is and bind Fable's corrections into the fold story e103f6 (thresholds: TH-6 15 s at budget; TH-7 ±8 ppm peak + ≤3 ppm rms constant, ±10 ppm ramps ≤0.3 ppm/s; TH-4 in-band; re-buffer counter + zero in loss-free CI; re-buffer only when an underrun would otherwise occur; accept +4–5 ms latency headroom). See e103f6 body.
