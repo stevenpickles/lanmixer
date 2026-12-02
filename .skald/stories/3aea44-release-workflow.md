@@ -1,12 +1,12 @@
 ---
 title: "Release workflow"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["01a000"]
 assignee: "sonnet-release"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-02T03:08:39Z"
+updated_at: "2026-12-02T03:20:24Z"
 ---
 ## Requirements
 
@@ -20,21 +20,21 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 Rescoped at Gate 1 (Fable) for the human's decision that 0.1.0 is Windows-only and tag-only. `release.yml`: `plan` (validate) → `ci` (reuse `ci.yml` via `workflow_call`) → `build` (v0.2+ only, Windows matrix) → `release`. Release notes come from the committed `CHANGELOG.md` section written by `skald release` on the release branch.
 
-- [ ] `release.yml` triggers on `v*` tag push and on `workflow_dispatch` (input `version`); dispatch never publishes (`release` job has `if: github.event_name == 'push'`)
-- [ ] `plan` job rejects tags not matching `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`; the ref name reaches scripts through `env:`, never inline `${{ }}` in `run:`
-- [ ] `plan` fails unless the tagged commit is on the first-parent history of `origin/main` (`fetch-depth: 0`)
-- [ ] `plan` fails unless the `lanmixer` package version equals the tag version
-- [ ] `plan` fails unless `CHANGELOG.md` has a `## X.Y.Z` section; that section becomes the Release body
-- [ ] The full CI job set runs on the tagged commit via `workflow_call` on `ci.yml`, and `release` needs it; `ci-ok` behaviour and check names on PRs are unchanged
-- [ ] v0.1.* tags: no build job; a GitHub Release with notes only
-- [ ] ≥ v0.2.0 tags: Windows build with `--locked`, asset `lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README) plus `SHA256SUMS`; release created as a draft, assets uploaded, then published
-- [ ] Top-level `permissions: contents: read`; `contents: write` only on the `release` job; no other write scopes
-- [ ] All actions SHA-pinned with version comments; `persist-credentials: false`; `timeout-minutes` on every job; concurrency `release-${{ github.ref }}` without cancel
-- [ ] No secrets other than `GITHUB_TOKEN`
-- [ ] Dry run proven before merge on a throwaway `ci-proof/3aea44` branch (temporary push trigger and a fixture `CHANGELOG.md`, never merged): one run as 0.1.0 (no build) and one as 0.2.0 (zip and `SHA256SUMS` as a workflow artifact, checksum verified after download); run URLs in the handoff note; `gh release list` and `git ls-remote --tags` still empty
+- [x] `release.yml` triggers on `v*` tag push and on `workflow_dispatch` (input `version`); dispatch never publishes (`release` job has `if: github.event_name == 'push'`)
+- [x] `plan` job rejects tags not matching `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`; the ref name reaches scripts through `env:`, never inline `${{ }}` in `run:`
+- [x] `plan` fails unless the tagged commit is on the first-parent history of `origin/main` (`fetch-depth: 0`)
+- [x] `plan` fails unless the `lanmixer` package version equals the tag version
+- [x] `plan` fails unless `CHANGELOG.md` has a `## X.Y.Z` section; that section becomes the Release body
+- [x] The full CI job set runs on the tagged commit via `workflow_call` on `ci.yml`, and `release` needs it; `ci-ok` behaviour and check names on PRs are unchanged
+- [x] v0.1.* tags: no build job; a GitHub Release with notes only
+- [x] ≥ v0.2.0 tags: Windows build with `--locked`, asset `lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README) plus `SHA256SUMS`; release created as a draft, assets uploaded, then published
+- [x] Top-level `permissions: contents: read`; `contents: write` only on the `release` job; no other write scopes
+- [x] All actions SHA-pinned with version comments; `persist-credentials: false`; `timeout-minutes` on every job; concurrency `release-${{ github.ref }}` without cancel
+- [x] No secrets other than `GITHUB_TOKEN`
+- [x] Dry run proven before merge on a throwaway `ci-proof/3aea44` branch (temporary push trigger and a fixture `CHANGELOG.md`, never merged): one run as 0.1.0 (no build) and one as 0.2.0 (zip and `SHA256SUMS` as a workflow artifact, checksum verified after download); run URLs in the handoff note; `gh release list` and `git ls-remote --tags` still empty
 - [ ] After merge, `gh workflow run release.yml --ref dev -f version=0.2.0` passes and publishes nothing
-- [ ] CONTRIBUTING "Release process" filled in: cut `release/vX.Y.Z` from `dev`; bump versions; `skald release`; PR to `main`; Gate 3 Fable review; **human-only merge**; human pushes annotated tag `vX.Y.Z` on the merge commit; merge `main` back to `dev`; how to verify `SHA256SUMS`; how to dry-run. "CI checks" updated for `workflow_call`
-- [ ] Follow-up stories filed: build-provenance attestation (0.2.0) and third-party licence notices in the zip (0.2.0)
+- [x] CONTRIBUTING "Release process" filled in: cut `release/vX.Y.Z` from `dev`; bump versions; `skald release`; PR to `main`; Gate 3 Fable review; **human-only merge**; human pushes annotated tag `vX.Y.Z` on the merge commit; merge `main` back to `dev`; how to verify `SHA256SUMS`; how to dry-run. "CI checks" updated for `workflow_call`
+- [x] Follow-up stories filed: build-provenance attestation (0.2.0) and third-party licence notices in the zip (0.2.0)
 
 ## Gate 1 decisions (Fable)
 
@@ -57,3 +57,13 @@ Human decision 2026-12-01: 0.1.0 is Windows-only; no longer blocked by S2 (e33ef
 
 ## [fable] 2026-12-02 03:08 UTC · decision
 Gate 1 (Fable): READY. Acceptance replaced (Windows-only, tag-only 0.1.0); decisions 1-9 in the body. main is protected by ruleset 'Protect dev and main'; v* tags are not protected (human question).
+
+## [sonnet-release] 2026-12-02 03:20 UTC · handoff
+Built release.yml (plan -> ci via workflow_call -> Windows build from v0.2.0 -> release); ci.yml gained workflow_call only; CONTRIBUTING Release process and CI checks updated. actionlint clean.
+Dry runs on throwaway ci-proof/3aea44 (deleted from origin, never merged):
+- 0.1.0: https://github.com/stevenpickles/lanmixer/actions/runs/46800805670 plan+ci passed, build and release skipped.
+- 0.2.0: https://github.com/stevenpickles/lanmixer/actions/runs/46800867043 plan, ci, build passed, release skipped; dist artifact checked: sha256sum -c OK, zip holds lanmixer.exe, LICENSE, README.md.
+gh release list and git ls-remote --tags origin both empty afterwards.
+Deviations: (1) the ci job has no timeout-minutes (GitHub disallows it on reusable-workflow callers; jobs in ci.yml keep theirs). (2) In dispatch/dry-run mode the main-ancestry, Cargo-version and CHANGELOG checks only warn; they are enforced for tag pushes. Tag format is always fatal.
+Follow-up stories: dd3eb7 (build-provenance attestation), 8e59a3 (third-party licence notices in zip).
+Still open (item 13, unticked): after merge, orchestrator runs gh workflow run release.yml --ref dev -f version=0.2.0 and confirms it passes and publishes nothing.
