@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
+ctrlc = { workspace = true }
+getrandom = { workspace = true }
 lanmixer-audio = { workspace = true }
 lanmixer-dsp = { workspace = true }
 lanmixer-protocol = { workspace = true }

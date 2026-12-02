@@ -633,7 +633,12 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
                         _ => GoodbyeReason::ProtocolError,
                     };
                     let msg = (reason == GoodbyeReason::VersionMismatch).then_some(VERSION_MESSAGE);
-                    info!(conn = id.0, error = %e, "control protocol violation");
+                    if matches!(c.phase, Phase::Session(_)) {
+                        info!(conn = id.0, error = %e, "control protocol violation");
+                    } else {
+                        // Pre-welcome refusals are cheap to provoke: debug only.
+                        debug!(conn = id.0, error = %e, "control protocol violation");
+                    }
                     self.end(id, c, Some(reason), msg, now);
                     return Flow::Closed;
                 }
@@ -660,12 +665,20 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
                 self.end(id, c, None, None, now);
                 Flow::Closed
             }
-            (_, other) => {
-                info!(
-                    conn = id.0,
-                    message = message_name(&other),
-                    "message invalid in this state"
-                );
+            (phase, other) => {
+                if matches!(phase, Phase::Session(_)) {
+                    info!(
+                        conn = id.0,
+                        message = message_name(&other),
+                        "message invalid in this state"
+                    );
+                } else {
+                    debug!(
+                        conn = id.0,
+                        message = message_name(&other),
+                        "message invalid in this state"
+                    );
+                }
                 self.end(
                     id,
                     c,
@@ -695,7 +708,7 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
         }
         // (2) format.
         if !hello_format_ok(&hello) {
-            info!(conn = id.0, "hello refused: bad_format");
+            debug!(conn = id.0, "hello refused: bad_format");
             self.end(id, c, Some(GoodbyeReason::BadFormat), None, now);
             return Flow::Closed;
         }
@@ -750,7 +763,7 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
                 if s.client_name == hello.client_name && s.client_uuid != hello.client_uuid)
         });
         if name_taken {
-            info!(conn = id.0, "hello refused: name_in_use");
+            debug!(conn = id.0, "hello refused: name_in_use");
             self.end(
                 id,
                 c,
@@ -861,7 +874,7 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
     }
 
     fn refuse_full(&mut self, id: ConnId, c: &Conn, total: usize, now: u32) -> Flow {
-        info!(conn = id.0, "hello refused: server_full");
+        debug!(conn = id.0, "hello refused: server_full");
         let msg = format!("{total} of {total} slots in use");
         self.end(id, c, Some(GoodbyeReason::ServerFull), Some(&msg), now);
         Flow::Closed
