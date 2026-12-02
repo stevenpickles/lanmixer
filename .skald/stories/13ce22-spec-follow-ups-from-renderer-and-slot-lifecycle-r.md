@@ -1,11 +1,12 @@
 ---
 title: "SPEC follow-ups from renderer and slot-lifecycle reviews (W_low δ margin, faults, valve)"
-status: "ready"
-rank: 610
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-spec3"
 created_at: "2026-12-02T02:28:31Z"
-updated_at: "2026-12-02T02:28:31Z"
+updated_at: "2026-12-02T02:52:15Z"
 ---
 ## Requirements
 
@@ -26,3 +27,9 @@ From PR #60:
 ## Acceptance
 
 - [ ] Items 1-8 applied; §4.D/§5.4 numbering stable; notes on c2fa21 where wording changes its contract
+
+## [claude] 2026-12-02 02:52 UTC · context
+From PR #59 round 2 (Fable): the renderer's zeros-past-W branch accepts a shortfall up to H frames (≈ ρ·δ·(B+F)+2; ~17 frames at B=7680, 2000 ppm; up to ~H/F gain in a reset-raise corner). Prefer adding the δ margin to W_low (item 1) over only documenting zero-masking. Also from a34ce8 handoff (telemetry SPEC gaps): render_faults in §5.12; meter windows not generation-tagged though §5.3.2 says all telemetry is; §5.12 should state counters are per session (reset at a new generation) and globals cumulative; state limiter gain-reduction is max-since-last-read with a single reader; hw-report fill min-max/trim range need runner-side history.
+
+## [claude] 2026-12-02 02:52 UTC · decision
+Gate 1: Fable-authored follow-ups (PR #59/#60/#61 Gate 2); pre-reviewed.
