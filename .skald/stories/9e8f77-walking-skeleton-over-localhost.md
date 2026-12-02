@@ -31,13 +31,13 @@ Setup, all in one process (real `Server::start`, two real `Client::start` with `
 
 Gate (replaces the fixed 10 s warm-up). Poll `ServerHandle::telemetry()` every 10 ms; read `Client::stats()` of both clients at each new sample; a stall monitor (`monitor_stalls`) runs for the whole attempt.
 - [ ] A sample pair (a, b) is clean when `b.at_ns - a.at_ns < 2 s`, `global.limiter_gr_db == 0.0` in b, `malformed` and `unknown_session` are equal in a and b, and for both slots:
-- the slot is Active with the same `generation` in a and b, and the render and ingest parts are `Some` in both (`None` is never a pass);
-- state is Streaming in both;
-- `underrun`, `rebuffers`, `reacquires`, `pending_overflow`, `render_faults` and all seven ingest counters are equal;
-- `target_ms` is equal and at least 50.0;
-- `|delta_ppm| <= 500`, the two `delta_ppm` values differ, and they differ by at most `8 ppm/s x dt + 0.2`;
-- b has a meter reading with both channels' RMS within 0.998 to 1.06 of `0.1 / sqrt(2)`;
-- the client's `sessions == 1`, and its `dropped_frames`, `gaps_skipped`, `stream_resets` and `send_errors` are equal in a and b.
+  - the slot is Active with the same `generation` in a and b, and the render and ingest parts are `Some` in both (`None` is never a pass);
+  - state is Streaming in both;
+  - `underrun`, `rebuffers`, `reacquires`, `pending_overflow`, `render_faults` and all seven ingest counters are equal;
+  - `target_ms` is equal and at least 50.0;
+  - `|delta_ppm| <= 500`, the two `delta_ppm` values differ, and they differ by at most `8 ppm/s x dt + 0.2`;
+  - b has a meter reading with both channels' RMS within 0.998 to 1.06 of `0.1 / sqrt(2)`;
+  - the client's `sessions == 1`, and its `dropped_frames`, `gaps_skipped`, `stream_resets` and `send_errors` are equal in a and b.
 - [ ] The gate passes at sample t when the last `GATE_PAIRS = 12` pairs are clean. Derivation, as in 0e1b25: counters hold over [t-12, t], meters (one sample late) over [t-13, t-1], both over [t-12, t-1]. Gate deadline 90 s per attempt.
 - [ ] Measured window: the 10 s of wall time [t - 11.5 s, t - 1.5 s]. Map it to WAV frames from the WAV start: take `monotonic_ns()` just before and just after `Server::start`, assert the two are under 100 ms apart, and after shutdown assert the WAV length is within 0.25 s of (shutdown - start). An equivalent anchor with an asserted error of at most 0.25 s is acceptable.
 - [ ] Retry: a missed gate fails the test at once, unless the stall monitor saw an overshoot of 20 ms or more in that attempt; then one more attempt on a fresh server and fresh clients; a second miss fails. No other check is retried, and none is skipped after a miss. A retry prints a `RETRY` line to stderr, and `::warning title=skeleton retry::...` when `GITHUB_ACTIONS` is set.
@@ -81,28 +81,28 @@ Counters (item "zero deltas"):
 - [ ] Watchdog: every test in `skeleton.rs` starts a watchdog thread that prints the test name and exits the process with a failure when its limit passes (the smoke test's watchdog kills the children first). Limits: 240 s for `two_clients_mix_to_the_wav` (two attempts of 90 s plus start, stop and analysis), 60 s for each of the other four. Every wait inside a test has its own deadline; the watchdog is the backstop.
 - [ ] No panics: a panic on any runtime thread aborts the process, which fails the run.
 - [ ] `ci.yml`: new job `skeleton (${{ matrix.os }})` on windows-latest and ubuntu-latest, `timeout-minutes: 20`, with the same Linux dependency step as `check`, added to the `needs` of `ci-ok`. Two steps:
-1. build: `cargo test --release --locked -p lanmixer --test skeleton --no-run`;
-2. run, with a step `timeout-minutes: 10`: `cargo test --release --locked -p lanmixer --test skeleton -- --include-ignored --test-threads=1 --nocapture`, piped through `tee`, then `grep -q "test result: ok. 5 passed; 0 failed; 0 ignored"`.
+  1. build: `cargo test --release --locked -p lanmixer --test skeleton --no-run`;
+  2. run, with a step `timeout-minutes: 10`: `cargo test --release --locked -p lanmixer --test skeleton -- --include-ignored --test-threads=1 --nocapture`, piped through `tee`, then `grep -q "test result: ok. 5 passed; 0 failed; 0 ignored"`.
 - [ ] `macos-nightly.yml`: the same two steps as a second job. Not part of `ci-ok`.
 - [ ] The four tests that are not ignored also run in `check` (debug) through `cargo test --workspace`. No GitHub settings change.
 - [ ] Time budget per `skeleton` job: tests about 1 to 2 minutes expected, 7 minutes worst case (240 + 4 x 60 s), inside the 10-minute step limit.
 
 ### 7. Evidence in the handoff
 - [ ] Release, nothing else building; for each row give passes, failures, retries and gate times (min, max):
-- 20 runs of the whole file on a quiet host: 20 of 20 with 0 retries;
-- 10 runs restricted to 4 logical CPUs: 10 of 10;
-- 10 runs restricted to 2 logical CPUs: 10 of 10;
-- 5 runs in Linux Docker: 5 of 5;
-- 5 runs under 16 busy loops: reported, not required.
+  - 20 runs of the whole file on a quiet host: 20 of 20 with 0 retries;
+  - 10 runs restricted to 4 logical CPUs: 10 of 10;
+  - 10 runs restricted to 2 logical CPUs: 10 of 10;
+  - 5 runs in Linux Docker: 5 of 5;
+  - 5 runs under 16 busy loops: reported, not required.
 - [ ] Measured values from the quiet runs: THD+N per tone (worst), level error, frequency error, `target_ms`, whole-run underruns.
 - [ ] Mutants, each killed, naming the assertion that fired:
-- slot 1 gain -0.9 dB;
-- mono written to the left channel only;
-- one frame dropped per second in slot 1;
-- one uncounted 16 ms silence in one slot inside the measured window;
-- the 44.1 kHz stream treated as 48 kHz;
-- a slot not freed on goodbye;
-- shutdown that does not join the network thread.
+  - slot 1 gain -0.9 dB;
+  - mono written to the left channel only;
+  - one frame dropped per second in slot 1;
+  - one uncounted 16 ms silence in one slot inside the measured window;
+  - the 44.1 kHz stream treated as 48 kHz;
+  - a slot not freed on goodbye;
+  - shutdown that does not join the network thread.
 - [ ] fmt, clippy -D warnings, doc -D warnings, `cargo deny check`, workspace tests in debug and release, all `--locked`.
 
 ## Gate 1 decisions (Fable, from the 9e8f77 split; shared by the session manager, server runtime, client runtime and 9e8f77)
