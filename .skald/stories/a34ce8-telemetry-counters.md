@@ -5,7 +5,7 @@ rank: 250
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["891428"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T19:11:08Z"
+updated_at: "2026-12-02T01:58:51Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ From e103f6 Gate 2 fix round 1: SPEC §5.12 adds `reacquires` after `rebuffers` 
 
 ## [opus-s4fold] 2026-12-01 19:11 UTC
 From e103f6 fix round 1: SPEC §5.12 also adds `pending_overflow` after `event_overflow` (render-side pending-list drops or replacements, §5.5.3).
+
+## [claude] 2026-12-02 01:58 UTC · context
+From 891428 Gate 1: the 'telemetry exchange' requirement moves here; SlotShared is left extensible for telemetry words.

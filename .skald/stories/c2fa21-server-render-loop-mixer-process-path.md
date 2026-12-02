@@ -5,7 +5,7 @@ rank: 600
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["6e253b", "891428"]
 created_at: "2026-12-01T21:44:20Z"
-updated_at: "2026-12-01T21:44:21Z"
+updated_at: "2026-12-02T01:58:51Z"
 ---
 ## Requirements
 
@@ -23,3 +23,6 @@ Its Gate 1 must settle the Releasing fade design and the PlcCore support for "ke
 ## Acceptance
 
 - [ ] To be set at Gate 1 (claim time)
+
+## [claude] 2026-12-02 01:58 UTC · context
+From 891428 Gate 1 (Fable) — MUST address at c2fa21 Gate 1: cross-session audio leak. SlotRenderer/PlcCore bind to whatever generation a Reset carries and have no park or expected-generation input. After a Releasing pause, a renderer left in Streaming would play the old session's leftover ring frames in the new session, and a stale queued Reset{g} could re-prime on old audio. c2fa21 needs a real-time-safe park() plus 'discard everything until Reset{generation == bound}', driven by 891428's gate Bind(g). Also: clear device_open on device loss (else a slot can stay Releasing forever); c2fa21 calls ack(g) after the 2 ms fade and park; drop render bundles only at shutdown, off the render thread.
