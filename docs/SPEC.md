@@ -931,9 +931,12 @@ capture event loops on clients, and the client sender thread. On them:
   `s' = if !s.is_finite() { 0.0 } else { s.clamp(-4.0, 4.0) }`.
   For example, `NaN → 0.0`, `+Inf → 0.0`, `1e30 → 4.0` and
   `-7.5 → -4.0`.
-* The render thread sets **FTZ and DAZ** before it processes audio
-  (x86-64: MXCSR bits 15 and 6; aarch64: FPCR.FZ). The audio backend module
-  that owns the thread does this (§2).
+* **FTZ and DAZ** are set before any audio is processed (x86-64: MXCSR
+  bits 15 and 6; aarch64: FPCR.FZ). The render host's callback wrapper
+  sets them at the top of every device callback, before it calls the
+  mixer (story `5380bb`; `lanmixer_audio::denormals`, the `unsafe` code
+  of §2), so they hold whichever thread the backend runs the callback
+  on. The mixer in `lanmixer-dsp` does not set them.
 * All DSP runs in `f32`, except clock-recovery and phase accumulators,
   which use `f64` (cumulative frame counters are `u64`). One more
   exception: the meter sum of squares Σx² (§5.8) accumulates in `f64`.
@@ -1115,19 +1118,72 @@ control thread owns the release.
   `goodbye timeout`.
 
 **Render-side release:** when the render thread sees `Releasing` with
-generation `g`, it fades the slot out over 2 ms if it was audible, stops
-reading the ring, and stores `render_ack = g`. Frames left in the ring are
-discarded by the next session's `Reset` (the `Reset.generation` differs
-from the bound generation, §5.5.3).
+generation `g` and the slot is bound to `g`, it fades the slot out from
+its current level if it was audible (the release cap, §5.5: at most
+`F + 1` frames, 2 ms plus the zero frame), then **parks** the slot
+(below), which stops reading the ring, and stores `render_ack = g` in
+the block in which the slot parked. A silent slot parks, and is acked,
+in the first block that sees `Releasing`. A `Releasing` for a generation
+the render thread never bound (it saw no `Active(g)`, as after the
+safety valve) also parks the slot and acks in that block: nothing of `g`
+was rendered. Frames and events the old session left in the ring and
+the event queue are never played: the next session's `Bind` starts the
+drain filter (below), which drops them before that session's `Reset`.
+
+**Expected generation and the drain filter.** No audio, event or fade
+of one session may reach the next. The render thread therefore keeps an
+*expected generation* per slot, and the slot is in one of three modes:
+
+* **Parked** (no expected generation): the mode of a slot that was never
+  bound, and the mode after gate Off, after a release and during a hold
+  (below). A park sets the slot's PLC state to Idle with nothing bound,
+  clears the pending list, the gap fades, a release and a held `Reset`,
+  and resets the ASRC before it renders again. `R`, the ring position and
+  the counters are kept. A parked slot renders silence, and every event
+  it pops is dropped except a `Reset` of the live generation (the hold,
+  below).
+* **Draining:** `Bind(g)` parks the slot unconditionally, then expects
+  `g`. Until a `Reset{g}` is popped, `Gap` and `EndOfStream` events and
+  `Reset`s of other generations are dropped.
+* **Synced:** `Reset{g}` was popped and handed to the PLC (§5.5.3); the
+  slot follows the per-block order of §5.5.
+
+While parked or draining, every block (and every service pass) is
+silent, and the ring is skipped to the block's `W` snapshot. The skip
+never passes `Reset{g}.at`: ingest pushes the `Reset` before it
+publishes the `W` that covers its first frame (§5.3.3), so a snapshot
+taken before a drain that did not see the `Reset` is at or below its
+`at`. The frame at `Reset{g}.at` is therefore still in the ring when
+the `Reset` reaches the PLC, and nothing below it is ever played.
+
+**Live-generation hold.** A popped `Reset{g′}` whose generation is not
+the expected one (also while parked, and also while synced) makes the
+render thread load the slot's live `state_gen` generation once, after
+the pop. If it equals `g′`, the control thread has activated `g′` but
+the gate, which polls `state_gen` once per block before the drain, has
+not reported `Bind(g′)` yet. The `Reset` is then **held**: the slot
+parks, the drain stops and pops nothing more while the event is held,
+and the ring is never skipped past the held event's `at`. The next
+`Bind(g′)` delivers the held `Reset` first, so the slot is synced in
+that block. Otherwise the `Reset` is stale and dropped. A park for any
+other reason (gate Off, a release, a `Bind` of another generation) drops
+a held `Reset`. A hold while synced, like a `Bind` while bound to an
+audible generation, drops the binding at once, an instant cut (§5.5,
+TH-14). Both need a generation change without a release seen, which
+happens only after the safety valve (below), and the valve needs the
+device closed. With a device open, a session always ends with a
+release.
 
 **After the safety valve.** The valve can free a slot whose generation
 the render thread had bound before it stopped running (no device). When
 the render thread next looks at the slot, it may therefore find Free, or
 Active with a newer generation, without ever having seen Releasing. On
-Free it renders nothing, reads nothing and drops its binding; on Active
-with another generation it binds that generation as new (strip reset
-to the new defaults, Idle-equivalent until the first `Reset`). It never
-fades, parks or acks the old generation in either case.
+Free (gate Off) it renders nothing, reads nothing and parks; on Active
+with another generation it binds that generation as new (`Bind`: park,
+then drain; strip reset to the new defaults, Idle-equivalent until the
+first `Reset`). In either case it never runs the release sequence (fade,
+ack) for the old generation; it drops the binding at once (the
+renderer's park, an instant silent cut).
 
 **Output device loss:** while the render thread has no device (§6.1), it
 runs a 10 ms service loop. In each pass it processes acks and events,
@@ -1294,7 +1350,9 @@ Active slot, in this order:
 
 1. **Snapshot:** load `W` (Acquire). This block uses the snapshot,
    loaded before the events are drained.
-2. **Drain** the slot's event queue into its pending list (§5.5.3).
+2. **Drain** the slot's event queue into its pending list (§5.5.3),
+   through the drain filter (§5.3.4). A parked or draining slot stops
+   here: the block is silent.
 3. **Target:** update `target_frames` (§5.6.4). This is skipped while the
    stream is Idle.
 4. **Fill:** compute `fill` at this block's instant (§5.6.2), if the
@@ -1362,14 +1420,40 @@ error (a seek backwards, input shorter than the window needs), a ring
 that does not hold the frames below the `W` snapshot, or a block longer
 than the consumer was sized for. A fault never panics. The block's
 rendered frames are output as silence at once: this is an **instant
-cut**, because there is no valid input to fade from, and it is the one
-exception to TH-14 (§5.11). The consumer counts `render_faults` (§5.12),
+cut**, because there is no valid input to fade from, and it is an
+exception to TH-14 (§5.11; the other is the session cut after the
+safety valve, below). The consumer counts `render_faults` (§5.12),
 moves `(R, φ)` to where the block would have ended, and resets the ASRC
 before it renders again (at `max(R, ring read index)`, since the ring
 cannot go back). The next rendered frames fade in over `F` frames. A
 missing kernel counts only in a block that would render ASRC output, not
 while the slot is silent or unbound. In normal operation `render_faults`
 stays 0; every test that asserts TH-14 also asserts `render_faults == 0`.
+
+**Release cap.** A release (§5.3.4, gate `Release(g)` for the bound
+generation) is a cap at the renderer level, not a PLC state. If the slot
+is synced, in Streaming, and the last frame it rendered had level
+`L > 0` (`1 ≤ L ≤ F`), the release latches a zero frame `L` output frames
+after the first frame of the block that sees it. The cap at output frame
+`k` frames after that first frame is `max(L − k, 0)`, so the release
+applies `L, L − 1, …, 1, 0`: a fade of `L + 1` frames including the zero
+frame (at most `F + 1`). The cap is combined by minimum with the plan's
+level, the gap levels and the fade-in after a render fault (§5.5.3,
+combining envelopes), so the release fades from the current level by
+`1/F` per frame whatever the other envelopes do (TH-14). The slot parks
+(§5.3.4) at the end of the block that holds the zero frame, or earlier,
+at the end of the first block whose plan leaves Streaming or whose last
+frame is silent. A release when the last level is 0, the slot is not
+synced, or it is not in Streaming parks at once. The render thread
+stores `render_ack` once the slot is parked. A device (re)open or loss
+during a release parks the slot (the device starts silent).
+
+**Session cut after the safety valve.** A `Bind` while the slot is bound
+to an audible generation, and a live-generation hold while synced
+(§5.3.4), drop the binding at once: an instant cut, the second exception
+to TH-14. Both are reachable only after the safety valve freed the
+slot, which needs the device closed (§5.3.4); with a device open every
+session ends with the release cap above.
 
 #### 5.5.1 Low watermark
 
@@ -1595,7 +1679,10 @@ their `at`, otherwise the low watermark would already have triggered
     output is audible, first fade out from the current level over `F`
     frames (no instant cut). Then discard all frames before `at`, bind
     the generation, load the format, reset clock and ASRC state, and go
-    to Priming;
+    to Priming. In the server's render path a new generation's `Reset`
+    reaches the PLC only through the drain filter, after `Bind` parked
+    the slot (§5.3.4), so the output is never audible then and this
+    fade is not reached;
   * if in Streaming: play through to `at` with the fade-out ending at
     `at`, then rebind the format and go to Priming;
   * if in Priming, Concealing, Stalled or Idle: discard frames before
@@ -2637,7 +2724,7 @@ render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
 | TH-11 | Raw fill never drops below one render block's worth of input frames and never reaches ring capacity. |
 | TH-12 | Zero underruns and zero overruns after the 10 s warm-up. |
 | TH-13 | Under loss and NaN/Inf/1e30 injection, the output stays finite and \|out\| ≤ the limiter ceiling. |
-| TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. Exception: a render fault (§5.5) cuts to silence at once, because there is no valid input to fade; the fade-in after it obeys TH-14. Wherever TH-14 is asserted, `render_faults == 0` is asserted too. |
+| TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. Exceptions: a render fault (§5.5) cuts to silence at once, because there is no valid input to fade; the fade-in after it obeys TH-14. A session cut after the safety valve (§5.5: a `Bind` while bound to an audible generation, or a live-generation hold while synced, §5.3.4) drops the binding at once; it is reachable only after the valve freed the slot, which needs the device closed. Wherever TH-14 is asserted, `render_faults == 0` is asserted too. |
 | TH-15 | After a loss event, the fill returns to within ±0.5 ms of target within 5 s, without `δ` reaching its clamp. |
 | TH-16 | Test durations: CI simulates 60 s per scenario, except the §7 M1 pause/resume run, which simulates at least 120 s so that its post-re-phase window (§5.11) ends inside the run. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
 
@@ -2687,6 +2774,13 @@ A non-real-time thread logs a periodic summary.
   MUST treat an absent part as "no data", never as zero counts. The
   filtered fill is absent while either DLL has no point, and the state
   is absent while the render thread has the slot unbound.
+* **Gate Off and a release with no bind.** The render part of a gate
+  Off block is published with `gate_off = true` (no stream state),
+  tagged with the gate's bound generation. So is the part of a
+  `Release(g)` block for a generation the gate never bound (a release
+  with no bind, §5.3.4): it carries the tag of the generation the gate
+  bound last, an older one, so a reader of `g` never sees it, and `g`'s
+  render part stays absent.
 * **Meters.** Meter windows (§5.8) are not generation-tagged. A meter
   reading is reported only together with a render part of the current
   generation. The first meter window after a rebind can contain the
@@ -2717,6 +2811,9 @@ A non-real-time thread logs a periodic summary.
   §4.C, report an error and retry.
 * The render thread uses MMCSS "Pro Audio" (§5.1), sets FTZ/DAZ (§5.2),
   and waits on its event with a bounded timeout (2 × period).
+* A device period above `floor(0.040 × fs_out)` frames (40 ms) is
+  rejected at open: the host stays without a device (the service loop,
+  §5.3.4). This keeps the ring fits of §5.6.4 (Appendix B.1).
 * `AUDCLNT_E_DEVICE_INVALIDATED` (unplug, power cycle, or a format change
   in Sound settings): release the device, enter the no-device service loop
   (§5.3.4), and reopen every 1 s or on an `IMMNotificationClient`
@@ -3072,7 +3169,7 @@ update.
 | Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative. **`aa635f` (20 seeds):** validated. At most one underrun after the step (16 seeds one, 4 seeds none), back in tracking 0.05–0.06 s after the step (the re-buffer resumes in tracking). TH-7 is asserted with the post-refill recovery window: inside it `δ − d` peaks at 10.39–12.58 ppm (bound ±16 ppm) and is back within ±8 ppm 8.2–9.7 s after the step (8.1–9.7 s into the window; worst-case margin to the window's 15 s is 5.3 s); after it the steady peak is ≤ 3.18 ppm and the rms ≤ 1.49 ppm | §7 M1 |
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
-| Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). The WAV sink enforces 40 ms (§3.3), but WASAPI engine periods are not bounded by this document, so a longer period would need a new fit check | §5.6.4, §6.1 |
+| Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (open, decided after story `aa635f`) | not bounded yet. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probes TH-15 with long outages; a bound on `Δt` in `k2`, if needed, is set from that probe. **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
 
