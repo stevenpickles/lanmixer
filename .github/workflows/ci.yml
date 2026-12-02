@@ -58,6 +58,31 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
 
+  # Full closed-loop clock simulation (story aa635f): 20 seeds over the
+  # SPEC §7 M1 item 5 matrix and event runs, in release. The debug default
+  # subset runs in `check`. Results differ across OSes only through libm.
+  clock-sim:
+    name: clock-sim (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads rust-toolchain.toml (channel and components); no version here.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clock simulation (full set)
+        run: cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture
+
   deny:
     name: deny
     runs-on: ubuntu-latest
@@ -73,7 +98,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, deny]
+    needs: [check, clock-sim, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

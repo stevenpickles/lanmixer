@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec2"
 created_at: "2026-12-01T21:08:16Z"
-updated_at: "2026-12-01T21:35:01Z"
+updated_at: "2026-12-01T23:06:51Z"
 ---
 ## Requirements
 
@@ -103,3 +103,20 @@ Gate 2 round 1 fixes. Merged origin/dev first. Lines refer to post-change docs/S
 
 ## [fable] 2026-12-01 21:34 UTC · decision
 Gate 2 round 2 (Fable): APPROVE. B1 fixed (lag on δ; all four rate-change paths render at current rates); N1-N7 resolved; every SPEC/code departure noted on 8cf6ce. Minor nits added to ba6bfb and 8cf6ce.
+
+## [opus-sim] 2026-12-01 23:06 UTC
+From aa635f, the long-outage probe for item 7 (the k2 = K2·Δt bound).
+Setup: closed loop, real ingest, clock and PLC; 48 kHz → 48 kHz, +100 ppm, capture and render 480; arrival jitter 0.6 ms p99, render jitter 0.1 ms p99. Outages start at 30 s and the sender keeps capturing. The slot release is NOT modelled. 20 seeds per case. Values are the worst over the seeds, and Windows and Linux are identical.
+
+| case | arrival-DLL action | largest rate step in the first 5 s (ppm) | its Δt (s) | peak abs(δ − d) after the resume (ppm) | TH-15 recovery, worst (s) | max abs(δ)/clamp | reacquires |
+| shift outage 2.9 s | Shift | −2.1 | 3.02 | 4.7 | 0.03 | 0.205 | 0 |
+| shift outage 10 s | Shift | 3.4 | 10.06 | 4.2 | 0.03 | 0.208 | 0 |
+| shift outage 20 s | Shift | −11.4 | 20.13 | 9.3 | 0.03 | 0.219 | 0 |
+| shift outage 30 s | Shift | −25.7 | 30.10 | 16.2 | 0.03 | 0.223 | 0 |
+| EOS pause 30 s | Rephase | −0.3 | 0.17 | 79.0 | 3.00 | 0.358 | 0 |
+
+- TH-15 held in every run. Every outage ends in Stalled, then a re-prime through the aligned Priming exit, so the fill restarts on target. The rate step then shows up only as a δ excursion: at most 16.2 ppm at 30 s.
+- The measured rate steps are well below the 70–200 ppm estimate. The k2 step has one point's error at the spanning step, and that error is small (min-delay window).
+- The EOS pause re-phases, so it has no long-Δt step. Its 79 ppm peak is the provisional-phase overwrite, which the post-re-phase window covers.
+- Reachability: §5.3.4's 3 s stall release frees the slot after about 3.1 s without data. So only the 2.9 s shift case is reachable in production. The 10, 20 and 30 s shift cases are unreachable; the client re-joins as a new session. The EOS pause is Idle, with the stall timers disarmed, so it is reachable at any length.
+- The B.1 row "DLL gain k2 = K2·Δt after a long gap" now carries these figures. It stays open; the bound decision is not aa635f's.

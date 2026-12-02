@@ -139,9 +139,13 @@ pushes to `dev` and `main`:
 
 * `check`: on `windows-latest` and `ubuntu-latest`, runs
   `cargo fmt --check`, clippy, tests and `cargo doc` with warnings denied.
+* `clock-sim`: on `windows-latest` and `ubuntu-latest`, the full
+  closed-loop clock simulation in release (`cargo test --release --locked
+  -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`; story
+  aa635f). `cargo test` in `check` runs its small default subset.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
-* `ci-ok`: succeeds only if `check` and `deny` both succeeded. **`ci-ok` is
-  the single required check** for merging.
+* `ci-ok`: succeeds only if `check`, `clock-sim` and `deny` all succeeded.
+  **`ci-ok` is the single required check** for merging.
 
 macOS is not part of the PR checks for now: GitHub's macOS runner queue added
 15 to 45 minutes and manual reruns to merges, and no macOS-specific code

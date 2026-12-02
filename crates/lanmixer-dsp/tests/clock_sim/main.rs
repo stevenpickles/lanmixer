@@ -1,0 +1,298 @@
+//! Closed-loop clock-recovery simulation (story aa635f): the production
+//! clock (`clock.rs`), ingest (`ingest.rs`) and PLC (`plc.rs`) in a
+//! deterministic closed loop with a modelled ASRC, validating SPEC §5.11
+//! (TH-6 to TH-12, TH-15) over the §7 M1 item 5 matrix and the provisional
+//! Appendix B.1 rows.
+//!
+//! * Default run (`cargo test`, debug): seed 1 over the 80 loss-free
+//!   cells (one test per scenario), and seeds 1 and 2 of the burst-step,
+//!   both pause/resume variants, the dropout and the jump.
+//! * Full set (`#[ignore]`, the `clock-sim` CI job):
+//!   `cargo test --release --locked -p lanmixer-dsp --test clock_sim --
+//!   --ignored --nocapture`: seeds 1 to 20 over everything, plus the
+//!   report-only long-outage probe.
+//!
+//! Each run's seed is `seed ^ FNV-1a(scenario name)`. Results are printed
+//! as fixed-width tables under `--nocapture`.
+
+mod report;
+mod rng;
+mod scenarios;
+mod sim;
+
+use scenarios::{BLOCKS, Drift, EventRun, RunResult, check_event, check_matrix, run_all};
+use sim::Config;
+
+/// Matrix seeds of the default run.
+const DEFAULT_SEEDS: [u64; 1] = [1];
+/// Event-run seeds of the default run.
+const EVENT_SEEDS: [u64; 2] = [1, 2];
+/// Seeds of the full set.
+const FULL_SEEDS: std::ops::RangeInclusive<u64> = 1..=20;
+
+fn matrix(d: Drift, seeds: &[u64], parallel: bool) -> Vec<RunResult> {
+    let mut cfgs: Vec<Config> = Vec::new();
+    for &c in &BLOCKS {
+        for &b in &BLOCKS {
+            for &s in seeds {
+                cfgs.push(scenarios::matrix_config(d, c, b, s));
+            }
+        }
+    }
+    run_all(&cfgs, parallel, |cfg| check_matrix(d, &sim::run(cfg)))
+}
+
+fn events(e: EventRun, seeds: &[u64], parallel: bool) -> Vec<RunResult> {
+    let cfgs: Vec<Config> = seeds
+        .iter()
+        .map(|&s| scenarios::event_config(e, s))
+        .collect();
+    run_all(&cfgs, parallel, |cfg| check_event(e, &sim::run(cfg)))
+}
+
+/// Panics with the failing checks of `results`.
+fn assert_passed(results: &[&RunResult]) {
+    let mut msg = String::new();
+    for r in results {
+        for c in r.failures() {
+            msg.push_str(&format!(
+                "\n  {} C{} B{} seed {}: {} = {:.4} (limit {}{:.4})",
+                r.label,
+                r.capture,
+                r.render,
+                r.seed,
+                c.th,
+                c.measured,
+                if c.upper { "<= " } else { ">= " },
+                c.limit
+            ));
+        }
+        if r.th10_disagree {
+            msg.push_str(&format!(
+                "\n  {} C{} B{} seed {}: TH-10 measures disagree",
+                r.label, r.capture, r.render, r.seed
+            ));
+        }
+    }
+    assert!(msg.is_empty(), "closed-loop checks failed:{msg}");
+}
+
+fn matrix_test(d: Drift) {
+    let rs = matrix(d, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    report::matrix_table(d, &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+fn event_test(e: EventRun) {
+    let rs = events(e, &EVENT_SEEDS, false);
+    let mut out = String::new();
+    report::event_table(&e.name(), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+#[test]
+fn matrix_48k_plus_100ppm() {
+    matrix_test(Drift::Plus100);
+}
+
+#[test]
+fn matrix_48k_minus_100ppm() {
+    matrix_test(Drift::Minus100);
+}
+
+#[test]
+fn matrix_48k_ramp() {
+    matrix_test(Drift::Ramp);
+}
+
+#[test]
+fn matrix_44k1_plus_100ppm() {
+    matrix_test(Drift::In44k1);
+}
+
+#[test]
+fn matrix_96k_plus_100ppm() {
+    matrix_test(Drift::In96k);
+}
+
+#[test]
+fn burst_step() {
+    event_test(EventRun::BurstStep);
+}
+
+#[test]
+fn pause_resume_eos() {
+    event_test(EventRun::PauseEos);
+}
+
+#[test]
+fn pause_resume_reset_stream() {
+    event_test(EventRun::PauseReset);
+}
+
+#[test]
+fn dropout_200ms() {
+    event_test(EventRun::Dropout);
+}
+
+#[test]
+fn frame_index_jump() {
+    event_test(EventRun::Jump);
+}
+
+/// The one-block `δ` lag (SPEC §5.5): block `j + 1` renders with
+/// `ρ = ρ_nom·(1 + δ_j)`, where `δ_j` is the trim step 7 of block `j` left
+/// (`SlotClock::delta()`), and `R + φ` advances with that `ρ`. Fails if a
+/// block renders with its own block's `δ`: the check discriminates because
+/// `δ` moves between consecutive blocks in most blocks of the run.
+#[test]
+fn delta_lags_one_block() {
+    let mut cfg = scenarios::matrix_config(Drift::In44k1, 480, 480, 1);
+    cfg.duration_s = 20.0;
+    let tr = sim::run(&cfg);
+    let ratio = |fs_in: u32, delta: f64| f64::from(fs_in) / f64::from(sim::FS_OUT) * (1.0 + delta);
+    let mut checked = 0usize;
+    let mut discriminating = 0usize;
+    for w in tr.blocks.windows(2) {
+        let (prev, b) = (&w[0], &w[1]);
+        assert_eq!(
+            b.rho_adv.to_bits(),
+            b.rho_in.to_bits(),
+            "R + phi advances by the block's input rho"
+        );
+        assert_eq!(
+            b.rho_plan.to_bits(),
+            b.rho_in.to_bits(),
+            "plan.rho is the input (in range)"
+        );
+        if b.fs_in != cfg.fs_in {
+            continue;
+        }
+        let lagged = ratio(b.fs_in, prev.delta);
+        assert_eq!(
+            b.rho_in.to_bits(),
+            lagged.to_bits(),
+            "block renders with rho_nom * (1 + previous block's delta)"
+        );
+        checked += 1;
+        if ratio(b.fs_in, b.delta) != lagged {
+            discriminating += 1;
+        }
+    }
+    assert!(checked > 1900, "checked {checked} blocks");
+    assert!(
+        discriminating > 1000,
+        "same-block delta would match in all but {discriminating} blocks"
+    );
+}
+
+fn digest(tr: &sim::Trace) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in &tr.blocks {
+        let burst = (u64::from(b.burst.0) << 32) | u64::from(b.burst.1);
+        for v in [
+            b.t_ns,
+            b.delta.to_bits(),
+            b.rho_in.to_bits(),
+            b.target_frames,
+            burst,
+        ] {
+            h ^= v;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    h
+}
+
+fn determinism_report() -> String {
+    let mut out = String::new();
+    let cfg = scenarios::matrix_config(Drift::In44k1, 128, 480, 1);
+    let tr = sim::run(&cfg);
+    let r = check_matrix(Drift::In44k1, &tr);
+    report::matrix_table(Drift::In44k1, std::slice::from_ref(&r), &mut out);
+    out.push_str(&format!("digest {:016x}\n", digest(&tr)));
+    let cfg = scenarios::event_config(EventRun::Dropout, 1);
+    let tr = sim::run(&cfg);
+    let r = check_event(EventRun::Dropout, &tr);
+    report::event_table("dropout", std::slice::from_ref(&r), &mut out);
+    out.push_str(&format!("digest {:016x}\n", digest(&tr)));
+    out
+}
+
+/// Two runs of the same configs on one platform give byte-identical
+/// report text.
+#[test]
+fn report_is_deterministic() {
+    let a = determinism_report();
+    let b = determinism_report();
+    assert_eq!(a, b);
+}
+
+// ------------------------------------------------------------------ full set
+
+/// Full loss-free matrix: 20 seeds × 5 scenarios × 16 cells.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_matrix() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(Drift, Vec<RunResult>)> = Drift::ALL
+        .iter()
+        .map(|&d| (d, matrix(d, &seeds, true)))
+        .collect();
+    let mut out = String::new();
+    for (d, rs) in &all {
+        report::matrix_table(*d, rs, &mut out);
+    }
+    report::matrix_worst(&all, &mut out);
+    let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// Full event set: 20 seeds × burst-step, both pause/resume variants,
+/// dropout and jump.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_events() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(EventRun, Vec<RunResult>)> = EventRun::MAIN
+        .iter()
+        .map(|&e| (e, events(e, &seeds, true)))
+        .collect();
+    let mut out = String::new();
+    for (e, rs) in &all {
+        report::event_table(&e.name(), rs, &mut out);
+    }
+    let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// Long-outage probe (report-only; asserts TH-9 and finite state): shift
+/// outages of 2.9, 10, 20 and 30 s and a 30 s EOS pause, no slot release.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn long_outage_probe() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(EventRun, Vec<RunResult>)> = EventRun::OUTAGES
+        .iter()
+        .map(|&e| (e, events(e, &seeds, true)))
+        .collect();
+    let mut out = String::new();
+    for (e, rs) in &all {
+        report::event_table(&e.name(), rs, &mut out);
+    }
+    report::outage_summary(&all, &mut out);
+    let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    println!("{out}");
+    assert_passed(&refs);
+}
