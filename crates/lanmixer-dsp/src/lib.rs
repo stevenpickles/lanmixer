@@ -10,3 +10,4 @@ pub mod limiter;
 pub mod plc;
 pub mod ringbuf;
 pub mod slot;
+pub mod telemetry;
