@@ -85,13 +85,13 @@ fn table_allocates_full_size_slots_and_bundles_are_send() {
     assert_eq!((c.len(), n.len(), r.len()), (3, 3, 3));
     let (slots, _dev) = r.into_parts();
     for s in slots.into_vec() {
-        let (fc, ec, _shared, g) = s.into_parts();
+        let (fc, ec, _shared, g, _tm) = s.into_parts();
         assert_eq!(fc.capacity(), SLOT_RING_FRAMES);
         assert!(ec.is_empty());
         assert_eq!(g, RenderGate::default());
     }
     for s in n.into_slots().into_vec() {
-        let (fp, ep, shared) = s.into_parts();
+        let (fp, ep, shared, _tm) = s.into_parts();
         assert_eq!(fp.capacity(), SLOT_RING_FRAMES);
         assert_eq!(ep.free(), SLOT_EVENT_CAPACITY);
         assert_eq!(shared.load_state(), (SlotState::Free, 0));
