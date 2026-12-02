@@ -8,5 +8,6 @@ pub mod clock;
 pub mod ingest;
 pub mod limiter;
 pub mod plc;
+pub mod render;
 pub mod ringbuf;
 pub mod slot;

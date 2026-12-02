@@ -3,25 +3,33 @@
 //!
 //! This module is pure decision logic. It moves no audio, touches no
 //! atomics, never allocates and never panics. Each render block the slot
-//! consumer (story 6e253b):
+//! consumer ([`crate::render::SlotRenderer`], whose module docs hold the
+//! full order and invariants):
 //!
 //! 1. snapshots the write index `W` (`StreamShared::load_write_index`),
 //! 2. drains the event queue into [`PlcCore::push_event`] (42cc2c decision
-//!    13: no peek; snapshot first, then drain), handling the [`Pushed::Gap`]
-//!    pass-through itself,
-//! 3. calls [`PlcCore::block`] with the snapshot, its own read position
-//!    `(R, φ)`, the ratio `ρ`, the block size `B`, `target_frames`, the ASRC
-//!    look-ahead `H`, whether both clock DLLs are ready, and the re-buffer
-//!    predicate (a24577),
+//!    13: no peek; snapshot first, then drain), keeping each
+//!    [`Pushed::Gap`] in its own gap list,
+//! 3. calls `SlotClock::pre_block`, then [`PlcCore::block`] with the
+//!    snapshot, its own read position `(R, φ)`, the ratio `ρ` from
+//!    `pre_block`, the block size `B`, `max(target_frames, W_low)`, the
+//!    ASRC look-ahead `H`, whether both clock DLLs are ready, and the
+//!    re-buffer predicate (a24577),
 //! 4. executes the returned [`BlockPlan`] in this order: `discard_to` (skip
-//!    ring frames so `R = to`, set `φ`; refill the ASRC history when
-//!    `refill_history`), render `render_frames` ASRC output frames (inputs at
-//!    or after `zero_from` read as zeros) multiplied by
-//!    [`BlockPlan::gains`], output `silent_frames` of silence, then
-//!    `discard_after` (skip up to that index if `R` is below it, `φ = 0`),
-//! 5. calls `StreamShared::request_restart` for `restart_request`, counts
-//!    `underrun` / `rebuffered`, and freezes, resets or resumes the clock loop
-//!    from the reported `before` / `after` states and `rebind`.
+//!    ring frames so `R = to`, set `φ`); on a [`Cause::Primed`] plan
+//!    without `zero_from`, the start-of-Streaming skip ([`prime_skip`]);
+//!    refill the ASRC history when `refill_history`; `SlotClock::post_block`
+//!    with the position the block renders from and
+//!    [`PlcCore::final_segment_pending`] / [`PlcCore::rebuffer_fade_latched`]
+//!    read after the block; render `render_frames` ASRC output frames
+//!    (inputs at or after `zero_from` read as zeros) multiplied by the
+//!    minimum of [`BlockPlan::level`] and its gap envelopes over `F`,
+//!    output `silent_frames` of silence, then `discard_after` (skip up to
+//!    that index if `R` is below it, `φ = 0`),
+//! 5. calls `StreamShared::request_restart` for `restart_request` and
+//!    counts `underrun` / `rebuffered`. The clock loop's start, freeze and
+//!    target-change rules key on `cause` and `rebuffered` (in
+//!    `SlotClock::post_block`), not on `before` / `after`.
 //!
 //! On an output device (re)open the consumer calls
 //! [`PlcCore::on_device_open`] before the first block on the new device
