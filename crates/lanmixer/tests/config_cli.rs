@@ -148,12 +148,36 @@ fn list_devices_conflicts_with_validate_config() {
 }
 
 #[test]
-fn no_flags_reports_runtime_not_implemented() {
+fn client_role_without_a_capture_backend_exits_1() {
+    // The example uses capture_mode = "auto"; only "mock" exists so far.
     let d = scratch("runtime");
     let c = example("client.example.toml");
     let o = run(&d, &["--config", c.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("runtime not implemented"));
+    assert!(err(&o).contains("client.capture_mode"), "{}", err(&o));
+}
+
+#[test]
+fn client_server_addr_auto_fails_at_runtime_with_exit_1() {
+    let d = scratch("auto");
+    let f = d.join("auto.toml");
+    std::fs::write(
+        &f,
+        "role = \"client\"
+[network]
+bind_ip = \"127.0.0.1\"
+server_addr = \"auto\"
+         [client]
+name = \"c\"
+capture_mode = \"mock\"
+",
+    )
+    .unwrap();
+    let o = run(&d, &["--validate-config", "--config", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "passes validation: {}", err(&o));
+    let o = run(&d, &["--config", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("network.server_addr"), "{}", err(&o));
 }
 
 #[test]

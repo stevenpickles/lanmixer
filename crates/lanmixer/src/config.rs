@@ -1212,6 +1212,8 @@ pub fn execute(cli: &Cli, env: &LookupEnv, out: &mut dyn Write, err: &mut dyn Wr
     } else if cli.list_devices {
         let _ = writeln!(out, "not supported on this platform/backend");
         0
+    } else if cfg.role == Role::Client {
+        crate::client::run_role(&cfg, err)
     } else {
         let _ = writeln!(err, "error: runtime not implemented");
         1
