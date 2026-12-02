@@ -2,10 +2,10 @@
 title: "Triage: PR #68 Gate 2 nits (unsafe wording, panic-after-take, nightly check)"
 status: "backlog"
 rank: 150
-tags: ["epic:m1-core", "model:sonnet", "release:0.1.0", "triage"]
+tags: ["epic:m1-core", "model:sonnet", "release:0.2.0", "triage"]
 blocked_by: []
 created_at: "2026-12-02T11:45:17Z"
-updated_at: "2026-12-02T11:45:17Z"
+updated_at: "2026-12-02T20:49:37Z"
 ---
 ## Requirements
 
@@ -21,3 +21,6 @@ Non-blocking Gate 2 findings from PR #68 (5380bb, render host), Fable:
 ## Acceptance
 
 - [ ] Items 1-5 applied; item 6 checked; checks green
+
+## [claude] 2026-12-02 20:49 UTC · decision
+Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Items 3, 4, 6 moved to fcf759 and 1, 2, 5 to 839bba; nothing else remains here.

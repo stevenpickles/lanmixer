@@ -2,10 +2,10 @@
 title: "Triage: PR #71 Gate 2 nits (release recovery wording, temp-file trap)"
 status: "backlog"
 rank: 170
-tags: ["epic:m0-project", "model:sonnet", "release:0.1.0", "triage"]
+tags: ["epic:m0-project", "model:sonnet", "release:0.2.0", "triage"]
 blocked_by: []
 created_at: "2026-12-02T13:00:18Z"
-updated_at: "2026-12-02T13:00:18Z"
+updated_at: "2026-12-02T20:49:35Z"
 ---
 ## Requirements
 
@@ -19,3 +19,6 @@ Non-blocking Gate 2 findings from PR #71 (045214), Fable:
 ## Acceptance
 
 - [ ] Items 1-4 applied; actionlint clean
+
+## [claude] 2026-12-02 20:49 UTC · decision
+Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.

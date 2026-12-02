@@ -2,10 +2,10 @@
 title: "Triage: PR #61 Gate 2 nits (meter rebind leak, into_slots, test strength)"
 status: "backlog"
 rank: 100
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.0", "triage"]
 blocked_by: []
 created_at: "2026-12-02T02:56:22Z"
-updated_at: "2026-12-02T02:56:22Z"
+updated_at: "2026-12-02T20:49:36Z"
 ---
 ## Requirements
 
@@ -21,3 +21,6 @@ Non-blocking Gate 2 findings from PR #61 (a34ce8, telemetry), Fable:
 ## Acceptance
 
 - [ ] Items 1-6 applied; each new test kills its mutant; checks green
+
+## [claude] 2026-12-02 20:49 UTC · decision
+Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Items 2, 3, 5 moved to fcf759; the rest moves to 0.2.0.
