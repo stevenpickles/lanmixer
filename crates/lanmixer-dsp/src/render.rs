@@ -62,10 +62,14 @@
 //!   `at`). Nothing at or after `zero_from` is ever popped, and nothing
 //!   past the snapshot otherwise. `R` may pass `zero_from` (a latched
 //!   fade); the ASRC then reads zeros there.
-//! * `W_low` is sized at `ρ_nom` with no margin for `δ`, so with `δ > 0`
-//!   the last frames of a low-watermark fade (gain ≤ 2/F) can need up to
-//!   `H` input frames past the snapshot. The ASRC then reads zeros from
-//!   `W` on (`zero_from = Some(W)` for that block) instead of failing; a
+//! * `W_low` carries a margin for the largest trim (SPEC §5.5.1,
+//!   `ceil(D·δ_max) + 1` frames), so a fade-out that starts at the low
+//!   watermark never needs a frame past the snapshot, at any `δ` the clock
+//!   can apply. As a defence only, a block that would need up to `H`
+//!   input frames past the snapshot (unreachable in normal operation; it
+//!   would take a broken invariant such as a reset that raises `R` past
+//!   the watermark sizing) reads zeros from `W` on (`zero_from = Some(W)`
+//!   for that block, [`BlockReport::zeros_past_w`]) instead of failing. A
 //!   larger shortfall, or a ring that does not hold the frames below `W`,
 //!   is a render fault.
 //! * In the silent states (Priming, Concealing, Stalled, Idle) nothing is
@@ -495,6 +499,11 @@ pub struct BlockReport {
     /// The ASRC was reset in this block, to this read index (frames below
     /// it read as zero).
     pub asrc_reset: Option<u64>,
+    /// The ASRC read zeros from the `W` snapshot on in this block instead
+    /// of frames the snapshot did not cover (the defensive branch of the
+    /// module docs). Never set in normal operation: SPEC §5.5.1 gives
+    /// `W_low` a `δ` margin.
+    pub zeros_past_w: bool,
 }
 
 /// Everything the render loop shares between the slots of one block.
@@ -538,6 +547,9 @@ pub struct SlotRenderer {
     fault_ramp: Option<u64>,
     /// Where `place_asrc` reset the ASRC in this block.
     reset_to: Option<u64>,
+    /// The block read zeros past the `W` snapshot (the defensive branch in
+    /// `process`).
+    zeros_past_w: bool,
     underrun: u64,
     rebuffers: u64,
     render_faults: u64,
@@ -575,6 +587,7 @@ impl SlotRenderer {
             fault_pending: false,
             fault_ramp: None,
             reset_to: None,
+            zeros_past_w: false,
             underrun: 0,
             rebuffers: 0,
             render_faults: 0,
@@ -684,6 +697,7 @@ impl SlotRenderer {
             zero_from: None,
             fault: false,
             asrc_reset: None,
+            zeros_past_w: false,
         };
         let b_len = out.len();
         let Ok(b) = u32::try_from(b_len) else {
@@ -762,6 +776,7 @@ impl SlotRenderer {
         let renders = plan.render_frames > 0 || plan.refill_history;
         let mut ok = true;
         self.reset_to = None;
+        self.zeros_past_w = false;
         if renders {
             ok = match kernel {
                 Some(k) => self.place_asrc(k, plan.refill_history, fs_in),
@@ -851,6 +866,7 @@ impl SlotRenderer {
         report.zero_from = plan.zero_from;
         report.fault = !ok;
         report.asrc_reset = self.reset_to;
+        report.zeros_past_w = self.zeros_past_w;
         report
     }
 
@@ -921,12 +937,14 @@ impl SlotRenderer {
         let (limit, zero_from) = match plan.zero_from {
             None => {
                 let limit = w.saturating_sub(self.ring_pos);
-                // `W_low` is sized at ρ_nom: with δ > 0 the last frames of
-                // a watermark fade (gain ≤ 2/F) can need up to H frames
-                // past the snapshot. Read zeros there instead of failing.
-                // A shortfall the ring cannot cover still fails `process`.
+                // Defence only: `W_low` has a δ margin (SPEC §5.5.1), so no
+                // plan in normal operation needs frames past the snapshot.
+                // Should one need up to H more, read zeros there instead
+                // of failing. A shortfall the ring cannot cover still
+                // fails `process`.
                 let short = (need as u64).saturating_sub(limit);
                 if short > 0 && short <= u64::from(h) {
+                    self.zeros_past_w = true;
                     (limit, Some(w))
                 } else {
                     (limit, None)
@@ -1204,13 +1222,14 @@ mod tests {
         /// Pushes `push` frames, publishes `W` = frames pushed + `lie`
         /// and, if given, an arrival line `(p at the block time, rate)`,
         /// then renders one block.
-        fn block_line(&mut self, push: u64, lie: u64, line: Option<(f64, f64)>) -> BlockReport {
+        fn block_line(&mut self, push: u64, lie: i64, line: Option<(f64, f64)>) -> BlockReport {
             assert!(self.fp.push_with(push as usize, |_| [0.5, 0.5]));
             self.w += push;
             let t = self.y * 1_000_000 / 48;
-            self.stream
-                .write_index
-                .store(self.w + lie, std::sync::atomic::Ordering::Release);
+            self.stream.write_index.store(
+                self.w.saturating_add_signed(lie),
+                std::sync::atomic::Ordering::Release,
+            );
             if let Some((p, r)) = line {
                 self.shared.publish_dll(&DllSnapshot {
                     has_point: true,
@@ -1280,11 +1299,14 @@ mod tests {
 
     /// Streams with a sender `eps` fast (so the loop settles at `δ ≈ eps`),
     /// then repeats `cycles` times: a few steady blocks, one block that
-    /// leaves exactly `W − R = W_low` (608) for the next, a two-block
-    /// stall (the second block is the watermark fade, published with `W`
-    /// `lie` frames past the ring), and a late burst that resumes. The
-    /// read phase differs from cycle to cycle. Returns each fade block.
-    fn watermark_cycles(eps: f64, cycles: usize, lie: u64) -> Vec<BlockReport> {
+    /// leaves exactly `W − R = W_low` (611) for the next, a two-block
+    /// stall (the second block is the watermark fade; with `lie > 0` the
+    /// ring lacks `lie` frames below `W` in that block, and with `lie < 0`
+    /// the published `W` trails the frames already in the ring by `−lie`,
+    /// as a snapshot taken between ingest's ring write and its `W` store
+    /// sees), and a late burst that resumes.
+    /// The read phase differs from cycle to cycle. Returns each fade block.
+    fn watermark_cycles(eps: f64, cycles: usize, lie: i64) -> Vec<BlockReport> {
         let mut h = Hand::new();
         assert!(h.ep.push(IngestEvent::Reset {
             at: 0,
@@ -1311,18 +1333,26 @@ mod tests {
             assert_eq!(h.ren.plc().state(), StreamState::Streaming);
             let (r, phi) = h.ren.position();
             let rho = 1.0 + h.ren.clock().delta();
-            let want = r + (phi + rho * 480.0).floor() as u64 + 608;
+            let w_low = h.ren.plc().w_low(480, 32);
+            assert_eq!(w_low, 611);
+            let want = r + (phi + rho * 480.0).floor() as u64 + w_low;
             assert!(want >= h.w);
             line += 480.0 * (1.0 + eps);
             let rep = h.block_line(want - h.w, 0, Some((line, rate)));
             assert!(!rep.fault);
-            assert_eq!(h.w - h.ren.position().0, 608);
+            assert_eq!(h.w - h.ren.position().0, w_low);
             // Stall: the arrival DLL extrapolates. The first block still
             // passes the watermark; the second fades.
             let rep1 = h.block_line(0, 0, None);
             assert!(!rep1.fault && rep1.render_frames == 480, "{rep1:?}");
             assert_eq!(h.scratch.levels()[479], 96);
-            let rep2 = h.block_line(0, lie, None);
+            let missing = usize::try_from(lie).unwrap_or(0);
+            if missing > 0 {
+                // The ring loses the last `missing` frames below W (taken
+                // from the consumer side, so the content shifts; it is DC).
+                assert_eq!(h.ren.frames.skip(missing), missing);
+            }
+            let rep2 = h.block_line(0, lie.min(0), None);
             if !rep2.fault {
                 for (k, &l) in h.scratch.levels().iter().take(97).enumerate() {
                     assert_eq!(l, 96u32.saturating_sub(k as u32), "fade frame {k}");
@@ -1331,10 +1361,9 @@ mod tests {
             fades.push(rep2);
             // The sender kept time: a late burst covers the debt.
             line += 2.0 * 480.0 * (1.0 + eps);
-            if lie > 0 {
-                // Make the published W true again.
-                assert!(h.fp.push_with(lie as usize, |_| [0.5, 0.5]));
-                h.w += lie;
+            if missing > 0 {
+                // Give the ring its frame count back (W unchanged).
+                assert!(h.fp.push_with(missing, |_| [0.5, 0.5]));
             }
             steady(&mut h, &mut line);
             for _ in 0..3 {
@@ -1348,14 +1377,23 @@ mod tests {
     }
 
     #[test]
-    fn watermark_fade_with_positive_trim_reads_zeros_past_w_instead_of_faulting() {
-        // Gate 2 B1 regression: W_low is sized at ρ_nom, so with δ > 0 the
-        // fade after a block that left exactly W_low needs a frame or two
-        // past W. Before the fix about 5 % (+100 ppm) and 23 % (+400 ppm)
-        // of phases faulted with an instant cut from full level.
-        for (eps, cycles) in [(400e-6, 60), (100e-6, 60), (0.0, 15), (-400e-6, 15)] {
+    fn watermark_fade_with_positive_trim_stays_within_w() {
+        // Gate 2 B1 regression, now with the SPEC §5.5.1 δ margin: the fade
+        // after a block that left exactly W_low reads nothing past W at any
+        // trim, so neither the fault nor the zeros-past-W defence is taken.
+        // (Without a margin about 5 % (+100 ppm) and 23 % (+400 ppm) of
+        // phases needed a frame or two past W.) The loop is driven to its
+        // 2000 ppm clamp too.
+        for (eps, cycles) in [
+            (2500e-6, 30),
+            (400e-6, 60),
+            (100e-6, 60),
+            (0.0, 15),
+            (-400e-6, 15),
+        ] {
             for (i, rep) in watermark_cycles(eps, cycles, 0).iter().enumerate() {
                 assert!(!rep.fault, "eps {eps:e} cycle {i}: {rep:?}");
+                assert!(!rep.zeros_past_w, "eps {eps:e} cycle {i}: {rep:?}");
                 assert_eq!(rep.cause, Some(Cause::LowWatermark));
                 assert_eq!(rep.render_frames, 96);
             }
@@ -1363,9 +1401,19 @@ mod tests {
     }
 
     #[test]
+    fn a_short_w_snapshot_reads_zeros_past_w_instead_of_faulting() {
+        // The defence: a snapshot that trails the ring by more than the
+        // margin's slack leaves the fade a few frames short. The block reads
+        // zeros from W on, renders the full fade and does not fault.
+        let fades = watermark_cycles(400e-6, 30, -12);
+        assert!(fades.iter().all(|r| !r.fault), "{fades:?}");
+        assert!(fades.iter().any(|r| r.zeros_past_w));
+    }
+
+    #[test]
     fn a_lying_w_within_h_still_faults() {
-        // W published a few frames past what the ring holds: the zeros
-        // past W do not excuse frames below W that are missing.
+        // W published a few frames past what the ring holds: frames below
+        // W that are missing are a fault, never read as zeros.
         let fades = watermark_cycles(400e-6, 30, 8);
         assert!(fades.iter().any(|r| r.fault));
     }
@@ -1411,7 +1459,7 @@ mod tests {
             if rep.cause == Some(Cause::Primed) {
                 break;
             }
-            let target = h.ren.clock().target_frames().max(608);
+            let target = h.ren.clock().target_frames().max(611);
             let push = (r_kept + target).saturating_sub(h.w);
             rep = h.block(push);
         }
