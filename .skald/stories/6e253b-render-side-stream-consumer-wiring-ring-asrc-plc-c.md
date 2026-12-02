@@ -5,7 +5,7 @@ rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "5e4660", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T22:33:49Z"
+updated_at: "2026-12-02T02:35:22Z"
 ---
 ## Requirements
 
@@ -87,3 +87,6 @@ From 070a65 Gate 2 round 1 (supersedes the ρ-lag part of my earlier note). Line
 
 ## [fable] 2026-12-01 21:44 UTC · decision
 Gate 1 (Fable): split. This story is the pure per-slot SlotRenderer; the server render loop moved to c2fa21. Acceptance and decisions 1-12 in the body. READY pending 8cf6ce and ed78ef; re-check signatures at claim time.
+
+## [claude] 2026-12-02 02:35 UTC · context
+Nit from a34ce8 Gate 1: SlotRenderer uses += on underrun/rebuffers counters (debug overflow panic, unreachable at u64); prefer wrapping_add.
