@@ -1,0 +1,446 @@
+//! The 2bacdb checks. The clock thresholds use the `clock_sim` checkers
+//! and masks unchanged (`check_matrix`, `classify`, `stats`,
+//! `common_checks`, `th15_recovery`, `clamp_ratio_from`); this module adds
+//! the output checks (TH-1, TH-2, TH-13, TH-14), the loss attribution and
+//! the counter checks.
+
+use lanmixer_testkit::analysis::{close_in_dbc, thd_n_db_notch};
+
+use crate::harness::{self, Impair, PipeConfig, PipeTrace, Signal};
+use crate::scenarios::{self, Check, Drift, RunResult};
+use crate::sim::{self, FS_OUT};
+
+/// DC level of the control and loss runs (TH-14 is judged on it).
+pub const DC: f32 = 0.5;
+/// Tone amplitude: −1 dBFS.
+pub fn tone_amp() -> f64 {
+    10f64.powf(-1.0 / 20.0)
+}
+/// Tone frequencies (TH-1 on the left channel, TH-2 on the right).
+pub const F_TH1: u32 = 997;
+pub const F_TH2: u32 = 19_000;
+/// Strip gain of the tone runs, dB (Gate 1 decision 3).
+pub const TONE_STRIP_DB: f32 = -6.0;
+/// Analysis length of the tone runs.
+pub const N_FFT: usize = 1 << 20;
+
+/// A matrix cell with an impairment: the `clock_sim` cell config (its name
+/// seeds the timing) with DC audio at unity strip gain.
+pub fn cell(d: Drift, capture: u32, render: u32, seed: u64, impair: Impair) -> PipeConfig {
+    PipeConfig {
+        sim: scenarios::matrix_config(d, capture, render, seed),
+        impair,
+        signal: Signal::Dc(DC),
+        strip_gain_db: 0.0,
+        record: false,
+    }
+}
+
+/// A loss-free tone run at 480/480 (TH-1 left, TH-2 right).
+pub fn tone_cell(d: Drift, seed: u64) -> PipeConfig {
+    PipeConfig {
+        sim: scenarios::matrix_config(d, 480, 480, seed),
+        impair: Impair::None,
+        signal: Signal::Tones {
+            l_hz: F_TH1,
+            r_hz: F_TH2,
+            amp: tone_amp(),
+        },
+        strip_gain_db: TONE_STRIP_DB,
+        record: true,
+    }
+}
+
+// ------------------------------------------------------------ control
+
+/// A loss-free control run, judged by `clock_sim`'s `check_matrix`.
+#[derive(Debug, Clone)]
+pub struct ControlResult {
+    pub run: RunResult,
+    /// Largest `|δ_pipeline − δ_clock_sim|` over the blocks, ppm.
+    pub d_delta_ppm: f64,
+    /// Block times and burst words equal those of `clock_sim`.
+    pub timing_equal: bool,
+}
+
+pub fn check_control(d: Drift, pt: &PipeTrace) -> ControlResult {
+    let mut run = scenarios::check_matrix(d, &pt.tr);
+    // The same cell and seed in clock_sim (modelled ASRC).
+    let cs = sim::run(&pt.tr.cfg);
+    let a = &pt.tr.blocks;
+    let b = &cs.blocks;
+    let timing_equal = a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.t_ns == y.t_ns && x.burst == y.burst);
+    let d_delta_ppm = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (x.delta - y.delta).abs() * 1e6)
+        .fold(0.0, f64::max);
+    run.checks
+        .push(Check::yes("harness: timing = clock_sim", timing_equal));
+    run.checks
+        .push(Check::eq("render_faults", pt.render_faults as f64, 0.0));
+    ControlResult {
+        run,
+        d_delta_ppm,
+        timing_equal,
+    }
+}
+
+// ------------------------------------------------------------ impairments
+
+/// Report values of an impairment run.
+#[derive(Debug, Clone, Default)]
+pub struct ImpairMetrics {
+    pub th9_ratio: f64,
+    pub peak_over_ceiling: f64,
+    pub th14_step: f64,
+    pub th14_bound: f64,
+    /// `DC/F`: the step of a fade at the TH-14 limit.
+    pub th14_ramp: f64,
+    pub straddled: u64,
+    pub straddled_peak: f64,
+    pub underruns: u64,
+    /// Underruns in the first 10 s (the §5.11 warm-up, before any
+    /// impairment starts).
+    pub underruns_warm_up: u64,
+    /// Unattributed Concealing entries in the warm-up and after it.
+    pub unattributed_warm_up: u64,
+    pub unattributed: u64,
+    /// Largest delay from a loss to the Concealing entry it explains, ms,
+    /// and the bound `target_ms + T_block` at that entry.
+    pub attr_delay_ms: f64,
+    pub attr_bound_ms: f64,
+    pub th15_rec_s: Option<f64>,
+    pub th15_clamp: f64,
+    pub losses: u64,
+    pub lost_counter: u64,
+    pub timeline_reset: u64,
+    pub gap_fill_ok: bool,
+    pub rebuffers: u64,
+    pub reacquires: u64,
+    pub render_faults: u64,
+    pub injected: u64,
+    pub gr_published: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImpairResult {
+    pub run: RunResult,
+    pub m: ImpairMetrics,
+}
+
+/// In the §5.11 warm-up (the first 10 s of a scenario).
+fn in_warm_up(t_ns: u64) -> bool {
+    (t_ns as f64) < sim::WARMUP_S * 1e9
+}
+
+/// TH-14 bound on DC: `DC/F` plus the kernel DC tolerance of
+/// `render_continuity::th14_dc` (`1e-6 + 2·dev`).
+pub fn th14_bound(fade_len: u32, fs_in: u32) -> f64 {
+    f64::from(DC) / f64::from(fade_len) + 1e-6 + 2.0 * harness::kernel_dc_dev(fs_in)
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
+    let tr = &pt.tr;
+    let cfg = &tr.cfg;
+    let tb_ms = cfg.tb_s() * 1000.0;
+    let first_loss = pt.losses.first().map(|l| l.t_ns);
+    let cls = scenarios::classify(tr, first_loss);
+    let (s, _) = scenarios::stats(tr, &cls, None);
+    let mut c = Vec::new();
+    // TH-9 on every block.
+    scenarios::common_checks(&s, &mut c);
+    // TH-13.
+    let peak = pt.out_peak / harness::ceiling();
+    c.push(Check::yes("TH-13 finite", pt.out_finite));
+    c.push(Check::le("TH-13 |out|/ceiling", peak, 1.0).no_margin());
+    c.push(Check::eq("render_faults", pt.render_faults as f64, 0.0));
+    let mut m = ImpairMetrics {
+        th9_ratio: s.th9_ratio,
+        peak_over_ceiling: peak,
+        straddled: pt.th14.straddled,
+        straddled_peak: pt.th14.straddled_peak,
+        underruns: pt.underrun,
+        underruns_warm_up: tr
+            .blocks
+            .iter()
+            .filter(|b| b.underrun && in_warm_up(b.t_ns))
+            .count() as u64,
+        losses: pt.losses.len() as u64,
+        lost_counter: pt.counters.lost,
+        timeline_reset: pt.counters.timeline_reset,
+        gap_fill_ok: pt.written == pt.sent_end,
+        rebuffers: pt.rebuffers,
+        reacquires: pt.reacquires,
+        render_faults: pt.render_faults,
+        injected: pt.injected,
+        gr_published: pt.gr_published,
+        ..ImpairMetrics::default()
+    };
+    match kind {
+        Impair::Random | Impair::Burst => {
+            // TH-14 on DC, with render_faults == 0 (above).
+            m.th14_step = pt.th14.max_step;
+            m.th14_bound = th14_bound(pt.th14.fade_len, cfg.fs_in);
+            m.th14_ramp = f64::from(DC) / f64::from(pt.th14.fade_len);
+            // Fades run at exactly 1/F per frame, so the step meets the
+            // limit by design: no margin is listed.
+            c.push(Check::le("TH-14 DC step", m.th14_step, m.th14_bound).no_margin());
+            c.push(Check::ge("injected losses", m.losses as f64, 1.0));
+            // Every Concealing entry is attributable to an injected loss:
+            // no earlier than it, no later than target_ms + T_block after.
+            for blk in tr.blocks.iter().filter(|b| b.underrun) {
+                let i = pt.losses.partition_point(|l| l.t_ns <= blk.t_ns);
+                let bound = blk.target_ms + tb_ms;
+                let delay = i
+                    .checked_sub(1)
+                    .map(|i| (blk.t_ns - pt.losses[i].t_ns) as f64 / 1e6);
+                match delay {
+                    Some(dl) if dl <= bound => {
+                        if dl > m.attr_delay_ms {
+                            m.attr_delay_ms = dl;
+                            m.attr_bound_ms = bound;
+                        }
+                    }
+                    _ if in_warm_up(blk.t_ns) => m.unattributed_warm_up += 1,
+                    _ => m.unattributed += 1,
+                }
+            }
+            // Asserted over the whole run, as §7 M1 item 5 words it; the
+            // warm-up part is a separate check so the report shows where an
+            // unattributed entry lies (TH-12 exempts the warm-up in the
+            // loss-free runs).
+            c.push(Check::eq(
+                "unattributed underruns (warm-up)",
+                m.unattributed_warm_up as f64,
+                0.0,
+            ));
+            c.push(Check::eq(
+                "unattributed underruns (after warm-up)",
+                m.unattributed as f64,
+                0.0,
+            ));
+            if kind == Impair::Burst {
+                c.push(Check::ge("underruns", m.underruns as f64, 1.0));
+            }
+            // TH-15: the fill back within ±0.5 ms of target within 5 s of
+            // the first accepted datagram after the (last) loss, and staying
+            // there; |δ| below its mode's clamp from the first loss.
+            let t0 = pt.after_loss_ns.unwrap_or(u64::MAX);
+            m.th15_rec_s = scenarios::th15_recovery(tr, t0);
+            m.th15_clamp = scenarios::clamp_ratio_from(tr, first_loss.unwrap_or(u64::MAX));
+            c.push(Check::le(
+                "TH-15 recovery (s)",
+                m.th15_rec_s.unwrap_or(f64::INFINITY),
+                5.0,
+            ));
+            c.push(Check::le("TH-15 |delta|/clamp", m.th15_clamp, 0.999_999));
+            // `lost` counts the injected datagrams, and the gaps were
+            // filled with exactly the lost frames, when no timeline reset
+            // intervened.
+            if m.timeline_reset == 0 {
+                c.push(Check::eq(
+                    "lost = injected datagrams",
+                    m.lost_counter as f64,
+                    m.losses as f64,
+                ));
+                c.push(Check::yes("gap fill = injected frames", m.gap_fill_ok));
+            }
+        }
+        Impair::Inject => {
+            c.push(Check::ge("injected samples", m.injected as f64, 1.0));
+            c.push(Check::yes("limiter GR published > 0", m.gr_published > 0.0));
+            c.push(Check::eq(
+                "underrun (warm-up)",
+                m.underruns_warm_up as f64,
+                0.0,
+            ));
+            c.push(Check::eq(
+                "underrun (after warm-up)",
+                (m.underruns - m.underruns_warm_up) as f64,
+                0.0,
+            ));
+            c.push(Check::eq("rebuffers", m.rebuffers as f64, 0.0));
+            c.push(Check::eq("reacquires", m.reacquires as f64, 0.0));
+            c.push(Check::eq("lost", m.lost_counter as f64, 0.0));
+        }
+        Impair::None => unreachable!("not an impairment"),
+    }
+    let label = format!("{} {}", d.name(), kind.name());
+    ImpairResult {
+        run: scenarios::result(cfg, label, s, c),
+        m,
+    }
+}
+
+// ------------------------------------------------------------ TH-1, TH-2
+
+#[derive(Debug, Clone)]
+pub struct ToneResult {
+    pub run: RunResult,
+    pub thd1: f64,
+    pub ci1: f64,
+    pub thd2: f64,
+    pub ci2: f64,
+    /// Window start after the (first) lock switch, s of render time.
+    pub after_lock_s: f64,
+    pub gr_window: f32,
+    /// Block times, burst words and every block's `ρ` equal those of
+    /// `clock_sim` for the same cell and seed (bit for bit).
+    pub rho_equal: bool,
+    /// Peak-to-peak `δ` over the analysis window, ppm.
+    pub delta_pp_ppm: f64,
+}
+
+pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
+    let tr = &pt.tr;
+    let cfg = &tr.cfg;
+    let b = cfg.render as usize;
+    let total = pt.out.len();
+    assert!(total >= N_FFT, "run too short for the analysis window");
+    let start = total - N_FFT;
+    // The lock switch (§5.11): the loop moves from acquisition to tracking
+    // in a block that is not a Primed block. Loss-free: the first one.
+    let lock = tr.blocks.iter().enumerate().position(|(i, blk)| {
+        blk.tracking
+            && i > 0
+            && !tr.blocks[i - 1].tracking
+            && blk.cause != Some(lanmixer_dsp::plc::Cause::Primed)
+    });
+    let after_lock_s = lock.map_or(f64::NEG_INFINITY, |i| {
+        (start as f64 - (i * b) as f64) / f64::from(FS_OUT)
+    });
+    let gr_window = pt.gr[start / b..].iter().copied().fold(0.0, f32::max);
+    let cs = sim::run(cfg);
+    let rho_equal = tr.blocks.len() == cs.blocks.len()
+        && tr.blocks.iter().zip(&cs.blocks).all(|(x, y)| {
+            x.t_ns == y.t_ns && x.burst == y.burst && x.rho_plan.to_bits() == y.rho_plan.to_bits()
+        });
+    let win = &tr.blocks[start / b..];
+    let delta_pp_ppm = (win
+        .iter()
+        .map(|x| x.delta)
+        .fold(f64::NEG_INFINITY, f64::max)
+        - win.iter().map(|x| x.delta).fold(f64::INFINITY, f64::min))
+        * 1e6;
+    let drift = cfg.drift_ppm * 1e-6;
+    let fs = f64::from(FS_OUT);
+    let chan =
+        |ch: usize| -> Vec<f64> { pt.out[start..].iter().map(|f| f64::from(f[ch])).collect() };
+    let l = chan(0);
+    let f1 = f64::from(F_TH1) * (1.0 + drift);
+    let thd1 = thd_n_db_notch(&l, fs, f1, 20.0, 20_000.0, 2.0);
+    let ci1 = close_in_dbc(&l, fs, f1, 2.0);
+    let r = chan(1);
+    let f2 = f64::from(F_TH2) * (1.0 + drift);
+    let thd2 = thd_n_db_notch(&r, fs, f2, 20.0, 20_000.0, 2.0);
+    let ci2 = close_in_dbc(&r, fs, f2, 2.0);
+    let c = vec![
+        Check::le("TH-1 THD+N (dB)", thd1, -100.0),
+        Check::le("TH-1 close-in (dBc)", ci1, -80.0),
+        Check::le("TH-2 THD+N (dB)", thd2, -90.0),
+        Check::le("TH-2 close-in (dBc)", ci2, -54.0),
+        Check::ge("window after lock (s)", after_lock_s, 5.0),
+        Check::eq("limiter GR in window (dB)", f64::from(gr_window), 0.0),
+        Check::eq("render_faults", pt.render_faults as f64, 0.0),
+        Check::yes("harness: timing and rho = clock_sim", rho_equal),
+    ];
+    let (s, _) = scenarios::stats(tr, &scenarios::classify(tr, None), None);
+    ToneResult {
+        run: scenarios::result(cfg, format!("{} tones", d.name()), s, c),
+        thd1,
+        ci1,
+        thd2,
+        ci2,
+        after_lock_s,
+        gr_window,
+        rho_equal,
+        delta_pp_ppm,
+    }
+}
+
+// ------------------------------------------------------------ isolation
+
+/// The ASRC alone, driven with a tone run's own block `ρ` sequence from
+/// 200 blocks before the analysis window (history warm), times the strip
+/// gain, and the same with a fixed `ρ = ρ_nom·(1 + d)`. The first output
+/// must equal the pipeline's window bit for bit: then everything between
+/// the wire and the ASRC (codec, ingest, PLC, strip, bus, limiter) adds
+/// nothing, and the THD+N is the ASRC's under the loop's `ρ`.
+pub struct Isolation {
+    pub bit_identical: bool,
+    pub max_diff: f32,
+    pub driven: [f64; 4],
+    pub fixed: [f64; 4],
+}
+
+pub fn tone_isolation(pc: &PipeConfig, pt: &PipeTrace) -> Isolation {
+    use lanmixer_dsp::asrc::{Asrc, AsrcKernel};
+    use lanmixer_dsp::channel::db_to_lin;
+    let fs_in = pc.sim.fs_in;
+    let b = pc.sim.render as usize;
+    let k = AsrcKernel::new(fs_in, FS_OUT).expect("kernel");
+    let start = pt.out.len() - N_FFT;
+    let ws = start / b;
+    let pre = 200usize;
+    let i0 = ws - pre;
+    let g = db_to_lin(pc.strip_gain_db);
+    let run = |rho_of: &dyn Fn(usize) -> f64| -> Vec<[f32; 2]> {
+        let mut a = Asrc::new(b);
+        a.reset(&k, pt.reps[i0].r, pt.reps[i0].phi);
+        let mut y = Vec::with_capacity((pt.reps.len() - i0) * b);
+        let mut out = vec![[0.0f32; 2]; b];
+        let mut input = Vec::new();
+        for i in i0..pt.reps.len() {
+            let rho = rho_of(i);
+            let need = a.input_needed(b, rho);
+            let first = a.next_input();
+            input.clear();
+            input.extend((0..need as u64).map(|m| pc.signal.frame(first + m - pt.w0, fs_in)));
+            a.process(&k, rho, &input, None, &mut out).expect("asrc");
+            y.extend(out.iter().map(|f| [f[0] * g, f[1] * g]));
+        }
+        y
+    };
+    let measure = |v: &[[f32; 2]]| -> [f64; 4] {
+        let drift = pc.sim.drift_ppm * 1e-6;
+        let fs = f64::from(FS_OUT);
+        let ch = |c: usize| -> Vec<f64> {
+            v[v.len() - N_FFT..]
+                .iter()
+                .map(|f| f64::from(f[c]))
+                .collect()
+        };
+        let (l, r) = (ch(0), ch(1));
+        let f1 = f64::from(F_TH1) * (1.0 + drift);
+        let f2 = f64::from(F_TH2) * (1.0 + drift);
+        [
+            thd_n_db_notch(&l, fs, f1, 20.0, 20_000.0, 2.0),
+            close_in_dbc(&l, fs, f1, 2.0),
+            thd_n_db_notch(&r, fs, f2, 20.0, 20_000.0, 2.0),
+            close_in_dbc(&r, fs, f2, 2.0),
+        ]
+    };
+    let driven = run(&|i| pt.reps[i].rho);
+    let max_diff = driven[pre * b..]
+        .iter()
+        .zip(&pt.out[ws * b..])
+        .map(|(a, o)| (a[0] - o[0]).abs().max((a[1] - o[1]).abs()))
+        .fold(0.0f32, f32::max);
+    let bit_identical = driven[pre * b..]
+        .iter()
+        .zip(&pt.out[ws * b..])
+        .all(|(a, o)| a[0].to_bits() == o[0].to_bits() && a[1].to_bits() == o[1].to_bits());
+    let nom = f64::from(fs_in) / f64::from(FS_OUT) * (1.0 + pc.sim.drift_ppm * 1e-6);
+    let fixed = run(&|_| nom);
+    Isolation {
+        bit_identical,
+        max_diff,
+        driven: measure(&driven),
+        fixed: measure(&fixed),
+    }
+}

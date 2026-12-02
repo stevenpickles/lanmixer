@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "29b102", "42cc2c", "6e253b", "842a4d", "a24577", "aa635f", "c2fa21"]
 assignee: "opus-pipe"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T04:41:51Z"
+updated_at: "2026-12-02T05:08:06Z"
 ---
 ## Requirements
 
@@ -51,3 +51,27 @@ From a24577 Gate 1: the mock's jitter is uniform 0..=jitter_ns (mock/engine.rs ~
 
 ## [fable] 2026-12-02 04:41 UTC · decision
 Gate 1 (Fable): READY. Acceptance and decisions in the body; 5380bb and 2bacdb run in parallel (disjoint files); 9e8f77 follows both.
+
+## [opus-pipe] 2026-12-02 05:08 UTC · question
+STOP RULE: threshold and acceptance failures in the release set; the story stays in progress, unmerged. Nothing was retuned, no threshold was edited, no seed was swapped. The failing assertions are committed as they are (release set and manual set are `#[ignore]`; the default debug run passes).
+
+Release set (seeds 1..=20, 5 scenarios, cells 48/48, 128/128, 480/480, 1024/1024, 48/1024, 1024/48; control seeds 1..=3). Windows and Linux (Docker rust:1.100) give identical tables; two runs per OS are byte-identical.
+
+| set | pass |
+| :--- | :--- |
+| loss-free control (TH-6..TH-12, rebuffers 0, reacquires 0) | 90/90; max abs(d delta) vs clock_sim 0.0000 ppm in every run |
+| random loss 2 % | 597/600 (3 fail: F3 only) |
+| burst loss 20 ms | 551/600 (F2, F3) |
+| NaN/Inf/1e30 injection | 597/600 (3 fail: F3 only) |
+| tones TH-1/TH-2 | 39/40 (F1) |
+
+TH-9, TH-13, TH-14 (with render_faults 0), TH-15 after a real loss, the attribution of every post-warm-up Concealing entry, and `lost` = injected datagrams with the gaps filled by exactly the lost frames pass in every run (also over the 16-cell manual set). The 1 h run (TH-16) passes.
+
+**F1, TH-2 (threshold failure).** 44.1 kHz +100 ppm to 48 kHz, 480/480, seed 10: loop-driven THD+N at 19 kHz is -89.12 dB (limit -90 dB). Same run: TH-2 close-in -62.50 dBc (limit -54), TH-1 -113.37 dB and -88.10 dBc (pass); window starts 32.1 s after the lock switch; limiter GR 0; delta peak-to-peak in the window 1.19 ppm. Next worst TH-2: 48 kHz +100 ppm seed 10 -91.45 dB, 48k seed 12 -92.22 dB, 44.1k seed 16 -92.54 dB.
+Harness ruled out (`manual_tone_isolation`): (1) the run's block times, burst words and every block's rho equal clock_sim's for the same cell and seed, bit for bit; (2) the `Asrc` driven alone with that rho sequence (200 blocks of history, times the -6 dB strip gain) reproduces the pipeline's analysis window bit for bit (max diff 0), so codec, ingest, PLC, gap envelopes, strip, bus and limiter add nothing; (3) the same `Asrc` at a fixed rho_nom(1 + d) gives -107.61 dB (TH-2) and -118.91 dB (TH-1) on the same window. The only input that differs between (2) and (3) is the loop-driven rho, so the 18.5 dB loss is the ASRC's response to the loop's delta wander (phase modulation, 25.6 dB stronger at 19 kHz than at 997 Hz). Question: does the human accept TH-2 loop-driven at this margin (retune, SPEC change, or a different measurement), or is this a loop/ASRC story? I have not changed anything.
+
+**F2, burst-loss acceptance (definition and SPEC premise).** (a) The burst is defined as "every datagram captured in [30 s, 30.020 s)", which is clock_sim's `Dropout` rule (capture-block completion time). With C = 1024 (21.3 ms blocks) no block completes inside a 20 ms window for some seeds: 10 runs lose nothing (48k -100ppm 1024/48 seeds 6 and 13; ramp 1024/1024 seed 19; 44.1k 1024/1024 seeds 7, 8, 12, 18; 44.1k 1024/48 seeds 12, 14, 17), so `injected losses >= 1`, `underruns >= 1` and TH-15 (no after-loss datagram) fail there. (b) "At least one underrun" also fails in 36 runs that did lose data, all where the buffer exceeds the arrival gap: 1024/1024 (17 runs), 48/1024 (18 runs) and 44.1k 480/480 seed 17 (11 datagrams, one 10.9 ms block, lost). Over the 16-cell manual set: 104 of 1600 burst runs have no underrun (19 of them lost nothing), all with C = 1024 or B = 1024 except that 480/480 run. SPEC §7 M1 item 5 says a 20 ms burst "necessarily enters Concealing"; that holds only when the arrival gap (burst plus one capture period) exceeds the fill above W_low. In those runs the PLC zero-fills the gap through the gap envelopes, with no underrun, TH-14 and TH-15 holding. Question: how should the burst be defined for C = 1024 (for example by frame capture time, or a window of at least one capture period), and should `underruns >= 1` become "at most what the burst causes" for targets above the gap?
+
+**F3, start-up underruns (SPEC conflict).** 48k +100 ppm 128/128 seeds 6 and 9 (one entry each at 0.104 s) and 44.1k +100 ppm 128/128 seed 15 (16 entries between 0.079 s and 0.666 s) have Concealing entries in the first second, before any impairment (which starts at 15 s). They are identical in clock_sim (same block times; d delta 0), and TH-12 exempts the 10 s warm-up, so the clock_sim and pipeline loss-free matrices pass. The acceptance (and §7 M1 item 5, "no underruns other than those caused by the injected loss"; injection "underrun ... all 0") counts the whole run, so the 3 timings fail in all three impairment kinds. I report them as separate "(warm-up)" checks, still asserted. Question: does the §5.11 warm-up apply to these counts?
+
+Timings: debug default run 9.7 s (binary, 16.3 s under load); release set 38 s on Windows (32 threads), 43 s on Linux Docker, 110 s on Linux Docker limited to 4 CPUs (`--cpus=4`, the CI runner size), so the six-cell set fits the 5 min budget. 16-cell manual set plus 1 h run plus isolation: 102 s on Linux. clock_sim report byte-identical before and after (full set, Windows).
