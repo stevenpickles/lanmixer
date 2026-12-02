@@ -16,6 +16,9 @@
 //!   shut down, and the connection is read (and the bytes discarded) until
 //!   EOF, so unread input does not turn the close into a reset that could
 //!   destroy the `goodbye`. After [`CLOSE_DEADLINE`] it is dropped anyway.
+//!   At most [`CLOSING_CAP`] connections may be closing: one more drops the
+//!   oldest, so a peer that provokes refusals and keeps its sockets open
+//!   cannot pile them up.
 //! * Every second the thread reads one [`TelemetrySample`], logs its
 //!   summary line and copies it into the cell the [`ServerHandle`]
 //!   reads. It is the only telemetry reader.
@@ -23,7 +26,12 @@
 //!   connection, release of every slot), then poll and flush until no
 //!   release is pending and every connection is closed, for at most
 //!   [`SHUTDOWN_WAIT`]; the render thread is still running, so the acks
-//!   arrive.
+//!   arrive. A connection still open after that wait is dropped. If its
+//!   peer sends anything around the drop, the close becomes a reset, and on
+//!   Windows a reset can destroy a `goodbye` that the peer has received but
+//!   not yet read. That is accepted: the `goodbye` was sent 200 ms earlier,
+//!   only a longer wait would help (the shutdown bound excludes it), and a
+//!   peer that misses it still sees the connection end.
 //!
 //! [`ServerHandle`]: super::ServerHandle
 
@@ -53,6 +61,8 @@ pub const OUT_BUFFER_CAP: usize = 64 * 1024;
 pub const SEND_DEADLINE: Duration = Duration::from_secs(2);
 /// A closing connection is dropped after this long.
 pub const CLOSE_DEADLINE: Duration = Duration::from_secs(1);
+/// Closing connections kept at once; one more drops the oldest.
+pub const CLOSING_CAP: usize = 64;
 /// How long the stop sequence waits for releases and closes.
 pub const SHUTDOWN_WAIT: Duration = Duration::from_millis(200);
 /// Connections accepted per tick.
@@ -301,8 +311,23 @@ impl Control {
                     if let Some(io) = self.conns.get_mut(&conn) {
                         io.closing.get_or_insert(now);
                     }
+                    self.cap_closing();
                 }
             }
+        }
+    }
+
+    /// Drops the oldest closing connection beyond [`CLOSING_CAP`].
+    fn cap_closing(&mut self) {
+        let closing = || {
+            self.conns
+                .iter()
+                .filter_map(|(id, io)| io.closing.map(|since| (since, *id)))
+        };
+        if closing().count() > CLOSING_CAP
+            && let Some((_, oldest)) = closing().min()
+        {
+            self.gone(oldest, "too many closing connections");
         }
     }
 
@@ -367,6 +392,109 @@ fn write_one(io: &mut Io, now: Instant) -> Fate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::mixer_state::MixerState;
+    use crate::server::session::SessionConfig;
+    use lanmixer_dsp::slot::{NetSlots, RenderSlots, SlotTable};
+    use lanmixer_protocol::control::{ClientHello, ControlMessage, Os, Ping, encode_frame};
+    use std::net::Ipv4Addr;
+
+    /// Control state over a real listener, stepped by the test (no thread),
+    /// and the other halves of its slot table.
+    struct Rig {
+        ctl: Control,
+        _slots: (NetSlots, RenderSlots),
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (control, net, render) = SlotTable::new(2).expect("table").split();
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+            listener.set_nonblocking(true).expect("non-blocking");
+            let cfg = SessionConfig {
+                udp_port: 1,
+                heartbeat_interval_ms: 1000,
+                client_defaults: BTreeMap::new(),
+            };
+            let env = RuntimeEnv::new(Arc::new(AtomicU32::new(48_000)));
+            let mgr = SessionManager::new(MixerState::new(control), cfg, env, Arc::default());
+            Self {
+                ctl: Control::new(listener, mgr, Arc::default()),
+                _slots: (net, render),
+            }
+        }
+
+        /// Runs `step` until `done`, for at most 5 s.
+        fn until(&mut self, step: impl Fn(&mut Control), done: impl Fn(&Control) -> bool) {
+            let t = Instant::now();
+            while !done(&self.ctl) {
+                assert!(t.elapsed() < Duration::from_secs(5), "timed out");
+                step(&mut self.ctl);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// A connected peer and its connection.
+        fn connect(&mut self) -> (TcpStream, ConnId) {
+            let addr = self.ctl.listener.local_addr().expect("address");
+            let peer = TcpStream::connect(addr).expect("connect");
+            let last = |c: &Control| c.conns.keys().next_back().copied();
+            let before = last(&self.ctl);
+            self.until(Control::accept, |c| last(c) != before);
+            (peer, last(&self.ctl).expect("accepted"))
+        }
+
+        /// A peer with a live session, its welcome still unread.
+        fn session(&mut self) -> (TcpStream, ConnId) {
+            let (mut peer, id) = self.connect();
+            let hello = ControlMessage::ClientHello(ClientHello {
+                protocol_version: 1,
+                client_uuid: "6f1c2a9e-3b7d-4c55-9a0e-2f4b8d1e7c33".to_owned(),
+                client_name: "peer".to_owned(),
+                os: Os::Linux,
+                sample_rate: 48_000,
+                channels: 2,
+                sample_format: "f32le".to_owned(),
+                packet_duration_ms: 1,
+                capture_block_frames: 48,
+            });
+            peer.write_all(&encode_frame(&hello).expect("encode"))
+                .expect("send");
+            self.until(|c| c.tick(true), |c| c.mgr.session(id).is_some());
+            (peer, id)
+        }
+
+        fn io(&mut self, id: ConnId) -> &mut Io {
+            self.ctl.conns.get_mut(&id).expect("connection")
+        }
+
+        /// Writes to `id` until the kernel has taken nothing for 100 ms and
+        /// the out-buffer is full; `now` is the time of every write.
+        fn fill(&mut self, id: ConnId, now: Instant) {
+            let t = Instant::now();
+            let mut idle = 0;
+            while idle < 10 {
+                assert!(t.elapsed() < Duration::from_secs(10), "never blocks");
+                let io = self.io(id);
+                io.out.resize(OUT_BUFFER_CAP, 0);
+                assert_eq!(write_one(io, now), Fate::Keep);
+                if io.out.len() == OUT_BUFFER_CAP {
+                    idle += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                } else {
+                    idle = 0;
+                }
+            }
+        }
+    }
+
+    fn ping() -> Vec<u8> {
+        encode_frame(&ControlMessage::Ping(Ping {
+            seq: 1,
+            client_monotonic_us: 1,
+            last_rtt_us: None,
+        }))
+        .expect("encode")
+    }
 
     #[test]
     fn the_out_buffer_is_capped() {
@@ -375,5 +503,114 @@ mod tests {
         assert_eq!(out.len(), OUT_BUFFER_CAP - 10);
         assert!(queue(&mut out, &[0; 10]));
         assert!(!queue(&mut out, &[0; 1]));
+    }
+
+    /// An overflow drops the connection at once and releases its slot: no
+    /// flush, no `goodbye`, no closing phase.
+    #[test]
+    fn an_out_buffer_overflow_drops_the_connection_at_once() {
+        let mut rig = Rig::new();
+        let (mut peer, id) = rig.session();
+        rig.io(id).out = vec![0; OUT_BUFFER_CAP];
+        peer.write_all(&ping()).expect("send");
+        // Only reads: nothing here drains the out-buffer.
+        rig.until(Control::read_all, |c| {
+            c.conns.get(&id).is_none_or(|io| io.closing.is_some())
+        });
+        assert!(!rig.ctl.conns.contains_key(&id), "closed gracefully");
+        assert_eq!(rig.ctl.mgr.connection_count(), 0);
+        assert!(rig.ctl.mgr.releases_pending(), "the slot is released");
+    }
+
+    /// One pass reads at most [`READ_CAP_PER_TICK`] bytes of a connection,
+    /// however much is waiting, and the next pass goes on.
+    #[test]
+    fn one_pass_reads_at_most_the_read_cap() {
+        let mut rig = Rig::new();
+        let (mut peer, id) = rig.session();
+        let ping = ping();
+        let n = 3 * READ_CAP_PER_TICK / ping.len();
+        peer.write_all(&ping.repeat(n)).expect("send");
+        let total = n * ping.len();
+        let mut big = vec![0; total];
+        let t = Instant::now();
+        // Everything is in the receive buffer before the first pass.
+        while rig.io(id).stream.peek(&mut big).unwrap_or(0) < total {
+            assert!(t.elapsed() < Duration::from_secs(5), "bytes not delivered");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for pass in 1..=2 {
+            rig.ctl.read_all();
+            let left = rig.io(id).stream.peek(&mut big).unwrap_or(0);
+            assert_eq!(total - left, pass * READ_CAP_PER_TICK, "after pass {pass}");
+        }
+    }
+
+    /// A write that makes no progress for [`SEND_DEADLINE`] drops the
+    /// connection, not earlier; progress restarts the deadline.
+    #[test]
+    fn a_write_without_progress_is_dropped_at_the_send_deadline() {
+        let mut rig = Rig::new();
+        let (mut peer, id) = rig.session();
+        let t0 = Instant::now();
+        rig.fill(id, t0);
+        let io = rig.io(id);
+        assert_eq!(io.blocked_since, Some(t0));
+        let late = t0 + SEND_DEADLINE;
+        assert_eq!(write_one(io, late - Duration::from_millis(1)), Fate::Keep);
+        assert_eq!(write_one(io, late), Fate::Drop);
+
+        // Progress at the deadline: kept, and the deadline restarts.
+        let mut buf = vec![0; 1 << 20];
+        let t = Instant::now();
+        loop {
+            assert!(t.elapsed() < Duration::from_secs(5), "no progress");
+            let _ = peer.read(&mut buf).expect("read");
+            std::thread::sleep(Duration::from_millis(1));
+            let io = rig.io(id);
+            let fate = write_one(io, late);
+            if io.out.len() < OUT_BUFFER_CAP {
+                assert_eq!(fate, Fate::Keep);
+                assert_ne!(io.blocked_since, Some(t0));
+                break;
+            }
+        }
+
+        // The write pass applies it: a connection blocked for less is kept;
+        // one blocked for 2 s is gone and its slot released.
+        for (blocked, kept) in [(SEND_DEADLINE / 4, true), (SEND_DEADLINE, false)] {
+            rig.fill(id, Instant::now());
+            rig.io(id).blocked_since = Instant::now().checked_sub(blocked);
+            rig.ctl.write_all();
+            assert_eq!(rig.ctl.conns.contains_key(&id), kept, "blocked {blocked:?}");
+        }
+        assert!(rig.ctl.mgr.releases_pending(), "the slot is released");
+    }
+
+    /// At most [`CLOSING_CAP`] connections linger: one more drops the oldest
+    /// of them, and neither the newest nor a live session.
+    #[test]
+    fn closing_connections_are_capped() {
+        let mut rig = Rig::new();
+        let (_live, live) = rig.session();
+        let mut peers = Vec::new();
+        let closing = |c: &Control| c.conns.values().filter(|io| io.closing.is_some()).count();
+        for k in 0..CLOSING_CAP + 6 {
+            let (mut peer, id) = rig.connect();
+            // A zero-length frame: `goodbye protocol_error`, then Close.
+            peer.write_all(&[0; 4]).expect("send");
+            // No write pass, so no CLOSE_DEADLINE applies.
+            rig.until(Control::read_all, |c| {
+                c.conns.get(&id).is_none_or(|io| io.closing.is_some())
+            });
+            assert!(rig.ctl.conns.contains_key(&id), "the newest is kept");
+            assert_eq!(closing(&rig.ctl), (k + 1).min(CLOSING_CAP));
+            peers.push((peer, id));
+        }
+        for (i, (_, id)) in peers.iter().enumerate() {
+            assert_eq!(rig.ctl.conns.contains_key(id), i >= 6, "connection {i}");
+        }
+        assert!(rig.io(live).closing.is_none());
+        assert!(rig.ctl.mgr.session(live).is_some());
     }
 }
