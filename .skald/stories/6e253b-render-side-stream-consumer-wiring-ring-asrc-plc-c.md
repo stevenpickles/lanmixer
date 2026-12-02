@@ -1,17 +1,43 @@
 ---
 title: "Per-slot SlotRenderer (ring + ASRC + PLC + clock)"
-status: "ready"
-rank: 540
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "5e4660", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
+assignee: "opus-render"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T22:33:49Z"
+updated_at: "2026-12-02T01:10:37Z"
 ---
 ## Requirements
 
 Split from 42cc2c at Gate 1. Wire the per-slot render-side consumer: frame ring + event queue drain (no peek: snapshot available frames, then drain events into a fixed pending buffer) + ASRC (0b18ec) + PLC core + clock recovery (a24577). Covers gap-window alignment to the ASRC window (H, φ), ASRC history refill after Reset, and concealment debt advancing at ρ.
 
 Gate 1 for this story runs at claim time.
+
+
+## Gate 1 re-check corrections (Fable, against merged code — these SUPERSEDE the matching decisions and acceptance items below)
+
+**Decision 3.** ρ: `pre = SlotClock::pre_block(&ClockShared, &RenderDll, &PreBlockInput{t_ns, y, state: plc.state(), generation: plc.generation(), fs_in: plc.fs_in(), b, h, r, phi})`. Pass `pre.rho` as `BlockInput.rho` and render with `plan.rho`. `post_block` returns nothing. Do not compose ρ in the renderer and do not use `SlotClock::rho()`. `SlotClock::delta()` is the test probe for δ_j. `h` comes from `asrc::lookahead_frames(fs_in, fs_out)` (const fn), so a missing kernel still gives a valid `h`.
+
+**Decision 4.** Order: load `W`; drain events (Gap → gap list); `pre_block`; `plc.block`; apply `discard_to`; prime skip; `post_block(PostBlockInput{after, cause, rebuffered, r, phi, final_segment_pending: plc.final_segment_pending(), rebuffer_fade_latched: plc.rebuffer_fade_latched()})`, both getters read after `block`; render; `discard_after`; `request_restart`; counters.
+
+**Decision 5 (two clauses replaced).** Every `Asrc::reset` uses `to' = max(to, ring_pos)` (φ = 0 if raised) and sets `R = to'` — the ring cannot go back, and `reset(kernel, R, φ)` after Streaming would give `next_input = R < ring_pos` (reopen, fault reset, failed seek). Pop limit: with `zero_from = None`, `min(input_needed, W_snapshot − ring_pos)`; with `zero_from = Some(at)`, `min(input_needed, at.saturating_sub(ring_pos))`, even above the snapshot (ingest pushes the event after frames below `at` are in the ring but before storing `W`; a final-segment block is watermark-exempt, so in the one block where `W_snapshot < at` it can need frames above the snapshot). `R` may pass `zero_from` (latched fade); never pop at or after it.
+
+**Decision 6 (append).** First argument is `fill − target − ((R'+φ') − (R₀+φ₀))`; `pre.fill_frames == None` means no skip. A final segment that ends in its entry block reports cause `EndOfStream`/`Reset` with `before == Priming`, `refill_history` and `render_frames > 0`: do the seek/refill and render, no skip. A `Primed` plan with a pending front event always carries `zero_from`, so "no skip when `zero_from.is_some()`" suffices.
+
+**Decision 9.** Reopen: `SlotRenderer::on_device_open(fs_out)` calls `PlcCore::on_device_open(fs_out)`, then `SlotClock::on_device_open(fs_out)` (order by convention; both before the next `pre_block`). Then recompute `F`, drop any latched gap fade, mark the Asrc for reset (decision 5 `max(to, ring_pos)` rule). The caller reopens the `RenderDll` and swaps the `KernelSet` first. No `discard_to` is issued; debug-assert discard floor ≤ R by applying every `discard_to`.
+
+**Decision 11.** Key re-prime on `plan.cause` and `plan.rebuffered`. `PostBlockInput.rebuffer_fade_latched = PlcCore::rebuffer_fade_latched()`.
+
+**Acceptance — δ lag (replace first clause):** block j+1's `plan.rho == ρ_nom·(1 + SlotClock::delta() after block j)`; …
+
+**Acceptance — scenarios (add):** an event arriving during a latched watermark or re-buffer fade (`zero_from` set late, `R` passes `at`, no next-timeline sample audible); an EOS drained with `W_snapshot < at` at the watermark (hand-fed ring respecting ingest's `at ≤ W`, no fault); reopen at a different `fs_out` from Streaming (`next_input == ring_pos` holds).
+
+**Acceptance — missing kernel (add):** count `render_faults` only when the plan renders (`render_frames > 0` or `refill_history`), not while Idle or unbound (`plc.fs_in()` is `fs_out` before the first Reset).
+
+**Acceptance — TH-14 (replace):** TH-14 exact on the applied gain level sequence (step ≤ 1/F) in every scenario. On DC audio, `≤ 1/F + 1e-6` where no window straddles zeroed input; where one does (timeline start, `zero_from` tail, post-reset history), allow the kernel's measured step-response overshoot and report it (flag if > 15 %).
+
+Size: one Opus story. If it overruns, split off the gap ramp (decision 7 + the fade/ASRC alignment item) as a follow-up, with Gaps passing through unfaded meanwhile — report rather than split silently.
 
 ## Acceptance
 
@@ -87,3 +113,6 @@ From 070a65 Gate 2 round 1 (supersedes the ρ-lag part of my earlier note). Line
 
 ## [fable] 2026-12-01 21:44 UTC · decision
 Gate 1 (Fable): split. This story is the pure per-slot SlotRenderer; the server render loop moved to c2fa21. Acceptance and decisions 1-12 in the body. READY pending 8cf6ce and ed78ef; re-check signatures at claim time.
+
+## [fable] 2026-12-02 01:10 UTC · decision
+Gate 1 re-check (Fable): READY with corrections (decisions 3, 4, 5, 6, 9, 11 and four acceptance items corrected against merged code; see body section).
