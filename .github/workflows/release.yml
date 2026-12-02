@@ -1,0 +1,231 @@
+name: Release
+
+# Tag-triggered release (story 3aea44). The human pushes an annotated tag
+# vX.Y.Z on the merge commit of the release PR into main; this workflow never
+# creates or moves tags. See "Release process" in CONTRIBUTING.md.
+#
+#   plan (validate) -> ci (ci.yml) -> build (v0.2.0+ only) -> release
+#
+# workflow_dispatch is a dry run: it runs plan, ci and build and never
+# publishes (the release job only runs for a push). In a dry run the
+# repository-state checks (main ancestry, Cargo version, CHANGELOG section)
+# only warn, because the dispatched ref is not a release commit.
+# A job that calls a reusable workflow (ci) cannot carry timeout-minutes; the
+# jobs inside ci.yml have their own.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to dry-run, X.Y.Z without the v (never publishes)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate and plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            enforce=1
+            tag="$REF_NAME"
+          else
+            enforce=0
+            tag="v$INPUT_VERSION"
+          fi
+
+          # Strict vMAJOR.MINOR.PATCH; always fatal.
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if ! [[ "$tag" =~ $re ]]; then
+            echo "::error::Tag '$tag' is not vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          version="${tag#v}"
+          IFS=. read -r major minor _ <<< "$version"
+
+          # In a dry run these checks only warn.
+          problem() {
+            if [ "$enforce" = 1 ]; then
+              echo "::error::$1"
+              exit 1
+            fi
+            echo "::warning::(dry run, not enforced) $1"
+            echo "- not enforced in a dry run: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          git rev-list --first-parent origin/main > first-parent.txt
+          if ! grep -Fxq "$COMMIT_SHA" first-parent.txt; then
+            problem "Commit $COMMIT_SHA is not on the first-parent history of origin/main."
+          fi
+
+          cargo_version="$(RUSTUP_TOOLCHAIN=stable cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "lanmixer") | .version')"
+          if [ "$cargo_version" != "$version" ]; then
+            problem "Package lanmixer is version '$cargo_version', not '$version'."
+          fi
+
+          # Body of the "## X.Y.Z" section of CHANGELOG.md, up to the next "## ".
+          if [ -f CHANGELOG.md ]; then
+            awk -v v="$version" '
+              /^## / { if (found) exit; if ($2 == v) { found = 1; next } }
+              found { print }
+            ' CHANGELOG.md > notes.md
+          else
+            : > notes.md
+          fi
+          if ! grep -q '[^[:space:]]' notes.md; then
+            problem "CHANGELOG.md has no non-empty '## $version' section."
+            echo "Dry run of $tag; no CHANGELOG section." > notes.md
+          fi
+
+          # Artifacts start at 0.2.0; 0.1.x is tag-only.
+          if [ "$major" -gt 0 ] || [ "$minor" -ge 2 ]; then
+            build=true
+          else
+            build=false
+          fi
+
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan"
+            echo "- tag: $tag, version: $version, enforce: $enforce, build artifacts: $build"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "---- release notes ----"
+          cat notes.md
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  ci:
+    name: ci
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build (x86_64-pc-windows-msvc)
+    needs: [plan, ci]
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads rust-toolchain.toml (channel and components); no version here.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - name: Check host triple
+        shell: bash
+        run: |
+          rustc -vV
+          rustc -vV | grep -Fx "host: $TARGET"
+
+      - name: Build
+        run: cargo build --release --locked -p lanmixer
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="lanmixer-v${VERSION}-${TARGET}"
+          mkdir -p stage dist
+          cp target/release/lanmixer.exe LICENSE README.md stage/
+          pwsh -NoProfile -Command "Compress-Archive -Path stage/* -DestinationPath 'dist/${name}.zip'"
+          (cd dist && sha256sum "${name}.zip" > SHA256SUMS && cat SHA256SUMS && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: release
+    needs: [plan, ci, build]
+    # Only a tag push publishes; build is skipped for v0.1.*.
+    if: >-
+      github.event_name == 'push' && !cancelled()
+      && needs.plan.result == 'success'
+      && needs.ci.result == 'success'
+      && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      HAS_BUILD: ${{ needs.plan.outputs.build }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.HAS_BUILD == 'true'
+        with:
+          name: dist
+          path: dist
+
+      - name: Verify checksums
+        if: env.HAS_BUILD == 'true'
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      # Draft first, upload assets, then publish, so a half-uploaded release
+      # is never public. --verify-tag fails if the tag does not exist.
+      - name: Create release
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file notes.md
+          if [ "$HAS_BUILD" = "true" ]; then
+            gh release upload "$TAG" dist/*
+          fi
+          gh release edit "$TAG" --draft=false

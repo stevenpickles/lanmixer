@@ -147,6 +147,10 @@ pushes to `dev` and `main`:
 * `ci-ok`: succeeds only if `check`, `clock-sim` and `deny` all succeeded.
   **`ci-ok` is the single required check** for merging.
 
+`ci.yml` also has a `workflow_call` trigger so `release.yml` can run the same
+jobs on a tagged commit (`ci / check (...)` and so on in that run). Job names
+and `ci-ok` are unchanged on pull requests and pushes.
+
 macOS is not part of the PR checks for now: GitHub's macOS runner queue added
 15 to 45 minutes and manual reruns to merges, and no macOS-specific code
 exists yet. Instead, `.github/workflows/macos-nightly.yml` (name `macOS
@@ -220,4 +224,46 @@ the `cargo deny` scope (cargo-deny only sees the root workspace).
 
 ## Release process
 
-Not defined yet. This section is filled in by story 3aea44.
+Releases are cut by `.github/workflows/release.yml` (name `Release`) when the
+human pushes a tag `vX.Y.Z`. The workflow never creates or moves tags and
+uses no secrets other than `GITHUB_TOKEN`.
+
+1. Cut `release/vX.Y.Z` from `dev`.
+2. Bump the crate versions to `X.Y.Z` (the `lanmixer` package version must
+   equal the tag).
+3. Run `skald release X.Y.Z`. It writes the `## X.Y.Z` section of
+   `CHANGELOG.md`, which becomes the GitHub Release body.
+4. Open a PR from `release/vX.Y.Z` to `main` (Gate 3, PLAN.md section 3);
+   Fable reviews it.
+5. **Only the human merges it** (merge commit).
+6. The human pushes an annotated tag on the merge commit:
+   `git tag -a vX.Y.Z -m vX.Y.Z <merge-commit> && git push origin vX.Y.Z`.
+7. Merge `main` back into `dev`.
+
+What the workflow does on a tag push: `plan` rejects anything but a strict
+`vMAJOR.MINOR.PATCH` tag, requires the tagged commit to be on the first-parent
+history of `origin/main`, the `lanmixer` package version to equal the tag, and
+a non-empty `## X.Y.Z` section in `CHANGELOG.md`. Then the full `ci.yml` job
+set runs on the tagged commit. For `v0.1.*` the release is notes only. From
+`v0.2.0` a Windows build (`cargo build --release --locked`) produces
+`lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README) and
+`SHA256SUMS`; the release is created as a draft, the assets are uploaded, then
+it is published. Nothing is signed.
+
+Verify a download (PowerShell), with the zip and `SHA256SUMS` in one folder:
+
+```powershell
+$want = (Select-String -Path SHA256SUMS -Pattern 'windows-msvc.zip').Line.Split(' ')[0]
+$got = (Get-FileHash lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash.ToLower()
+$want -eq $got
+```
+
+or `sha256sum -c SHA256SUMS` on Linux or Git Bash.
+
+Dry run (never publishes; the repository-state checks only warn because the
+ref is not a release commit; the `v0.2.0+` build runs and uploads the zip and
+`SHA256SUMS` as the `dist` workflow artifact):
+
+```sh
+gh workflow run release.yml --ref dev -f version=0.2.0
+```
