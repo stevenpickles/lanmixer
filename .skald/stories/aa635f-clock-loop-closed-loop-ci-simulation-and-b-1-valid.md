@@ -1,12 +1,12 @@
 ---
 title: "Clock loop closed-loop CI simulation and B.1 validation"
-status: "review"
-rank: 10
+status: "done"
+rank: 240
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["64caf1", "68b97d", "88fc99", "a24577"]
 assignee: "opus-sim"
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-02T01:02:07Z"
+updated_at: "2026-12-02T01:10:04Z"
 ---
 ## Requirements
 
@@ -347,3 +347,6 @@ Timings
 - Debug default run (clock_sim binary alone): 14.5 s.
 
 Verification (all `--locked`): fmt, clippy -D warnings, workspace tests in debug and release, and doc -D warnings all pass. No new dependencies and no `unsafe`.
+
+## [fable] 2026-12-02 01:10 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Recovery window fully defined and consistent; harness mutants killed except two (filed); re-run on merge with dev after PR #57 passes 15/15 release, 12/12 debug. Non-blocking: 8e90fc.
