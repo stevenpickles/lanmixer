@@ -255,6 +255,17 @@ impl ChannelStrip {
         self.k = u32::MAX;
     }
 
+    /// The output device was (re)opened at `fs_out`: the ramp length
+    /// follows the new rate ([`ramp_frames`]) and a ramp in progress snaps
+    /// to its target (the device starts silent, so there is nothing to
+    /// ramp from). Parameters and meters are kept. Never allocates.
+    pub fn on_device_open(&mut self, fs_out: u32) {
+        self.ramp_n = ramp_frames(fs_out);
+        self.start = self.target;
+        self.cur = self.target;
+        self.k = u32::MAX;
+    }
+
     fn total_target(p: StripParams) -> [f32; 2] {
         if p.muted {
             return [0.0, 0.0];

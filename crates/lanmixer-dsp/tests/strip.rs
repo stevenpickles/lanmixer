@@ -2,6 +2,7 @@ use lanmixer_dsp::channel::{
     ChannelStrip, MeterReader, MeterReading, StripCommand, StripCommandCell, StripParams,
     db_to_lin, lin_to_db, pan_gains, ramp_frames,
 };
+use lanmixer_testkit::no_alloc::assert_no_alloc;
 
 const FS: u32 = 48_000;
 
@@ -448,4 +449,29 @@ fn non_finite_samples_do_not_corrupt_meter_windows() {
     let m = read_window(&mut s, &mut r, &mut [[0.25f32, 0.25]; 8]);
     assert_eq!(m.peak, [0.25, 0.25]);
     assert!((m.rms[0] - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn on_device_open_follows_the_rate_and_snaps_a_ramp_to_its_target() {
+    let mut s = ChannelStrip::new(48_000);
+    assert_eq!(s.ramp_frames(), 240);
+    s.set_params(params(-6.0, 0.5, false));
+    let mut block = ones(10);
+    s.process(&mut block);
+    let target = s.target_gain();
+    assert_ne!(s.current_gain(), target, "mid-ramp");
+    assert_no_alloc(|| s.on_device_open(44_100));
+    assert_eq!(s.ramp_frames(), 221);
+    assert_eq!(s.current_gain(), target);
+    assert_eq!(s.params(), params(-6.0, 0.5, false));
+    // No ramp left: the first block on the new device is at the target.
+    let mut block = ones(4);
+    s.process(&mut block);
+    assert_eq!(block[0], [target[0], target[1]]);
+    // A later change ramps over the new length, landing on frame 221.
+    s.set_params(params(0.0, 0.0, false));
+    let mut block = ones(221);
+    s.process(&mut block);
+    assert_ne!(block[219], [1.0, 1.0]);
+    assert_eq!(block[220], [1.0, 1.0]);
 }

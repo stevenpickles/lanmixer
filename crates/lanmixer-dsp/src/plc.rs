@@ -610,6 +610,30 @@ impl PlcCore {
         self.rebuffered_priming = false;
     }
 
+    /// Parks the core (c2fa21 Gate 1 decision 2): Idle with nothing bound,
+    /// the pending list cleared, every fade, latch and the debt dropped,
+    /// the last level 0. The counters ([`Self::dropped_events`]), the
+    /// output-frame time base, `F` and `fs_out` are kept, and so is the
+    /// discard floor (the next `Reset` replaces it). The next `Reset` is a
+    /// new session ([`Rebind::new_session`]) whatever its generation.
+    ///
+    /// The consumer parks on every session boundary (a bind, the end of a
+    /// release, a gate `Off`), so nothing of a previous session's
+    /// binding, pending events or envelope reaches the next one.
+    pub fn park(&mut self) {
+        self.state = StreamState::Idle;
+        self.bound = None;
+        self.head = 0;
+        self.len = 0;
+        self.up_start = None;
+        self.zero_at = None;
+        self.last_level = 0;
+        self.fading_to = None;
+        self.zero_from = None;
+        self.debt = 0.0;
+        self.rebuffered_priming = false;
+    }
+
     /// `W_low` for block size `b` and look-ahead `h` at the bound rate.
     #[must_use]
     pub fn w_low(&self, b: u32, h: u32) -> u64 {
@@ -3126,6 +3150,103 @@ mod tests {
             }
         }
         cov
+    }
+
+    // ---- Service pass and park (c2fa21) ------------------------------------
+
+    /// The no-device service pass (c2fa21 decision 4): `b = 0`,
+    /// `clocks_ready = false`, `target_frames = u64::MAX`.
+    fn service_input(w: u64, r: u64) -> BlockInput {
+        BlockInput {
+            w,
+            r,
+            phi: 0.0,
+            rho: 0.0,
+            b: 0,
+            target_frames: u64::MAX,
+            h: H,
+            clocks_ready: false,
+            rebuffer: false,
+        }
+    }
+
+    #[test]
+    fn service_block_applies_events_never_leaves_priming_and_counts_nothing() {
+        let mut core = PlcCore::new(48_000);
+        assert!(matches!(
+            core.push_event(reset(100, 1, 48_000)),
+            Pushed::Queued
+        ));
+        let p = assert_no_alloc(|| core.block(&service_input(5000, 0)));
+        assert_eq!(p.after, StreamState::Priming);
+        assert_eq!(p.cause, Some(Cause::Reset));
+        assert!(p.rebind.is_some_and(|r| r.generation == 1 && r.new_session));
+        assert_eq!((p.render_frames, p.silent_frames), (0, 0));
+        assert!(!p.refill_history && !p.underrun && !p.rebuffered);
+        assert_eq!(p.restart_request, None);
+        // Frames before Reset.at are discarded; none after it.
+        assert_eq!(p.discard_to, Some(Seek { to: 100, phi: 0.0 }));
+        // With plenty of data and no clocks it never exits Priming.
+        for w in [5000, 50_000, 500_000] {
+            let p = assert_no_alloc(|| core.block(&service_input(w, 100)));
+            assert_eq!(p.after, StreamState::Priming, "{p:?}");
+            assert_eq!(p.cause, None);
+            assert_eq!(p.discard_to, None);
+            assert_eq!((p.render_frames, p.silent_frames), (0, 0));
+        }
+        // An EndOfStream is applied (Idle, discard to its at), a later
+        // Reset rebinds; nothing is counted.
+        core.push_event(eos(7000));
+        let p = assert_no_alloc(|| core.block(&service_input(8000, 100)));
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Idle, Some(Cause::EndOfStream))
+        );
+        assert_eq!(p.discard_to, Some(Seek { to: 7000, phi: 0.0 }));
+        core.push_event(reset(9000, 1, 48_000));
+        let p = assert_no_alloc(|| core.block(&service_input(9500, 7000)));
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        assert!(p.rebind.is_some_and(|r| !r.new_session));
+        assert_eq!(core.dropped_events(), 0);
+        assert_eq!(core.pending_events(), 0);
+        assert_eq!(core.level(), 0);
+    }
+
+    #[test]
+    fn park_drops_binding_pending_and_fades_but_keeps_counters() {
+        let mut rig = Rig::streaming(48, 2000);
+        // A latched fade-out and pending events, plus one overflow.
+        rig.push(eos(rig.r + 50_000));
+        for i in 0..SLOT_EVENT_CAPACITY {
+            rig.push(reset(rig.r + 60_000 + i as u64, 1, 48_000));
+        }
+        assert_eq!(rig.core.dropped_events(), 1);
+        rig.stream_block();
+        assert!(rig.core.level() > 0);
+        let t_before = rig.core.t;
+        let core = &mut rig.core;
+        assert_no_alloc(|| core.park());
+        assert_eq!(rig.core.state(), StreamState::Idle);
+        assert_eq!(rig.core.generation(), None);
+        assert_eq!(rig.core.fs_in(), 48_000);
+        assert_eq!(rig.core.pending_events(), 0);
+        assert_eq!(rig.core.level(), 0);
+        assert_eq!(rig.core.debt(), 0.0);
+        assert!(!rig.core.final_segment_pending());
+        assert!(!rig.core.rebuffer_fade_latched());
+        assert_eq!(rig.core.dropped_events(), 1, "counters kept");
+        assert_eq!(rig.core.t, t_before, "time base kept");
+        // Parked: silent, nothing rendered.
+        let p = rig.stream_block();
+        assert_eq!((p.after, p.render_frames), (StreamState::Idle, 0));
+        // The next Reset, even of the same generation, is a new session.
+        rig.push(reset(rig.w, 1, 44_100));
+        let p = rig.step();
+        assert!(p.rebind.is_some_and(|r| r.new_session && r.fs_in == 44_100));
+        assert_eq!(p.after, StreamState::Priming);
     }
 
     #[test]

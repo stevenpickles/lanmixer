@@ -313,6 +313,14 @@ fn delta_lag_and_nominal_ratio_points() {
     for j in 1..rig.blocks.len() {
         let (a, b) = (&rig.blocks[j - 1], &rig.blocks[j]);
         let nom = f64::from(b.fs_in_start) / f64::from(b.fs_out);
+        if b.rep.draining || b.gen_start.is_none() {
+            // Parked between the sessions (no clock step), or the block
+            // that hands the new session's Reset to the parked core (no
+            // Priming exit in a rebind block): nothing rendered, so the
+            // ratio is unused.
+            assert_eq!(b.rep.render_frames, 0);
+            continue;
+        }
         if b.reopened {
             assert_eq!(b.rep.rho, nom, "ρ_nom after a reopen");
             continue;
@@ -426,7 +434,11 @@ impl Hand {
             ep,
             stream: StreamShared::new(),
             shared,
-            ren: SlotRenderer::new(fc, ec, FS, 1920, None),
+            ren: {
+                let mut ren = SlotRenderer::new(fc, ec, FS, 1920, None);
+                ren.bind(1);
+                ren
+            },
             dll: RenderDll::new(FS),
             kernels: KernelSet::with_rates(FS, &[FS]),
             scratch: RenderScratch::new(1920),
@@ -492,7 +504,7 @@ impl Hand {
         let (ren, stream, shared, scratch) =
             (&mut self.ren, &self.stream, &self.shared, &mut self.scratch);
         let out = &mut self.buf[..self.b];
-        let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, scratch, out));
+        let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, &|| 1, scratch, out));
         self.out.extend_from_slice(&self.buf[..self.b]);
         self.levels
             .extend_from_slice(&self.scratch.levels()[..self.b]);
@@ -767,7 +779,7 @@ fn oversized_block_is_silent_and_counted() {
         kernels: &h.kernels,
     };
     let (ren, stream, shared, scratch) = (&mut h.ren, &h.stream, &h.shared, &mut h.scratch);
-    let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, scratch, &mut big));
+    let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, &|| 1, scratch, &mut big));
     assert!(rep.fault);
     assert!(big.iter().all(|f| *f == [0.0, 0.0]));
     assert_eq!(h.ren.telemetry().render_faults, 1);

@@ -14,8 +14,10 @@
 //!
 //! 1. **Snapshot** `W` ([`StreamShared::load_write_index`]).
 //! 2. **Drain** the event queue (at most [`SLOT_EVENT_CAPACITY`] events, no
-//!    peek): `Reset` and `EndOfStream` go to [`PlcCore::push_event`], a
-//!    `Gap` goes to the gap list.
+//!    peek) through the session filter (below): `Reset` and `EndOfStream`
+//!    go to [`PlcCore::push_event`], a `Gap` goes to the gap list. While
+//!    the filter is draining, the block ends here: silent, the ring
+//!    skipped to the snapshot (see "Sessions").
 //! 3. Look up the kernel for the `fs_in` bound at the block start
 //!    ([`PlcCore::fs_in`]); `H` is [`lookahead_frames`], so it is valid
 //!    even when the kernel is missing.
@@ -116,6 +118,68 @@
 //! entry), and pruned once their fade-in is done or, while not latched,
 //! once no window at or after `R` can reach them.
 //!
+//! # Sessions: bind, park, release and the drain filter
+//!
+//! (c2fa21 Gate 1 decisions 2-4.) No audio, event or envelope of one
+//! session may reach the next. The renderer therefore has an *expected
+//! generation* and is in one of three modes:
+//!
+//! * **Parked** (no expectation; the state of a new renderer, and after
+//!   [`SlotRenderer::park`]): the [`PlcCore`] is parked
+//!   ([`PlcCore::park`]: Idle, nothing bound, pending list and fades
+//!   cleared), the gap list is empty and the ASRC is marked for reset.
+//!   Every event is dropped except a `Reset` of the live generation
+//!   (below), and every block is silent.
+//! * **Draining** ([`SlotRenderer::bind`]`(g)`: an unconditional park,
+//!   then expect `g`): until a `Reset{g}` is popped, `Gap` and
+//!   `EndOfStream` events and `Reset`s of other generations are dropped,
+//!   and every block is silent with the ring skipped to the block's `W`
+//!   snapshot. That skip never passes `Reset{g}.at`: ingest pushes the
+//!   `Reset` before it publishes the `W` that covers its first frame, so a
+//!   snapshot taken before a drain that did not see the `Reset` is at or
+//!   below its `at`. The frame at `Reset{g}.at` is therefore still in the
+//!   ring when the `Reset` reaches the core.
+//! * **Synced** (`Reset{g}` popped and handed to the core): the ordinary
+//!   per-block order above.
+//!
+//! A `Reset{g′}` with `g′` not the expected generation (or with no
+//! expectation) triggers one load of the slot's live `state_gen`
+//! generation (`live_generation`, after the pop). If it equals `g′`, the
+//! gate has not yet reported `Bind(g′)` (a race with the control thread):
+//! the event is **held**, the renderer parks and stops draining, and the
+//! ring is never skipped past the held event's `at`. The next
+//! [`SlotRenderer::bind`]`(g′)` delivers the held `Reset` first and is
+//! synced at once. Otherwise the `Reset` is stale and dropped. A park
+//! (gate `Off`, a release, a bind to another generation) drops a held
+//! event.
+//!
+//! A bind or a hold while the slot is audible is an instant cut. The gate
+//! reports a bind without a release only after the safety valve freed the
+//! slot, which needs the device closed (SPEC §5.3.4), so with a device
+//! open a session always ends with a release.
+//!
+//! **Release** ([`SlotRenderer::release`]): a renderer-level cap, not core
+//! state. It latches `zero_at = t + last_level` in output frames (a fade
+//! of `last_level + 1` frames including the zero frame) and
+//! `apply_gains` takes the minimum of the plan level, the gap levels, the
+//! fault ramp and `zero_at − t` (capped at `F`), so the release fades from
+//! the current level by `1/F` per frame (TH-14) whatever the other
+//! envelopes do. The renderer parks at the end of the block that holds the
+//! zero frame (`zero_at`), or of the first block whose plan leaves
+//! Streaming or ends silent. With a silent last frame it parks at once.
+//! The render loop acknowledges the release once [`SlotRenderer::is_parked`].
+//!
+//! # Device loss and the service pass
+//!
+//! [`SlotRenderer::on_device_lost`] re-primes through the
+//! [`SlotRenderer::on_device_open`] path at the current `fs_out` (and parks
+//! a release, which is silent now). [`SlotRenderer::service`] is the
+//! no-device pass (decision 4): snapshot `W`, drain through the filter,
+//! then, when synced, [`PlcCore::block`] with `b = 0`,
+//! `clocks_ready = false` and `target_frames = u64::MAX` (events apply,
+//! nothing leaves Priming, nothing is counted), `discard_to`, then
+//! `R = max(R, W)` and the ring skipped to `W`. It never calls the clock.
+//!
 //! # Faults
 //!
 //! A render fault never panics: a missing kernel (counted only when the
@@ -127,8 +191,11 @@
 //!
 //! # Real time
 //!
-//! [`SlotRenderer::render`] and [`SlotRenderer::on_device_open`] never
-//! allocate, lock, log or panic, and every index is checked. Allocation
+//! [`SlotRenderer::render`], [`SlotRenderer::service`],
+//! [`SlotRenderer::bind`], [`SlotRenderer::park`],
+//! [`SlotRenderer::release`], [`SlotRenderer::on_device_open`] and
+//! [`SlotRenderer::on_device_lost`] never allocate, lock, log or panic,
+//! and every index is checked. Allocation
 //! happens in [`SlotRenderer::new`], [`KernelSet::new`] and
 //! [`RenderScratch::new`].
 
@@ -140,6 +207,7 @@ use crate::plc::{
     prime_skip,
 };
 use crate::ringbuf::{EventConsumer, Frame, FrameConsumer, SLOT_EVENT_CAPACITY};
+use crate::telemetry::RenderSample;
 
 /// The six stream rates a [`KernelSet`] covers (SPEC §4.C).
 pub const KERNEL_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
@@ -357,6 +425,10 @@ impl GapList {
         }
     }
 
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
     fn clear_latches(&mut self) {
         for g in self.active_mut() {
             g.zero_at = None;
@@ -461,6 +533,25 @@ pub struct SlotTelemetry {
     pub delta_ppm: f64,
 }
 
+impl From<SlotTelemetry> for RenderSample {
+    /// Field for field: the cumulative counters and the gauges a
+    /// [`RenderTelemetryPublisher`](crate::telemetry::RenderTelemetryPublisher)
+    /// publishes.
+    fn from(t: SlotTelemetry) -> Self {
+        Self {
+            underrun: t.underrun,
+            rebuffers: t.rebuffers,
+            reacquires: t.reacquires,
+            pending_overflow: t.pending_overflow,
+            render_faults: t.render_faults,
+            state: t.state,
+            fill_ms: t.fill_ms,
+            target_ms: t.target_ms,
+            delta_ppm: t.delta_ppm,
+        }
+    }
+}
+
 /// What one [`SlotRenderer::render`] call did. Plain data for tests and
 /// telemetry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -499,6 +590,10 @@ pub struct BlockReport {
     /// The ASRC was reset in this block, to this read index (frames below
     /// it read as zero).
     pub asrc_reset: Option<u64>,
+    /// The block was silent under the session filter: parked, or bound and
+    /// still waiting for its `Reset` (see the module docs). Steps 3-8 did
+    /// not run; only `w` is meaningful.
+    pub draining: bool,
     /// The ASRC read zeros from the `W` snapshot on in this block instead
     /// of frames the snapshot did not cover (the defensive branch of the
     /// module docs). Never set in normal operation: SPEC §5.5.1 gives
@@ -553,6 +648,14 @@ pub struct SlotRenderer {
     underrun: u64,
     rebuffers: u64,
     render_faults: u64,
+    /// The generation the renderer is bound to (`None`: parked).
+    expect: Option<u32>,
+    /// `Reset{expect}` reached the core: the drain filter is off.
+    synced: bool,
+    /// A `Reset` of the live generation, held for the next bind.
+    held: Option<IngestEvent>,
+    /// A release is in progress: output frame of its zero frame.
+    release_zero: Option<u64>,
 }
 
 impl SlotRenderer {
@@ -560,6 +663,9 @@ impl SlotRenderer {
     /// to `max_block` output frames (size it for the largest device period
     /// at the highest `fs_out` it will see, ≤ 40 ms, Appendix B.1).
     /// `target_latency_ms` is the configured target floor (§3.3).
+    ///
+    /// The renderer starts parked: it drops every event and renders
+    /// silence until [`Self::bind`].
     #[must_use]
     pub fn new(
         frames: FrameConsumer,
@@ -591,7 +697,102 @@ impl SlotRenderer {
             underrun: 0,
             rebuffers: 0,
             render_faults: 0,
+            expect: None,
+            synced: false,
+            held: None,
+            release_zero: None,
         }
+    }
+
+    /// The generation the renderer is bound to; `None` while parked.
+    #[must_use]
+    pub fn expected_generation(&self) -> Option<u32> {
+        self.expect
+    }
+
+    /// Parked: no expected generation, silent (see the module docs).
+    #[must_use]
+    pub fn is_parked(&self) -> bool {
+        self.expect.is_none()
+    }
+
+    /// Bound and its `Reset` reached the core (the drain filter is off).
+    #[must_use]
+    pub fn is_synced(&self) -> bool {
+        self.synced
+    }
+
+    /// A release fade is in progress.
+    #[must_use]
+    pub fn is_releasing(&self) -> bool {
+        self.release_zero.is_some()
+    }
+
+    /// The `Reset` held for the next bind, if any.
+    #[must_use]
+    pub fn held_reset(&self) -> Option<IngestEvent> {
+        self.held
+    }
+
+    /// Parks the renderer (see the module docs): the core is parked
+    /// ([`PlcCore::park`]), the expectation, any held `Reset`, the gap list,
+    /// latched fades, a fault ramp and a release are dropped, the ASRC is
+    /// marked for reset and the last level is 0. Counters, `(R, φ)`, the
+    /// ring position and the output time base are kept. Idempotent; an
+    /// instant cut if the slot was audible.
+    pub fn park(&mut self) {
+        self.plc.park();
+        self.expect = None;
+        self.synced = false;
+        self.held = None;
+        self.release_zero = None;
+        // Defence in depth: the `Reset` that syncs the next session drops
+        // the ASRC history anyway (`plan.rebind` marks it dirty), and an
+        // old session's gaps lie below its `at`, so the first block's
+        // prune would drop them. Clearing both here keeps the next
+        // session independent of that reasoning.
+        self.gaps.clear();
+        self.asrc_dirty = true;
+        self.last_level = 0;
+        self.fault_pending = false;
+        self.fault_ramp = None;
+    }
+
+    /// A new session with generation `g` (the gate's `Bind(g)`): an
+    /// unconditional [`Self::park`], then expect `g` with the drain filter
+    /// on. A `Reset{g}` held by the filter is delivered to the core first,
+    /// so the renderer is then synced at once.
+    pub fn bind(&mut self, g: u32) {
+        let held = self.held.take();
+        self.park();
+        self.expect = Some(g);
+        if let Some(ev @ IngestEvent::Reset { generation, .. }) = held
+            && generation == g
+        {
+            self.synced = true;
+            self.push(ev);
+        }
+    }
+
+    /// The session is releasing (the gate's `Release`): fade out from the
+    /// current level by `1/F` per frame, then park (see the module docs).
+    /// With a silent last frame, when not synced, or when the core is not
+    /// Streaming, it parks at once. A repeat, or a call while parked, does nothing.
+    ///
+    /// The fade from level `L = last_level` (`1..=F`) applies `L, L − 1, …,
+    /// 1` and then 0: `L` audible frames and the zero frame, `L + 1`
+    /// frames in all (at most `F + 1`, 2 ms plus one frame), counted from
+    /// the first frame of the next rendered block. The renderer parks at
+    /// the end of the block that holds the zero frame.
+    pub fn release(&mut self) {
+        if self.expect.is_none() || self.release_zero.is_some() {
+            return;
+        }
+        if self.last_level == 0 || !self.synced || self.plc.state() != StreamState::Streaming {
+            self.park();
+            return;
+        }
+        self.release_zero = Some(self.t.saturating_add(u64::from(self.last_level)));
     }
 
     /// The PLC core (read only).
@@ -657,6 +858,8 @@ impl SlotRenderer {
     /// [`RenderDll`] and swapping the [`KernelSet`]. A slot in Streaming or
     /// Concealing re-primes with `R` kept (no discard); the loop restarts;
     /// latched fades are dropped; the ASRC is reset before it renders again.
+    /// A release in progress parks (the new device starts silent). The
+    /// expectation, the filter state and a held `Reset` are kept.
     pub fn on_device_open(&mut self, fs_out: u32) {
         self.plc.on_device_open(fs_out);
         self.clock.on_device_open(fs_out);
@@ -666,15 +869,87 @@ impl SlotRenderer {
         self.fault_pending = false;
         self.fault_ramp = None;
         self.asrc_dirty = true;
+        if self.release_zero.is_some() {
+            self.park();
+        }
+    }
+
+    /// The output device was lost: re-prime as for a reopen at the current
+    /// `fs_out` ([`Self::on_device_open`]), so a slot keeps Priming through
+    /// the [`Self::service`] passes and nothing in it is audible.
+    pub fn on_device_lost(&mut self) {
+        self.on_device_open(self.fs_out);
+    }
+
+    /// One no-device service pass (see the module docs, "Device loss and
+    /// the service pass"): drain through the filter, apply `Reset` and
+    /// `EndOfStream` with a `b = 0` core block that cannot leave Priming,
+    /// then discard everything up to `W` and leave the ring empty. No clock
+    /// call, nothing rendered, nothing counted. A slot still in Streaming
+    /// or Concealing (no [`Self::on_device_lost`] yet) is re-primed first.
+    pub fn service(&mut self, stream: &StreamShared, live_generation: &dyn Fn() -> u32) {
+        if matches!(
+            self.plc.state(),
+            StreamState::Streaming | StreamState::Concealing
+        ) || self.release_zero.is_some()
+        {
+            self.on_device_lost();
+        }
+        let w = stream.load_write_index();
+        self.drain(live_generation);
+        if !self.synced {
+            self.skip_ring_to(self.drain_limit(w));
+            return;
+        }
+        let h = lookahead_frames(self.plc.fs_in(), self.fs_out);
+        let plan = self.plc.block(&BlockInput {
+            w,
+            r: self.r,
+            phi: self.phi,
+            rho: 0.0,
+            b: 0,
+            target_frames: u64::MAX,
+            h,
+            clocks_ready: false,
+            rebuffer: false,
+        });
+        if let Some(s) = plan.discard_to {
+            self.r = s.to;
+            self.phi = s.phi;
+        }
+        if let Some(a) = plan.discard_after
+            && self.r < a
+        {
+            self.r = a;
+            self.phi = 0.0;
+        }
+        if let Some(g) = plan.restart_request {
+            stream.request_restart(g);
+        }
+        if plan.rebind.is_some()
+            || plan.after == StreamState::Stalled
+            || plan.cause == Some(Cause::EndOfStream)
+        {
+            self.asrc_dirty = true;
+        }
+        if self.r < w {
+            self.r = w;
+            self.phi = 0.0;
+        }
+        self.skip_ring_to(w);
+        self.gaps.prune(self.r, h, self.t, self.plc.fade_len());
     }
 
     /// Renders one block of `out.len()` frames (SPEC §5.5 steps 1-8 for
-    /// this slot). See the module docs.
+    /// this slot). See the module docs. `live_generation` loads the slot's
+    /// live `state_gen` generation; the drain filter calls it at most once
+    /// per foreign `Reset`.
     pub fn render(
         &mut self,
         ctx: &BlockCtx<'_>,
         stream: &StreamShared,
         clock: &ClockShared,
+        live_generation: &dyn Fn() -> u32,
         scratch: &mut RenderScratch,
         out: &mut [Frame],
     ) -> BlockReport {
@@ -697,6 +972,7 @@ impl SlotRenderer {
             zero_from: None,
             fault: false,
             asrc_reset: None,
+            draining: false,
             zeros_past_w: false,
         };
         let b_len = out.len();
@@ -713,7 +989,22 @@ impl SlotRenderer {
 
         // 1-2. Snapshot, then drain.
         let w = stream.load_write_index();
-        self.drain();
+        self.drain(live_generation);
+        if !self.synced {
+            // Parked or waiting for Reset{g}: silent, the ring skipped to
+            // the snapshot (never past a held Reset).
+            self.skip_ring_to(self.drain_limit(w));
+            out.fill([0.0; 2]);
+            if let Some(l) = scratch.levels.get_mut(..b_len) {
+                l.fill(0);
+            }
+            self.last_level = 0;
+            self.t = self.t.saturating_add(u64::from(b));
+            report.after = self.plc.state();
+            report.w = w;
+            report.draining = true;
+            return report;
+        }
 
         // 3. Binding at the block start.
         let fs_in = self.plc.fs_in();
@@ -853,8 +1144,15 @@ impl SlotRenderer {
         self.underrun += u64::from(plan.underrun);
         self.rebuffers += u64::from(plan.rebuffered);
         self.t = self.t.saturating_add(u64::from(b));
+        // A release parks once its zero frame was rendered, or once the
+        // block ended silent or left Streaming (nothing audible to fade).
+        if let Some(z) = self.release_zero
+            && (z < self.t || plan.after != StreamState::Streaming || self.last_level == 0)
+        {
+            self.park();
+        }
 
-        report.after = plan.after;
+        report.after = self.plc.state();
         report.cause = plan.cause;
         report.rebind = plan.rebind;
         report.w = w;
@@ -871,19 +1169,54 @@ impl SlotRenderer {
     }
 
     /// Step 2: at most one queue's worth of events, so the drain is bounded
-    /// even while ingest keeps pushing.
-    fn drain(&mut self) {
+    /// even while ingest keeps pushing, through the session filter (module
+    /// docs). Nothing is popped while a `Reset` is held.
+    fn drain(&mut self, live_generation: &dyn Fn() -> u32) {
+        if self.held.is_some() {
+            return;
+        }
         for _ in 0..SLOT_EVENT_CAPACITY {
             let Some(ev) = self.events.pop() else {
                 break;
             };
-            if let Pushed::Gap { at, len } = self.plc.push_event(ev) {
-                if self.gaps.len >= GAP_CAPACITY {
-                    let h = lookahead_frames(self.plc.fs_in(), self.fs_out);
-                    self.gaps.prune(self.r, h, self.t, self.plc.fade_len());
+            match ev {
+                IngestEvent::Reset { generation, .. } => {
+                    if self.expect == Some(generation) {
+                        self.synced = true;
+                        self.push(ev);
+                    } else if live_generation() == generation {
+                        // The gate has not reported Bind(generation) yet.
+                        self.park();
+                        self.held = Some(ev);
+                        break;
+                    }
+                    // Otherwise a stale Reset: dropped.
                 }
-                self.gaps.push(at, len);
+                _ if self.synced => self.push(ev),
+                // Gap or EndOfStream before Reset{g}: dropped.
+                _ => {}
             }
+        }
+    }
+
+    /// Hands one event of the bound session to the core (a `Gap` to the
+    /// gap list).
+    fn push(&mut self, ev: IngestEvent) {
+        if let Pushed::Gap { at, len } = self.plc.push_event(ev) {
+            if self.gaps.len >= GAP_CAPACITY {
+                let h = lookahead_frames(self.plc.fs_in(), self.fs_out);
+                self.gaps.prune(self.r, h, self.t, self.plc.fade_len());
+            }
+            self.gaps.push(at, len);
+        }
+    }
+
+    /// How far a silent filter block may skip the ring: the snapshot `w`,
+    /// but never past a held `Reset`'s `at`.
+    fn drain_limit(&self, w: u64) -> u64 {
+        match self.held {
+            Some(IngestEvent::Reset { at, .. }) => w.min(at),
+            _ => w,
         }
     }
 
@@ -998,6 +1331,7 @@ impl SlotRenderer {
             self.fault_ramp = None;
         }
         let fault_ramp = self.fault_ramp;
+        let release_zero = self.release_zero;
         let gaps = &self.gaps;
         let fl = f as f32;
         for (k, (o, l)) in out
@@ -1011,6 +1345,9 @@ impl SlotRenderer {
             if let Some(s) = fault_ramp {
                 let up = t.saturating_sub(s).saturating_add(1).min(u64::from(f)) as u32;
                 level = level.min(up);
+            }
+            if let Some(z) = release_zero {
+                level = level.min(z.saturating_sub(t).min(u64::from(f)) as u32);
             }
             *l = level;
             let g = level as f32 / fl;
@@ -1204,7 +1541,11 @@ mod tests {
                 ep,
                 stream: StreamShared::new(),
                 shared,
-                ren: SlotRenderer::new(fc, ec, 48_000, 480, None),
+                ren: {
+                    let mut ren = SlotRenderer::new(fc, ec, 48_000, 480, None);
+                    ren.bind(1);
+                    ren
+                },
                 dll: RenderDll::new(48_000),
                 kernels: KernelSet::with_rates(48_000, &[48_000]),
                 scratch: RenderScratch::new(480),
@@ -1253,7 +1594,7 @@ mod tests {
                 &mut self.scratch,
                 &mut self.out,
             );
-            let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, scratch, out));
+            let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, &|| 1, scratch, out));
             self.y += 480;
             rep
         }
@@ -1478,6 +1819,63 @@ mod tests {
         assert_eq!(l[first - 1], 0);
         assert_eq!(l[first - 2], 1);
         assert_eq!(l[first - 97], 96);
+        assert_eq!(h.ren.telemetry().render_faults, 0);
+    }
+
+    #[test]
+    fn stale_gap_and_eos_before_the_reset_never_reach_the_next_session() {
+        // Gate 2 N1: bound to 2 but not synced, a stale Gap that ends just
+        // below the next Reset.at (within H of it) and a stale EndOfStream
+        // are drained. Were the Gap passed through, its envelope would
+        // latch on the new session's first frames (level 0 for about H
+        // frames); dropped, the session fades in from its first frame.
+        let mut h = Hand::new();
+        assert!(h.ep.push(IngestEvent::Reset {
+            at: 0,
+            generation: 1,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        for _ in 0..300 {
+            h.block(480);
+        }
+        assert_no_alloc(|| h.ren.bind(2));
+        assert!(h.fp.push_zeros(16));
+        assert!(h.ep.push(IngestEvent::Gap { at: h.w, len: 16 }));
+        h.w += 16;
+        assert!(h.ep.push(IngestEvent::EndOfStream { at: h.w }));
+        let rep = h.block(0);
+        assert!(rep.draining);
+        assert_eq!(h.ren.gaps.len, 0, "stale Gap dropped");
+        assert_eq!(h.ren.plc().pending_events(), 0, "stale EndOfStream dropped");
+        let at = h.w;
+        assert!(h.ep.push(IngestEvent::Reset {
+            at,
+            generation: 2,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        let mut rep = h.block(0);
+        assert!(
+            rep.rebind
+                .is_some_and(|r| r.generation == 2 && r.new_session)
+        );
+        let w_low = crate::plc::w_low_frames(48_000, 48_000, 480, 32);
+        for _ in 0..20 {
+            if rep.cause == Some(Cause::Primed) {
+                break;
+            }
+            let target = h.ren.clock().target_frames().max(w_low);
+            let push = (at + target).saturating_sub(h.w);
+            rep = h.block(push);
+        }
+        assert_eq!(rep.cause, Some(Cause::Primed));
+        assert_eq!((rep.r, rep.skip), (at, 0.0), "{rep:?}");
+        for (k, &l) in h.scratch.levels().iter().take(96).enumerate() {
+            assert_eq!(l, k as u32 + 1, "fade-in frame {k}");
+        }
         assert_eq!(h.ren.telemetry().render_faults, 0);
     }
 
