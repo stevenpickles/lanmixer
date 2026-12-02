@@ -149,7 +149,9 @@ name = "lanmixer"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "lanmixer-audio",
  "lanmixer-dsp",
+ "lanmixer-protocol",
  "lanmixer-testkit",
  "serde",
  "socket2",

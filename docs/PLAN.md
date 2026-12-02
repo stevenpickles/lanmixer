@@ -220,6 +220,14 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
     PSK/HMAC is post-1.0.
 16. **Workspace.** Root `tests/` does not work with a virtual manifest.
     Integration tests live in `crates/lanmixer/tests/`.
+17. **[D] FTZ/DAZ is the first `unsafe`.** `lanmixer_audio::denormals`
+    sets MXCSR FTZ/DAZ (x86-64) or FPCR.FZ (aarch64) with `asm!` at the
+    top of every render callback and leaves them set on that thread. Rust
+    assumes the default floating-point environment, so this is a
+    deliberate deviation (UB by Rust's rules). Accepted by the project
+    owner on 2026-12-01 (story 5380bb) as standard real-time audio
+    practice and as SPEC §5.2 requires. The practical exposure is that
+    compile-time folding of subnormals may differ from runtime results.
 
 ### Numeric thresholds (for SPEC §5/§7)
 * **ASRC quality.** For a 997 Hz tone at −1 dBFS, THD+N must be ≤ −100 dB
