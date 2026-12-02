@@ -133,10 +133,6 @@ pub struct Dgram {
     pub t_ns: u64,
     pub header: Header,
     pub mark: Mark,
-    /// Completion time of the capture block it belongs to, s (the time the
-    /// `Dropout` event tests). Read by the `pipeline_sim` harness only.
-    #[allow(dead_code)]
-    pub t_cap: f64,
 }
 
 fn to_ns(t_s: f64) -> u64 {
@@ -275,7 +271,6 @@ impl Client {
                     t_ns: to_ns(ta),
                     header: self.header(flags, sz),
                     mark,
-                    t_cap: t,
                 });
             }
             self.seq = self.seq.wrapping_add(1);
@@ -291,7 +286,6 @@ impl Client {
                     t_ns: to_ns(ta),
                     header: self.header(FLAG_END_OF_STREAM, 1),
                     mark: Mark::None,
-                    t_cap: t,
                 });
             }
             self.seq = self.seq.wrapping_add(1);

@@ -102,6 +102,8 @@ pub struct ImpairMetrics {
     pub th14_ramp: f64,
     pub straddled: u64,
     pub straddled_peak: f64,
+    pub gap_peak: f64,
+    pub zero_peak: f64,
     pub underruns: u64,
     /// Underruns in the first 10 s (the §5.11 warm-up, before any
     /// impairment starts).
@@ -142,11 +144,15 @@ fn reported(th: &'static str, measured: f64) -> Check {
     Check::le(th, measured, f64::INFINITY).no_margin()
 }
 
-/// TH-14 bound on DC: `DC/F` plus the kernel DC tolerance of
-/// `render_continuity::th14_dc` (`1e-6 + 2·dev`).
+/// TH-14 bound on DC: the bound of `render_continuity::th14_dc` for a
+/// unit signal, `1/F + 1e-6 + 2·dev`, scaled by the DC level.
 pub fn th14_bound(fade_len: u32, fs_in: u32) -> f64 {
-    f64::from(DC) / f64::from(fade_len) + 1e-6 + 2.0 * harness::kernel_dc_dev(fs_in)
+    f64::from(DC) * (1.0 / f64::from(fade_len) + 1e-6 + 2.0 * harness::kernel_dc_dev(fs_in))
 }
+
+/// Largest step-response overshoot allowed where a window straddles
+/// zeroed history (as `render_continuity::th14_dc`, below 15 %).
+pub const OVERSHOOT: f64 = 0.15;
 
 #[allow(clippy::too_many_lines)]
 pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
@@ -169,6 +175,8 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
         peak_over_ceiling: peak,
         straddled: pt.th14.straddled,
         straddled_peak: pt.th14.straddled_peak,
+        gap_peak: pt.th14.gap_peak,
+        zero_peak: pt.th14.zero_peak,
         underruns: pt.underrun,
         underruns_warm_up: tr
             .blocks
@@ -195,6 +203,17 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
             // Fades run at exactly 1/F per frame, so the step meets the
             // limit by design: no margin is listed.
             c.push(Check::le("TH-14 DC step", m.th14_step, m.th14_bound).no_margin());
+            // The step check skips windows over zeroed input, so bound
+            // them directly: every frame whose window reads lost
+            // (zero-filled) input is silent (the gap envelope is at 0), and
+            // a window over other zeroed input (below an ASRC reset, past
+            // `zero_from`) overshoots the DC level by under 15 %.
+            c.push(Check::le("TH-14 level in gap windows", m.gap_peak, 1e-6).no_margin());
+            c.push(Check::le(
+                "TH-14 zeroed-window peak / DC",
+                m.zero_peak / f64::from(DC),
+                1.0 + OVERSHOOT,
+            ));
             c.push(Check::ge("injected losses", m.losses as f64, 1.0));
             // Every Concealing entry is attributable to an injected loss:
             // no earlier than it, no later than target_ms + T_block after.
@@ -255,17 +274,16 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
                 c.push(rec);
                 c.push(clamp);
             }
-            // `lost` counts the injected datagrams, and the gaps were
-            // filled with exactly the lost frames, when no timeline reset
-            // intervened.
-            if m.timeline_reset == 0 {
-                c.push(Check::eq(
-                    "lost = injected datagrams",
-                    m.lost_counter as f64,
-                    m.losses as f64,
-                ));
-                c.push(Check::yes("gap fill = injected frames", m.gap_fill_ok));
-            }
+            // No timeline reset: every gap is below 50 ms. Then `lost`
+            // counts the injected datagrams and the gaps were filled with
+            // exactly the lost frames.
+            c.push(Check::eq("timeline_reset", m.timeline_reset as f64, 0.0));
+            c.push(Check::eq(
+                "lost = injected datagrams",
+                m.lost_counter as f64,
+                m.losses as f64,
+            ));
+            c.push(Check::yes("gap fill = injected frames", m.gap_fill_ok));
         }
         Impair::Inject => {
             c.push(Check::ge("injected samples", m.injected as f64, 1.0));
@@ -316,8 +334,9 @@ pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
     assert!(total >= N_FFT, "run too short for the analysis window");
     let start = total - N_FFT;
     // The lock switch (§5.11): the loop moves from acquisition to tracking
-    // in a block that is not a Primed block. Loss-free: the first one.
-    let lock = tr.blocks.iter().enumerate().position(|(i, blk)| {
+    // in a block that is not a Primed block. The last one counts (a
+    // re-lock opens a new settle window); a loss-free run has one.
+    let lock = tr.blocks.iter().enumerate().rposition(|(i, blk)| {
         blk.tracking
             && i > 0
             && !tr.blocks[i - 1].tracking
@@ -333,6 +352,9 @@ pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
             x.t_ns == y.t_ns && x.burst == y.burst && x.rho_plan.to_bits() == y.rho_plan.to_bits()
         });
     let win = &tr.blocks[start / b..];
+    let win_underruns = win.iter().filter(|x| x.underrun).count();
+    let reacquires = tr.blocks.last().map_or(0, |x| x.reacquires);
+    let rebuffers = tr.blocks.iter().filter(|x| x.rebuffered).count();
     let delta_pp_ppm = (win
         .iter()
         .map(|x| x.delta)
@@ -360,6 +382,9 @@ pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
         Check::le("TH-2 close-in (dBc)", ci2, -54.0),
         Check::ge("window after lock (s)", after_lock_s, 5.0),
         Check::eq("limiter GR in window (dB)", f64::from(gr_window), 0.0),
+        Check::eq("underruns in window", win_underruns as f64, 0.0),
+        Check::eq("reacquires", reacquires as f64, 0.0),
+        Check::eq("rebuffers", rebuffers as f64, 0.0),
         Check::eq("render_faults", pt.render_faults as f64, 0.0),
         Check::yes("harness: timing and rho = clock_sim", rho_equal),
     ];

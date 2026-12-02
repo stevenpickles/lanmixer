@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "29b102", "42cc2c", "6e253b", "842a4d", "a24577", "aa635f", "c2fa21"]
 assignee: "opus-pipe"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T11:51:10Z"
+updated_at: "2026-12-02T12:10:58Z"
 ---
 ## Requirements
 
@@ -22,7 +22,7 @@ Scope set at Gate 1 (Fable): a deterministic, single-threaded, in-process simula
 - [x] Timing reuses the `clock_sim` generator (`rng.rs` via `#[path]`; same stream order, cell names, and seeds 1..=20 XOR FNV-1a(name)). Jitter is exponential: 0.6 ms p99 arrival per capture block, 0.1 ms p99 per render block. Impairments draw from a separate RNG stream, so timing draws equal those of `clock_sim`
 - [x] Scenarios: +100 ppm, −100 ppm, ramp −30 ppm + 0.3 ppm/s (48→48), 44.1→48 and 96→48 at +100 ppm. Each runs 60 s
 - [x] Loss-free control (seeds 1..=3, six cells): TH-6 to TH-12, `rebuffers == 0`, `reacquires == 0`, using the `clock_sim` checkers and masks (not re-implemented). Report max |Δδ| against `clock_sim` for the same cell and seed
-- [x] Random loss: 2 % i.i.d. per datagram from 15 s to 50 s. Asserts: TH-9 on every block; TH-13 (every output sample finite and ≤ 10^(C/20)); TH-14 on a DC 0.5 signal (per-frame |Δ| ≤ 0.5/F plus the kernel DC tolerance of `render_continuity::th14_dc`), with `render_faults == 0`; every Concealing entry after the §5.11 10 s warm-up starts no earlier than an injected loss and no later than `target_ms + T_block` after it; TH-15 after the last loss (fill within ±0.5 ms within 5 s and staying there; |δ| below its mode's clamp from the first loss); `lost` equals the injected frame count when `timeline_reset == 0`
+- [x] Random loss: 2 % i.i.d. per datagram from 15 s to 50 s. Asserts: TH-9 on every block; TH-13 (every output sample finite and ≤ 10^(C/20)); TH-14 on a DC 0.5 signal (per-frame |Δ| ≤ 0.5/F plus the kernel DC tolerance of `render_continuity::th14_dc`), with `render_faults == 0`; every Concealing entry after the §5.11 10 s warm-up starts no earlier than an injected loss and no later than `target_ms + T_block` after it; TH-15 after the last loss (fill within ±0.5 ms within 5 s and staying there; |δ| below its mode's clamp from the first loss); `timeline_reset == 0`, `lost` equals the injected datagrams and the gaps hold exactly the injected frames. TH-14 also bounds the frames the step check skips (Gate 2 B1): every rendered frame whose ASRC window reads lost input has |out| ≤ 1e-6, and a window over other zeroed input (below an ASRC reset, past `zero_from`) stays below 1.15 × DC. The TH-14 tolerance is scaled by DC
 - [x] Burst loss: every datagram whose first frame is sampled in [30 s, 30.020 s) (`frame_index / fs_in`) is dropped. Asserts at least one datagram dropped and `lost` = injected datagrams (gaps filled with exactly the lost frames); every Concealing entry after the 10 s warm-up attributable as above; TH-9, TH-13, TH-14; TH-15 from the first accepted datagram after the burst when the burst caused an underrun. Reports underrun counts, `rebuffers` and `reacquires` without asserting them (human-approved change, 2026-12-02)
 - [x] Injection: NaN, ±Inf and ±1e30 samples at seeded positions (about 1 in 1000 frames) from 15 s, no loss. Asserts TH-13 at the Mixer output, published limiter gain reduction > 0, and `underrun` (after the §5.11 10 s warm-up, as TH-12; warm-up entries reported), `rebuffers`, `reacquires`, `render_faults` all 0
 - [x] Loop-driven TH-1 and TH-2: 997 Hz and 19 kHz at −1 dBFS (f64 sine cast to f32), for 48 kHz + 100 ppm → 48 and 44.1 → 48, blocks 480/480, loss-free, 20 seeds. Strip gain −6 dB; assert limiter gain reduction is 0 over the window. Analyse the last 2^20 output frames; assert the window starts ≥ 5 s after the lock switch. `f0` = true output frequency `f·(1 + d)`. `thd_n_db_notch(±2 Hz)` ≤ −100 dB (997 Hz) and ≤ −85 dB (19 kHz, loop-driven; human-approved 2026-12-02); `close_in_dbc(2 Hz)` ≤ −80 dBc and ≤ −54 dBc
@@ -88,3 +88,45 @@ Answered by the human directly in the orchestrator session (2026-12-02): approve
 
 ## [claude] 2026-12-02 11:51 UTC · handoff
 Handoff (claude, after the human-approved F1-F3 changes). Changes: checks.rs — loop-driven TH-2 limit -85 dB; warm-up (<10 s) underrun and unattributed-entry counts reported, not asserted; burst underruns reported; burst TH-15 asserted only when the burst caused an underrun after warm-up. harness.rs — burst drops every datagram whose first frame (frame_index/fs_in) is in [30 s, 30.020 s). SPEC §5.11 TH-2 row (-85 dB loop-driven, -90 dB fixed ratio), §7 M1 item 5 burst/warm-up wording, new B.1 'Loop-driven TH-2' row. Results (Windows release, seeds 1-20, 6 cells x 5 scenarios): control 90/90 (max |d delta| vs clock_sim 0 ppm); random loss 600/600; burst loss 600/600 (every run loses 20-23 datagrams; underruns 0-2 reported); injection 600/600 (TH-13 |out|/ceiling 1.0000, GR published >= 12.16 dB, 0 underruns after warm-up); tones 40/40 (worst TH-2 -89.12 dB, 44.1k seed 10; next -91.45 dB). Failures: none. Manual set (16 cells, 1 h TH-16, tone isolation): pass on Windows (78 s) and Linux Docker. Timings: release set 31 s test time on Windows (32 threads); 130 s test time (153 s incl. build) on Linux Docker --cpus 4, within the 5 min budget, all six cells kept. Debug default run: about 16-18 s for the pipeline_sim binary in the workspace run. fmt, clippy -D warnings, doc -D warnings, debug workspace tests: pass, all --locked. SPEC follow-ups from Gate 1 decision 6 remain tracked in 30bf95 (pipeline_sim location wording).
+
+## [opus-pipe] 2026-12-02 12:10 UTC · handoff
+Gate 2 fixes (PR #69) done; the story stays in review. Only test code and `ci.yml` changed; `src` is untouched.
+
+**B1 (TH-14 blind spot).** The harness now splits the frames the step check skips into two groups:
+- `gap_peak`: the largest |out| over rendered frames whose ASRC window overlaps lost (zero-filled) input. Asserted ≤ 1e-6.
+- `zero_peak`: the same over windows below an ASRC reset or past `zero_from`. Asserted < 1.15 × DC, the 15 % overshoot bound of `render_continuity::th14_dc`.
+
+Baseline: `gap_peak` is exactly 0 in every random and burst run, and `zero_peak`/DC is at most 0.354. Mutant check: with `src/render.rs:1344` changed from `gaps.level(t, f)` to `gaps.level(t, f).max(f)`, "TH-14 level in gap windows" fails 600/600 in `release_set_random_loss` and 600/600 in `release_set_burst_loss`. `render.rs` was then restored with `git checkout` (no diff in `src`).
+
+**Non-blocking fixes:**
+- N1: tone runs use the last lock switch (`rposition`) and assert `reacquires == 0`, `rebuffers == 0` and zero underruns in the analysis window.
+- N2: `timeline_reset == 0` is asserted; the `lost` and gap-fill checks always run.
+- N3: the TH-14 tolerance is DC × (1/F + 1e-6 + 2·dev).
+- N4: `Dgram::t_cap` is removed from clock_sim.
+- N5: the CI step runs the five release-set tests with `--exact` and fails unless "test result: ok. 5 passed".
+
+**Results.** Windows and Linux tables are identical, and two Windows runs are byte-identical.
+
+| set | release set (6 cells) | 16-cell manual set |
+| :--- | :--- | :--- |
+| loss-free control (seeds 1-3) | 90/90 | 240/240 |
+| random loss 2 % | 600/600 | 1600/1600 |
+| burst loss 20 ms | 600/600 | 1600/1600 |
+| NaN/Inf/1e30 injection | 600/600 | 1600/1600 |
+| loop-driven TH-1/TH-2 (40 runs) | 40/40 (worst TH-2 −89.12 dB, limit −85) | n/a |
+| 1 h run (TH-16) | n/a | pass |
+| tone isolation | n/a | bit-identical replay |
+
+**Against clock_sim.**
+- Loss-free control: max |Δδ| is 0.0000 ppm in all 240 runs, and block times and burst words are equal.
+- Tone runs: every block's ρ equals clock_sim's, bit for bit.
+- clock_sim report (full set including the ignored tests) is byte-identical to the pre-story baseline.
+
+**Timings.**
+- Debug default run: 9.4 s for the `pipeline_sim` binary (6 tests), within the 60 s limit. The whole workspace `cargo test` passes.
+- Release set: 38.3 / 38.5 s on Windows (32 threads); 108.8 s on Linux in Docker with `--cpus=4`, the CI runner size. That is within the 5 min budget, so the PR job keeps all six cells.
+- Manual set (16 cells, 1 h run, isolation): 90 s on Windows and 93 s on Linux.
+
+**Verification:** fmt, clippy `-D warnings` (workspace, all targets), doc `-D warnings`, test in debug and release, all `--locked`. No new dependencies and no `unsafe`.
+
+**SPEC follow-ups (decision 6), tracked in 30bf95:** the §7 M1 item 5 location and "mock backend" wording, the TH-15 rule under continuous loss (judged after the last loss), and the −6 dB measurement point for loop-driven TH-1/TH-2.

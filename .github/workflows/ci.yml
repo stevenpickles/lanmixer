@@ -108,8 +108,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # The five release-set tests by exact name; the step fails unless all
+      # five ran and passed (a rename cannot silently match nothing).
       - name: Pipeline simulation (release set)
-        run: cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set
+        shell: bash
+        run: |
+          cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- \
+            --ignored --nocapture --exact \
+            release_set_control release_set_random_loss release_set_burst_loss \
+            release_set_injection release_set_tones 2>&1 | tee pipeline-sim.log
+          grep -q "test result: ok. 5 passed" pipeline-sim.log
 
   deny:
     name: deny

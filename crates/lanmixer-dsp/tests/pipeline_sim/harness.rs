@@ -136,6 +136,12 @@ pub struct Th14 {
     /// `render_continuity::th14_dc`), and their largest `|v|`.
     pub straddled: u64,
     pub straddled_peak: f64,
+    /// Largest `|v|` over rendered frames whose window overlaps lost
+    /// (zero-filled) input: the gap envelope must hold them at 0.
+    pub gap_peak: f64,
+    /// Largest `|v|` over rendered frames whose window straddles other
+    /// zeroed input (history below an ASRC reset, or past `zero_from`).
+    pub zero_peak: f64,
     /// Fade length `F` of the last block.
     pub fade_len: u32,
 }
@@ -466,13 +472,22 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             for k in 0..b {
                 let v = f64::from(out[2 * k]);
                 let rendered = k < rep.render_frames as usize && !rep.fault;
-                let st = rendered && {
+                let (in_gap, in_zero) = if rendered {
                     let fl = (rep.phi + rep.rho * k as f64).floor() as u64 + rep.r;
                     let (lo, hi) = (fl.saturating_add(1).saturating_sub(h), fl + h);
-                    lo < zero_below
-                        || rep.zero_from.is_some_and(|z| hi >= z)
-                        || overlaps(&lost_ranges, lo, hi)
+                    (
+                        overlaps(&lost_ranges, lo, hi),
+                        lo < zero_below || rep.zero_from.is_some_and(|z| hi >= z),
+                    )
+                } else {
+                    (false, false)
                 };
+                if in_gap {
+                    pt.th14.gap_peak = pt.th14.gap_peak.max(v.abs());
+                } else if in_zero {
+                    pt.th14.zero_peak = pt.th14.zero_peak.max(v.abs());
+                }
+                let st = in_gap || in_zero;
                 if st {
                     pt.th14.straddled += 1;
                     pt.th14.straddled_peak = pt.th14.straddled_peak.max(v.abs());
