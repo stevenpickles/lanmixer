@@ -1,11 +1,12 @@
 ---
 title: "Release workflow hardening before v0.1.0 (stray draft, tag move, merge-back doc)"
-status: "ready"
-rank: 610
+status: "done"
+rank: 290
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-relfix"
 created_at: "2026-12-02T03:24:23Z"
-updated_at: "2026-12-02T03:24:23Z"
+updated_at: "2026-12-02T04:14:01Z"
 ---
 ## Requirements
 
@@ -19,4 +20,13 @@ Gate 2 findings from PR #64 (3aea44, release workflow), Fable. Do before the v0.
 
 ## Acceptance
 
-- [ ] Items 1-5 applied; actionlint clean; a dispatch dry run on the branch passes
+- [x] Items 1-5 applied; actionlint clean; a dispatch dry run on the branch passes
+
+## [claude] 2026-12-02 04:08 UTC · decision
+Gate 1: Fable-authored (PR #64 Gate 2); pre-reviewed.
+
+## [sonnet-relfix] 2026-12-02 04:08 UTC · handoff
+Items 1-5 applied. release.yml: two new release-job steps before Create release: "Verify tag has not moved" (gh api git/ref/tags, follows annotated tag object, compares with github.sha via env COMMIT_SHA) and "Clear stray draft" (gh release view --json isDraft; draft deleted without --cleanup-tag; published fails; "release not found" continues; any other error fails). No new permissions, no inline expressions in run. CONTRIBUTING: step 2 Cargo.lock, step 7 PR-based merge-back before next release, new "Recovering from a failed release" subsection. 3aea44 acceptance item 10 reworded. actionlint (docker) clean. NOT verified: the dispatch dry run (orchestrator to run; it never reaches the release job, so the new steps were reasoned through statically). Acceptance item left unticked for that reason. Dispatch: gh workflow run release.yml --ref feature/a2aca9/release-hardening -f version=0.2.0
+
+## [fable] 2026-12-02 04:13 UTC · decision
+Dispatch dry run on the branch passed: https://github.com/stevenpickles/lanmixer/actions/runs/46807824063 (plan, ci, Windows build; release skipped; no releases/tags). Gate 2 (Fable): APPROVE; new release-job steps verified statically (gh 'release not found' wording and tag-ref 404 behaviour probed). Non-blocking: 045214.

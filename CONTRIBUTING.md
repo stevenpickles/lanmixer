@@ -230,7 +230,7 @@ uses no secrets other than `GITHUB_TOKEN`.
 
 1. Cut `release/vX.Y.Z` from `dev`.
 2. Bump the crate versions to `X.Y.Z` (the `lanmixer` package version must
-   equal the tag).
+   equal the tag) and commit the updated `Cargo.lock` with the bump.
 3. Run `skald release X.Y.Z`. It writes the `## X.Y.Z` section of
    `CHANGELOG.md`, which becomes the GitHub Release body.
 4. Open a PR from `release/vX.Y.Z` to `main` (Gate 3, PLAN.md section 3);
@@ -238,7 +238,9 @@ uses no secrets other than `GITHUB_TOKEN`.
 5. **Only the human merges it** (merge commit).
 6. The human pushes an annotated tag on the merge commit:
    `git tag -a vX.Y.Z -m vX.Y.Z <merge-commit> && git push origin vX.Y.Z`.
-7. Merge `main` back into `dev`.
+7. Merge `main` back into `dev` through a PR (`dev` is protected: PR
+   required, merge commits only, strict `ci-ok`; no direct push). Do this
+   before the next release is cut.
 
 What the workflow does on a tag push: `plan` rejects anything but a strict
 `vMAJOR.MINOR.PATCH` tag, requires the tagged commit to be on the first-parent
@@ -267,3 +269,20 @@ ref is not a release commit; the `v0.2.0+` build runs and uploads the zip and
 ```sh
 gh workflow run release.yml --ref dev -f version=0.2.0
 ```
+
+### Recovering from a failed release
+
+The release job creates a draft, uploads assets, then publishes. If a run
+fails part-way, a draft release may be left behind; nothing is public.
+
+- Fix the cause, then re-run the failed `Release` run (or the failed job).
+  Before creating the release the job deletes a leftover draft for the tag
+  (never the tag itself) and carries on.
+- If a published release for the tag already exists, the job fails on
+  purpose. Delete or edit that release by hand if it is wrong.
+- If the job fails with "tag moved", the tag no longer points at the commit
+  the run was triggered for. Do not move tags to force it through: delete the
+  bad tag and push a new one (a new patch version if the old one was ever
+  public), after fixing what moved it.
+- The tag is never deleted by the workflow. Removing a tag is a manual,
+  deliberate step.
