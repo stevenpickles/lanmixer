@@ -1,12 +1,12 @@
 ---
 title: "Harden server runtime tests (tone test under load, untested mutants)"
-status: "review"
-rank: 10
+status: "done"
+rank: 390
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["eaf952"]
 assignee: "opus-harden"
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-02T20:48:08Z"
+updated_at: "2026-12-02T20:59:29Z"
 ---
 ## Requirements
 
@@ -133,3 +133,6 @@ Under the 7 s pattern: 1 of 10 and 1 of 14 ("gaps in the steady tone", before th
 - At 32 busy loops L1 cannot fail: 551 to 1995 stalls of 10 ms or more per run, against up to 91 gaps. L2 and T still hold there.
 - The 7 s pattern passed 6 of 6, but the test needs a clean span of about 8 s by design, so a run may fail there with "not steady twice".
 - The mutant runs are single runs, except where the earlier handoffs say otherwise.
+
+## [claude] 2026-12-02 20:59 UTC · decision
+Gate 2 round 2 (Fable): APPROVE at b6bab48, no blocking findings. Nits triaged as 5fdf58; SPEC items in 839bba.
