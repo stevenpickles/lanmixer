@@ -1,11 +1,12 @@
 ---
 title: "Server runtime: control, network and host threads, CLI server role"
-status: "ready"
-rank: 630
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
+assignee: "opus-server"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T13:17:52Z"
+updated_at: "2026-12-02T13:23:37Z"
 ---
 ## Requirements
 
