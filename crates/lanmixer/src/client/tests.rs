@@ -862,12 +862,15 @@ fn start_client(server: &FakeServer, backoff_ms: u32) -> Client {
 /// side do not matter).
 ///
 /// Only the mean is checked: the client pings on a fixed-rate schedule, so
-/// a ping that is late by a loop tick or two (about 15 ms each on Windows)
-/// shortens the next gap by as much. Single gaps are therefore not robust.
+/// a ping that is late by a loop tick or two (2 ms each, more on a loaded
+/// host) shortens the next gap by as much. Single gaps are therefore not
+/// robust; they are printed.
 fn assert_mean_cadence(pings: &[Ping], interval_ms: u64) {
     let us: Vec<u64> = pings.iter().map(|p| p.client_monotonic_us).collect();
     assert!(us.len() >= 2, "need two pings");
     let mean = (us[us.len() - 1] - us[0]) / (us.len() as u64 - 1);
+    let gaps: Vec<u64> = us.windows(2).map(|w| w[1] - w[0]).collect();
+    eprintln!("ping spacing: mean {mean} us, gaps {gaps:?} (interval {interval_ms} ms)");
     assert!(
         (interval_ms * 950..=interval_ms * 1300).contains(&mean),
         "mean ping spacing {mean} us, interval {interval_ms} ms: {us:?}"

@@ -431,23 +431,74 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
     stop(h);
 }
 
-/// `SO_RCVTIMEO` granularity: the idle loop passes at least every 20 ms
-/// on average (35 ms on Windows, where the 5 ms timeout costs one or two
-/// 15.6 ms timer ticks at default resolution; Gate 2 decision on 0a9415).
+/// The wake thread keeps an idle loop passing, and its stall poll running,
+/// at least every 20 ms on average, without spinning; no wake is counted.
+fn check_idle_loop(h: ServerHandle) {
+    std::thread::sleep(Duration::from_millis(100));
+    let (s0, t0) = (h.stats(), Instant::now());
+    std::thread::sleep(Duration::from_secs(1));
+    let (s1, dt) = (h.stats(), t0.elapsed());
+    let passes = s1.network_passes - s0.network_passes;
+    let polls = s1.network_polls - s0.network_polls;
+    assert!(passes > 0 && polls > 0, "{passes} passes, {polls} polls");
+    let ms = |n: u64| dt.as_secs_f64() * 1000.0 / n as f64;
+    eprintln!(
+        "idle network loop: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each",
+        ms(passes),
+        ms(polls)
+    );
+    assert!(ms(passes) <= 20.0, "idle period {:.2} ms", ms(passes));
+    assert!(ms(polls) <= 20.0, "idle poll period {:.2} ms", ms(polls));
+    // One pass per wake, and a wake is at least 5 ms after the last.
+    assert!(ms(passes) >= 4.0, "the idle loop spins: {passes} passes");
+
+    let at = wait_for(Duration::from_secs(3), || h.telemetry().map(|s| s.at_ns));
+    let later = wait_for(Duration::from_secs(3), || {
+        h.telemetry().filter(|s| Some(s.at_ns) > at)
+    });
+    let g = later.expect("a later 1 Hz sample").global;
+    assert_eq!((g.malformed, g.unknown_session), (0, 0));
+    assert_eq!(h.stats().recv_io_pending, 0);
+    stop(h);
+}
+
 #[test]
 fn idle_network_loop_period_is_bounded() {
-    let (h, _) = start("idle", 1);
-    std::thread::sleep(Duration::from_millis(100));
-    let (p0, t0) = (h.stats().network_passes, Instant::now());
-    std::thread::sleep(Duration::from_secs(1));
-    let (p1, dt) = (h.stats().network_passes, t0.elapsed());
-    let passes = p1 - p0;
-    assert!(passes > 0);
-    let period_ms = dt.as_secs_f64() * 1000.0 / passes as f64;
-    eprintln!("idle network loop: {passes} passes, {period_ms:.2} ms each");
-    let bound_ms = if cfg!(windows) { 35.0 } else { 20.0 };
-    assert!(period_ms <= bound_ms, "idle period {period_ms:.2} ms");
-    stop(h);
+    check_idle_loop(start("idle", 1).0);
+}
+
+/// Bound to every interface, the wakes go through loopback. (Not on
+/// Windows, whose firewall may ask about a wildcard bind.)
+#[cfg(not(windows))]
+#[test]
+fn idle_network_loop_period_is_bounded_on_0_0_0_0() {
+    let mut cfg = config(&scratch("idle_any").join("out.wav"), 1);
+    cfg.network.bind_ip = Ipv4Addr::UNSPECIFIED;
+    check_idle_loop(Server::start(&cfg).expect("server starts"));
+}
+
+/// No runtime source sets a receive timeout: on Windows an expiring
+/// `SO_RCVTIMEO` can lose data (error 997, story eaf952).
+#[test]
+fn no_runtime_socket_has_a_receive_timeout() {
+    fn scan(dir: &Path, seen: &mut usize) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                scan(&p, seen);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                *seen += 1;
+                let src = std::fs::read_to_string(&p).unwrap();
+                assert!(!src.contains("set_read_timeout"), "{}", p.display());
+            }
+        }
+    }
+    let mut seen = 0;
+    scan(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut seen,
+    );
+    assert!(seen > 10, "{seen} files scanned");
 }
 
 /// Device loss: no device, 10 ms service passes, reopen after about 1 s.

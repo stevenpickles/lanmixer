@@ -872,9 +872,9 @@ every 5 s without connecting.
   task "Pro Audio"; failure is logged and not fatal). It uses a blocking
   receive with a **5 ms** read timeout, so it services stall timers and
   slot commands even when no traffic arrives. It timestamps each datagram
-  with the monotonic clock right after the receive returns. On Windows,
-  at default timer resolution, the idle network-loop period, and so the
-  stall-poll period, can reach about 31 ms.
+  with the monotonic clock right after the receive returns. The idle
+  network-loop period, and so the stall-poll period, is at most 20 ms on
+  average, on Windows too.
 * **Time base.** For real backends and the wall-clock mock, the monotonic
   clock is `lanmixer_audio::monotonic_ns()`: process-wide,
   `Instant`-based, with its base captured at the first call. The process

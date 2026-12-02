@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-server"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T14:42:35Z"
+updated_at: "2026-12-02T15:47:52Z"
 ---
 ## Requirements
 
@@ -22,7 +22,7 @@ Split from 9e8f77 at Gate 1 (Fable). Server runtime: control I/O thread around t
 - [x] 1 Hz `summary_line` logged from the control thread; the handle exposes the latest telemetry sample
 - [x] Host loop: 10 ms `service` and 1 s reopen while no device is open; WAV open failure exits 1 naming `server.wav.path`; the WAV finalize error is logged (decision 9)
 - [x] `lanmixer --config <server.toml>` runs; Ctrl-C (`ctrlc` crate) finalizes the WAV; `tests/config_cli.rs` updated (no "runtime not implemented"); `ctrlc` passes cargo-deny and is added to SPEC §9
-- [x] `SO_RCVTIMEO` granularity: assert the idle network-loop period ≤ 35 ms on Windows, ≤ 20 ms elsewhere (average over 1 s; Windows bound relaxed at Gate 2, human decision 2026-12-02 relayed by the orchestrator; timer resolution deferred to 1655a2)
+- [x] Assert the idle network-loop period ≤ 20 ms on Windows and elsewhere (average over 1 s; the 35 ms Windows bound of Gate 2 was tightened back by eaf952, which replaced the receive timeout)
 - [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 ## Gate 1 decisions (Fable, from the 9e8f77 split; shared by the session manager, server runtime, client runtime and 9e8f77)
 
@@ -110,3 +110,6 @@ Deferred: N4 (no cap on closing connections; about 64 suggested), N7 (connection
 
 ## [fable] 2026-12-02 14:42 UTC · decision
 Gate 2 round 2 (Fable): APPROVE. B1-B3, N1, N2, N5, N6 verified; oversized-datagram probe 584 -> 223646 passes in 1.5 s; mutants killed. Tone-test flakiness under load traced to the wall-clock driver thread and sender stalls during acquisition (no datagram loss; not a defect in this PR). Follow-ups: 0e1b25 (test hardening, before 9e8f77), 9a7ea3 (pre-lock recovery, 0.2.0).
+
+## [opus-recv] 2026-12-02 15:47 UTC
+eaf952: the idle network-loop bound is 20 ms on Windows again (test, SPEC 4.D, acceptance item 9); the server receive no longer has a timeout.
