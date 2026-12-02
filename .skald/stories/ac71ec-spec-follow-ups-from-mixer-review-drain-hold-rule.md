@@ -1,11 +1,12 @@
 ---
 title: "SPEC follow-ups from Mixer review (drain/hold rule, valve wording, release cap)"
-status: "ready"
-rank: 630
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-spec4"
 created_at: "2026-12-02T04:30:52Z"
-updated_at: "2026-12-02T04:30:52Z"
+updated_at: "2026-12-02T04:35:11Z"
 ---
 ## Requirements
 
@@ -23,3 +24,6 @@ SPEC follow-ups from the PR #65 (c2fa21, Mixer) Gate 2 reviews. SPEC-only.
 ## Acceptance
 
 - [ ] Items 1-8 applied; §4.D numbering and TH IDs stable; notes on 5380bb/9e8f77 if their contract changes
+
+## [claude] 2026-12-02 04:35 UTC · decision
+Gate 1: Fable-authored follow-ups (PR #65 Gate 2); pre-reviewed.
