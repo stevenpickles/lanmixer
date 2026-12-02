@@ -1,12 +1,12 @@
 ---
 title: "Render host: device runtime and FTZ/DAZ"
-status: "review"
-rank: 10
+status: "done"
+rank: 320
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["c2fa21"]
 assignee: "opus-host"
 created_at: "2026-12-02T03:00:34Z"
-updated_at: "2026-12-02T11:38:13Z"
+updated_at: "2026-12-02T11:45:21Z"
 ---
 ## Requirements
 
@@ -124,3 +124,6 @@ NON-BLOCKING
 Mutants (all killed; script runs the `lanmixer-audio` and `lanmixer` lib tests plus `render_host`): FTZ bit 14, DAZ bit 5, `enable` dropped, any period accepted, KernelSet rebuilt at the same fs_out, Mixer dropped instead of sent home.
 
 Verified with `--locked`: fmt, clippy `-D warnings`, test in debug and release, doc `-D warnings`.
+
+## [fable] 2026-12-02 11:45 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. 7/7 mutants die incl. FTZ/DAZ wrong-bit; UB deviation documented per human decision; N2 verified. Non-blocking: 995537.
