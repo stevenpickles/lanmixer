@@ -1,12 +1,12 @@
 ---
 title: "Harden server runtime tests (tone test under load, untested mutants)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["eaf952"]
 assignee: "opus-harden"
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-02T20:13:33Z"
+updated_at: "2026-12-02T20:48:08Z"
 ---
 ## Requirements
 
@@ -20,7 +20,7 @@ Follow-ups from PR #74 (0a9415, server runtime) Gate 2 round 2 (Fable). Do befor
 
 ## Acceptance
 
-- [ ] Items 1-5 applied; each named mutant fails; tone test passes under 16 and 32 busy loops (report counts); checks green
+- [x] Items 1-5 applied; each named mutant fails; tone test passes under 16 and 32 busy loops (report counts); checks green
 
 ## [claude] 2026-12-02 16:42 UTC · decision
 Gate 1: Fable-authored (PR #74 Gate 2 round 2); treated as pre-reviewed (PLAN section 3). eaf952 has landed since: the Windows idle-loop bound is back to 20 ms and the receive is untimed, so re-check each item against the merged code.
@@ -31,7 +31,7 @@ Items 1-5 applied. Not pushed. No new dependency, no `unsafe`, no SPEC edit.
 ## Items against the merged code (after eaf952)
 All five still applied: the untimed receive changed none of them. Runtime behaviour changed only for item 5. `run_cli` gained a private seam (`run_cli_with`, the handler installation passed in); same order, same behaviour.
 
-1. Tone test: streams until telemetry shows 6 consecutive 1 Hz pairs (`GATE_PAIRS`) in Streaming with no new underrun, rebuffer or reacquire, the same `target_ms`, the trim within the tracking clamp (500 ppm) and slew (8 ppm/s), and (Gate 2 round 1) full meter RMS: the stream is steady, which does not prove that the loop locked; 90 s deadline. Judged: 3 s that end 1.3 s before the tone does.
+1. Tone test: streams until telemetry shows 5 consecutive 1 Hz pairs (`GATE_PAIRS`) in Streaming with no new underrun, rebuffer or reacquire, the same `target_ms`, the trim within the tracking clamp (500 ppm) and slew (8 ppm/s), and (Gate 2 round 1) full meter RMS: the stream is steady, which does not prove that the loop locked; 90 s deadline. Judged: 3 s that end 1.3 s before the tone does.
 2. `bind_with_stop_uses_the_callers_signal`, `the_cli_signal_handler_stops_the_server` (before the bind and while running; all OSes). The OS signal itself is still not raised on Windows.
 3. `an_out_buffer_overflow_drops_the_connection_at_once` (unit, deterministic, all OSes). The end-to-end flooder test is unchanged.
 4. `one_pass_reads_at_most_the_read_cap`, `a_write_without_progress_is_dropped_at_the_send_deadline`, `oversized_datagrams_do_not_throttle_the_loop`.
@@ -40,7 +40,7 @@ All five still applied: the untimed receive changed none of them. Runtime behavi
 ## Tone test: thresholds, old and new (for the human)
 Loosened:
 - Whole-run pitch: +-1 Hz -> 10 ms phase steps within the 2000 ppm acquisition clamp (+0.001 cycle), at most 2 outside per underrun or rebuffer that telemetry counted (4 before Gate 2 round 1, which also counted windows with a break in them; now only steps between windows with the tone throughout). Evidence: acquisition at the clamp is allowed (TH-9); loaded runs sit there for seconds. A single dropped frame is caught reliably only in the judged 3 s: outside it, its 0.0208 cycle is inside the 0.0209 limit unless the trim adds to it.
-- Loud time: longest run >= 2.0 s of 3 s -> all loud time >= sent - 100 ms - 50 ms per underrun or rebuffer. Stricter on a quiet host. At 32 loops 11-35 ms per underrun was missing (runs with 5 or more underruns).
+- Loud time: longest run >= 2.0 s of 3 s -> three checks on the whole run (human decision 2026-12-02; they replace 50 ms per break): the tone's span is within 100 ms of the time sent; gaps (runs of 10 ms windows with RMS <= 0.1) <= counted breaks + monitored stalls of 10 ms or more; each gap <= max(50 ms, worst monitored stall) + 30 ms. `loud_ms <= sent + 100` stays.
 - A missed gate is retried once, on a fresh server, if the stall monitor saw a 2 ms sleep end at least 20 ms late (the 9e8f77 rule); a second miss fails. No other check is retried or skipped. (Gate 2 round 1; it replaces the INCONCLUSIVE outcome, which no longer exists.)
 - Run time: 3 s -> 10-22 s quiet, 34-61 s at 32 busy loops.
 Tightened or new: steady pitch +-1 Hz -> +-0.5 Hz (500 ppm) and within 30 ppm of the telemetry trim; phase jumps <= 0.003 cycle in the judged 3 s (one frame is 0.0208); every judged window loud; ingest drops, `pending_overflow`, `render_faults`, `malformed` and `unknown_session` all 0. Level +-0.5 dB unchanged, now on the judged 3 s instead of the whole run.
@@ -102,3 +102,34 @@ Decision needed from the human or the orchestrator: (a) the loud-time allowance 
 
 ## [claude] 2026-12-02 20:13 UTC · decision
 Human decision made directly in the orchestrator session (AskUserQuestion, 2026-12-02), on Fable's design ruling for PR #76. Approved: (1) whole-run pitch: 10 ms phase steps within the clamp, counted only between full-level windows, 2 exceptions per counted underrun or rebuffer; (2) silence: each gap <= max(50 ms, worst monitored stall) + 30 ms, gap count <= counted breaks + monitored stalls of 10 ms or more, WAV span within 100 ms of time sent (replaces 50 ms per break); (3) GATE_PAIRS 5; (4) one retry of a missed gate if a stall of 20 ms or more was seen, then fail; (5) stall target 30-70 ms every 10 s on 4 CPUs, 7 s a stated limit; (6) worst-case run time about 185 s. Cleanups: fix only those that affect correctness or the SPEC's accuracy in 0.1.0, rest to 0.2.0. The S1 probe stays in 0.1.0.
+
+## [opus-harden] 2026-12-02 20:48 UTC · handoff
+Gate 2 round 2 (PR #76): the limits of the human decision of 2026-12-02 are implemented, and all the evidence asked for passes. Not pushed.
+
+## Done
+- `monitor_stalls` returns the worst overshoot and the count of overshoots of 10 ms or more, and prints those (the stall list, for a failure report). T, L1 and L2 replace 50 ms per break; L2 is checked before L1. `GATE_PAIRS` is 5, with its derivation and the stated limit (about 8 s without a breaking stall in one of two 90 s attempts). The `tone:` line has the gap count, the longest gap and the stall count. No limit was changed after a run.
+- The uncounted breaks are story 2161ad (0.2.0). Telemetry was not changed.
+- The threshold list in the first handoff is up to date. The statement in the second handoff that the loud-time bound fails is superseded.
+
+## Evidence on the final source (release, Windows, 32 logical CPUs, nothing else building)
+| Runs | Pass | Fail | Retries |
+| :--- | :--- | :--- | :--- |
+| Unmodified, 30-70 ms stalls every 10 s, 4 CPUs | 8 of 8 | 0 | 0 |
+| The same every 7 s | 6 of 6 | 0 | 0 |
+| Full binary, quiet (mean CPU busy 4 %) | 20 of 20 | 0 | 0 |
+| Full binary, 16 busy loops (busy min 52 %, workers alive 16/16, CPU/wall min 0.992) | 5 of 5 | 0 | 0 |
+| Full binary, 32 busy loops (busy min 100 %, workers alive 32/32, CPU/wall min 0.878) | 5 of 5 | 0 | 0 |
+
+Mutants, one run each, all killed: silence for 1 s, quiet (L2: 1000 ms, limit 80) and under the 7 s pattern (L2: limit 101); one uncounted 30 ms gap, quiet (L1: 1 gap, 0 underruns, 0 stalls); block dropped every second (T: 13840 for 13999 ms); block repeated (loud time over sent + 100 ms: 17150 for 16997); frame dropped every second (phase step); frozen loop, quiet (gate miss, worst stall 1.1 ms: fails at once) and under the 20 s pattern (retry used, second miss).
+
+`--locked`: fmt, clippy -D warnings, doc -D warnings, `cargo deny`; workspace tests 646 passed, 0 failed, in debug and in release; Linux Docker rust:1.100 `cargo test -p lanmixer` 161 passed, 0 failed. No retry in any of these.
+
+The mutants of items 2 to 5 were run on 7456237. That code has not changed since, except for the const assertion.
+
+## Failures in discarded rounds (all in the second handoff)
+Under the 7 s pattern: 1 of 10 and 1 of 14 ("gaps in the steady tone", before the meter condition), then 5 of 12 (4 loud time, 1 gate missed twice). One 10-run batch never started the test binary. Nothing failed in this round.
+
+## Known limits
+- At 32 busy loops L1 cannot fail: 551 to 1995 stalls of 10 ms or more per run, against up to 91 gaps. L2 and T still hold there.
+- The 7 s pattern passed 6 of 6, but the test needs a clean span of about 8 s by design, so a run may fail there with "not steady twice".
+- The mutant runs are single runs, except where the earlier handoffs say otherwise.

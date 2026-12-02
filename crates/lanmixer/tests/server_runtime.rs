@@ -195,19 +195,32 @@ fn admitted(addr: SocketAddrV4, uuid: &str, name: &str) -> (Client, ServerWelcom
 /// of a missed gate (the rule of 9e8f77).
 const STALL: Duration = Duration::from_millis(20);
 
+/// A sleep that ends this much late (one WAV block) may break the audio.
+const BREAKING_STALL: Duration = Duration::from_millis(10);
+
 /// Samples host scheduling until `stop` with 2 ms sleeps, at the priority of
-/// the WAV driver and of the sender; returns the worst overshoot. It
-/// observes nothing of the server, so no server defect can make it report a
-/// stall (short of one that hogs the CPUs).
-fn monitor_stalls(stop: &AtomicBool) -> Duration {
+/// the WAV driver and of the sender; returns the worst overshoot and the
+/// number of overshoots of [`BREAKING_STALL`] or more, and prints those (the
+/// ms since the start at which each ended). It observes nothing of the
+/// server, so no server defect can make it report a stall (short of one that
+/// hogs the CPUs).
+fn monitor_stalls(stop: &AtomicBool) -> (Duration, usize) {
     const NAP: Duration = Duration::from_millis(2);
+    let start = Instant::now();
     let mut worst = Duration::ZERO;
+    let mut stalls = Vec::new();
     while !stop.load(Ordering::Acquire) {
         let t = Instant::now();
         std::thread::sleep(NAP);
-        worst = worst.max(t.elapsed().saturating_sub(NAP));
+        let over = t.elapsed().saturating_sub(NAP);
+        worst = worst.max(over);
+        if over >= BREAKING_STALL {
+            let (at, over) = (start.elapsed().as_millis(), over.as_millis());
+            stalls.push(format!("STALL at {at} over {over}"));
+        }
     }
-    worst
+    eprintln!("stalls: {}", stalls.join(", "));
+    (worst, stalls.len())
 }
 
 /// Sets the flag when dropped.
@@ -256,7 +269,15 @@ fn send_tone(udp: &UdpSocket, to: SocketAddrV4, w: &ServerWelcome, stop: &Atomic
 }
 
 /// Consecutive clean 1 Hz sample pairs that count as "steady".
-const GATE_PAIRS: usize = 6;
+///
+/// With N pairs that end at sample t, the counters and the target hold over
+/// [t-N, t], and the meters, whose readings are one sample late, over
+/// [t-N-1, t-1]; both hold only over [t-N, t-1]. The judged window is
+/// [t-4.3, t-1.3], so N must be at least 5 (whole samples).
+///
+/// Limit: the test needs about 8 s without a stall that breaks the audio, in
+/// one of two 90 s attempts.
+const GATE_PAIRS: usize = 5;
 /// Overall deadline for the gate.
 const GATE_DEADLINE: Duration = Duration::from_secs(90);
 /// Tracking clamp and slew limit of the clock loop (SPEC §5.6.3). The slew
@@ -475,8 +496,8 @@ fn wav_open_failure_names_the_key() {
 /// tens of seconds at its clamp (story 9a7ea3). So the steady-state checks
 /// apply to 3 s shortly before the tone ends, which it does only once
 /// telemetry has shown [`GATE_PAIRS`] s of steady trim without a break
-/// ([`gate`]). The checks on the whole run allow for exactly the underruns
-/// that telemetry counted. If the gate is missed, the test fails, except
+/// ([`gate`]). The checks on the whole run allow for the underruns that
+/// telemetry counted and the stalls that [`monitor_stalls`] saw. If the gate is missed, the test fails, except
 /// that a host stall of [`STALL`] allows one more attempt on a fresh server.
 /// No other check is retried, and none is skipped on a missed gate.
 #[test]
@@ -518,7 +539,7 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
     let done = AtomicBool::new(false);
     let mut log = Vec::new();
     let started = Instant::now();
-    let (steady, sent_ms, worst) = std::thread::scope(|s| {
+    let (steady, sent_ms, (worst, stalls)) = std::thread::scope(|s| {
         let monitor = s.spawn(|| monitor_stalls(&done));
         let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
         // Set on a panic too, so the scope ends.
@@ -573,10 +594,36 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
     let seen = log.last().and_then(render).map_or(0, count);
     let breaks = count(r).saturating_sub(1).max(seen);
     let loud_ms = 10 * levels.iter().filter(|l| **l > LOUD).count();
-    let missing_ms = (sent_ms as usize).saturating_sub(loud_ms);
     assert!(
-        missing_ms <= 100 + 50 * breaks && loud_ms <= sent_ms as usize + 100,
-        "{loud_ms} ms of tone for {sent_ms} ms sent and {breaks} underruns"
+        loud_ms <= sent_ms as usize + 100,
+        "{loud_ms} ms of tone for {sent_ms} ms sent"
+    );
+    // The tone spans the time sent: it is neither cut short nor stretched.
+    let span_ms = 10 * (end - first);
+    assert!(
+        (sent_ms as usize).abs_diff(span_ms) <= 100,
+        "the tone spans {span_ms} ms for {sent_ms} ms sent"
+    );
+    // Every silence has a cause: a break that telemetry counted, or a host
+    // stall (a sender gap of 50 ms restarts the timeline uncounted). And it
+    // is no longer than its cause: 50 ms, or the worst stall, plus 30 ms to
+    // prime again.
+    let gaps: Vec<u32> = levels[first..end]
+        .split(|l| *l > LOUD)
+        .filter(|g| !g.is_empty())
+        .map(|g| 10 * g.len() as u32)
+        .collect();
+    let longest = gaps.iter().copied().max().unwrap_or(0);
+    eprintln!("gaps (ms): {gaps:?}");
+    let limit = worst.max(Duration::from_millis(50)) + Duration::from_millis(30);
+    assert!(
+        Duration::from_millis(longest.into()) <= limit,
+        "a gap of {longest} ms (limit {limit:?}) in {gaps:?}, worst host stall {worst:?}"
+    );
+    assert!(
+        gaps.len() <= breaks + stalls,
+        "{} gaps {gaps:?} ms for {breaks} underruns and {stalls} host stalls",
+        gaps.len()
     );
     // The trim never passes the 2000 ppm acquisition clamp (TH-9), so
     // neither does the pitch, except where the tone resumes after a counted
@@ -600,8 +647,9 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
 
     // ---- the steady part
     eprintln!(
-        "tone: {sent_ms} ms sent, {loud_ms} ms loud, {breaks} underruns, {jumps} jumps, worst \
-         stall {worst:?}"
+        "tone: {sent_ms} ms sent, {loud_ms} ms loud, {breaks} underruns, {jumps} jumps, \
+         {} gaps, longest {longest} ms, {stalls} stalls, worst {worst:?}",
+        gaps.len()
     );
     let Some(trim_ppm) = steady else {
         return Err((took, worst));
