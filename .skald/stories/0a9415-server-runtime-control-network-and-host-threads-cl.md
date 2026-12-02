@@ -5,7 +5,7 @@ rank: 630
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T12:45:51Z"
+updated_at: "2026-12-02T13:17:52Z"
 ---
 ## Requirements
 
@@ -44,3 +44,6 @@ Split from 9e8f77 at Gate 1 (Fable). Server runtime: control I/O thread around t
 
 ## [claude] 2026-12-02 12:45 UTC · decision
 Gate 1 (Fable): 9e8f77 split into 0547d7 (session manager), 0a9415 (server runtime), fa9678 (client runtime) and 9e8f77 (end-to-end acceptance). Human decision 2026-12-02 made directly in the orchestrator session: use the ctrlc crate. Order: 0547d7, then 0a9415 and fa9678 in parallel, then 9e8f77.
+
+## [claude] 2026-12-02 13:17 UTC · context
+From PR #72 Gate 2 (Fable): SessionManager::on_bytes processes the whole slice (three parse passes per frame) — cap bytes read per connection per tick so one flooding session cannot starve the stall poll; out-buffer overflow policy must be 'close'; rate-limit or debug-level pre-welcome refusal logs. Gap 6 in the 0547d7 handoff is overstated: on the ack path no other hello can take the freed slot.
