@@ -10,6 +10,8 @@
 //!   [`PlaybackCallback`].
 //! * [`DeviceInfo`]: the identity of the device a stream is open on.
 //! * [`StreamFormat`], [`BlockInfo`] and [`AudioError`].
+//! * [`denormals`]: FTZ/DAZ for the render callback (SPEC §5.2). It holds
+//!   the crate's only `unsafe` code.
 //!
 //! The OS backends (WASAPI, CoreAudio, PipeWire) implement the two stream
 //! traits. The [`mock`] module implements them without any OS dependency,
@@ -103,6 +105,7 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+pub mod denormals;
 pub mod mock;
 
 #[cfg(target_os = "linux")]

@@ -1,12 +1,12 @@
 ---
 title: "Render host: device runtime and FTZ/DAZ"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["c2fa21"]
 assignee: "opus-host"
 created_at: "2026-12-02T03:00:34Z"
-updated_at: "2026-12-02T04:41:57Z"
+updated_at: "2026-12-02T04:53:40Z"
 ---
 ## Requirements
 
@@ -19,15 +19,15 @@ Split from c2fa21 at its Gate 1 (Fable). The device runtime around `lanmixer_dsp
 
 Re-checked at Gate 1 (Fable) against the merged `Mixer`; this list replaces the draft. Gaps found: `lanmixer` does not depend on `lanmixer-audio`; the mock rejects rates outside its six and periods over 40 ms (cannot exercise open rejection); `AudioPlayback` has no loss signal; `Mixer` cannot hand its `KernelSet` back (`KernelSet` is `Clone`); `_mm_setcsr`/`_mm_getcsr` are deprecated (fail clippy).
 
-- [ ] `lanmixer_audio::denormals::{enable, is_enabled}` using `core::arch::asm!` (x86-64 MXCSR bits 15 and 6; aarch64 FPCR.FZ), each `unsafe` block with a SAFETY comment. Other architectures: no-op, and `is_enabled()` returns false
-- [ ] The callback body is `denormals::enable()` then `mixer.process(info.timestamp_ns, out)`. Tests on the virtual mock and the wall-clock mock assert, inside the callback, `is_enabled()` and `black_box(f32::MIN_POSITIVE) * 0.5 == 0.0`. The virtual test runs on a spawned thread that first asserts `!is_enabled()`. `process` runs under `assert_no_alloc`
-- [ ] `lanmixer::server::render_host::RenderHost` has no thread of its own: `new(RenderSlots, &ServerConfig)` returns the host and the `Vec<MeterReader>`; `open(Box<dyn AudioPlayback>)`, `device_lost()`, `service()`, `shutdown() -> Box<Mixer>`
-- [ ] Open is rejected, and the host stays no-device with the `Mixer` kept, for a rate outside §4.C or `period_frames() > floor(0.040·fs)`. Tested with a stub `AudioPlayback`; the mock at 1920 frames / 48 kHz is accepted
-- [ ] Mock loss and reopen: stream A (48 kHz) → `device_lost()` stops it and the `Mixer` returns over the channel → `on_device_lost` → explicit `service()` passes → stream B (44.1 kHz). The tone has the correct pitch after reopen
-- [ ] `KernelSet` is built on the host thread before `on_device_open`. When `fs_out` is unchanged, the Mixer's current set is cloned instead of rebuilt (a build counter proves it). The returned set is dropped on the host thread. Report `KernelSet::new` time; flag it if over 50 ms
-- [ ] `shutdown` returns the `Mixer` in both the open and the no-device state
-- [ ] `lanmixer` gains the `lanmixer-audio` dependency; `Cargo.lock` is updated
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
+- [x] `lanmixer_audio::denormals::{enable, is_enabled}` using `core::arch::asm!` (x86-64 MXCSR bits 15 and 6; aarch64 FPCR.FZ), each `unsafe` block with a SAFETY comment. Other architectures: no-op, and `is_enabled()` returns false
+- [x] The callback body is `denormals::enable()` then `mixer.process(info.timestamp_ns, out)`. Tests on the virtual mock and the wall-clock mock assert, inside the callback, `is_enabled()` and `black_box(f32::MIN_POSITIVE) * 0.5 == 0.0`. The virtual test runs on a spawned thread that first asserts `!is_enabled()`. `process` runs under `assert_no_alloc`
+- [x] `lanmixer::server::render_host::RenderHost` has no thread of its own: `new(RenderSlots, &ServerConfig)` returns the host and the `Vec<MeterReader>`; `open(Box<dyn AudioPlayback>)`, `device_lost()`, `service()`, `shutdown() -> Box<Mixer>`
+- [x] Open is rejected, and the host stays no-device with the `Mixer` kept, for a rate outside §4.C or `period_frames() > floor(0.040·fs)`. Tested with a stub `AudioPlayback`; the mock at 1920 frames / 48 kHz is accepted
+- [x] Mock loss and reopen: stream A (48 kHz) → `device_lost()` stops it and the `Mixer` returns over the channel → `on_device_lost` → explicit `service()` passes → stream B (44.1 kHz). The tone has the correct pitch after reopen
+- [x] `KernelSet` is built on the host thread before `on_device_open`. When `fs_out` is unchanged, the Mixer's current set is cloned instead of rebuilt (a build counter proves it). The returned set is dropped on the host thread. Report `KernelSet::new` time; flag it if over 50 ms
+- [x] `shutdown` returns the `Mixer` in both the open and the no-device state
+- [x] `lanmixer` gains the `lanmixer-audio` dependency; `Cargo.lock` is updated
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 
 ## Gate 1 decisions (Fable)
 
@@ -43,3 +43,61 @@ Re-checked at Gate 1 (Fable) against the merged `Mixer`; this list replaces the 
 
 ## [fable] 2026-12-02 04:41 UTC · decision
 Gate 1 (Fable): READY. Acceptance and decisions in the body; 5380bb and 2bacdb run in parallel (disjoint files); 9e8f77 follows both.
+
+## [opus-host] 2026-12-02 04:53 UTC · handoff
+Handoff (opus-host). Not pushed.
+
+API
+- `lanmixer_audio::denormals::{enable, is_enabled}`. x86-64: MXCSR FTZ (bit 15) and DAZ (bit 6), read with `stmxcsr` and written with `ldmxcsr` through `core::arch::asm!`. `enable` writes only when a bit is missing. aarch64: FPCR.FZ (bit 24), read with `mrs` and written with `msr`. Other targets: `enable` does nothing and `is_enabled()` returns false. Each `unsafe` block has a SAFETY comment. These are the only `unsafe` blocks in the crate. `lanmixer-audio` did not forbid `unsafe`, so no `allow` was needed. The deprecated `_mm_*csr` intrinsics are not used.
+- `lanmixer::server::render_host`:
+  - `RenderHost::new(RenderSlots, &ServerConfig) -> (RenderHost, Vec<MeterReader>)`. Its `MixerConfig` comes from `mixer_config(&ServerConfig)`, which is public: the initial `fs_out` is `wav.sample_rate` for the wav backend and 48 kHz otherwise, with `target_latency_ms`, the ceiling and the master gain.
+  - `open(Box<dyn AudioPlayback>) -> Result<(), OpenError>`.
+  - `device_lost() -> Result<(), AudioError>`. It returns the stream's `stop` error. The host is in the no-device state with its Mixer either way.
+  - `service() -> bool`. It returns false and does nothing while a stream is open.
+  - `shutdown(self) -> Box<Mixer>`. With a stream open it stops it and runs `on_device_lost`, so `device_open` is false.
+  - Probes: `is_open()`, `mixer() -> Option<&Mixer>` (no-device state only) and `kernel_builds()`.
+  - Also public: `max_period_frames(fs) = floor(0.040·fs)` and `MAX_PERIOD_MS`.
+  - `OpenError` variants: `AlreadyOpen`, `UnsupportedRate`, `NoChannels`, `PeriodTooLong { period_frames, max_frames }` and `Start(AudioError)`. On any error the stream is dropped. Except for `AlreadyOpen`, the host stays in the no-device state with its Mixer. After a failed start, `on_device_lost` has run again.
+- Callback: a `CallbackMixer` wrapper owns `Option<Box<Mixer>>` and the `SyncSender` of a 1-slot channel created per open. Its body is `denormals::enable()` then `mixer.process(info.timestamp_ns, out)`; the `None` arm is unreachable and writes zeros. Its `Drop` does `try_send` of the Mixer. The trait contract drops the callback on the thread that calls `stop` or drops the stream, or on the thread whose `start` failed, so the Mixer never drops on the audio thread. After stop, the host takes the Mixer with `try_recv`. A backend that breaks the contract (callback still alive, or dropped without sending) panics on the host thread with a message. It does not hang.
+- Open order: validate (rate in `KERNEL_RATES` = §4.C, channels ≥ 1, `period_frames() ≤ floor(0.040·fs)`). Then build the `KernelSet` on the host thread, or clone the Mixer's current set when its `fs_out` equals the new rate. Then `on_device_open` (the returned old set is dropped right there on the host thread), then `start`. `device_open` is true before the first block.
+- Field order: dropping an open `RenderHost` drops the stream before the receiver, so the Mixer still drops on the host thread.
+
+Contract for 9e8f77 (walking skeleton)
+- The owner drives `RenderHost` from one host thread. It has no thread or timer.
+- The owner calls `device_lost()` when it detects loss. Detection itself is 06af49; until then nothing calls it on its own.
+- While `!is_open()`, the owner calls `service()` every 10 ms. A `true` return means a pass ran.
+- The owner retries `open(new stream)` about every 1 s (SPEC §6.1, the reopen timer). An `OpenError` leaves the host serviceable, so the 10 ms tick continues.
+- At exit, `shutdown()` returns the Mixer. Drop it off the audio thread; the bundles drop with it.
+- The caller builds and splits the `SlotTable` and passes `RenderSlots`. It hands the returned `MeterReader`s to `ControlSlots::set_meter_reader`.
+
+KernelSet::new time (6 kernels, Windows x86-64, `kernel_set_build_time` is an ignored test)
+- Release: 44.1k 17.0 ms, 48k 18.8 ms, 88.2k 11.9 ms, 96k 10.7 ms, 176.4k 7.9 ms, 192k 7.6 ms.
+- Debug: 20 to 46 ms (48k is the worst).
+- None is over 50 ms. Nothing to flag.
+
+Tests
+- `lanmixer-audio` `denormals::tests`: on a spawned thread, `!is_enabled()` first, then `enable()`. It checks the FTZ product `MIN_POSITIVE * 0.5 == 0`, the DAZ input `from_bits(1) * 2 == 0`, and that a second `enable()` changes nothing.
+- `crates/lanmixer/tests/render_host.rs`. Sessions are fed through the real ingest path, so `lanmixer-protocol` is a new dev-dependency of `lanmixer` (see Notes).
+  - `virtual_callback_sets_ftz_daz_and_does_not_allocate`: on a spawned thread, asserts `!is_enabled()` before and after `open`. Every `clock.run_until` (the callback with `Mixer::process` streaming a 1 kHz session, plus the tap) runs under `assert_no_alloc`. Checks the pitch.
+  - `wall_clock_callback_sets_ftz_daz_on_the_driver_thread`.
+  - `open_rejects_unsupported_rates_and_periods_over_40_ms`. Stub cases: 32 kHz, 48k/1921, 44.1k/1765, 192k/7681, 0 channels. The stub at 44.1k/1764 is accepted, as is the mock at 1920/48k. Also covers `AlreadyOpen`.
+  - `a_failed_start_returns_the_mixer_with_no_device`.
+  - `loss_service_and_reopen_at_44k1_keeps_the_pitch`. Stream A at 48 kHz: 1 kHz. Then `device_lost`: the Mixer returns over the channel, `device_open` is false and A stops. Then 5 explicit `service()` passes under `assert_no_alloc`, with the renderer kept in Priming. Then stream B at 44.1k/441: builds == 2, pitch 1 kHz ±1 Hz, level 0.25, `render_faults` 0.
+  - `reopen_at_the_same_rate_reuses_the_kernel_set`. Sequence 48k, 48k, 44.1k, 44.1k, 48k gives builds 1, 1, 2, 2, 3, and the set held is full.
+  - `shutdown_returns_the_mixer_with_no_device`, `shutdown_returns_the_mixer_while_open` and `dropping_an_open_host_stops_the_stream`.
+  - About "inside the callback": the FTZ/flush checks run in the mock's output tap. The tap runs on the callback's thread right after the callback returns, so it sees the floating-point environment the callback left. Checking inside the body itself would need a test hook in the callback. A mutant that moves `enable` out of the callback is caught: the wall-clock test fails, and so does the virtual test's assertion right after `open`.
+
+Mutants (each caught; script runs `-p lanmixer --test render_host --no-fail-fast`)
+- `denormals::enable` dropped: caught by the virtual and wall-clock FTZ tests.
+- Any period accepted, and the off-by-one `> max + 1`: caught by `open_rejects_...`.
+- KernelSet rebuilt when `fs_out` is unchanged: caught by `reopen_at_the_same_rate_reuses_the_kernel_set`.
+- Mixer dropped in `CallbackMixer::drop` instead of sent: 7 tests fail, each panicking with "render callback dropped without returning the Mixer".
+
+Verified with `--locked`: fmt, clippy `--workspace --all-targets -D warnings`, `test --workspace` in debug and release, `doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings`.
+
+Notes
+- The aarch64 path (FPCR.FZ) was not built here: only the x86_64 Windows targets are installed. It is compiled and tested only by the `macos-nightly` CI job.
+- New dev-dependency: `lanmixer-protocol` (a workspace path crate, no external crate) for `lanmixer`'s tests. The tone test encodes and decodes real datagrams, as the dsp mixer rig does. `Cargo.lock` adds `lanmixer-audio` and `lanmixer-protocol` to `lanmixer`'s list. No other dependency was added.
+- FTZ/DAZ stays set on the virtual-mock test thread after the callback (accepted out of scope). The virtual test runs on a spawned thread so the runner thread is not affected.
+- `cargo` warns that `socket2` is unused in `lanmixer`. That warning comes from dev and is not from this story.
+- SPEC follow-up for the ac71ec batch: §5.2 / §2 say "the backend module that owns the thread" sets FTZ/DAZ. Here it lives in `lanmixer_audio::denormals` and the render host's callback wrapper calls it.

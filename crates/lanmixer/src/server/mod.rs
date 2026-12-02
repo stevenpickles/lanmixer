@@ -2,4 +2,5 @@
 
 pub mod control_api;
 pub mod mixer_state;
+pub mod render_host;
 pub mod telemetry;
