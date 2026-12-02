@@ -5,7 +5,7 @@ rank: 620
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["c2fa21"]
 created_at: "2026-12-02T03:00:34Z"
-updated_at: "2026-12-02T03:00:35Z"
+updated_at: "2026-12-02T04:39:32Z"
 ---
 ## Requirements
 
@@ -23,3 +23,6 @@ Split from c2fa21 at its Gate 1 (Fable). The device runtime around `lanmixer_dsp
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 
 Gate 1: decisions are those of c2fa21 (6 hand-off, 8 service loop, 9 period policy); a short Gate 1 re-check at claim time against the merged `Mixer` API.
+
+## [opus-spec4] 2026-12-02 04:39 UTC
+From ac71ec (SPEC follow-ups from Mixer review): SPEC now states the render host's contract normatively. (1) §5.2: FTZ/DAZ are set by the render host's callback wrapper at the top of EVERY device callback, before Mixer::process (lanmixer_audio::denormals); lanmixer-dsp never sets them. (2) §6.1 + Appendix B.1 (row closed): a device period above floor(0.040 x fs_out) frames is rejected at open and the host stays without a device (service loop); the mixer still splits longer callbacks at MIXER_MAX_BLOCK = 7680 frames. No change to the acceptance already in this story.
