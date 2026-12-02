@@ -27,6 +27,10 @@
 //! and drains the read half until EOF or 1 s, so the peer reads the
 //! goodbye before the socket closes.
 //!
+//! The control socket is non-blocking and every wait on it is a 2 ms sleep.
+//! It has no `SO_RCVTIMEO`: on Windows a receive whose timeout expires while
+//! data arrives can fail with `WSA_IO_PENDING` (997) and lose that data.
+//!
 //! Logging uses `tracing`; this is a control thread, not an audio thread
 //! (Gate 1 decision 11).
 
@@ -61,14 +65,16 @@ use super::sender::{SenderMode, StreamParams, UdpSink, spawn_sender};
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Welcome timeout (SPEC §4.A.5 client step 2, §4.A.6).
 pub const WELCOME_TIMEOUT: Duration = Duration::from_secs(2);
-/// Send timeout, `SO_SNDTIMEO` (SPEC §4.A.6).
+/// Send timeout (SPEC §4.A.6): a send that makes no progress for this long
+/// fails.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// Reconnect backoff cap in ms (SPEC §4.A.5 step 4, §4.A.6).
 pub const BACKOFF_CAP_MS: u32 = 5000;
 /// Missed-pong multiple of the heartbeat interval (SPEC §4.A.6).
 pub const HEARTBEAT_LOSS_INTERVALS: u32 = 3;
-/// Read timeout of the control socket: the session loop's tick.
-const TICK: Duration = Duration::from_millis(10);
+/// Sleep when the non-blocking control socket is not ready: the session
+/// loop's tick.
+const TICK: Duration = Duration::from_millis(2);
 /// How long to drain the read half after sending `goodbye` (§4.A.3).
 const CLOSE_LINGER: Duration = Duration::from_secs(1);
 
@@ -497,8 +503,8 @@ enum Recv {
     Io(io::Error),
 }
 
-/// A control connection: blocking socket with a [`TICK`] read timeout and
-/// the incremental frame decoder.
+/// A control connection: non-blocking socket and the incremental frame
+/// decoder.
 struct Conn {
     stream: TcpStream,
     decoder: FrameDecoder,
@@ -514,8 +520,11 @@ impl Conn {
         s.connect_timeout(&SockAddr::from(server), CONNECT_TIMEOUT)?;
         let stream: TcpStream = s.into();
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(TICK))?;
-        stream.set_write_timeout(Some(SEND_TIMEOUT))?;
+        Self::new(stream)
+    }
+
+    fn new(stream: TcpStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
             decoder: FrameDecoder::new(),
@@ -525,12 +534,34 @@ impl Conn {
         })
     }
 
+    /// Sends one frame, waiting for buffer space up to [`SEND_TIMEOUT`]
+    /// without progress.
     fn send(&mut self, msg: &ControlMessage) -> io::Result<()> {
         let frame = encode_frame(msg).map_err(|e| io::Error::other(e.to_string()))?;
-        self.stream.write_all(&frame)
+        let mut rest = frame.as_slice();
+        let mut progress = Instant::now();
+        while !rest.is_empty() {
+            match self.stream.write(rest) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    rest = rest.get(n..).unwrap_or(&[]);
+                    progress = Instant::now();
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if progress.elapsed() >= SEND_TIMEOUT {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    thread::sleep(TICK);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
-    /// Returns the next complete message, or `Idle` after one read tick.
+    /// Returns the next complete message, or `Idle` after one [`TICK`]
+    /// without data.
     fn poll(&mut self) -> Recv {
         loop {
             if self.start < self.end {
@@ -552,12 +583,8 @@ impl Conn {
             match self.stream.read(&mut self.buf) {
                 Ok(0) => return Recv::Eof,
                 Ok(n) => self.end = n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(TICK);
                     return Recv::Idle;
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -585,13 +612,8 @@ impl Conn {
             match self.stream.read(&mut sink) {
                 Ok(0) => break,
                 Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(TICK),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
@@ -600,5 +622,149 @@ impl Conn {
     /// Closes without sending anything (after the server's `goodbye`).
     fn close_now(self) {
         let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// A [`Conn`] and its peer (blocking).
+    fn pair() -> (Conn, TcpStream) {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let a = TcpStream::connect(l.local_addr().expect("addr")).expect("connect");
+        let (b, _) = l.accept().expect("accept");
+        (Conn::new(a).expect("conn"), b)
+    }
+
+    fn ping(seq: u32) -> ControlMessage {
+        ControlMessage::Ping(Ping {
+            seq,
+            client_monotonic_us: u64::from(seq),
+            last_rtt_us: None,
+        })
+    }
+
+    /// Polls until something other than `Idle` arrives (5 s at most).
+    fn next(conn: &mut Conn) -> Recv {
+        let t = Instant::now();
+        loop {
+            match conn.poll() {
+                Recv::Idle => assert!(t.elapsed() < Duration::from_secs(5), "nothing arrived"),
+                other => return other,
+            }
+        }
+    }
+
+    /// More than the socket buffers hold, to a peer that starts reading
+    /// late: partial and blocked writes resume where they stopped.
+    #[test]
+    fn a_blocked_send_resumes_without_losing_bytes() {
+        const N: u32 = 200_000;
+        let (mut conn, mut peer) = pair();
+        let reader = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            let mut dec = FrameDecoder::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut pending: Vec<u8> = Vec::new();
+            let mut expect = 0u32;
+            loop {
+                let n = peer.read(&mut buf).expect("read");
+                if n == 0 {
+                    return expect;
+                }
+                pending.extend_from_slice(buf.get(..n).expect("read length"));
+                let mut input = pending.as_slice();
+                while let Some(m) = dec.decode(&mut input).expect("valid frames") {
+                    assert_eq!(m, ping(expect));
+                    expect += 1;
+                }
+                let used = pending.len() - input.len();
+                pending.drain(..used);
+            }
+        });
+        let (mut slowest, t) = (Duration::ZERO, Instant::now());
+        let mut last = t;
+        for seq in 0..N {
+            conn.send(&ping(seq)).expect("send");
+            slowest = slowest.max(last.elapsed());
+            last = Instant::now();
+        }
+        conn.close_now();
+        assert_eq!(reader.join().expect("reader"), N);
+        // The writer did wait for the late reader.
+        assert!(slowest >= Duration::from_millis(50), "never blocked");
+    }
+
+    /// A peer that never reads: the send fails after the 2 s timeout.
+    #[test]
+    fn a_send_without_progress_times_out() {
+        let (mut conn, _peer) = pair();
+        let (e, took) = loop {
+            let t = Instant::now();
+            if let Err(e) = conn.send(&ping(0)) {
+                break (e, t.elapsed());
+            }
+        };
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            took >= SEND_TIMEOUT && took < SEND_TIMEOUT * 2,
+            "after {took:?}"
+        );
+    }
+
+    /// Poll returns after one tick without data, reassembles a split frame
+    /// and reports EOF.
+    #[test]
+    fn poll_is_non_blocking() {
+        let (mut conn, mut peer) = pair();
+        let t = Instant::now();
+        assert!(matches!(conn.poll(), Recv::Idle));
+        assert!(t.elapsed() < Duration::from_millis(500));
+        let frame = encode_frame(&ping(7)).expect("encode");
+        let (head, tail) = frame.split_at(5);
+        peer.write_all(head).expect("write");
+        thread::sleep(Duration::from_millis(20));
+        assert!(matches!(conn.poll(), Recv::Idle));
+        peer.write_all(tail).expect("write");
+        assert!(matches!(next(&mut conn), Recv::Msg(m) if m == ping(7)));
+        drop(peer);
+        assert!(matches!(next(&mut conn), Recv::Eof));
+    }
+
+    /// The linger loop leaves at the peer's close, or after 1 s.
+    #[test]
+    fn close_with_lingers_until_eof_or_1_s() {
+        let (conn, mut peer) = pair();
+        let closer = thread::spawn(move || {
+            let mut all = Vec::new();
+            peer.read_to_end(&mut all).expect("read");
+            thread::sleep(Duration::from_millis(100));
+            all
+        });
+        let t = Instant::now();
+        conn.close_with(GoodbyeReason::Shutdown, None, None);
+        let took = t.elapsed();
+        let bytes = closer.join().expect("closer");
+        let mut input = bytes.as_slice();
+        assert!(matches!(
+            FrameDecoder::new().decode(&mut input),
+            Ok(Some(ControlMessage::Goodbye(_)))
+        ));
+        assert!(
+            took >= Duration::from_millis(80) && took < Duration::from_millis(900),
+            "left at EOF after {took:?}"
+        );
+
+        let (conn, _peer) = pair();
+        let t = Instant::now();
+        conn.close_with(GoodbyeReason::Shutdown, None, None);
+        let took = t.elapsed();
+        assert!(
+            took >= CLOSE_LINGER && took < CLOSE_LINGER * 2,
+            "gave up after {took:?}"
+        );
     }
 }

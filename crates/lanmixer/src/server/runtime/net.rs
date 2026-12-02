@@ -2,15 +2,35 @@
 //!
 //! One thread serves every slot. It owns the per-slot [`SlotIngest`],
 //! [`ArrivalClock`] and ingest telemetry publisher, and the global
-//! [`DropCounters`]. Each loop pass makes one blocking `recv_from` with the
-//! 5 ms read timeout (the only blocking call), then runs the stall poll
-//! pass if 5 ms have passed since the last one.
+//! [`DropCounters`]. Each loop pass makes one blocking `recv_from` (the only
+//! blocking call), then runs the stall poll pass if 5 ms have passed since
+//! the last one.
+//!
+//! # Wake datagrams
+//!
+//! The receive has no timeout: on Windows a receive whose `SO_RCVTIMEO`
+//! expires while data arrives can lose that data, with `WSA_IO_PENDING`
+//! (997) or as an ordinary timeout. Instead the `lanmixer-wake` thread ([`run_wake_timer`]) sends
+//! a 2-byte datagram to the audio socket every 5 ms from its own socket
+//! ([`Waker`]), so an idle loop still passes. A datagram is a wake only if
+//! its source is exactly the waker's address and port **and** its payload is
+//! the wake payload; an audio datagram is at least 24 bytes, so no client
+//! can be mistaken for the waker, and anything else is handled as before. A
+//! wake touches no counter, slot or arrival clock and does not bypass the
+//! poll gate, so a forged one only makes the loop pass once more, and a lost
+//! one only delays an idle pass to the next. Stopping ([`stop_threads`]) is
+//! the flag plus one wake. If wakes cannot be delivered at all (the bound
+//! address went away, say), the loop runs on traffic only and the stop gives
+//! up on the thread after [`JOIN_LIMIT`].
+//!
+//! # Real-time rules
 //!
 //! The per-datagram path ([`NetIngest::on_datagram`]) and the poll pass
 //! ([`NetIngest::poll`]) do not allocate, lock or log; a test runs both
-//! under the no-alloc harness. Errors from `recv_from` are never logged:
-//! the timeout and a Windows `WSAECONNRESET` are ignored, an oversized
-//! datagram (Windows `WSAEMSGSIZE`) counts `malformed`.
+//! under the no-alloc harness, and others run the whole loop under it.
+//! Errors from `recv_from` are never logged: a Windows `WSAECONNRESET` is
+//! ignored, an oversized datagram (Windows `WSAEMSGSIZE`) counts
+//! `malformed`, and error 997 counts [`NetStats::io_pending`].
 //!
 //! Telemetry: the slot's ingest counters are published after every
 //! [`SlotIngest::on_datagram`], whatever its outcome, and after every
@@ -24,10 +44,12 @@
 //! [`ArrivalClock::set_capture_block_frames`], before `on_datagram` or
 //! `poll` runs.
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::clock::ArrivalClock;
@@ -38,8 +60,12 @@ use lanmixer_protocol::packet::{RECV_BUF_LEN, decode};
 
 use crate::server::session::CaptureHints;
 
-/// UDP receive timeout (Gate 1 decision 7, SPEC §4.D).
-pub const RECV_TIMEOUT: Duration = Duration::from_millis(5);
+/// Pause between two wake datagrams.
+pub const WAKE_INTERVAL: Duration = Duration::from_millis(5);
+/// How long a stop waits for the network thread ([`stop_threads`]).
+pub const JOIN_LIMIT: Duration = Duration::from_secs(1);
+/// Payload of a wake datagram: shorter than any audio datagram (24 bytes).
+const WAKE: [u8; 2] = *b"wk";
 /// Minimum interval between two stall poll passes, ns.
 pub const POLL_INTERVAL_NS: u64 = 5_000_000;
 
@@ -165,44 +191,197 @@ impl NetIngest {
 /// How the loop treats a `recv_from` error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecvError {
-    /// The 5 ms timeout, or an ICMP-triggered reset (Windows
-    /// `WSAECONNRESET`): nothing to do.
-    Timeout,
+    /// A signal, or an ICMP-triggered reset (Windows `WSAECONNRESET`):
+    /// nothing to do.
+    Ignored,
     /// A datagram larger than the buffer (Windows `WSAEMSGSIZE`, 10040;
     /// other OSes truncate it and decode rejects it). §4.B.3: `malformed`.
     Oversized,
-    /// Anything else.
+    /// Windows `WSA_IO_PENDING` (997): the receive may have lost a datagram.
+    /// Not expected without a receive timeout; counted.
+    IoPending,
+    /// Anything else (a timeout included: the socket has none).
     Other,
 }
 
 /// Windows `WSAEMSGSIZE`.
 const WSAEMSGSIZE: i32 = 10040;
+/// Windows `WSA_IO_PENDING`.
+const WSA_IO_PENDING: i32 = 997;
 
 fn recv_error(e: &std::io::Error) -> RecvError {
     use std::io::ErrorKind;
-    if cfg!(windows) && e.raw_os_error() == Some(WSAEMSGSIZE) {
-        return RecvError::Oversized;
+    match e.raw_os_error() {
+        Some(WSAEMSGSIZE) if cfg!(windows) => return RecvError::Oversized,
+        Some(WSA_IO_PENDING) if cfg!(windows) => return RecvError::IoPending,
+        _ => {}
     }
     match e.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset => {
-            RecvError::Timeout
-        }
+        ErrorKind::Interrupted | ErrorKind::ConnectionReset => RecvError::Ignored,
         _ => RecvError::Other,
     }
 }
 
-/// Runs the network loop until `stop` is set. `passes` counts loop passes
-/// (one receive each).
-pub fn run(socket: &UdpSocket, mut ingest: NetIngest, stop: &AtomicBool, passes: &AtomicU64) {
+/// Network loop counters, for tests and diagnostics.
+#[derive(Debug, Default)]
+pub struct NetStats {
+    /// Loop passes (one receive each).
+    pub passes: AtomicU64,
+    /// Stall poll passes.
+    pub polls: AtomicU64,
+    /// Receives that failed with Windows error 997 (module docs): each may
+    /// have lost a datagram. 0 in normal operation.
+    pub io_pending: AtomicU64,
+}
+
+/// Wakes the network thread's blocking receive with a datagram from a
+/// socket of its own. Holding the socket reserves its port, so no other
+/// socket on this host sends from [`Waker::source`].
+#[derive(Debug)]
+pub struct Waker {
+    socket: UdpSocket,
+    to: SocketAddrV4,
+    source: SocketAddrV4,
+    send_failures: AtomicU64,
+}
+
+/// Where wakes for a socket bound to `audio` go: loopback if it is bound to
+/// every interface, else its own address.
+fn wake_target(audio: SocketAddrV4) -> SocketAddrV4 {
+    if audio.ip().is_unspecified() {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, audio.port())
+    } else {
+        audio
+    }
+}
+
+impl Waker {
+    /// A waker for the audio socket bound to `audio`.
+    ///
+    /// # Errors
+    ///
+    /// The socket could not be created.
+    pub fn new(audio: SocketAddrV4) -> io::Result<Self> {
+        let to = wake_target(audio);
+        let socket = UdpSocket::bind((*to.ip(), 0))?;
+        // A wake is dropped rather than waited for.
+        socket.set_nonblocking(true)?;
+        let SocketAddr::V4(source) = socket.local_addr()? else {
+            return Err(io::Error::other("the wake socket is not IPv4"));
+        };
+        Ok(Self {
+            socket,
+            to,
+            source,
+            send_failures: AtomicU64::new(0),
+        })
+    }
+
+    /// The source address of the wakes (the argument of [`run`]).
+    #[must_use]
+    pub fn source(&self) -> SocketAddrV4 {
+        self.source
+    }
+
+    /// Wakes whose send failed. 0 in normal operation.
+    #[must_use]
+    pub fn send_failures(&self) -> u64 {
+        self.send_failures.load(Ordering::Relaxed)
+    }
+
+    /// Sends one wake. A failure is only counted: the next one replaces it,
+    /// and a full receive buffer means data is already waking the loop.
+    pub fn wake(&self) {
+        if self.socket.send_to(&WAKE, self.to).is_err() {
+            self.send_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A waker whose every send fails in the OS: a broadcast address needs
+    /// `SO_BROADCAST`, which is not set. Nothing reaches the network.
+    #[cfg(test)]
+    pub(super) fn undeliverable() -> Self {
+        let mut w = Self::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9)).expect("wake socket");
+        w.to = SocketAddrV4::new(Ipv4Addr::BROADCAST, 9);
+        w
+    }
+}
+
+/// Body of the `lanmixer-wake` thread: a wake every [`WAKE_INTERVAL`] until
+/// `done`, which is set only after the network thread has exited (so a lost
+/// stop wake is made up for).
+pub fn run_wake_timer(waker: &Waker, done: &AtomicBool) {
+    while !done.load(Ordering::Acquire) {
+        std::thread::sleep(WAKE_INTERVAL);
+        waker.wake();
+    }
+}
+
+/// Asks [`run`] to return: sets its stop flag and wakes its receive.
+pub fn request_stop(stop: &AtomicBool, waker: &Waker) {
+    stop.store(true, Ordering::Release);
+    waker.wake();
+}
+
+/// Stops and joins the network thread, then its wake thread, in that order:
+/// the timer keeps waking until the network thread has exited, so a lost
+/// stop wake does not matter. Waits at most [`JOIN_LIMIT`] for the network
+/// thread; `false` means it is still in its receive (no wake reached it)
+/// and was left behind. It ends at the next datagram, and keeps its socket
+/// until then.
+#[must_use]
+pub fn stop_threads(
+    net: Option<JoinHandle<()>>,
+    timer: Option<JoinHandle<()>>,
+    stop: &AtomicBool,
+    done: &AtomicBool,
+    waker: &Waker,
+) -> bool {
+    let mut joined = true;
+    if let Some(h) = net {
+        request_stop(stop, waker);
+        let t = Instant::now();
+        while !h.is_finished() && t.elapsed() < JOIN_LIMIT {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        joined = h.is_finished();
+        if joined {
+            let _ = h.join();
+        }
+    }
+    done.store(true, Ordering::Release);
+    if let Some(h) = timer {
+        let _ = h.join();
+    }
+    joined
+}
+
+/// `datagram` from `src` is a wake from the [`Waker`] at `wake_source`.
+#[inline]
+fn is_wake(datagram: &[u8], src: SocketAddrV4, wake_source: SocketAddrV4) -> bool {
+    datagram == WAKE && src == wake_source
+}
+
+/// Runs the network loop until `stop` is set ([`request_stop`]). `socket`
+/// blocks without a timeout; `wake_source` is [`Waker::source`].
+pub fn run(
+    socket: &UdpSocket,
+    ingest: &mut NetIngest,
+    wake_source: SocketAddrV4,
+    stop: &AtomicBool,
+    stats: &NetStats,
+) {
     let mut buf = [0u8; RECV_BUF_LEN];
     let mut last_poll = 0u64;
     while !stop.load(Ordering::Acquire) {
-        passes.fetch_add(1, Ordering::Relaxed);
+        stats.passes.fetch_add(1, Ordering::Relaxed);
         match socket.recv_from(&mut buf) {
             Ok((n, src)) => {
                 let now = monotonic_ns();
                 let datagram = buf.get(..n).unwrap_or(&[]);
                 match src {
+                    // Only a tick: the gated poll below is all it is for.
+                    SocketAddr::V4(a) if is_wake(datagram, a, wake_source) => {}
                     SocketAddr::V4(a) => {
                         ingest.on_datagram(datagram, *a.ip(), now);
                     }
@@ -211,8 +390,11 @@ pub fn run(socket: &UdpSocket, mut ingest: NetIngest, stop: &AtomicBool, passes:
                 }
             }
             Err(e) => match recv_error(&e) {
-                RecvError::Timeout => {}
+                RecvError::Ignored => {}
                 RecvError::Oversized => ingest.drops.count_malformed(),
+                RecvError::IoPending => {
+                    stats.io_pending.fetch_add(1, Ordering::Relaxed);
+                }
                 RecvError::Other => {
                     // Unexpected and possibly persistent: do not spin.
                     std::thread::sleep(Duration::from_millis(1));
@@ -223,6 +405,7 @@ pub fn run(socket: &UdpSocket, mut ingest: NetIngest, stop: &AtomicBool, passes:
         if now.wrapping_sub(last_poll) >= POLL_INTERVAL_NS {
             ingest.poll(now);
             last_poll = now;
+            stats.polls.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -376,5 +559,267 @@ mod tests {
         ingest.on_datagram(&datagram(0, 8, 0, 0), PEER, 300 * MS);
         assert_eq!(ingest.slots[0].hint_gen, g2);
         assert_eq!(ingest.slots[0].arrival.hint_ns(), 2_000_000);
+    }
+
+    // ------------------------------------------------ the loop and its wake
+
+    /// [`run`] on its own thread, under the no-alloc harness, on a socket
+    /// made by the runtime's `bind_udp`. No timer thread: tests send wakes.
+    struct Loop {
+        audio: SocketAddrV4,
+        waker: Waker,
+        stop: Arc<AtomicBool>,
+        stats: Arc<NetStats>,
+        thread: std::thread::JoinHandle<()>,
+    }
+
+    fn v4(a: SocketAddr) -> SocketAddrV4 {
+        match a {
+            SocketAddr::V4(a) => a,
+            SocketAddr::V6(_) => unreachable!("IPv4 sockets only"),
+        }
+    }
+
+    impl Loop {
+        fn start(mut ingest: NetIngest) -> Self {
+            let socket =
+                crate::server::runtime::bind_udp(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+                    .expect("bind");
+            let audio = v4(socket.local_addr().expect("addr"));
+            let waker = Waker::new(audio).expect("waker");
+            let stop = Arc::new(AtomicBool::new(false));
+            let stats = Arc::new(NetStats::default());
+            let (source, st, counts) = (waker.source(), Arc::clone(&stop), Arc::clone(&stats));
+            let thread = std::thread::spawn(move || {
+                let _ = monotonic_ns();
+                assert_no_alloc(|| run(&socket, &mut ingest, source, &st, &counts));
+            });
+            Self {
+                audio,
+                waker,
+                stop,
+                stats,
+                thread,
+            }
+        }
+
+        fn passes(&self) -> u64 {
+            self.stats.passes.load(Ordering::Relaxed)
+        }
+
+        fn polls(&self) -> u64 {
+            self.stats.polls.load(Ordering::Relaxed)
+        }
+
+        /// Stops the loop with [`request_stop`]; `false` if it does not end
+        /// within 2 s (it is then left behind).
+        fn stop(self) -> bool {
+            request_stop(&self.stop, &self.waker);
+            let ended = wait(|| self.thread.is_finished());
+            if ended {
+                self.thread.join().expect("no allocation in the loop");
+            }
+            ended
+        }
+    }
+
+    fn wait(mut f: impl FnMut() -> bool) -> bool {
+        let t = std::time::Instant::now();
+        while t.elapsed() < Duration::from_secs(2) {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        f()
+    }
+
+    fn local_socket() -> UdpSocket {
+        UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind")
+    }
+
+    #[test]
+    fn wakes_go_to_the_socket_or_to_loopback() {
+        let lan = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 5), 55_101);
+        assert_eq!(wake_target(lan), lan);
+        assert_eq!(
+            wake_target(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 55_101)),
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_101)
+        );
+    }
+
+    #[test]
+    fn recv_errors_are_classified() {
+        if cfg!(windows) {
+            let raw = |n| recv_error(&io::Error::from_raw_os_error(n));
+            assert_eq!(raw(997), RecvError::IoPending);
+            assert_eq!(raw(10040), RecvError::Oversized);
+            assert_eq!(raw(10054), RecvError::Ignored);
+        }
+        // No receive has a timeout, so one is unexpected (and must not spin).
+        for k in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
+            assert_eq!(recv_error(&k.into()), RecvError::Other);
+        }
+    }
+
+    /// The receive has no timeout, so an idle loop stays in it, and a stop
+    /// request alone (no timer, no traffic) gets it out.
+    #[test]
+    fn an_idle_receive_blocks_until_the_stop_wake() {
+        let (_control, ingest, _hints) = rig(1);
+        let l = Loop::start(ingest);
+        assert!(wait(|| l.passes() == 1));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(l.passes(), 1, "the receive returned without data");
+        assert!(l.stop(), "the stop wake did not end the loop");
+    }
+
+    /// A wake runs the time-gated poll and nothing else, however many come
+    /// (a forged source address can do no more than the real waker here).
+    #[test]
+    fn wakes_run_the_gated_poll_and_count_nothing() {
+        let (mut control, ingest, _hints) = rig(1);
+        let l = Loop::start(ingest);
+        let t = std::time::Instant::now();
+        // The first 5 ms of the process clock are inside the gate.
+        let polled = wait(|| {
+            l.waker.wake();
+            std::thread::sleep(WAKE_INTERVAL);
+            l.polls() >= 1
+        });
+        assert!(polled, "a wake runs the poll");
+        // Only a poll can publish the generation, and only wakes drive it.
+        admit(&mut control, 7);
+        assert_eq!(control.telemetry(0).expect("slot").ingest, None);
+        let published = wait(|| {
+            l.waker.wake();
+            std::thread::sleep(WAKE_INTERVAL);
+            control.telemetry(0).expect("slot").ingest.is_some()
+        });
+        assert!(published, "wakes keep the poll running");
+
+        // A flood: many passes, but still at most one poll per interval.
+        let before = l.passes();
+        for _ in 0..20_000 {
+            l.waker.wake();
+        }
+        assert!(wait(|| l.passes() > before + 100), "the flood arrived");
+        let polls = l.polls();
+        let gate = u64::try_from(t.elapsed().as_nanos()).expect("ns") / POLL_INTERVAL_NS + 2;
+        assert!(polls <= gate, "{polls} polls, the gate allows {gate}");
+        let g = control.global_telemetry();
+        assert_eq!((g.malformed, g.unknown_session), (0, 0));
+        assert!(l.stop());
+    }
+
+    /// The wake timer runs until the network thread has exited. This
+    /// "network thread" needs several wakes after the stop, as if the stop
+    /// wake had been lost: only the timer can send them.
+    #[test]
+    fn the_wake_timer_runs_until_the_network_thread_exits() {
+        let socket = local_socket();
+        let audio = v4(socket.local_addr().expect("addr"));
+        let waker = Arc::new(Waker::new(audio).expect("waker"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let st = Arc::clone(&stop);
+        let net = std::thread::spawn(move || {
+            let mut left = 10;
+            while left > 0 {
+                socket.recv(&mut [0u8; 8]).expect("recv");
+                if st.load(Ordering::Acquire) {
+                    left -= 1;
+                }
+            }
+        });
+        let (w, d) = (Arc::clone(&waker), Arc::clone(&done));
+        let timer = std::thread::spawn(move || run_wake_timer(&w, &d));
+        assert!(
+            stop_threads(Some(net), Some(timer), &stop, &done, &waker),
+            "the timer stopped first"
+        );
+    }
+
+    /// Only the waker's exact source with the exact payload is a wake:
+    /// every other datagram is counted as before.
+    #[test]
+    fn only_the_wakers_own_datagram_is_a_wake() {
+        let (mut control, ingest, _hints) = rig(1);
+        let l = Loop::start(ingest);
+        // A client on the same host sending the wake bytes.
+        local_socket().send_to(&WAKE, l.audio).expect("send");
+        // The wake source (forged, say) with other sizes and bytes.
+        for bad in [&b""[..], b"w", b"kw", b"wkw", &[0u8; 40]] {
+            l.waker.socket.send_to(bad, l.audio).expect("send");
+        }
+        // An audio datagram from the wake source is still decoded.
+        let audio = datagram(0, 9, 0, 0);
+        l.waker.socket.send_to(&audio, l.audio).expect("send");
+        let mut counts = (0, 0);
+        wait(|| {
+            let g = control.global_telemetry();
+            counts = (g.malformed, g.unknown_session);
+            counts.0 >= 6 && counts.1 >= 1
+        });
+        assert_eq!(counts, (6, 1));
+        assert!(l.stop());
+    }
+
+    /// Soak for the 997 race (story eaf952): 16 loops with their wake
+    /// timers. Each gets datagrams at random 0 to 20 ms gaps with
+    /// busy-waited timing, so arrivals keep meeting the moments a timed
+    /// receive would expire. Run on Windows with
+    /// `cargo test --release -p lanmixer --lib soak -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "2 minutes on 16 busy threads; run in release"]
+    fn soak_receives_lose_nothing() {
+        const SECS: u64 = 120;
+        let soaks: Vec<_> = (0..16u64)
+            .map(|k| {
+                std::thread::spawn(move || {
+                    let (mut control, ingest, _hints) = rig(1);
+                    let l = Loop::start(ingest);
+                    let done = AtomicBool::new(false);
+                    // No such client_id, so each one counts unknown_session.
+                    let d = datagram(5, 7, 0, 0);
+                    let s = local_socket();
+                    let mut sent = 0u64;
+                    std::thread::scope(|sc| {
+                        sc.spawn(|| run_wake_timer(&l.waker, &done));
+                        let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (k * 7919 + 1);
+                        let mut next = std::time::Instant::now();
+                        let end = next + Duration::from_secs(SECS);
+                        while next < end {
+                            rng ^= rng << 13;
+                            rng ^= rng >> 7;
+                            rng ^= rng << 17;
+                            next += Duration::from_micros(rng % 20_000);
+                            while std::time::Instant::now() < next {
+                                std::hint::spin_loop();
+                            }
+                            s.send_to(&d, l.audio).expect("send");
+                            sent += 1;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                        done.store(true, Ordering::Release);
+                    });
+                    let g = control.global_telemetry();
+                    let io_pending = l.stats.io_pending.load(Ordering::Relaxed);
+                    let passes = l.passes();
+                    assert!(l.stop());
+                    [sent, g.unknown_session, g.malformed, io_pending, passes]
+                })
+            })
+            .collect();
+        let [sent, got, malformed, io_pending, passes] = soaks
+            .into_iter()
+            .map(|h| h.join().expect("soak thread"))
+            .fold([0; 5], |a, b| std::array::from_fn(|i| a[i] + b[i]));
+        eprintln!(
+            "soak: {sent} sent, {got} received, {} lost, {io_pending} x error 997, \
+             {malformed} malformed, {passes} passes",
+            sent.saturating_sub(got)
+        );
+        assert_eq!((got, malformed, io_pending), (sent, 0, 0));
     }
 }
