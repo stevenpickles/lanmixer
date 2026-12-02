@@ -1449,7 +1449,10 @@ their `at`, otherwise the low watermark would already have triggered
   end slightly before or after `at`. After a foreign-generation `Reset`,
   or an event that leaves less notice than a full fade, `R` can pass
   `at` by up to `F·ρ` frames. Those frames belong to the next timeline
-  and are consumed as zeros.
+  and are consumed as zeros. The same holds for an event processed
+  while an earlier fade-out (low watermark or re-buffer) is latched:
+  that fade keeps its timing, and the frames from the event's `at` on
+  are consumed as zeros.
 * **Combining envelopes.** Every fade (gap, concealment, end of
   timeline, fade-in) is an integer level `0…F`, with gain = level/F. The
   applied gain is the minimum of the active levels, divided by `F`. Gains
@@ -1494,7 +1497,10 @@ their `at`, otherwise the low watermark would already have triggered
     `has_point` is required. It then plays through to `at` with the
     fade-out reaching 0 at `at`, and goes Idle or rebinds and goes to
     Priming, exactly as in Streaming (above). A fade-in and the
-    fade-out that overlap combine by minimum (§5.5.2);
+    fade-out that overlap combine by minimum (§5.5.2). When the
+    segment ends inside this first block, the block reports the
+    event's cause (`EndOfStream` or `Reset`), the last change in the
+    block, rather than the final-segment entry;
   * the clock loop stays frozen throughout, because a known final
     segment is pending (§5.6.3). `ρ` comes from the held `δ`;
   * until `W ≥ at`, the stream stays in Priming, and the ordinary
@@ -1503,7 +1509,7 @@ their `at`, otherwise the low watermark would already have triggered
     `at = W` when it pushes the event (§5.3.3), so only a snapshot taken
     before that write can show `W < at`;
   * the exception ends when the stream leaves Priming or applies a
-    `Reset`. A foreign-generation `Reset`, and an event with
+    `Reset`, or on an output device (re)open (§5.6.2). A foreign-generation `Reset`, and an event with
     `at ≤ R + φ`, are handled as in any Priming.
 
   This applies whether the event arrives while the re-buffer fade-out
@@ -1772,7 +1778,12 @@ and makes the loop warble.
     without counting `rebuffers`. This is an ordinary Priming, not one
     entered by a re-buffer: the final-segment exit of §5.3.4 and §5.5.3
     does not apply, so a pending `EndOfStream` or `Reset` discards as in
-    Priming, and the stale tail before it is dropped. The slot does not
+    Priming, and the stale tail before it is dropped. A slot already in a
+    Priming entered by a re-buffer also becomes an ordinary Priming: its
+    held tail is stale after the reopen. A fade-out latched at the reopen
+    (low watermark, re-buffer or end of timeline) is abandoned, without a
+    `rebuffers` or `underrun` count: the device discontinuity has already
+    cut the output, and the new device starts silent. The slot does not
     restart its loop in place. Frames that arrived while no device ran
     are a stale backlog above target. The restarted loop is in
     acquisition, so it could burn the backlog off only at the 2000 ppm
@@ -1889,7 +1900,10 @@ and makes the loop warble.
     following ones until the fade ends, are still in Streaming. While a
     re-buffer fade is latched (§5.5.3), a target change neither
     re-acquires nor leaves a pending re-acquire, and `reacquires` is not
-    counted. The loop otherwise updates as usual in those blocks.
+    counted. A re-acquire left pending by an earlier block (frozen
+    Streaming or Concealing) is not applied in those blocks either; the
+    Priming that ends the fade cancels it (below). The loop otherwise
+    updates as usual in those blocks.
   * **Streaming, loop not frozen:** if the loop is in tracking, it
     returns to acquisition with `I` kept (a *re-acquire*), and it locks
     again by the same criterion. If it is already in acquisition, only
@@ -1928,7 +1942,11 @@ and makes the loop warble.
   (§5.6.2) (*provisional*, Appendix B.1). The final-segment exit after a
   re-buffer (§5.5.3) is not a Start of Streaming: it has no skip, no
   mode change and no reset of loop state, and `ρ` comes from the held
-  `δ`.
+  `δ`. An ordinary Priming exit in a Priming entered by a re-buffer can
+  find a final segment already pending (§5.5.3). It is still a Start of
+  Streaming for the mode rules, but it has no skip, and the loop stays
+  frozen until the stream leaves Streaming, so the mode it starts in
+  has no effect on that segment.
 * **Frozen.** The loop is frozen (no update) in Priming, Concealing,
   Stalled and Idle. In Streaming it is also frozen while a known final
   segment is pending (an `EndOfStream{at}` or same-generation `Reset{at}`

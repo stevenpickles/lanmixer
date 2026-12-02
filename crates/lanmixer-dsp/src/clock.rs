@@ -1832,7 +1832,10 @@ impl SlotClock {
         }
 
         if !frozen && let Some(f) = self.fill {
-            if self.pending_reacquire {
+            // A re-acquire left pending by an earlier frozen or Concealing
+            // block is not applied while a re-buffer fade is latched: the
+            // fade ends in Priming, which cancels it (§5.6.3).
+            if self.pending_reacquire && !out.rebuffer_fade_latched {
                 self.pending_reacquire = false;
                 self.apply_reacquire();
             }

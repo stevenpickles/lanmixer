@@ -1567,6 +1567,35 @@ fn latched_rebuffer_fade_has_no_reacquire_effect() {
 }
 
 #[test]
+fn pending_reacquire_is_not_applied_in_a_latched_rebuffer_fade() {
+    // B = 48: a re-acquire left pending by a frozen block (no arrival
+    // point) must not be applied or counted while a re-buffer fade is
+    // latched; the fade ends in Priming, which cancels it.
+    let mut g = Rig::new();
+    g.b = 48;
+    g.lock();
+    g.stream(10);
+    g.arrival_point = false;
+    g.raise_burst();
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(g.clock.reacquire_pending());
+    g.arrival_point = true;
+    g.shared.publish_burst(30_000_000, 10_000_000);
+    g.fade_latched = true;
+    for _ in 0..2 {
+        g.block(StreamState::Streaming, None, false, false);
+        assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+        assert!(g.clock.reacquire_pending());
+    }
+    g.fade_latched = false;
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(!g.clock.reacquire_pending());
+    g.prime();
+    g.stream(5);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+}
+
+#[test]
 fn fs_in_rebind_exit_block_uses_the_new_rho_nom() {
     // Locked at 48 kHz in and out; a Reset rebinds to 96 kHz while
     // Streaming (fade, then Priming in that block). The Priming exit is

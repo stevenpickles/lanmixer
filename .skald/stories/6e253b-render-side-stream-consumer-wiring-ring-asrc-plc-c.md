@@ -3,9 +3,9 @@ title: "Per-slot SlotRenderer (ring + ASRC + PLC + clock)"
 status: "ready"
 rank: 540
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
-blocked_by: ["0b18ec", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
+blocked_by: ["0b18ec", "5e4660", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-01T21:44:21Z"
+updated_at: "2026-12-01T22:33:49Z"
 ---
 ## Requirements
 
