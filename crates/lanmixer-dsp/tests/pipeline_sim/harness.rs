@@ -38,8 +38,10 @@ pub const RANDOM_P: f64 = 0.02;
 /// Random loss window `[from, to)`, s of arrival time.
 pub const RANDOM_FROM_S: f64 = 15.0;
 pub const RANDOM_TO_S: f64 = 50.0;
-/// Burst loss: every datagram of a capture block completing in
-/// `[at, at + dur)` (the `clock_sim` `Dropout` rule).
+/// Burst loss: every datagram whose first frame is sampled in
+/// `[at, at + dur)` of sender time (`frame_index / fs_in`). Defined by
+/// datagram, not by capture block, so a 20 ms burst always drops data even
+/// with 1024-frame (21.3 ms) capture blocks.
 pub const BURST_AT_S: f64 = 30.0;
 pub const BURST_DUR_S: f64 = 0.020;
 /// Injection from this arrival time on, about one frame in `1/INJECT_P`.
@@ -55,7 +57,8 @@ pub enum Impair {
     None,
     /// 2 % i.i.d. loss per datagram arriving in `[15 s, 50 s)`.
     Random,
-    /// Every datagram captured in `[30 s, 30.020 s)` is lost.
+    /// Every datagram whose first frame is sampled in `[30 s, 30.020 s)` is
+    /// lost.
     Burst,
     /// NaN, ±Inf and ±1e30 samples from 15 s on, no loss.
     Inject,
@@ -326,7 +329,10 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
                 Impair::Random => {
                     (RANDOM_FROM_S..RANDOM_TO_S).contains(&t_s) && irng.uniform() < RANDOM_P
                 }
-                Impair::Burst => d.t_cap >= BURST_AT_S && d.t_cap < BURST_AT_S + BURST_DUR_S,
+                Impair::Burst => {
+                    let t_first = f64::from(d.header.frame_index) / f64::from(cfg.fs_in);
+                    (BURST_AT_S..BURST_AT_S + BURST_DUR_S).contains(&t_first)
+                }
                 Impair::None | Impair::Inject => false,
             };
             let n = usize::from(d.header.frame_count);

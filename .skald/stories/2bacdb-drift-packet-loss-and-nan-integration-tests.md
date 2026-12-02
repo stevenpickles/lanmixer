@@ -1,12 +1,12 @@
 ---
 title: "Drift, packet-loss and NaN integration tests"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "29b102", "42cc2c", "6e253b", "842a4d", "a24577", "aa635f", "c2fa21"]
 assignee: "opus-pipe"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T11:35:53Z"
+updated_at: "2026-12-02T11:51:10Z"
 ---
 ## Requirements
 
@@ -18,20 +18,20 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 Scope set at Gate 1 (Fable): a deterministic, single-threaded, in-process simulation of the real pipeline (encoded datagrams → real `SlotIngest`/`ArrivalClock` → real `Mixer` with the real ASRC). No `AudioPlayback`, mock device, sockets or threads (those are 5380bb and 9e8f77).
 
-- [ ] Harness in `crates/lanmixer-dsp/tests/pipeline_sim/`: `SlotTable` split three ways, one admitted client, real `SlotIngest` + `poll` (5 ms grid), `ArrivalClock`, and `Mixer` (2 channels, 48 kHz). Datagrams go through `packet::encode` → `decode` → `on_datagram`. Every `process` call runs under `assert_no_alloc`
-- [ ] Timing reuses the `clock_sim` generator (`rng.rs` via `#[path]`; same stream order, cell names, and seeds 1..=20 XOR FNV-1a(name)). Jitter is exponential: 0.6 ms p99 arrival per capture block, 0.1 ms p99 per render block. Impairments draw from a separate RNG stream, so timing draws equal those of `clock_sim`
-- [ ] Scenarios: +100 ppm, −100 ppm, ramp −30 ppm + 0.3 ppm/s (48→48), 44.1→48 and 96→48 at +100 ppm. Each runs 60 s
-- [ ] Loss-free control (seeds 1..=3, six cells): TH-6 to TH-12, `rebuffers == 0`, `reacquires == 0`, using the `clock_sim` checkers and masks (not re-implemented). Report max |Δδ| against `clock_sim` for the same cell and seed
-- [ ] Random loss: 2 % i.i.d. per datagram from 15 s to 50 s. Asserts: TH-9 on every block; TH-13 (every output sample finite and ≤ 10^(C/20)); TH-14 on a DC 0.5 signal (per-frame |Δ| ≤ 0.5/F plus the kernel DC tolerance of `render_continuity::th14_dc`), with `render_faults == 0`; every Concealing entry starts no earlier than an injected loss and no later than `target_ms + T_block` after it; TH-15 after the last loss (fill within ±0.5 ms within 5 s and staying there; |δ| below its mode's clamp from the first loss); `lost` equals the injected frame count when `timeline_reset == 0`
-- [ ] Burst loss: every datagram captured in [30 s, 30.020 s) is dropped. Asserts at least one underrun, all attributable as above; TH-9, TH-13, TH-14; TH-15 from the first accepted datagram after the burst. Reports `rebuffers` and `reacquires` without asserting them
-- [ ] Injection: NaN, ±Inf and ±1e30 samples at seeded positions (about 1 in 1000 frames) from 15 s, no loss. Asserts TH-13 at the Mixer output, published limiter gain reduction > 0, and `underrun`, `rebuffers`, `reacquires`, `render_faults` all 0
-- [ ] Loop-driven TH-1 and TH-2: 997 Hz and 19 kHz at −1 dBFS (f64 sine cast to f32), for 48 kHz + 100 ppm → 48 and 44.1 → 48, blocks 480/480, loss-free, 20 seeds. Strip gain −6 dB; assert limiter gain reduction is 0 over the window. Analyse the last 2^20 output frames; assert the window starts ≥ 5 s after the lock switch. `f0` = true output frequency `f·(1 + d)`. `thd_n_db_notch(±2 Hz)` ≤ −100 dB (997 Hz) and ≤ −90 dB (19 kHz); `close_in_dbc(2 Hz)` ≤ −80 dBc and ≤ −54 dBc
-- [ ] Default debug run (`cargo test`): seed 1 of the control (48 kHz +100 ppm, 480/480), one run of each impairment kind, and one TH-1 case. The binary takes ≤ 60 s wall; state the measurement in the handoff
-- [ ] `#[ignore]` release set, run by a new `pipeline-sim` job in `ci.yml` (windows-latest and ubuntu-latest, added to `ci-ok`): 20 seeds × 5 scenarios × 3 impairment kinds × six cells {48/48, 128/128, 480/480, 1024/1024, 48/1024, 1024/48}, plus the TH-1/TH-2 set. ≤ 5 min per OS; if not, the PR job keeps 480/480, 48/1024 and 1024/48 and the handoff says so
-- [ ] `#[ignore]` manual tests: the full 16-cell set (run once in release on Windows and Linux, table in the handoff) and a 1 h run (TH-16)
-- [ ] Two same-platform runs give byte-identical report text. The `clock_sim` report is byte-identical before and after
-- [ ] Stop rule: any threshold failure not traced to a harness bug gets a `--kind question` note with worst cases, and the story stops unmerged. No retuning, threshold edits or seed swapping
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`; no new dependencies
+- [x] Harness in `crates/lanmixer-dsp/tests/pipeline_sim/`: `SlotTable` split three ways, one admitted client, real `SlotIngest` + `poll` (5 ms grid), `ArrivalClock`, and `Mixer` (2 channels, 48 kHz). Datagrams go through `packet::encode` → `decode` → `on_datagram`. Every `process` call runs under `assert_no_alloc`
+- [x] Timing reuses the `clock_sim` generator (`rng.rs` via `#[path]`; same stream order, cell names, and seeds 1..=20 XOR FNV-1a(name)). Jitter is exponential: 0.6 ms p99 arrival per capture block, 0.1 ms p99 per render block. Impairments draw from a separate RNG stream, so timing draws equal those of `clock_sim`
+- [x] Scenarios: +100 ppm, −100 ppm, ramp −30 ppm + 0.3 ppm/s (48→48), 44.1→48 and 96→48 at +100 ppm. Each runs 60 s
+- [x] Loss-free control (seeds 1..=3, six cells): TH-6 to TH-12, `rebuffers == 0`, `reacquires == 0`, using the `clock_sim` checkers and masks (not re-implemented). Report max |Δδ| against `clock_sim` for the same cell and seed
+- [x] Random loss: 2 % i.i.d. per datagram from 15 s to 50 s. Asserts: TH-9 on every block; TH-13 (every output sample finite and ≤ 10^(C/20)); TH-14 on a DC 0.5 signal (per-frame |Δ| ≤ 0.5/F plus the kernel DC tolerance of `render_continuity::th14_dc`), with `render_faults == 0`; every Concealing entry after the §5.11 10 s warm-up starts no earlier than an injected loss and no later than `target_ms + T_block` after it; TH-15 after the last loss (fill within ±0.5 ms within 5 s and staying there; |δ| below its mode's clamp from the first loss); `lost` equals the injected frame count when `timeline_reset == 0`
+- [x] Burst loss: every datagram whose first frame is sampled in [30 s, 30.020 s) (`frame_index / fs_in`) is dropped. Asserts at least one datagram dropped and `lost` = injected datagrams (gaps filled with exactly the lost frames); every Concealing entry after the 10 s warm-up attributable as above; TH-9, TH-13, TH-14; TH-15 from the first accepted datagram after the burst when the burst caused an underrun. Reports underrun counts, `rebuffers` and `reacquires` without asserting them (human-approved change, 2026-12-02)
+- [x] Injection: NaN, ±Inf and ±1e30 samples at seeded positions (about 1 in 1000 frames) from 15 s, no loss. Asserts TH-13 at the Mixer output, published limiter gain reduction > 0, and `underrun` (after the §5.11 10 s warm-up, as TH-12; warm-up entries reported), `rebuffers`, `reacquires`, `render_faults` all 0
+- [x] Loop-driven TH-1 and TH-2: 997 Hz and 19 kHz at −1 dBFS (f64 sine cast to f32), for 48 kHz + 100 ppm → 48 and 44.1 → 48, blocks 480/480, loss-free, 20 seeds. Strip gain −6 dB; assert limiter gain reduction is 0 over the window. Analyse the last 2^20 output frames; assert the window starts ≥ 5 s after the lock switch. `f0` = true output frequency `f·(1 + d)`. `thd_n_db_notch(±2 Hz)` ≤ −100 dB (997 Hz) and ≤ −85 dB (19 kHz, loop-driven; human-approved 2026-12-02); `close_in_dbc(2 Hz)` ≤ −80 dBc and ≤ −54 dBc
+- [x] Default debug run (`cargo test`): seed 1 of the control (48 kHz +100 ppm, 480/480), one run of each impairment kind, and one TH-1 case. The binary takes ≤ 60 s wall; state the measurement in the handoff
+- [x] `#[ignore]` release set, run by a new `pipeline-sim` job in `ci.yml` (windows-latest and ubuntu-latest, added to `ci-ok`): 20 seeds × 5 scenarios × 3 impairment kinds × six cells {48/48, 128/128, 480/480, 1024/1024, 48/1024, 1024/48}, plus the TH-1/TH-2 set. ≤ 5 min per OS; if not, the PR job keeps 480/480, 48/1024 and 1024/48 and the handoff says so
+- [x] `#[ignore]` manual tests: the full 16-cell set (run once in release on Windows and Linux, table in the handoff) and a 1 h run (TH-16)
+- [x] Two same-platform runs give byte-identical report text. The `clock_sim` report is byte-identical before and after
+- [x] Stop rule: any threshold failure not traced to a harness bug gets a `--kind question` note with worst cases, and the story stops unmerged. No retuning, threshold edits or seed swapping
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`; no new dependencies
 
 ## Gate 1 decisions (Fable)
 
@@ -78,3 +78,13 @@ Timings: debug default run 9.7 s (binary, 16.3 s under load); release set 38 s o
 
 ## [opus-pipe] 2026-12-02 11:35 UTC · decision
 Relayed by the coordinator as a HUMAN DECISION (2026-12-01; recorded by opus-pipe, not authored by the human). F1, TH-2 loop-driven: the ASRC-only TH-2 stays at -90 dB (fixed-rho test, passes at about -106 dB). The clock-loop-driven 19 kHz THD+N limit (thd_n_db_notch, +/-2 Hz) is -85 dB; the 997 Hz TH-1 limit and both close-in limits are unchanged. Evidence: worst -89.12 dB (44.1k +100 ppm, 480/480, seed 10); rho sequence equal to clock_sim; ASRC-alone replay bit-exact; -107.61 dB at fixed rho. SPEC §5.11 and B.1 are edited in this story under this decision. F2 and F3 (coordinator decisions): the burst drops every datagram whose first frame is sampled in [30 s, 30.020 s), no 'at least one underrun' assertion, attribution and TH-15 as for random loss; the §5.11 10 s warm-up applies to the underrun assertions of the impairment runs (as TH-12).
+
+## [claude] 2026-12-02 11:39 UTC · decision
+Human decision made directly in the orchestrator session on 2026-12-02 (AskUserQuestion: 'Yes, approve all three'), recorded by claude: (1) SPEC §5.11 TH-2 gets a separate clock-loop-driven 19 kHz limit of -85 dB (thd_n_db_notch ±2 Hz); the fixed-ratio ASRC limit stays -90 dB; TH-1 and close-in limits unchanged; B.1 evidence row added. (2) SPEC §7 M1 no longer claims a 20 ms burst necessarily enters Concealing; the burst is defined by datagram first-frame time in [30 s, 30.020 s); underruns are reported, not asserted. (3) Harness assertions changed accordingly; Concealing entries in the §5.11 10 s warm-up are excluded from the impairment-run underrun assertions (as TH-12), reported only. This answers the open question on this story.
+
+## [claude] 2026-12-02 11:40 UTC · decision
+Answers Q1 [opus-pipe] 2026-12-02 05:08 UTC · STOP RULE: threshold and acceptance failures in the release set; the story stays in progress, unmerged. Nothing was retuned, no threshold was edited, no seed was swapped. The failing assertions are committed as they are (release set and manual set are `#[ignore]`; the default debug run passes).
+Answered by the human directly in the orchestrator session (2026-12-02): approve all three — loop-driven TH-2 limit -85 dB (fixed-ratio -90 dB unchanged); burst defined by datagram first-frame time, underruns reported not asserted; §5.11 10 s warm-up excluded from impairment-run underrun assertions. See the decision note.
+
+## [claude] 2026-12-02 11:51 UTC · handoff
+Handoff (claude, after the human-approved F1-F3 changes). Changes: checks.rs — loop-driven TH-2 limit -85 dB; warm-up (<10 s) underrun and unattributed-entry counts reported, not asserted; burst underruns reported; burst TH-15 asserted only when the burst caused an underrun after warm-up. harness.rs — burst drops every datagram whose first frame (frame_index/fs_in) is in [30 s, 30.020 s). SPEC §5.11 TH-2 row (-85 dB loop-driven, -90 dB fixed ratio), §7 M1 item 5 burst/warm-up wording, new B.1 'Loop-driven TH-2' row. Results (Windows release, seeds 1-20, 6 cells x 5 scenarios): control 90/90 (max |d delta| vs clock_sim 0 ppm); random loss 600/600; burst loss 600/600 (every run loses 20-23 datagrams; underruns 0-2 reported); injection 600/600 (TH-13 |out|/ceiling 1.0000, GR published >= 12.16 dB, 0 underruns after warm-up); tones 40/40 (worst TH-2 -89.12 dB, 44.1k seed 10; next -91.45 dB). Failures: none. Manual set (16 cells, 1 h TH-16, tone isolation): pass on Windows (78 s) and Linux Docker. Timings: release set 31 s test time on Windows (32 threads); 130 s test time (153 s incl. build) on Linux Docker --cpus 4, within the 5 min budget, all six cells kept. Debug default run: about 16-18 s for the pipeline_sim binary in the workspace run. fmt, clippy -D warnings, doc -D warnings, debug workspace tests: pass, all --locked. SPEC follow-ups from Gate 1 decision 6 remain tracked in 30bf95 (pipeline_sim location wording).
