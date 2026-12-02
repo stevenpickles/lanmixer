@@ -1,12 +1,12 @@
 ---
 title: "Per-slot SlotRenderer (ring + ASRC + PLC + clock)"
-status: "review"
-rank: 10
+status: "done"
+rank: 250
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "5e4660", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
 assignee: "opus-render"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-02T02:33:08Z"
+updated_at: "2026-12-02T02:43:28Z"
 ---
 ## Requirements
 
@@ -246,3 +246,6 @@ The heap buffers are as before:
 8. (new) `W_low` has no margin for δ. With δ > 0 the fade after a block that left exactly `W_low` needs up to a frame or two past W. So §5.5.1 and §5.5.3's "guarantees a full 2 ms fade" are false as worded. The renderer reads zeros past W for those last frames (gain ≤ 2/F). The SPEC should either state that or add a margin of about `ceil(δ_max·(B + F)) + 1` frames to `W_low`.
 
 Verification with `--locked`: fmt; clippy `-D warnings`; doc `-D warnings`; 449 tests passing in debug and in release.
+
+## [fable] 2026-12-02 02:43 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 fixed (0 faults at 0/±100/+400 ppm; zeros path never > 1 frame short in probes, audio deviation ≤ 1.4e-7); N1-N6 resolved; 470 tests on merge with dev. Non-blocking: c8af7c.
