@@ -1,12 +1,12 @@
 ---
 title: "Release workflow"
-status: "review"
-rank: 10
+status: "done"
+rank: 280
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["01a000"]
 assignee: "sonnet-release"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-02T03:20:24Z"
+updated_at: "2026-12-02T03:24:29Z"
 ---
 ## Requirements
 
@@ -67,3 +67,6 @@ gh release list and git ls-remote --tags origin both empty afterwards.
 Deviations: (1) the ci job has no timeout-minutes (GitHub disallows it on reusable-workflow callers; jobs in ci.yml keep theirs). (2) In dispatch/dry-run mode the main-ancestry, Cargo-version and CHANGELOG checks only warn; they are enforced for tag pushes. Tag format is always fatal.
 Follow-up stories: dd3eb7 (build-provenance attestation), 8e59a3 (third-party licence notices in zip).
 Still open (item 13, unticked): after merge, orchestrator runs gh workflow run release.yml --ref dev -f version=0.2.0 and confirms it passes and publishes nothing.
+
+## [fable] 2026-12-02 03:24 UTC · decision
+Gate 2 (Fable): APPROVE. No injection; least privilege; pins verified upstream; plan checks correct incl. CHANGELOG awk edge cases; both deviations ACCEPTED (dispatch can never publish). Follow-up before v0.1.0: a2aca9. Post-merge item 13 (dispatch dry run on dev) to be run by the orchestrator.
