@@ -145,10 +145,16 @@ impl std::error::Error for RunError {
 
 /// Requests a stop; cheap to clone and safe to call from a signal handler
 /// thread.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StopSignal(Arc<AtomicBool>);
 
 impl StopSignal {
+    /// A signal not yet raised.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Asks the server to stop (idempotent).
     pub fn stop(&self) {
         self.0.store(true, Ordering::Release);
@@ -284,6 +290,14 @@ fn bind_udp(addr: SocketAddrV4) -> Result<UdpSocket, StartError> {
     if let Err(e) = socket.set_recv_buffer_size(UDP_RCVBUF) {
         warn!(error = %e, "network.audio_port: SO_RCVBUF of 1 MiB not set");
     }
+    match socket.recv_buffer_size() {
+        Ok(n) if n < UDP_RCVBUF => warn!(
+            granted = n,
+            "network.audio_port: SO_RCVBUF is below the requested 1 MiB"
+        ),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "network.audio_port: SO_RCVBUF not readable"),
+    }
     socket.bind(&SockAddr::from(addr)).map_err(err)?;
     socket
         .set_read_timeout(Some(net::RECV_TIMEOUT))
@@ -334,6 +348,27 @@ impl Server {
     ///
     /// [`StartError`], naming the config key.
     pub fn bind(config: &Config) -> Result<Self, StartError> {
+        Self::bind_with_stop(config, StopSignal::new())
+    }
+
+    /// [`Server::bind`] with a stop signal created by the caller, so a
+    /// handler installed before binding (Ctrl-C during startup) still
+    /// stops the server: [`Server::run`] then shuts down at once.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`], naming the config key.
+    pub fn bind_with_stop(config: &Config, stop: StopSignal) -> Result<Self, StartError> {
+        Self::bind_inner(config, stop, None)
+    }
+
+    /// The common body; `factory` replaces the config's device (a test
+    /// seam).
+    fn bind_inner(
+        config: &Config,
+        stop: StopSignal,
+        factory: Option<DeviceFactory>,
+    ) -> Result<Self, StartError> {
         // Decision 5: the time base starts before any runtime thread.
         let _ = monotonic_ns();
         let cfg = config.server.as_ref().ok_or(StartError::NotServer)?;
@@ -359,7 +394,10 @@ impl Server {
         );
         let audio_addr = local_v4(udp.local_addr(), SocketAddrV4::new(ip, cfg.audio_port));
 
-        let (mut factory, device_key) = device_factory(cfg)?;
+        let (mut factory, device_key) = match factory {
+            Some(f) => (f, "server.wav.path"),
+            None => device_factory(cfg)?,
+        };
         let fs_out = Arc::new(AtomicU32::new(0));
         let stream = factory().map_err(|message| StartError::Device {
             key: device_key,
@@ -373,7 +411,7 @@ impl Server {
         fs_out.store(fs, Ordering::Release);
 
         let shared = Arc::new(Shared {
-            stop: StopSignal(Arc::new(AtomicBool::new(false))),
+            stop,
             net_stop: AtomicBool::new(false),
             fs_out: Arc::clone(&fs_out),
             lost: AtomicBool::new(false),
@@ -657,22 +695,155 @@ impl Drop for ServerHandle {
 /// then [`Server::run`] on this (the main) thread. Returns the exit code
 /// (0, or 1 for a start or shutdown error, which is written to `err`).
 pub fn run_cli(config: &Config, err: &mut dyn std::io::Write) -> u8 {
-    let server = match Server::bind(config) {
+    // The handler goes in first, so a Ctrl-C (or SIGTERM) during startup
+    // still stops the server cleanly and finalizes the WAV.
+    let stop = StopSignal::new();
+    let on_signal = stop.clone();
+    if let Err(e) = ctrlc::set_handler(move || on_signal.stop()) {
+        warn!(error = %e, "Ctrl-C handler not installed");
+    }
+    exit_code(Server::bind_with_stop(config, stop), err)
+}
+
+/// Runs a bound server to its exit code: 1 (with the error on `err`) for
+/// a start or shutdown error, else 0.
+fn exit_code(bound: Result<Server, StartError>, err: &mut dyn std::io::Write) -> u8 {
+    let server = match bound {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
             return 1;
         }
     };
-    let stop = server.stop_signal();
-    if let Err(e) = ctrlc::set_handler(move || stop.stop()) {
-        warn!(error = %e, "Ctrl-C handler not installed");
-    }
     match server.run() {
         Ok(()) => 0,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Network, Role, WavConfig};
+    use lanmixer_audio::{DeviceInfo, PlaybackCallback, StreamFormat};
+    use std::collections::BTreeMap;
+
+    /// A started-and-idle playback stream whose `stop` can fail, like a
+    /// WAV sink whose finalize fails.
+    struct Stub {
+        callback: Option<PlaybackCallback>,
+        fail_stop: bool,
+    }
+
+    impl DeviceInfo for Stub {
+        fn name(&self) -> &str {
+            "stub"
+        }
+        fn id(&self) -> &str {
+            "stub"
+        }
+        fn is_default(&self) -> bool {
+            false
+        }
+    }
+
+    impl AudioPlayback for Stub {
+        fn format(&self) -> lanmixer_audio::StreamFormat {
+            StreamFormat {
+                sample_rate: 48_000,
+                channels: 2,
+            }
+        }
+        fn period_frames(&self) -> u32 {
+            480
+        }
+        fn start(&mut self, callback: PlaybackCallback) -> Result<(), AudioError> {
+            self.callback = Some(callback);
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), AudioError> {
+            // The callback is dropped here (the trait contract), so the
+            // Mixer goes home before the error is reported.
+            self.callback = None;
+            if self.fail_stop {
+                Err(AudioError::Io(std::io::Error::other("finalize failed")))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn stub_factory(fail_stop: bool) -> DeviceFactory {
+        Box::new(move || {
+            Ok(Box::new(Stub {
+                callback: None,
+                fail_stop,
+            }) as Box<dyn AudioPlayback>)
+        })
+    }
+
+    fn config() -> Config {
+        Config {
+            role: Role::Server,
+            network: Network {
+                bind_ip: Ipv4Addr::LOCALHOST,
+                dscp_ef: false,
+            },
+            server: Some(ServerConfig {
+                control_port: 0,
+                audio_port: 0,
+                mdns_enabled: false,
+                output_device: "default".to_owned(),
+                output_backend: OutputBackend::Wav,
+                target_latency_ms: None,
+                max_clients: 1,
+                master_gain_db: 0.0,
+                limiter_ceiling_db: -0.3,
+                api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_102),
+                clients: BTreeMap::new(),
+                wav: Some(WavConfig {
+                    path: "unused.wav".to_owned(),
+                    sample_rate: 48_000,
+                    block_frames: 480,
+                }),
+            }),
+            client: None,
+        }
+    }
+
+    /// Runs a server whose stop was requested before `run` (as a Ctrl-C
+    /// during startup would) and returns the exit code and stderr.
+    fn run_to_exit(fail_stop: bool) -> (u8, String) {
+        let stop = StopSignal::new();
+        stop.stop();
+        let bound = Server::bind_inner(&config(), stop, Some(stub_factory(fail_stop)));
+        let mut err = Vec::new();
+        let code = exit_code(bound, &mut err);
+        (code, String::from_utf8(err).unwrap_or_default())
+    }
+
+    #[test]
+    fn a_failing_device_stop_is_a_run_error_and_exit_1() {
+        let (code, err) = run_to_exit(true);
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("server.wav.path: output device stop failed") && err.contains("finalize"),
+            "{err}"
+        );
+        assert_eq!(run_to_exit(false), (0, String::new()));
+    }
+
+    #[test]
+    fn a_stop_before_run_still_shuts_down_cleanly() {
+        let stop = StopSignal::new();
+        let server =
+            Server::bind_inner(&config(), stop.clone(), Some(stub_factory(false))).expect("bind");
+        stop.stop();
+        let t = Instant::now();
+        assert!(server.run().is_ok());
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 }

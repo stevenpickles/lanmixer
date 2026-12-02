@@ -8,8 +8,9 @@
 //!
 //! The per-datagram path ([`NetIngest::on_datagram`]) and the poll pass
 //! ([`NetIngest::poll`]) do not allocate, lock or log; a test runs both
-//! under the no-alloc harness. Errors from `recv_from` (the timeout, or a
-//! Windows `WSAECONNRESET`) are ignored and never logged.
+//! under the no-alloc harness. Errors from `recv_from` are never logged:
+//! the timeout and a Windows `WSAECONNRESET` are ignored, an oversized
+//! datagram (Windows `WSAEMSGSIZE`) counts `malformed`.
 //!
 //! Telemetry: the slot's ingest counters are published after every
 //! [`SlotIngest::on_datagram`], whatever its outcome, and after every
@@ -161,6 +162,35 @@ impl NetIngest {
     }
 }
 
+/// How the loop treats a `recv_from` error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecvError {
+    /// The 5 ms timeout, or an ICMP-triggered reset (Windows
+    /// `WSAECONNRESET`): nothing to do.
+    Timeout,
+    /// A datagram larger than the buffer (Windows `WSAEMSGSIZE`, 10040;
+    /// other OSes truncate it and decode rejects it). §4.B.3: `malformed`.
+    Oversized,
+    /// Anything else.
+    Other,
+}
+
+/// Windows `WSAEMSGSIZE`.
+const WSAEMSGSIZE: i32 = 10040;
+
+fn recv_error(e: &std::io::Error) -> RecvError {
+    use std::io::ErrorKind;
+    if cfg!(windows) && e.raw_os_error() == Some(WSAEMSGSIZE) {
+        return RecvError::Oversized;
+    }
+    match e.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset => {
+            RecvError::Timeout
+        }
+        _ => RecvError::Other,
+    }
+}
+
 /// Runs the network loop until `stop` is set. `passes` counts loop passes
 /// (one receive each).
 pub fn run(socket: &UdpSocket, mut ingest: NetIngest, stop: &AtomicBool, passes: &AtomicU64) {
@@ -180,15 +210,14 @@ pub fn run(socket: &UdpSocket, mut ingest: NetIngest, stop: &AtomicBool, passes:
                     SocketAddr::V6(_) => ingest.drops.count_unknown_session(),
                 }
             }
-            Err(e) => {
-                if !matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) {
-                    // Not the timeout (e.g. WSAECONNRESET): do not spin.
+            Err(e) => match recv_error(&e) {
+                RecvError::Timeout => {}
+                RecvError::Oversized => ingest.drops.count_malformed(),
+                RecvError::Other => {
+                    // Unexpected and possibly persistent: do not spin.
                     std::thread::sleep(Duration::from_millis(1));
                 }
-            }
+            },
         }
         let now = monotonic_ns();
         if now.wrapping_sub(last_poll) >= POLL_INTERVAL_NS {

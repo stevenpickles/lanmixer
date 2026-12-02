@@ -385,11 +385,15 @@ fn raw_socket_session_writes_the_tone_to_the_wav() {
     let secs = tone.len() as f64 / f64::from(FS);
     assert!(secs >= 2.0, "tone ran for {secs:.2} s");
     // The clock loop is still acquiring in the first second (its trim
-    // shows as a few hundred ppm of pitch); judge the pitch on the second
-    // half, the level on the whole run.
+    // shows as a few hundred ppm of pitch): check the second half and the
+    // whole run, and the level on the whole run.
     let f_all = pitch_hz(tone);
     let f = pitch_hz(&tone[tone.len() / 2..]);
     assert!((f - TONE_HZ).abs() < 1.0, "pitch {f:.2} Hz");
+    assert!(
+        (f_all - TONE_HZ).abs() < 1.0,
+        "whole-run pitch {f_all:.2} Hz"
+    );
     let rms = (tone.iter().map(|s| f64::from(s * s)).sum::<f64>() / tone.len() as f64).sqrt();
     let level_db = 20.0 * (rms * std::f64::consts::SQRT_2 / f64::from(AMP)).log10();
     eprintln!(
@@ -427,10 +431,11 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
     stop(h);
 }
 
-/// Windows `SO_RCVTIMEO` granularity: the idle loop still passes at least
-/// every 20 ms on average.
+/// `SO_RCVTIMEO` granularity: the idle loop passes at least every 20 ms
+/// on average (35 ms on Windows, where the 5 ms timeout costs one or two
+/// 15.6 ms timer ticks at default resolution; Gate 2 decision on 0a9415).
 #[test]
-fn idle_network_loop_period_is_at_most_20_ms() {
+fn idle_network_loop_period_is_bounded() {
     let (h, _) = start("idle", 1);
     std::thread::sleep(Duration::from_millis(100));
     let (p0, t0) = (h.stats().network_passes, Instant::now());
@@ -440,7 +445,8 @@ fn idle_network_loop_period_is_at_most_20_ms() {
     assert!(passes > 0);
     let period_ms = dt.as_secs_f64() * 1000.0 / passes as f64;
     eprintln!("idle network loop: {passes} passes, {period_ms:.2} ms each");
-    assert!(period_ms <= 20.0, "idle period {period_ms:.2} ms");
+    let bound_ms = if cfg!(windows) { 35.0 } else { 20.0 };
+    assert!(period_ms <= bound_ms, "idle period {period_ms:.2} ms");
     stop(h);
 }
 
@@ -472,6 +478,120 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
         st.service_passes >= 30,
         "{} service passes",
         st.service_passes
+    );
+    stop(h);
+}
+
+/// Datagrams over the 1500 B receive buffer count as `malformed` (§4.B.3)
+/// and do not slow the loop (Windows reports them as `WSAEMSGSIZE`).
+#[test]
+fn oversized_datagrams_count_malformed_without_stalling() {
+    let (h, _) = start("oversize", 1);
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    udp.send_to(&[0u8; 2000], h.audio_addr()).unwrap();
+    let one = wait_for(Duration::from_secs(3), || {
+        h.telemetry().filter(|s| s.global.malformed >= 1)
+    });
+    assert_eq!(one.expect("counted").global.malformed, 1);
+
+    // A burst: every one is counted, promptly.
+    // Small enough for a capped Linux receive buffer (rmem_max).
+    const N: u64 = 40;
+    let t = Instant::now();
+    for _ in 0..N {
+        udp.send_to(&[0u8; 2000], h.audio_addr()).unwrap();
+    }
+    let s = wait_for(Duration::from_secs(3), || {
+        h.telemetry().filter(|s| s.global.malformed > N)
+    });
+    let took = t.elapsed();
+    assert_eq!(s.expect("burst counted").global.malformed, 1 + N);
+    eprintln!("{N} oversized datagrams counted by the next 1 Hz sample ({took:?})");
+    stop(h);
+}
+
+/// A client that floods pings and never reads its pongs fills the out-buffer
+/// and is closed at once (not after the 2 s send deadline); its slot frees.
+#[test]
+fn a_non_reading_ping_flooder_is_closed_and_its_slot_freed() {
+    let (h, _) = start("flood", 1);
+    let mut c = Client::connect(h.control_addr());
+    c.hello(UUID_A, "flooder");
+    let w = c.welcome().expect("welcome");
+    let mut batch = Vec::new();
+    for seq in 0..200u32 {
+        let ping = ControlMessage::Ping(Ping {
+            seq,
+            client_monotonic_us: u64::from(seq),
+            last_rtt_us: None,
+        });
+        batch.extend_from_slice(&encode_frame(&ping).unwrap());
+    }
+    c.stream
+        .set_write_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let t = Instant::now();
+    let mut sent = 0usize;
+    let closed_after = loop {
+        match c.stream.write(&batch) {
+            Ok(n) => sent += n,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => break t.elapsed(),
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "never closed ({sent} B sent)"
+        );
+    };
+    eprintln!("flooder closed after {sent} B in {closed_after:?}");
+    // On Windows the kernel buffers are small, so a close before the 2 s send
+    // deadline shows the overflow closed it. Linux buffers several MB first.
+    if cfg!(windows) {
+        assert!(
+            closed_after < Duration::from_millis(1500),
+            "closed after {closed_after:?}"
+        );
+    }
+    let (_c2, w2) = admitted(h.control_addr(), UUID_B, "after-flood");
+    assert_eq!(w2.client_id, w.client_id);
+    stop(h);
+}
+
+/// A peer that keeps the connection open (and keeps sending) after its
+/// goodbye is dropped about 1 s after the close starts.
+#[test]
+fn a_peer_that_never_closes_after_goodbye_is_dropped_in_about_1_s() {
+    let (h, _) = start("linger", 1);
+    let mut c = Client::connect(h.control_addr());
+    c.hello(UUID_A, "linger");
+    let w = c.welcome().expect("welcome");
+    c.send(&ControlMessage::Goodbye(Goodbye {
+        reason: GoodbyeReason::Shutdown,
+        session_id: Some(w.session_id),
+        message: None,
+    }));
+    let t = Instant::now();
+    // The server half-closes at once (EOF here) but drains until we close.
+    assert_eq!(c.recv(), None);
+    let ping = encode_frame(&ControlMessage::Ping(Ping {
+        seq: 0,
+        client_monotonic_us: 0,
+        last_rtt_us: None,
+    }))
+    .unwrap();
+    let dropped_after = loop {
+        if c.stream.write_all(&ping).is_err() {
+            break t.elapsed();
+        }
+        assert!(t.elapsed() < Duration::from_secs(4), "never dropped");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    eprintln!("lingering peer dropped after {dropped_after:?}");
+    assert!(
+        dropped_after >= Duration::from_millis(900) && dropped_after < Duration::from_millis(2000),
+        "dropped after {dropped_after:?}"
     );
     stop(h);
 }

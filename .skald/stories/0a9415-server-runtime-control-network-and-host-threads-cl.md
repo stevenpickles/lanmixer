@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-server"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T13:47:05Z"
+updated_at: "2026-12-02T14:18:36Z"
 ---
 ## Requirements
 
@@ -22,7 +22,7 @@ Split from 9e8f77 at Gate 1 (Fable). Server runtime: control I/O thread around t
 - [x] 1 Hz `summary_line` logged from the control thread; the handle exposes the latest telemetry sample
 - [x] Host loop: 10 ms `service` and 1 s reopen while no device is open; WAV open failure exits 1 naming `server.wav.path`; the WAV finalize error is logged (decision 9)
 - [x] `lanmixer --config <server.toml>` runs; Ctrl-C (`ctrlc` crate) finalizes the WAV; `tests/config_cli.rs` updated (no "runtime not implemented"); `ctrlc` passes cargo-deny and is added to SPEC §9
-- [x] Windows `SO_RCVTIMEO` granularity: assert the idle network-loop period ≤ 20 ms
+- [x] `SO_RCVTIMEO` granularity: assert the idle network-loop period ≤ 35 ms on Windows, ≤ 20 ms elsewhere (average over 1 s; Windows bound relaxed at Gate 2, human decision 2026-12-02 relayed by the orchestrator; timer resolution deferred to 1655a2)
 - [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 ## Gate 1 decisions (Fable, from the 9e8f77 split; shared by the session manager, server runtime, client runtime and 9e8f77)
 
@@ -74,11 +74,11 @@ Implemented the server runtime in `crates/lanmixer/src/server/runtime.rs`, `runt
 - Mutants on `net.rs`, each caught: no publish after `Dropped`, no publish after `poll`, no hint on the datagram path or the poll path.
 - `tests/server_runtime.rs` (7): binds only `bind_ip` with real ports and `device_rate`; bind conflicts name `network.control_port` / `network.audio_port`; WAV open failure names `server.wav.path`; the raw-socket session (hello and welcome fields, 3 s of 997 Hz at 0.25 in 1 ms datagrams paced by the wall clock with pings, telemetry showing the session, client goodbye then EOF, a second client gets `client_id` 0 on the single slot, `goodbye shutdown` with `session_id` at shutdown, WAV header finalized, a loud run ≥ 2 s, pitch ±1 Hz on the second half, level ±0.5 dB); malformed/unknown_session counted end to end; idle network loop period ≤ 20 ms (average over 1 s from `network_passes`); device loss: no device within 500 ms, reopen after 0.9–2.5 s, `device_opens` 2, ≥ 30 service passes. Every test checks shutdown < 1 s.
 - `tests/config_cli.rs`: "runtime not implemented" test replaced by `client_role_is_not_available_yet`; new `server_wav_open_failure_exits_1_naming_the_key`; new `server_runs_until_ctrl_c` (on Unix: SIGINT via `kill -INT`, exit 0, `server stopped`, WAV RIFF and data sizes finalized; on Windows a console control event cannot be sent from the test, so it only checks the process runs and kills it; the in-process tests cover the finalize there).
-- Flakiness: `server_runtime` ran 8× debug + 8× release on Windows and 6× on Linux (Docker `rust:1.100`, 5 debug + 1 release), all green. Tone 2.97–2.99 s. Second-half pitch 996.75–997.06 Hz. The whole-run pitch is 996.2–996.7 Hz, because the clock loop is still acquiring in the first second, so the test judges only the second half. Level −0.002 dB. Idle network loop: 15.2–15.4 ms per pass on Windows (`SO_RCVTIMEO` follows the 15.6 ms timer), 12–14.5 ms in Docker on WSL2. It should be about 5 ms on a native Linux runner.
+- Flakiness: `server_runtime` ran 8× debug + 8× release on Windows and 6× on Linux (Docker `rust:1.100`, 5 debug + 1 release), all green. Tone 2.97–2.99 s. Second-half pitch 996.75–997.06 Hz. The whole-run pitch is 996.2–996.7 Hz, because the clock loop is still acquiring in the first second, so the test judges only the second half. Level −0.002 dB. Idle network loop: 15.2–15.4 ms per pass on Windows (`SO_RCVTIMEO` follows the 15.6 ms timer), 12–14.5 ms in Docker on WSL2. No native Linux runner was measured by this worker.
 - Verified with `--locked`: fmt, clippy `--workspace --all-targets -D warnings`, `test --workspace` debug and release (Windows; Linux for `-p lanmixer`), doc `-D warnings`, `cargo deny check` (advisories, bans, licenses, sources ok).
 
 ## SPEC gaps / notes (no SPEC edits beyond §9)
-1. §4.D / §4.A.6: SPEC states the 5 ms receive timeout and 2 s `SO_SNDTIMEO` but not timer granularity. On Windows the idle network loop passes every ~15.6 ms, so the stall poll's real period there is ~15 ms (the acceptance bound is 20 ms). The control side uses non-blocking sockets with a manual 2 s no-progress deadline instead of `SO_SNDTIMEO` (decision 3).
+1. §4.D / §4.A.6: SPEC states the 5 ms receive timeout and 2 s `SO_SNDTIMEO` but not timer granularity. On Windows the 5 ms timeout costs one or two 15.6 ms timer ticks, so the idle loop and stall-poll period is about 15 to 31 ms (15.4 ms measured locally, 30.3 ms on CI windows-latest; acceptance bound 35 ms). The control side uses non-blocking sockets with a manual 2 s no-progress deadline instead of `SO_SNDTIMEO` (decision 3).
 2. SPEC has no per-connection read cap or out-buffer cap; the runtime uses 16400 B/tick and 64 KiB (overflow closes without a goodbye).
 3. §3.6 does not say what the WAV sink does across a device loss. A reopen (only through `report_device_lost` today) re-creates and truncates `server.wav.path`.
 4. §3.3 `output_backend = "wasapi"`: no WASAPI backend exists yet, so the runtime fails to start with exit 1 naming `server.output_backend`. Running `config/server.example.toml` on Windows therefore exits 1.
@@ -91,3 +91,19 @@ Merge notes for fa9678 (not merged into origin/dev when this handoff was written
 1. getrandom: both stories add `getrandom = "0.4.3"` to `[workspace.dependencies]` and to `crates/lanmixer`. Keep one copy of each line when merging. Cargo.lock should resolve to a single getrandom 0.4.3.
 2. tests/config_cli.rs: this branch replaced `no_flags_reports_runtime_not_implemented` with `client_role_is_not_available_yet`. On merge, keep fa9678's version (exit 1 naming `client.capture_mode`) and its `server_addr = "auto"` test, and drop `client_role_is_not_available_yet`. Keep this branch's `server_wav_open_failure_exits_1_naming_the_key` and `server_runs_until_ctrl_c`. In `config::execute`, keep fa9678's client branch and this branch's `Role::Server => crate::server::runtime::run_cli(&cfg, err)`.
 3. Ctrl-C for the client role is NOT wired here: only `server::runtime::run_cli` installs a `ctrlc` handler. After the merge (or in 9e8f77), the client role needs `ctrlc::set_handler(|| lanmixer::client::request_stop())` so it sends EOS and goodbye. `ctrlc::set_handler` can be called only once per process; that is fine because each process runs a single role.
+
+## [opus-server] 2026-12-02 14:18 UTC · handoff
+Gate 2 round 1 fixes for PR #74. origin/dev was already up to date (be0c97f).
+
+- B1 applied: idle-loop bound 35 ms on Windows, 20 ms elsewhere; acceptance item 9, one SPEC §4.D sentence, and the "about 15 ms" and "about 5 ms on native Linux" claims in the first handoff corrected in place. The human decision reached this worker relayed by the orchestrator. The test is renamed `idle_network_loop_period_is_bounded`; it checks an average over 1 s, not the maximum.
+- B2: `recv_error` classifies WSAEMSGSIZE (10040) as `count_malformed()` with no sleep, and ConnectionReset as ignored with no sleep; other errors still sleep 1 ms. Test: one 2000 B datagram, then 40 more, all counted. It proves the count, not the loop rate (telemetry is 1 Hz).
+- B3 tests: `a_non_reading_ping_flooder_is_closed_and_its_slot_freed`, `a_peer_that_never_closes_after_goodbye_is_dropped_in_about_1_s`, `a_failing_device_stop_is_a_run_error_and_exit_1`, `the_out_buffer_is_capped` (unit, on `queue`). The flooder's 1.5 s bound is Windows-only: Linux buffers about 8 MB in the kernel first (closed after 1.85 s). The seam is a private `Server::bind_inner(config, stop, Option<DeviceFactory>)`, not `#[cfg(test)]`; `bind` passes None.
+- N1: `run_cli` installs the handler before `Server::bind_with_stop(config, stop)`. N2: `ctrlc` `termination` feature; SIGTERM run by hand in Docker: exit 0, RIFF size finalized (no automated test). N5: `recv_buffer_size()` read back with a warn. N6: whole-run pitch asserted within 1 Hz.
+
+Mutants. Killed: out-buffer cap removed (unit), overflow does not close (Windows), close deadline, `device_lost()` skipped at shutdown, oversized not counted (slept instead), datagram-path hint. NOT killed (optional): no read cap, no 2 s send deadline.
+
+Corrections to the first handoff: the "no hint on the datagram path" mutant had not been run in isolation (that script removed both call sites); it has now, and is caught. Ctrl-C on Windows has never been exercised, by test or by hand.
+
+Runs: `server_runtime` 5x debug and 5x release on Windows, 4x on Linux (Docker, debug), all green with nothing else running. Flakiness seen: in an earlier round, 3 of 5 Windows release repeats failed while a Docker build ran at the same time. Only the last was inspected (tone run 1.33 s, below 2 s); the cause was not established, host load is the likely one, so a busy runner may trip this test. N6 margin: one earlier Linux whole-run reading was 996.175 Hz (0.18 Hz inside the limit). `target_latency_ms` 50 was tried for robustness and dropped: its acquisition transient breaks N6 (whole run 997.7 Hz).
+
+Deferred: N4 (no cap on closing connections; about 64 suggested), N7 (connections still open 200 ms into the stop sequence are dropped). The fa9678 merge notes above still apply (not on dev yet).

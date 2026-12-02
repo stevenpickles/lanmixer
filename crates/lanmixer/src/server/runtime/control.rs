@@ -292,11 +292,9 @@ impl Control {
                     let Some(io) = self.conns.get_mut(&conn) else {
                         continue;
                     };
-                    if io.out.len() + frame.len() > OUT_BUFFER_CAP {
+                    if !queue(&mut io.out, &frame) {
                         info!(conn = conn.get(), "control out-buffer full: closing");
                         self.gone(conn, "out-buffer overflow");
-                    } else {
-                        io.out.extend_from_slice(&frame);
                     }
                 }
                 Action::Close { conn } => {
@@ -321,6 +319,16 @@ impl Control {
             }
         }
     }
+}
+
+/// Appends `frame` to `out`, or returns false (nothing appended) when it
+/// would pass [`OUT_BUFFER_CAP`].
+fn queue(out: &mut Vec<u8>, frame: &[u8]) -> bool {
+    let fits = out.len() + frame.len() <= OUT_BUFFER_CAP;
+    if fits {
+        out.extend_from_slice(frame);
+    }
+    fits
 }
 
 /// Writes what `io` has queued; on a close, shuts the write half once the
@@ -354,4 +362,18 @@ fn write_one(io: &mut Io, now: Instant) -> Fate {
         }
     }
     Fate::Keep
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_out_buffer_is_capped() {
+        let mut out = vec![0u8; OUT_BUFFER_CAP - 10];
+        assert!(!queue(&mut out, &[0; 11]));
+        assert_eq!(out.len(), OUT_BUFFER_CAP - 10);
+        assert!(queue(&mut out, &[0; 10]));
+        assert!(!queue(&mut out, &[0; 1]));
+    }
 }
