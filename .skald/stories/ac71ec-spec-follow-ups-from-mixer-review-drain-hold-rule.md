@@ -1,12 +1,12 @@
 ---
 title: "SPEC follow-ups from Mixer review (drain/hold rule, valve wording, release cap)"
-status: "review"
-rank: 10
+status: "done"
+rank: 310
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec4"
 created_at: "2026-12-02T04:30:52Z"
-updated_at: "2026-12-02T04:39:37Z"
+updated_at: "2026-12-02T04:43:22Z"
 ---
 ## Requirements
 
@@ -48,3 +48,6 @@ Handoff (opus-spec4). SPEC-only change to docs/SPEC.md; no code touched. Line nu
 Stable: §4.D untouched, §5.4 step numbers untouched, §5.5 step numbers unchanged, TH IDs and headings unchanged (new bold paragraphs only).
 Notes added: 5380bb (FTZ/DAZ per callback; 40 ms rejection now in §6.1/B.1), 9e8f77 (§5.12 release-without-bind telemetry is absent for g).
 Not done: §2 L179 still says FTZ/DAZ lives "in the backend module that creates the render thread"; it is consistent enough with lanmixer-audio but could be tightened to "the render host's callback wrapper" if a reviewer wants.
+
+## [fable] 2026-12-02 04:43 UTC · decision
+Gate 2 (Fable): APPROVE. Every new sentence verified against mixer.rs/render.rs/slot.rs/telemetry.rs; no contradictions. Non-blocking wording: 30bf95.
