@@ -1,12 +1,12 @@
 ---
 title: "Mixer: per-block render loop, park/bind/release, bus and output mapping"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["6e253b", "891428", "a34ce8"]
 assignee: "opus-mixer"
 created_at: "2026-12-01T21:44:20Z"
-updated_at: "2026-12-02T03:00:40Z"
+updated_at: "2026-12-02T03:30:35Z"
 ---
 ## Requirements
 
@@ -25,20 +25,20 @@ Its Gate 1 must settle the Releasing fade design and the PlcCore support for "ke
 
 Rescoped at Gate 1 (Fable): c2fa21 is the pure single-threaded `lanmixer_dsp::mixer::Mixer` (per-block loop, park/bind/release, service pass, device open/lost entry points, bus, limiter, output mapping, telemetry call sites), tested on the 6e253b end-to-end rig. In scope: a new `mixer.rs`, plus changes to `render.rs`, one method in `plc.rs`, one method in `channel.rs`. The device runtime and FTZ/DAZ moved to the new "Render host" story.
 
-- [ ] `Mixer::new(RenderSlots, cfg)` allocates everything and returns the `MeterReader`s; strips are created with `new_metered`. `process`, `service`, `on_device_open` and `on_device_lost` run under `assert_no_alloc` in every test, with no locks, logging or unchecked indexing
-- [ ] Leak, valve path: session g−1 streams a marker tone, then device lost → release → valve free → re-admit g → reopen. With stale g−1 frames and a stale `Reset{g−1}` still queued, no output sample is nonzero until `Reset{g}` primes, and no g−1 sample appears afterwards. The frame at `Reset{g}.at` is rendered, not discarded
-- [ ] Leak, ack path: Release(g−1) → fade → ack → Bind(g), with leftover ring frames. Same assertions
-- [ ] Race: a `Reset{g′}` popped while the renderer expects g ≠ g′ and the live `state_gen` generation is g′ is held and delivered after `Bind(g′)`, and the session primes. With the live generation ≠ g′ it is dropped
-- [ ] Releasing fade: on DC 1.0 the applied levels step ≤ 1/F from the current level to 0 (TH-14), at B = 48 < F, during a fade-in and across a gap ramp. `render_ack == g` is stored in the block containing the zero frame and not earlier. A silent slot acks in the first Release block. Release(g) with no prior Bind(g) parks and acks
-- [ ] Bind with `strip() == None` uses `StripParams::default()` without panicking. Bind does `reset_to` (no ramp from the previous client's gain); later changes ramp
-- [ ] Device loss: `device_open` is false after `on_device_lost`. Service passes drain events, apply Reset/EOS, leave the ring empty, and no slot leaves Priming. A Releasing slot is acked by a service pass
-- [ ] Reopen 48 → 44.1 kHz: the old `KernelSet` is returned, not dropped. Slots re-prime, and tone pitch and `F` are correct at the new rate. Strip ramp length and limiter release follow the new `fs_out`. `device_open` is true before the first block
-- [ ] Mix: two slots sum sample-exactly against an offline reference. Master gain, limiter and clamp give |out| ≤ ceiling under NaN/Inf/1e30 (TH-13). `publish_limiter_gr` gets the block maximum
-- [ ] Output mapping: 1 channel = (L+R)/2; 2 = L,R; N > 2 = L,R on channels 0 and 1, zeros elsewhere. Every sample is overwritten
-- [ ] A callback longer than `MIXER_MAX_BLOCK` is split, with `render_faults == 0` and one DLL point. Variable short blocks work
-- [ ] Telemetry: one publish per slot per block, including Off and Release blocks, after gate/bind/park. Counters read 0 at a new generation's first publish. `impl From<SlotTelemetry> for RenderSample` is added (unless 65d9b3 already did)
-- [ ] A `plc.rs` unit test pins `block` with `b = 0, clocks_ready = false`: events applied, never leaves Priming, no counts
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`. Module docs state the order and invariants
+- [x] `Mixer::new(RenderSlots, cfg)` allocates everything and returns the `MeterReader`s; strips are created with `new_metered`. `process`, `service`, `on_device_open` and `on_device_lost` run under `assert_no_alloc` in every test, with no locks, logging or unchecked indexing
+- [x] Leak, valve path: session g−1 streams a marker tone, then device lost → release → valve free → re-admit g → reopen. With stale g−1 frames and a stale `Reset{g−1}` still queued, no output sample is nonzero until `Reset{g}` primes, and no g−1 sample appears afterwards. The frame at `Reset{g}.at` is rendered, not discarded
+- [x] Leak, ack path: Release(g−1) → fade → ack → Bind(g), with leftover ring frames. Same assertions
+- [x] Race: a `Reset{g′}` popped while the renderer expects g ≠ g′ and the live `state_gen` generation is g′ is held and delivered after `Bind(g′)`, and the session primes. With the live generation ≠ g′ it is dropped
+- [x] Releasing fade: on DC 1.0 the applied levels step ≤ 1/F from the current level to 0 (TH-14), at B = 48 < F, during a fade-in and across a gap ramp. `render_ack == g` is stored in the block containing the zero frame and not earlier. A silent slot acks in the first Release block. Release(g) with no prior Bind(g) parks and acks
+- [x] Bind with `strip() == None` uses `StripParams::default()` without panicking. Bind does `reset_to` (no ramp from the previous client's gain); later changes ramp
+- [x] Device loss: `device_open` is false after `on_device_lost`. Service passes drain events, apply Reset/EOS, leave the ring empty, and no slot leaves Priming. A Releasing slot is acked by a service pass
+- [x] Reopen 48 → 44.1 kHz: the old `KernelSet` is returned, not dropped. Slots re-prime, and tone pitch and `F` are correct at the new rate. Strip ramp length and limiter release follow the new `fs_out`. `device_open` is true before the first block
+- [x] Mix: two slots sum sample-exactly against an offline reference. Master gain, limiter and clamp give |out| ≤ ceiling under NaN/Inf/1e30 (TH-13). `publish_limiter_gr` gets the block maximum
+- [x] Output mapping: 1 channel = (L+R)/2; 2 = L,R; N > 2 = L,R on channels 0 and 1, zeros elsewhere. Every sample is overwritten
+- [x] A callback longer than `MIXER_MAX_BLOCK` is split, with `render_faults == 0` and one DLL point. Variable short blocks work
+- [x] Telemetry: one publish per slot per block, including Off and Release blocks, after gate/bind/park. Counters read 0 at a new generation's first publish. `impl From<SlotTelemetry> for RenderSample` is added (unless 65d9b3 already did)
+- [x] A `plc.rs` unit test pins `block` with `b = 0, clocks_ready = false`: events applied, never leaves Priming, no counts
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`. Module docs state the order and invariants
 
 ## Gate 1 decisions (Fable)
 
@@ -73,3 +73,48 @@ Gate 1 (Fable): READY (split; device runtime + FTZ/DAZ moved to 5380bb). Accepta
 
 ## [opus-spec3] 2026-12-02 03:07 UTC
 From 13ce22 (SPEC follow-ups from renderer and slot-lifecycle reviews): contract changes for the render loop. (1) §5.5 'Render faults': a fault is an instant cut (the TH-14 exception), counts render_faults, R moves to the block end, ASRC reset at max(R, ring read index), F-frame fade-in after. (2) §5.3.4 'After the safety valve': a slot the valve freed while bound may come back Free (render nothing, drop the binding: gate Off) or Active with a newer generation (Bind as new); never fade, park or ack the old generation. Releasing -> Free stores (Free, same generation). (3) §5.12 publish contract (normative): publish render telemetry on EVERY block, including gate Off and Release blocks. (4) §5.9/§5.12: limiter gain reduction is max since last read with a single reader (control thread). (5) W_low now has a δ margin (§5.5.1; 611 at 48/48 B=480): use plc::w_low_frames, never a local formula.
+
+## [opus-mixer] 2026-12-02 03:30 UTC · handoff
+Handoff (opus-mixer). Code: 8e919d0 (mixer + renderer/plc/strip changes + tests), 294688e (merge of origin/dev with 13ce22: BlockReport keeps both `draining` and `zeros_past_w`). Not pushed.
+
+API
+- `lanmixer_dsp::mixer`: `MIXER_MAX_BLOCK = 7680`; `MixerConfig { fs_out, target_latency_ms, ceiling_db, master_gain_db }` (Default 48 kHz, -0.3 dBFS, 0 dB); `Mixer::new(RenderSlots, cfg) -> (Mixer, Vec<MeterReader>)` (readers in slot order, strips `new_metered`); `process(t_ns, &mut [f32])` (interleaved f32, channels of the last open, 2 before); `service()`; `on_device_open(fs_out, channels, KernelSet) -> Option<KernelSet>`; `on_device_lost()`. Probes: `device_open, fs_out, channels, frames_rendered, render_dll, master, kernels, renderer(i), strip(i), last_report(i), last_action(i)`.
+- `SlotRenderer`: `bind(g)`, `park()`, `release()`, `on_device_lost()`, `service(stream, live)`, `render(ctx, stream, clock, live_generation: &dyn Fn() -> u32, scratch, out)`; probes `expected_generation, is_parked, is_synced, is_releasing, held_reset`. A new renderer starts parked. `BlockReport::draining` marks silent filter blocks. `PlcCore::park()`. `ChannelStrip::on_device_open(fs_out)`. `impl From<SlotTelemetry> for RenderSample` (render.rs).
+
+Contract for the render host (5380bb)
+- Own `Box<Mixer>`; build `KernelSet::new(fs_out)` off the callback, call `on_device_open` before the first callback (it stores device_open = true last) and drop the returned set on the host thread. Reject periods > 40 ms at open (decision 9); the mixer splits anything longer anyway with no fault.
+- Call `process` from the callback with the callback's timestamp (FTZ/DAZ set by the wrapper; not in c2fa21). Channels > 2 get zeros past 0/1; integer PCM and masks are the backend's.
+- On loss: `on_device_lost()` (stores device_open = false first), then `service()` every 10 ms until reopen. Never call `process` without an open.
+- `Mixer` and the bundles are dropped only off the render thread (decision 6 wrapper).
+
+Design notes / deviations to review
+- Drain filter as decision 2, with one extension: a parked renderer (no expectation) also holds a `Reset` of the live generation instead of dropping it (closes the window where Release -> park -> admit happens between a gate poll and the drain). A held Reset of a finished generation is harmless: the next bind drops it unless the generation matches, and the ring skip is capped at its `at` only while held.
+- The hold applies whenever a Reset's generation is not the expected one, also when synced: a synced renderer that pops Reset{g'} with live g' parks at once (instant cut; reachable only after the valve, device closed). The core's foreign-Reset fade is no longer reachable through the renderer; render_scenarios' foreign-generation test was rewritten as `new_session_releases_fades_parks_and_never_plays_old_audio`, and the rig's `new_session()` now goes Releasing -> release fade -> park -> Bind(g+1).
+- Release(g) with the renderer not bound to g parks (and acks once parked). After the valve the gate gives Off (park, renders nothing, never acked) or Bind, matching 13ce22's §5.3.4 text; note Off still calls `park()` per decision 1, which drops the binding (SPEC says "never fade, park or ack the old generation" - our park on Off is the "drop the binding"; worth a wording check).
+- `service()` re-primes a Streaming/Concealing or releasing renderer itself if `on_device_lost` was not called.
+- Off blocks publish telemetry with gate_off; service passes publish too. Limiter GR is published per sub-block (fetch_max, so the callback max).
+- The parked/rebind blocks do not call the clock; the block that hands a new session's Reset to the parked core renders nothing with the previous δ (render_continuity's delta-lag test skips `draining` and parked-core blocks).
+
+Tests (all under assert_no_alloc)
+- tests/mixer.rs (+ tests/mixer_rig): valve leak (two variants: g2 data queued before reopen, and g2 starting 200 ms after reopen so the stale Reset{g1} drains alone) and ack-path leak, both asserting silence until Reset{g2} primes, `L + R == 0` exactly afterwards (marker is L = R, the new session antiphase DC) and Primed r == Reset.at + floor(skip); release ack in the zero-frame callback at B = 48; silent release and release-without-bind ack in the first block; bind jumps / later ramps; service passes; reopen 48 -> 44.1 kHz (old set returned, F = 88, strip 221, limiter rebuilt, 1 kHz pitch); exact two-slot sum; TH-13 ceiling with NaN/Inf/1e30 and the published GR; output mapping 1/2/4 ch with partial frame; long and short callbacks; telemetry baselines.
+- src/mixer.rs unit: Bind with an untagged strip cell -> defaults.
+- tests/render_sessions.rs: release TH-14 on DC 1.0 at B = 48 during a fade-in and across a gap ramp (falling and rising), release before sync, bind while streaming, hold-and-deliver race, drop race, parked behaviour.
+- plc.rs: service block (b = 0, clocks_ready = false) and park unit tests. strip.rs: on_device_open.
+- Verified: fmt, clippy -D warnings, test debug + release, doc -D warnings, all --locked; clock_sim (--release --ignored) passes.
+
+Mutants (each caught):
+- bind without park -> bind_while_streaming_is_a_cut_and_never_plays_the_old_session
+- drain filter off -> leak_valve_path_stale_frames_and_stale_reset_never_play (late variant), and the render_sessions hold/drop tests
+- Reset{g'} hold dropped -> foreign_reset_of_the_live_generation_is_held_until_its_bind, a_parked_renderer_drops_everything_but_a_live_reset
+- ack before the zero frame -> release_fade_acks_in_the_block_of_its_zero_frame
+- KernelSet dropped -> reopen_48_to_44k1_returns_the_kernels..., leak_valve_path (assert_no_alloc catches the drop on the render path too)
+- publish before gate handling -> telemetry_publishes_after_the_gate_and_starts_each_generation_at_zero
+
+Memory (sized for MIXER_MAX_BLOCK = 7680 at MAX_RHO ~ 8.7): each SlotRenderer's ASRC buffer ~525 KiB (16 slots ~8.4 MiB), shared RenderScratch ~555 KiB, bus + slot buffer 120 KiB; plus one KernelSet (385-941 KiB) and transiently the old one on the host thread during reopen. Rings are the slot table's. A smaller split (e.g. 40 ms at the actual fs_out) would cut the ASRC share; not done because decision 1 fixes the constant.
+
+SPEC gaps (not edited; for a follow-up)
+- §5.3.4: the park / expected-generation rule and the drain filter with the live-generation hold (including the parked-hold extension above).
+- §5.3.4 wording vs Off -> park (see above).
+- Appendix B.1: close the 40 ms row (host rejects > 40 ms; mixer splits at 7680 frames).
+- §5.2: FTZ/DAZ set by the callback wrapper (5380bb).
+- §5.5: the release cap (min-combined, renderer-level) and "park when the cap reaches 0 or the plan leaves Streaming".
