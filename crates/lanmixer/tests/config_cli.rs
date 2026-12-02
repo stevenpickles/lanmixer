@@ -148,12 +148,36 @@ fn list_devices_conflicts_with_validate_config() {
 }
 
 #[test]
-fn client_role_is_not_available_yet() {
+fn client_role_without_a_capture_backend_exits_1() {
+    // The example uses capture_mode = "auto"; only "mock" exists so far.
     let d = scratch("runtime");
     let c = example("client.example.toml");
     let o = run(&d, &["--config", c.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("client role"), "{}", err(&o));
+    assert!(err(&o).contains("client.capture_mode"), "{}", err(&o));
+}
+
+#[test]
+fn client_server_addr_auto_fails_at_runtime_with_exit_1() {
+    let d = scratch("auto");
+    let f = d.join("auto.toml");
+    std::fs::write(
+        &f,
+        "role = \"client\"
+[network]
+bind_ip = \"127.0.0.1\"
+server_addr = \"auto\"
+         [client]
+name = \"c\"
+capture_mode = \"mock\"
+",
+    )
+    .unwrap();
+    let o = run(&d, &["--validate-config", "--config", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "passes validation: {}", err(&o));
+    let o = run(&d, &["--config", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("network.server_addr"), "{}", err(&o));
 }
 
 /// A free localhost port for `kind` ("tcp" or "udp"), released at once.
@@ -266,6 +290,109 @@ fn server_runs_until_ctrl_c() {
         let _ = child.wait();
         let _ = reader.join();
         assert!(wav.is_file());
+    }
+}
+
+/// `lanmixer --config <client.toml>` runs until Ctrl-C, which ends the
+/// session with `goodbye shutdown` and exits 0. As for the server, SIGINT
+/// is only sent on Unix; on Windows the process is checked to run and then
+/// killed.
+#[test]
+fn client_runs_until_ctrl_c() {
+    use lanmixer_protocol::control::{
+        ControlMessage, FrameDecoder, GoodbyeReason, ServerWelcome, encode_frame,
+    };
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    fn next(s: &mut std::net::TcpStream, d: &mut FrameDecoder, b: &mut Vec<u8>) -> ControlMessage {
+        loop {
+            let mut input = b.as_slice();
+            let m = d.decode(&mut input).unwrap();
+            let used = b.len() - input.len();
+            b.drain(..used);
+            if let Some(m) = m {
+                return m;
+            }
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0, "client closed the connection");
+            b.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    let d = scratch("client_run");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let f = d.join("client.toml");
+    std::fs::write(
+        &f,
+        format!(
+            "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"{}\"\n\
+             [client]\nname = \"c\"\ncapture_mode = \"mock\"\n",
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lanmixer"))
+        .args(["--config", f.to_str().unwrap()])
+        .current_dir(&d)
+        .spawn()
+        .unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let t = Instant::now();
+    let mut s = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(_) if t.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("client did not connect: {e}");
+            }
+        }
+    };
+    s.set_nonblocking(false).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let (mut dec, mut buf) = (FrameDecoder::new(), Vec::new());
+    let hello = next(&mut s, &mut dec, &mut buf);
+    assert!(matches!(hello, ControlMessage::ClientHello(_)), "{hello:?}");
+    let welcome = ControlMessage::ServerWelcome(ServerWelcome {
+        protocol_version: 1,
+        client_id: 0,
+        session_id: 7,
+        udp_port: udp.local_addr().unwrap().port(),
+        server_sample_rate: 48_000,
+        heartbeat_interval_ms: 10_000,
+    });
+    s.write_all(&encode_frame(&welcome).unwrap()).unwrap();
+    let ping = next(&mut s, &mut dec, &mut buf);
+    assert!(matches!(ping, ControlMessage::Ping(_)), "{ping:?}");
+
+    if cfg!(unix) {
+        let pid = child.id().to_string();
+        let k = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        assert!(k.success());
+        match next(&mut s, &mut dec, &mut buf) {
+            ControlMessage::Goodbye(g) => assert_eq!(g.reason, GoodbyeReason::Shutdown),
+            other => panic!("expected goodbye, got {other:?}"),
+        }
+        drop(s); // ends the client's goodbye linger
+        let t = Instant::now();
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break st;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "no exit after SIGINT");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(0));
+    } else {
+        assert!(child.try_wait().unwrap().is_none(), "still running");
+        child.kill().unwrap();
+        let _ = child.wait();
     }
 }
 

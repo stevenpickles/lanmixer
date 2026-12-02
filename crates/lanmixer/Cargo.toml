@@ -16,6 +16,7 @@ getrandom = { workspace = true }
 lanmixer-audio = { workspace = true }
 lanmixer-dsp = { workspace = true }
 lanmixer-protocol = { workspace = true }
+rtrb = { workspace = true }
 serde = { workspace = true }
 socket2 = { workspace = true }
 toml = { workspace = true }

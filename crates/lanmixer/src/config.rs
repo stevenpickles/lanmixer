@@ -1215,10 +1215,7 @@ pub fn execute(cli: &Cli, env: &LookupEnv, out: &mut dyn Write, err: &mut dyn Wr
     } else {
         match cfg.role {
             Role::Server => crate::server::runtime::run_cli(&cfg, err),
-            Role::Client => {
-                let _ = writeln!(err, "error: role: the client role is not available yet");
-                1
-            }
+            Role::Client => crate::client::run_role(&cfg, err),
         }
     }
 }
