@@ -5,7 +5,7 @@ rank: 640
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T12:45:51Z"
+updated_at: "2026-12-02T13:17:52Z"
 ---
 ## Requirements
 
@@ -44,3 +44,6 @@ Split from 9e8f77 at Gate 1 (Fable). Client runtime: capture ring to sender, TCP
 
 ## [claude] 2026-12-02 12:45 UTC · decision
 Gate 1 (Fable): 9e8f77 split into 0547d7 (session manager), 0a9415 (server runtime), fa9678 (client runtime) and 9e8f77 (end-to-end acceptance). Human decision 2026-12-02 made directly in the orchestrator session: use the ctrlc crate. Order: 0547d7, then 0a9415 and fa9678 in parallel, then 9e8f77.
+
+## [claude] 2026-12-02 13:17 UTC · context
+From PR #72 Gate 2 (Fable): the client MUST NOT send any frame before server_welcome (a parked connection that sends gets protocol_error); same-UUID reconnect parks up to 200 ms; server times out after 3000 ms with no frame, so pings must keep flowing.

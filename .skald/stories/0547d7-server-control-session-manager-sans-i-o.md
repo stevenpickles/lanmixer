@@ -1,12 +1,12 @@
 ---
 title: "Server control session manager (sans-I/O)"
-status: "review"
-rank: 10
+status: "done"
+rank: 350
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-session"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T13:09:22Z"
+updated_at: "2026-12-02T13:17:56Z"
 ---
 ## Requirements
 
@@ -76,3 +76,6 @@ Validation order: version_mismatch->protocol_error, bad_format after replace, na
 6. §4.A.5 says parked admission "normally gets the freed slot"; admit takes the lowest-index Free slot, and another hello served during the park can take it first (then the parked one may get server_full).
 7. format_update accepts any epoch different from the current one (only "MUST differ" is enforced; "+1" is not).
 Pre-existing, not from this story: `cargo::unused_dependencies` manifest warning for `socket2` in `crates/lanmixer` (consumed by 0a9415).
+
+## [fable] 2026-12-02 13:17 UTC · decision
+Gate 2 (Fable): APPROVE. §4.A.5 order, deadlines, park, cap, release on every exit path, hint-before-admit all verified; lints real; 11/13 mutants caught (1 equivalent, 1 filed). Rulings on the 7 interpretations recorded; follow-ups 4fa500; notes on 0a9415/fa9678.
