@@ -58,6 +58,8 @@ pub struct Sender {
     pub t_send: f64,
     pub sending: bool,
     pub flags_next: u8,
+    /// Lose this many next datagrams (sent, never delivered).
+    pub lose_next: u32,
     /// Stop sending after the datagram that carries `flags_next`.
     pub stop_after_flags: bool,
     pub epoch: u8,
@@ -193,6 +195,7 @@ impl World {
             sending: true,
             flags_next: 0,
             stop_after_flags: false,
+            lose_next: 0,
             epoch: 0,
             signal,
             first_at: None,
@@ -239,23 +242,28 @@ impl World {
                 let n = encode(&header, &samples, &mut buf).expect("encode");
                 let (h, p) = decode(&buf[..n]).expect("decode");
                 let now = s.t_send as u64;
-                let snap = side.shared.snapshot();
-                let w0 = side.ing.write_index();
-                let mut hook = side.arrival.hook(side.shared.clock());
-                let o = side.ing.on_datagram(
-                    side.shared.stream(),
-                    &snap,
-                    s.peer,
-                    &h,
-                    p,
-                    now,
-                    &mut hook,
-                );
-                if let IngestOutcome::Written(_) = o {
-                    s.accepted += 1;
-                    s.first_at.get_or_insert(w0);
+                let lost = s.lose_next > 0;
+                s.lose_next = s.lose_next.saturating_sub(1);
+                if !lost {
+                    let snap = side.shared.snapshot();
+                    let w0 = side.ing.write_index();
+                    let mut hook = side.arrival.hook(side.shared.clock());
+                    let o = side.ing.on_datagram(
+                        side.shared.stream(),
+                        &snap,
+                        s.peer,
+                        &h,
+                        p,
+                        now,
+                        &mut hook,
+                    );
+                    if let IngestOutcome::Written(_) = o {
+                        s.accepted += 1;
+                        s.first_at.get_or_insert(w0);
+                    }
+                    let snap = side.shared.snapshot();
+                    side.ing.poll(side.shared.stream(), &snap, now);
                 }
-                side.ing.poll(side.shared.stream(), &snap, now);
                 s.seq = s.seq.wrapping_add(1);
                 s.fi = s.fi.wrapping_add(u32::from(s.fc));
                 s.content += u64::from(s.fc);

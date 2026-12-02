@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["6e253b", "891428", "a34ce8"]
 assignee: "opus-mixer"
 created_at: "2026-12-01T21:44:20Z"
-updated_at: "2026-12-02T03:30:35Z"
+updated_at: "2026-12-02T04:16:56Z"
 ---
 ## Requirements
 
@@ -118,3 +118,31 @@ SPEC gaps (not edited; for a follow-up)
 - Appendix B.1: close the 40 ms row (host rejects > 40 ms; mixer splits at 7680 frames).
 - §5.2: FTZ/DAZ set by the callback wrapper (5380bb).
 - §5.5: the release cap (min-combined, renderer-level) and "park when the cap reaches 0 or the plan leaves Streaming".
+
+## [opus-mixer] 2026-12-02 04:16 UTC · handoff
+Gate 2 round 1 fixes (opus-mixer). Branch merged with origin/dev first (d30a838, clean).
+
+BLOCKING
+- B1: tests/mixer.rs `release_without_bind_after_the_valve_never_primes_on_stale_frames` (Fable's probe: g1 marker, device lost, 40 ms of g1 with no service, release, valve free, admit g2 sending nothing, release g2, reopen). Asserts first action Release(g2), acks == g2 in the first callback, is_parked(), every frame from the reopen [0, 0]. Fails with the `else { park() }` branch deleted.
+
+NON-BLOCKING
+- N1: render.rs white-box `stale_gap_and_eos_before_the_reset_never_reach_the_next_session`: bound to 2, unsynced, a stale Gap ending at the next Reset.at (within H) and a stale EOS; the session primes with skip 0 and fades in 1..=F from frame 0 (a passed-through Gap latches level 0 for about H frames). Kills the pass-through mutant. The valve leak scenario also now carries a stale Gap (2 lost datagrams) and an END_OF_STREAM before the Reset; that alone does not kill the mutant (a stale EOS/Gap below Reset{g}.at is benign once the Reset applies), hence the white-box test.
+- N2: `device_loss_mid_release_fade_is_acked_by_the_next_service_pass` (B = 48: release, one callback mid-fade, on_device_lost, one service -> acked, Free).
+- N3: `off_after_the_valve_parks` (valve free, reopen with nothing admitted: first action Off, is_parked, plc unbound, never acked, silent).
+- N4: commented as defence in depth in `SlotRenderer::park` (the syncing Reset marks the ASRC dirty via plan.rebind; old gaps lie below Reset.at and are pruned).
+- N5: `publish` now sets gate_off for Release(g) when gate.bound() != g (tag is the previous generation's). Unit test `release_with_no_bind_publishes_gate_off_under_the_old_tag`.
+- N6: `Run(g)` with `expected_generation() != Some(g)` rebinds (bind + strip reset_to) as a guard. Unit test `run_for_a_generation_the_renderer_is_not_bound_to_rebinds` (parks the renderer behind the gate's back).
+- N7: `release()` docs and the module docs state the fade is `last_level + 1` frames including the zero frame (at most F + 1).
+
+Mutants (12, all killed; script runs lib + mixer + render_sessions + render_scenarios + render_continuity with --no-fail-fast): the six from round 0, plus B1 (else branch deleted), N1 (stale pass-through), N2 (no park on reopen/loss mid-release), N3 (Off no park), N5 (gate_off false), N6 (guard off).
+
+Verified (--locked): fmt, clippy -D warnings, test debug + release, doc -D warnings, clock_sim --ignored in release.
+
+SPEC gaps for the coordinator to file:
+- §5.3.4: the expected-generation / drain rule; the live-generation hold, including while parked; valve wording: "never runs the release sequence (fade, ack) for the old generation; it drops the binding at once".
+- §5.3.4 (~line 1119): the "discarded by the next session's Reset" text (now: dropped by the drain filter before Reset{g}).
+- §5.5: the release cap (renderer-level, min-combined) and its `last_level + 1` frame length.
+- §5.5: hold-while-synced is an instant cut, a TH-14 exception (valve path only).
+- B.1: close the 40 ms row (host rejects > 40 ms; mixer splits at 7680).
+- §5.2: FTZ/DAZ set by the callback wrapper (5380bb).
+- §5.12: a Release with no Bind publishes gate_off under the previous generation's tag.

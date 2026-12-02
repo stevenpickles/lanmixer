@@ -159,7 +159,8 @@
 //! open a session always ends with a release.
 //!
 //! **Release** ([`SlotRenderer::release`]): a renderer-level cap, not core
-//! state. It latches `zero_at = t + last_level` in output frames and
+//! state. It latches `zero_at = t + last_level` in output frames (a fade
+//! of `last_level + 1` frames including the zero frame) and
 //! `apply_gains` takes the minimum of the plan level, the gap levels, the
 //! fault ramp and `zero_at − t` (capped at `F`), so the release fades from
 //! the current level by `1/F` per frame (TH-14) whatever the other
@@ -745,6 +746,11 @@ impl SlotRenderer {
         self.synced = false;
         self.held = None;
         self.release_zero = None;
+        // Defence in depth: the `Reset` that syncs the next session drops
+        // the ASRC history anyway (`plan.rebind` marks it dirty), and an
+        // old session's gaps lie below its `at`, so the first block's
+        // prune would drop them. Clearing both here keeps the next
+        // session independent of that reasoning.
         self.gaps.clear();
         self.asrc_dirty = true;
         self.last_level = 0;
@@ -772,6 +778,12 @@ impl SlotRenderer {
     /// current level by `1/F` per frame, then park (see the module docs).
     /// With a silent last frame, when not synced, or when the core is not
     /// Streaming, it parks at once. A repeat, or a call while parked, does nothing.
+    ///
+    /// The fade from level `L = last_level` (`1..=F`) applies `L, L − 1, …,
+    /// 1` and then 0: `L` audible frames and the zero frame, `L + 1`
+    /// frames in all (at most `F + 1`, 2 ms plus one frame), counted from
+    /// the first frame of the next rendered block. The renderer parks at
+    /// the end of the block that holds the zero frame.
     pub fn release(&mut self) {
         if self.expect.is_none() || self.release_zero.is_some() {
             return;
@@ -1807,6 +1819,63 @@ mod tests {
         assert_eq!(l[first - 1], 0);
         assert_eq!(l[first - 2], 1);
         assert_eq!(l[first - 97], 96);
+        assert_eq!(h.ren.telemetry().render_faults, 0);
+    }
+
+    #[test]
+    fn stale_gap_and_eos_before_the_reset_never_reach_the_next_session() {
+        // Gate 2 N1: bound to 2 but not synced, a stale Gap that ends just
+        // below the next Reset.at (within H of it) and a stale EndOfStream
+        // are drained. Were the Gap passed through, its envelope would
+        // latch on the new session's first frames (level 0 for about H
+        // frames); dropped, the session fades in from its first frame.
+        let mut h = Hand::new();
+        assert!(h.ep.push(IngestEvent::Reset {
+            at: 0,
+            generation: 1,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        for _ in 0..300 {
+            h.block(480);
+        }
+        assert_no_alloc(|| h.ren.bind(2));
+        assert!(h.fp.push_zeros(16));
+        assert!(h.ep.push(IngestEvent::Gap { at: h.w, len: 16 }));
+        h.w += 16;
+        assert!(h.ep.push(IngestEvent::EndOfStream { at: h.w }));
+        let rep = h.block(0);
+        assert!(rep.draining);
+        assert_eq!(h.ren.gaps.len, 0, "stale Gap dropped");
+        assert_eq!(h.ren.plc().pending_events(), 0, "stale EndOfStream dropped");
+        let at = h.w;
+        assert!(h.ep.push(IngestEvent::Reset {
+            at,
+            generation: 2,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        let mut rep = h.block(0);
+        assert!(
+            rep.rebind
+                .is_some_and(|r| r.generation == 2 && r.new_session)
+        );
+        let w_low = crate::plc::w_low_frames(48_000, 48_000, 480, 32);
+        for _ in 0..20 {
+            if rep.cause == Some(Cause::Primed) {
+                break;
+            }
+            let target = h.ren.clock().target_frames().max(w_low);
+            let push = (at + target).saturating_sub(h.w);
+            rep = h.block(push);
+        }
+        assert_eq!(rep.cause, Some(Cause::Primed));
+        assert_eq!((rep.r, rep.skip), (at, 0.0), "{rep:?}");
+        for (k, &l) in h.scratch.levels().iter().take(96).enumerate() {
+            assert_eq!(l, k as u32 + 1, "fade-in frame {k}");
+        }
         assert_eq!(h.ren.telemetry().render_faults, 0);
     }
 

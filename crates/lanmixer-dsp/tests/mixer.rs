@@ -73,13 +73,18 @@ fn leak_valve_path_stale_frames_and_stale_reset_never_play() {
             "g1 plays"
         );
         // The device goes away; nobody runs a service pass. The old
-        // session keeps sending: frames, a same-session Reset{g1}, more
-        // frames.
+        // session keeps sending: frames, a lost datagram (a stale Gap), an
+        // END_OF_STREAM (a stale EndOfStream; the next datagram starts a
+        // timeline: Reset{g1}), a same-session Reset{g1}, more frames.
         w.device_lost();
         assert!(!w.control.device_open());
-        w.idle_ms(20.0);
+        w.idle_ms(10.0);
+        w.sender(i).lose_next = 2;
+        w.idle_ms(10.0);
+        w.sender(i).flags_next = FLAG_END_OF_STREAM;
+        w.idle_ms(10.0);
         w.sender(i).flags_next = FLAG_RESET_STREAM;
-        w.idle_ms(20.0);
+        w.idle_ms(10.0);
         // Release; the valve frees the slot 100 ms later (device closed).
         w.release(i);
         w.idle_ms(50.0);
@@ -558,4 +563,82 @@ fn telemetry_publishes_after_the_gate_and_starts_each_generation_at_zero() {
         (0, 0, 0, 0, 0)
     );
     assert!(r.state.is_some());
+}
+
+/// g1 streams the marker, the device goes away with no service pass, g1
+/// keeps sending for 40 ms, then the valve frees the slot.
+fn valve_freed_world() -> (World, usize, u32) {
+    let mut w = World::new(1, 48_000, 2, 480);
+    let (i, g1) = w.admit(marker());
+    w.run_ms(1000.0);
+    w.device_lost();
+    w.idle_ms(40.0);
+    w.release(i);
+    w.idle_ms(110.0);
+    assert_eq!(w.control.status(i).unwrap().state, SlotState::Free, "valve");
+    assert!(
+        w.mixer.renderer(i).unwrap().is_synced(),
+        "still bound to g1"
+    );
+    (w, i, g1)
+}
+
+#[test]
+fn release_without_bind_after_the_valve_never_primes_on_stale_frames() {
+    // Gate 2 B1: the renderer is still synced to g1 (re-primed, ring full
+    // of stale g1 frames) when the first gate poll on the new device is
+    // Release(g2): it must park, not release or render g1.
+    let (mut w, i, g1) = valve_freed_world();
+    let (j, g2) = w.admit(antiphase(0.25));
+    assert_eq!((j, g2), (i, g1 + 1));
+    w.sender(i).sending = false;
+    w.release(i);
+    w.reopen(48_000, 2, 480).unwrap();
+    let from = w.cbs.len();
+    w.callback();
+    assert_eq!(w.cbs[from].actions[i], Some(GateAction::Release(g2)));
+    assert_eq!(w.cbs[from].acks[i], g2, "acked in the first callback");
+    assert!(w.mixer.renderer(i).unwrap().is_parked());
+    w.run_ms(500.0);
+    assert!(
+        w.frames_from(from).iter().all(|f| *f == [0.0, 0.0]),
+        "no g1 frame after the reopen"
+    );
+    assert_eq!(w.control.status(i).unwrap().state, SlotState::Free);
+}
+
+#[test]
+fn off_after_the_valve_parks() {
+    // Gate 2 N3: freed by the valve, nothing admitted: the first gate poll
+    // on the new device is Off, which drops the g1 binding.
+    let (mut w, i, _) = valve_freed_world();
+    w.reopen(48_000, 2, 480).unwrap();
+    let from = w.cbs.len();
+    w.callback();
+    assert_eq!(w.cbs[from].actions[i], Some(GateAction::Off));
+    let ren = w.mixer.renderer(i).unwrap();
+    assert!(ren.is_parked() && !ren.is_synced());
+    assert_eq!(ren.plc().generation(), None);
+    assert_eq!(w.cbs[from].acks[i], 0, "never acked");
+    w.run_ms(200.0);
+    assert!(w.frames_from(from).iter().all(|f| *f == [0.0, 0.0]));
+}
+
+#[test]
+fn device_loss_mid_release_fade_is_acked_by_the_next_service_pass() {
+    // Gate 2 N2.
+    let (mut w, i, g) = dc_world(0.25);
+    w.release(i);
+    w.callback();
+    let ren = w.mixer.renderer(i).unwrap();
+    assert!(
+        ren.is_releasing() && !ren.is_parked(),
+        "mid fade (B = 48 < F)"
+    );
+    assert_eq!(w.net[i].shared.load_render_ack(), 0);
+    w.device_lost();
+    assert!(w.mixer.renderer(i).unwrap().is_parked());
+    w.service();
+    assert_eq!(w.net[i].shared.load_render_ack(), g);
+    assert_eq!(w.control.status(i).unwrap().state, SlotState::Free);
 }

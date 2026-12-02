@@ -21,8 +21,10 @@
 //!         slot's parameters with [`ChannelStrip::reset_to`]
 //!         ([`StripParams::default`](crate::channel::StripParams::default) when the strip cell is not tagged
 //!         with `g` yet), then as `Run`;
-//!       * `Run(g)`: [`ChannelStrip::set_params`] (ramped) if the strip
-//!         cell holds parameters for `g`, render, strip, [`mix_into`];
+//!       * `Run(g)`: as `Bind(g)` first if the renderer is not bound to
+//!         `g` (a guard; the gate and the renderer never disagree), then
+//!         [`ChannelStrip::set_params`] (ramped) if the strip cell holds
+//!         parameters for `g`, render, strip, [`mix_into`];
 //!       * `Release(g)`: [`SlotRenderer::release`] if the renderer is bound
 //!         to `g`, else [`SlotRenderer::park`] (a release with no bind:
 //!         nothing of `g` was ever rendered); render, strip, mix; then
@@ -30,7 +32,8 @@
 //!       * publish the slot's render telemetry, tagged with the gate's
 //!         bound generation (after the gate, bind and park handling, so a
 //!         new generation's first publish is its baseline), with
-//!         `gate_off` for an `Off` block;
+//!         `gate_off` for an `Off` block and for a `Release(g)` the gate
+//!         never bound (the tag is then a previous generation's);
 //!    3. [`MasterBus::process`] (master gain, limiter, clamp), then
 //!       [`RenderDevice::publish_limiter_gr`] with the sub-block's largest
 //!       gain reduction;
@@ -432,7 +435,18 @@ impl MixerSlot {
                 self.strip
                     .reset_to(self.gate.strip(&self.shared).unwrap_or_default());
             }
-            GateAction::Run(_) => {
+            GateAction::Run(g) => {
+                if self.renderer.expected_generation() != Some(g) {
+                    // Guard: the gate reports Bind(g) once per generation
+                    // and the renderer stays bound to it until a park, and
+                    // a park comes only with Off, Release or a held Reset
+                    // of another generation (which the gate then reports
+                    // as Bind). Should the two ever disagree, rebind
+                    // rather than render or drop the session.
+                    self.renderer.bind(g);
+                    self.strip
+                        .reset_to(self.gate.strip(&self.shared).unwrap_or_default());
+                }
                 if pass == GatePass::Block
                     && let Some(p) = self.gate.strip(&self.shared)
                 {
@@ -450,11 +464,21 @@ impl MixerSlot {
         action
     }
 
-    /// The slot's telemetry publish for this block or pass.
+    /// The slot's telemetry publish for this block or pass, tagged with the
+    /// gate's bound generation. `gate_off` is set for an `Off` block and
+    /// for a `Release(g)` of a generation the gate never bound (a release
+    /// with no bind): the tag is then the previous generation's, which the
+    /// control side no longer reads, and the parked renderer has no stream
+    /// state of `g` to report.
     fn publish(&mut self, action: GateAction) {
         let sample = RenderSample::from(self.renderer.telemetry());
-        self.telemetry
-            .publish(self.gate.bound(), action == GateAction::Off, &sample);
+        let bound = self.gate.bound();
+        let off = match action {
+            GateAction::Off => true,
+            GateAction::Release(g) => bound != g,
+            GateAction::Bind(_) | GateAction::Run(_) => false,
+        };
+        self.telemetry.publish(bound, off, &sample);
     }
 }
 
@@ -476,7 +500,8 @@ fn map_output(bus: &[Frame], out: &mut [f32], ch: usize) {
 
 #[cfg(test)]
 mod tests {
-    //! White-box: a `Bind(g)` whose strip cell is not tagged with `g`.
+    //! White-box: a `Bind(g)` whose strip cell is not tagged with `g`, the
+    //! `Run(g)` guard and the tag of a release with no bind.
 
     use super::*;
     use crate::channel::{StripCommand, StripParams};
@@ -512,5 +537,72 @@ mod tests {
         assert_eq!(strip.params(), StripParams::default());
         assert_eq!(strip.current_gain(), [1.0, 1.0]);
         assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    /// One callback of 480 frames at `t`.
+    fn cb(mixer: &mut Mixer, t: u64) -> Vec<f32> {
+        let mut out = vec![1.0f32; 960];
+        assert_no_alloc(|| mixer.process(t, &mut out));
+        out
+    }
+
+    #[test]
+    fn run_for_a_generation_the_renderer_is_not_bound_to_rebinds() {
+        let (mut control, _net, render) = SlotTable::new(1).unwrap().split();
+        let (mut mixer, _readers) = Mixer::new(render, MixerConfig::default());
+        mixer.on_device_open(48_000, 2, KernelSet::with_rates(48_000, &[]));
+        let quiet = StripParams {
+            gain_db: -20.0,
+            pan: 0.0,
+            muted: false,
+        };
+        let a = control
+            .admit(7, Ipv4Addr::LOCALHOST, 48_000, 2, quiet)
+            .unwrap();
+        cb(&mut mixer, 0);
+        assert_eq!(mixer.last_action(0), Some(GateAction::Bind(a.generation)));
+        // Break the agreement behind the gate's back.
+        mixer.slots.first_mut().unwrap().renderer.park();
+        mixer
+            .slots
+            .first_mut()
+            .unwrap()
+            .strip
+            .reset_to(StripParams::default());
+        let out = cb(&mut mixer, 10_000_000);
+        assert_eq!(mixer.last_action(0), Some(GateAction::Run(a.generation)));
+        let ren = mixer.renderer(0).unwrap();
+        assert_eq!(ren.expected_generation(), Some(a.generation), "rebound");
+        assert_eq!(mixer.strip(0).unwrap().params(), quiet, "strip jumped");
+        assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn release_with_no_bind_publishes_gate_off_under_the_old_tag() {
+        let (mut control, _net, render) = SlotTable::new(1).unwrap().split();
+        let (mut mixer, _readers) = Mixer::new(render, MixerConfig::default());
+        mixer.on_device_open(48_000, 2, KernelSet::with_rates(48_000, &[]));
+        let p = StripParams::default();
+        let a = control.admit(7, Ipv4Addr::LOCALHOST, 48_000, 2, p).unwrap();
+        cb(&mut mixer, 0);
+        control.release(0, a.generation, 0).unwrap();
+        cb(&mut mixer, 10_000_000);
+        assert!(control.poll_releases(10).contains(0), "acked and freed");
+        // Admitted and released before the render thread saw it.
+        let b = control.admit(8, Ipv4Addr::LOCALHOST, 48_000, 2, p).unwrap();
+        control.release(0, b.generation, 20).unwrap();
+        cb(&mut mixer, 20_000_000);
+        assert_eq!(
+            mixer.last_action(0),
+            Some(GateAction::Release(b.generation))
+        );
+        let shared = &mixer.slots.first().unwrap().shared;
+        assert_eq!(shared.load_render_ack(), b.generation);
+        let cell = shared
+            .render_telemetry()
+            .read(a.generation)
+            .expect("old tag");
+        assert_eq!(cell.state, None, "gate_off: no stream state for b");
+        assert!(shared.render_telemetry().read(b.generation).is_none());
     }
 }
