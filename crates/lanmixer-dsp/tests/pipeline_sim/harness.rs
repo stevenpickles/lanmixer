@@ -492,13 +492,18 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
                     pt.th14.straddled += 1;
                     pt.th14.straddled_peak = pt.th14.straddled_peak.max(v.abs());
                 }
-                if let Some((p, pst)) = prev
-                    && !st
-                    && !pst
+                // The step bound skips only pairs touching a window over
+                // zeroed history (an ASRC reset, `zero_from`), where the
+                // kernel's step response is bounded separately. Gap windows
+                // stay in: their frames are silent, so the pairs that enter
+                // and leave a gap are the envelope's own fade edges.
+                if let Some((p, pzero)) = prev
+                    && !in_zero
+                    && !pzero
                 {
                     pt.th14.max_step = pt.th14.max_step.max((v - p).abs());
                 }
-                prev = Some((v, st));
+                prev = Some((v, in_zero));
             }
         }
         if pc.record {

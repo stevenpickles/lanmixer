@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "29b102", "42cc2c", "6e253b", "842a4d", "a24577", "aa635f", "c2fa21"]
 assignee: "opus-pipe"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T12:10:58Z"
+updated_at: "2026-12-02T12:28:44Z"
 ---
 ## Requirements
 
@@ -130,3 +130,25 @@ Baseline: `gap_peak` is exactly 0 in every random and burst run, and `zero_peak`
 **Verification:** fmt, clippy `-D warnings` (workspace, all targets), doc `-D warnings`, test in debug and release, all `--locked`. No new dependencies and no `unsafe`.
 
 **SPEC follow-ups (decision 6), tracked in 30bf95:** the §7 M1 item 5 location and "mock backend" wording, the TH-15 rule under continuous loss (judged after the last loss), and the −6 dB measurement point for loop-driven TH-1/TH-2.
+
+## [opus-pipe] 2026-12-02 12:28 UTC · handoff
+Gate 2 round 3 (PR #69): the last TH-14 gap fixed. This round only tightens a check; `src` is untouched and the story stays in review.
+
+**Fix.** The DC step check now excludes only frame pairs that touch a window over zeroed history (below an ASRC reset, or past `zero_from`). Pairs entering or leaving a gap window are checked against the TH-14 bound. Gap frames are silent (gap peak 0), so those pairs are the gap envelope's own fade edges.
+
+**Mutants.** Each was applied to `src/render.rs`, run against `release_set_random_loss` and `release_set_burst_loss`, then reverted with `git checkout`. No diff remains in `src`.
+
+| mutant | random loss | burst loss |
+| :--- | :--- | :--- |
+| snap-back at gap end (`GapRamp::level`, line 358: `... as u32` → `f`) | 0/600 pass (TH-14 DC step) | 0/600 pass (TH-14 DC step) |
+| no gap fade-out (line 352: `return (z - t)...` → `return f`) | 0/600 pass (TH-14 DC step) | 479/600 pass, 121 fail (TH-14 DC step) |
+| no gap envelope (line 1344: `gaps.level(t, f).max(f)`) | 0/600 pass (DC step and gap-window level) | 0/600 pass (both) |
+
+All three fail both sets. The fade-out mutant fails only 121 of 600 burst runs. In the others the burst runs the ring below the low watermark before the gap reaches the read position, so the PLC's own watermark fade-out (not the gap envelope) takes the output to zero. That edge is still covered by the step check.
+
+**Zeroed-window overshoot bound: left at 1.15 × DC.** This is the bound `render_continuity::th14_dc` uses. I did not find a principled tighter bound at this level. On zeroed history the output is the applied level times the kernel's partial step response, and the `Mixer` does not expose the applied level (`RenderScratch` is private). So a missing fade after a reset can only be bounded per frame by the level the envelope should have, which needs a source probe. That is out of scope (test-only). An absolute cap fitted to the measured 0.354 × DC would be an empirical number with no derivation behind it. Fable's concern stands: a missing fade-in right after an ASRC reset is not caught by this bound. A follow-up could add a read-only level probe to `Mixer`.
+
+**Re-run (all `--locked`):**
+- Release set: Windows 38.1 s and 38.1 s, two runs byte-identical. Linux Docker with `--cpus=4`: 110.8 s, tables identical to Windows. All 5 tests pass: control 90/90, random, burst and injection each 600/600, tones 40/40. The time is unchanged from round 2 (108.8 s), so the PR job keeps all six cells.
+- Debug default run: the `pipeline_sim` binary takes 9.75 s; the whole workspace `cargo test` passes.
+- fmt, clippy `-D warnings`, doc `-D warnings`: all clean.
