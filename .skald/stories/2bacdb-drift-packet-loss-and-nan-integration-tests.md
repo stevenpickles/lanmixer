@@ -1,12 +1,12 @@
 ---
 title: "Drift, packet-loss and NaN integration tests"
-status: "review"
-rank: 10
+status: "done"
+rank: 330
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "29b102", "42cc2c", "6e253b", "842a4d", "a24577", "aa635f", "c2fa21"]
 assignee: "opus-pipe"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T12:28:44Z"
+updated_at: "2026-12-02T12:32:55Z"
 ---
 ## Requirements
 
@@ -152,3 +152,6 @@ All three fail both sets. The fade-out mutant fails only 121 of 600 burst runs. 
 - Release set: Windows 38.1 s and 38.1 s, two runs byte-identical. Linux Docker with `--cpus=4`: 110.8 s, tables identical to Windows. All 5 tests pass: control 90/90, random, burst and injection each 600/600, tones 40/40. The time is unchanged from round 2 (108.8 s), so the PR job keeps all six cells.
 - Debug default run: the `pipeline_sim` binary takes 9.75 s; the whole workspace `cargo test` passes.
 - fmt, clippy `-D warnings`, doc `-D warnings`: all clean.
+
+## [fable] 2026-12-02 12:32 UTC · decision
+Gate 2 (Fable): round 1 CHANGES REQUIRED (TH-14 blind to gap concealment); round 2 CHANGES REQUIRED (gap-edge pair unchecked); round 3 (human-approved extra round) APPROVE — snap-back and fade-out mutants caught, baseline green in all cells, no regressions. Follow-up: 0af2c8 (zeroed-history level probe).
