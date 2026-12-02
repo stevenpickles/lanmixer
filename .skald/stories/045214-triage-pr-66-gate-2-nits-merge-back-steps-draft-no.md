@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #66 Gate 2 nits (merge-back steps, draft note, stderr capture)"
-status: "ready"
-rank: 610
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: []
+assignee: "sonnet-relnits"
 created_at: "2026-12-02T04:13:57Z"
-updated_at: "2026-12-02T04:13:57Z"
+updated_at: "2026-12-02T12:52:02Z"
 ---
 ## Requirements
 
