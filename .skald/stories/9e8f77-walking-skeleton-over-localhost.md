@@ -5,7 +5,7 @@ rank: 260
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["2bacdb", "891428", "8edbf8", "a34ce8", "c2fa21", "f504a9"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-01T21:44:21Z"
+updated_at: "2026-12-02T03:07:42Z"
 ---
 ## Requirements
 
@@ -20,3 +20,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] CI test streams 10 s over localhost and verifies WAV output THD+N and zero underruns after warm-up
 - [ ] Client reconnects after server restart
 - [ ] Passes on Windows, macOS and Linux runners
+
+## [opus-spec3] 2026-12-02 03:07 UTC
+From 13ce22 (SPEC follow-ups from renderer and slot-lifecycle reviews): contract changes for the network thread and runtime. (1) §5.3.2 'Network snapshot' + §5.4 step 1: a torn snapshot (state_gen re-read differs) is a not-Active slot: drop and count unknown_session, no retry loop. (2) §5.12 publish contract (normative): publish ingest telemetry after EVERY SlotIngest::on_datagram for a slot whatever the outcome, and after every SlotIngest::poll; counts made after the last old-session publish go to the new session. (3) §5.12: readers treat an absent part (never published, tag mismatch, retries exhausted) as 'no data', never zero. (4) §5.12 meters: report meters only with a current-generation render part and discard the first meter reading after the render part's generation changes. (5) Limiter GR: single reader (the control thread; the 1 Hz log takes it from there). (6) §3.2: saved strip defaults are rejected at config load (already so in config.rs), admit re-validates.
