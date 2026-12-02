@@ -2,10 +2,10 @@
 title: "Triage: PR #49 Gate 2 nits (ASRC u64::MAX edge, SPEC §5.7 wording)"
 status: "backlog"
 rank: 60
-tags: ["epic:m1-core", "model:sonnet", "release:0.1.0", "triage"]
+tags: ["epic:m1-core", "model:sonnet", "release:0.2.0", "triage"]
 blocked_by: []
 created_at: "2026-12-01T21:17:32Z"
-updated_at: "2026-12-01T21:17:32Z"
+updated_at: "2026-12-02T20:49:36Z"
 ---
 ## Requirements
 
@@ -19,3 +19,6 @@ Non-blocking Gate 2 findings from PR #49 (0b18ec, ASRC), Fable rounds 1-2, plus 
 ## Acceptance
 
 - [ ] Items 1-4 applied; new assert fails without the `max`; checks green
+
+## [claude] 2026-12-02 20:49 UTC · decision
+Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Items 1-2 moved to fcf759, item 4 to 839bba; item 3 moves to 0.2.0.

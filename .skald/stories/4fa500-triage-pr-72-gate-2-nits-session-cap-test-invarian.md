@@ -2,10 +2,10 @@
 title: "Triage: PR #72 Gate 2 nits (session cap test, invariants, SPEC session wording)"
 status: "backlog"
 rank: 180
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.0", "triage"]
 blocked_by: []
 created_at: "2026-12-02T13:17:52Z"
-updated_at: "2026-12-02T13:17:52Z"
+updated_at: "2026-12-02T20:49:35Z"
 ---
 ## Requirements
 
@@ -28,3 +28,6 @@ SPEC (§1.3, §3.2/§5.3.4, §4.A.5/§4.A.6):
 ## Acceptance
 
 - [ ] Items 1-9 applied (10 decided and either applied or recorded); new tests kill their mutants; checks green
+
+## [claude] 2026-12-02 20:49 UTC · decision
+Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Items 3, 4, 5 moved to fcf759 and 6-9 to 839bba; the rest (1, 2, 10) moves to 0.2.0.

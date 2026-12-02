@@ -5,7 +5,7 @@ rank: 140
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: []
 created_at: "2026-12-02T04:43:18Z"
-updated_at: "2026-12-02T04:43:18Z"
+updated_at: "2026-12-02T20:49:40Z"
 ---
 ## Requirements
 
@@ -21,3 +21,6 @@ SPEC wording follow-ups. From PR #67 (ac71ec) Gate 2 (Fable) and from 2bacdb Gat
 ## Acceptance
 
 - [ ] Items 1-6 applied; §4.D, step numbers and TH IDs unchanged
+
+## [claude] 2026-12-02 20:49 UTC · decision
+Absorbed by 839bba (SPEC accuracy sweep), which closes it.

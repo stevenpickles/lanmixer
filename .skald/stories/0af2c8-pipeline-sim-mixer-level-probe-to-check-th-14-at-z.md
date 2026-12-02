@@ -2,10 +2,10 @@
 title: "Pipeline sim: Mixer level probe to check TH-14 at zeroed-history frames"
 status: "backlog"
 rank: 160
-tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
+tags: ["epic:m1-foundation", "model:opus", "release:0.2.0"]
 blocked_by: []
 created_at: "2026-12-02T12:32:51Z"
-updated_at: "2026-12-02T12:32:51Z"
+updated_at: "2026-12-02T20:49:33Z"
 ---
 ## Requirements
 
@@ -18,3 +18,6 @@ Add a read-only per-frame applied-gain-level probe to `Mixer`/`SlotRenderer` (te
 - [ ] Probe added (read-only, real-time safe, documented); harness asserts TH-14 on applied levels at zeroed-history frames
 - [ ] Mutants: drop the fade-in after an ASRC reset; drop the fade before `zero_from` — each fails the release set
 - [ ] Release set still within the CI budget; checks green
+
+## [claude] 2026-12-02 20:49 UTC · decision
+Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.
