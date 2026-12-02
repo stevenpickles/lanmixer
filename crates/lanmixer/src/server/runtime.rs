@@ -751,11 +751,22 @@ impl Drop for ServerHandle {
 /// then [`Server::run`] on this (the main) thread. Returns the exit code
 /// (0, or 1 for a start or shutdown error, which is written to `err`).
 pub fn run_cli(config: &Config, err: &mut dyn std::io::Write) -> u8 {
+    run_cli_with(config, err, ctrlc::set_handler)
+}
+
+/// [`run_cli`] with the installation of the signal handler passed in: a
+/// process has one Ctrl-C handler, and tests cannot raise the signal on
+/// Windows.
+fn run_cli_with<E: fmt::Display>(
+    config: &Config,
+    err: &mut dyn std::io::Write,
+    install: impl FnOnce(Box<dyn FnMut() + Send>) -> Result<(), E>,
+) -> u8 {
     // The handler goes in first, so a Ctrl-C (or SIGTERM) during startup
     // still stops the server cleanly and finalizes the WAV.
     let stop = StopSignal::new();
     let on_signal = stop.clone();
-    if let Err(e) = ctrlc::set_handler(move || on_signal.stop()) {
+    if let Err(e) = install(Box::new(move || on_signal.stop())) {
         warn!(error = %e, "Ctrl-C handler not installed");
     }
     exit_code(Server::bind_with_stop(config, stop), err)
@@ -903,16 +914,70 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(1));
     }
 
-    /// No wake can be sent (as when the bound address goes away): shutdown
-    /// still returns, gives up on the network thread, and finalizes the WAV.
-    #[test]
-    fn shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives() {
-        let path =
-            std::env::temp_dir().join(format!("lanmixer-no-wake-{}.wav", std::process::id()));
+    /// A server config whose WAV goes to a temporary file, and that file.
+    fn wav_config(name: &str) -> (Config, PathBuf) {
+        let path = std::env::temp_dir().join(format!("lanmixer-{name}-{}.wav", std::process::id()));
         let mut cfg = config();
         if let Some(w) = cfg.server.as_mut().and_then(|s| s.wav.as_mut()) {
             w.path = path.to_string_lossy().into_owned();
         }
+        (cfg, path)
+    }
+
+    /// The caller's signal is the server's, raised before the bind (as by a
+    /// Ctrl-C during startup) or after it.
+    #[test]
+    fn bind_with_stop_uses_the_callers_signal() {
+        for (name, early) in [("stop-early", true), ("stop-late", false)] {
+            let (cfg, path) = wav_config(name);
+            let stop = StopSignal::new();
+            if early {
+                stop.stop();
+            }
+            let server = Server::bind_with_stop(&cfg, stop.clone()).expect("bind");
+            stop.stop();
+            // Checked before `run`, which would not return without it.
+            assert!(server.stop_signal().is_stopped(), "{name}: ignored");
+            assert!(server.run().is_ok());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// The handler `run_cli` installs stops the server, whether the signal
+    /// comes before the bind or while the server runs; the exit code is 0.
+    #[test]
+    fn the_cli_signal_handler_stops_the_server() {
+        for (name, early) in [("cli-early", true), ("cli-late", false)] {
+            let (cfg, path) = wav_config(name);
+            let (tx, rx) = std::sync::mpsc::channel();
+            // On its own thread, so a hang fails the test instead of
+            // stalling it.
+            std::thread::spawn(move || {
+                let mut err = Vec::new();
+                let code = run_cli_with(&cfg, &mut err, |mut handler| {
+                    if early {
+                        handler();
+                    } else {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(300));
+                            handler();
+                        });
+                    }
+                    Ok::<(), String>(())
+                });
+                let _ = tx.send((code, String::from_utf8(err).unwrap_or_default()));
+            });
+            let got = rx.recv_timeout(Duration::from_secs(10));
+            assert_eq!(got, Ok((0, String::new())), "{name}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// No wake can be sent (as when the bound address goes away): shutdown
+    /// still returns, gives up on the network thread, and finalizes the WAV.
+    #[test]
+    fn shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives() {
+        let (cfg, path) = wav_config("no-wake");
         // On its own thread, so a hang fails the test instead of stalling it.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

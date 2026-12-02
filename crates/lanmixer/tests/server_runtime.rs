@@ -6,11 +6,16 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use lanmixer::config::{Config, Network, OutputBackend, Role, ServerConfig, WavConfig};
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
-use lanmixer_dsp::ingest::SlotState;
+use lanmixer::server::telemetry::TelemetrySample;
+use lanmixer_audio::monotonic_ns;
+use lanmixer_dsp::ingest::{IngestCounters, SlotState};
+use lanmixer_dsp::plc::StreamState;
+use lanmixer_dsp::telemetry::RenderSample;
 use lanmixer_protocol::control::{
     ClientHello, ControlMessage, FrameDecoder, Goodbye, GoodbyeReason, Os, Ping, ServerWelcome,
     encode_frame,
@@ -184,24 +189,58 @@ fn admitted(addr: SocketAddrV4, uuid: &str, name: &str) -> (Client, ServerWelcom
     panic!("the slot never became free");
 }
 
-/// Sends `ms` ms of the tone as 1 ms datagrams, paced by the wall clock,
-/// with a ping every 500 ms. Calls `during` once, half way.
-fn stream_tone(
-    udp: &UdpSocket,
-    to: SocketAddrV4,
-    w: &ServerWelcome,
-    control: &mut Client,
-    ms: u32,
-    mut during: impl FnMut(),
-) {
+// ------------------------------------------------- tone and host stalls
+
+/// A sleep that ends this much late is a host stall, which allows one retry
+/// of a missed gate (the rule of 9e8f77).
+const STALL: Duration = Duration::from_millis(20);
+
+/// A sleep that ends this much late (one WAV block) may break the audio.
+const BREAKING_STALL: Duration = Duration::from_millis(10);
+
+/// Samples host scheduling until `stop` with 2 ms sleeps, at the priority of
+/// the WAV driver and of the sender; returns the worst overshoot and the
+/// number of overshoots of [`BREAKING_STALL`] or more, and prints those (the
+/// ms since the start at which each ended). It observes nothing of the
+/// server, so no server defect can make it report a stall (short of one that
+/// hogs the CPUs).
+fn monitor_stalls(stop: &AtomicBool) -> (Duration, usize) {
+    const NAP: Duration = Duration::from_millis(2);
+    let start = Instant::now();
+    let mut worst = Duration::ZERO;
+    let mut stalls = Vec::new();
+    while !stop.load(Ordering::Acquire) {
+        let t = Instant::now();
+        std::thread::sleep(NAP);
+        let over = t.elapsed().saturating_sub(NAP);
+        worst = worst.max(over);
+        if over >= BREAKING_STALL {
+            let (at, over) = (start.elapsed().as_millis(), over.as_millis());
+            stalls.push(format!("STALL at {at} over {over}"));
+        }
+    }
+    eprintln!("stalls: {}", stalls.join(", "));
+    (worst, stalls.len())
+}
+
+/// Sets the flag when dropped.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Sends the tone as 1 ms datagrams paced by the wall clock until `stop`;
+/// returns the ms sent.
+fn send_tone(udp: &UdpSocket, to: SocketAddrV4, w: &ServerWelcome, stop: &AtomicBool) -> u32 {
     let start = Instant::now();
     let mut buf = vec![0u8; 1500];
     let mut samples = Vec::with_capacity(usize::from(FRAMES) * 2);
     let mut seq = 0u32;
-    let mut pinged = 0u32;
-    let mut checked = false;
-    while seq < ms {
-        let due = u32::try_from(start.elapsed().as_millis()).unwrap().min(ms);
+    while !stop.load(Ordering::Acquire) {
+        let due = u32::try_from(start.elapsed().as_millis()).unwrap();
         while seq < due.max(1) {
             let fi = seq * u32::from(FRAMES);
             samples.clear();
@@ -224,20 +263,114 @@ fn stream_tone(
             udp.send_to(&buf[..n], to).unwrap();
             seq += 1;
         }
-        if seq / 500 > pinged {
-            pinged = seq / 500;
-            control.send(&ControlMessage::Ping(Ping {
-                seq: pinged,
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    seq
+}
+
+/// Consecutive clean 1 Hz sample pairs that count as "steady".
+///
+/// With N pairs that end at sample t, the counters and the target hold over
+/// [t-N, t], and the meters, whose readings are one sample late, over
+/// [t-N-1, t-1]; both hold only over [t-N, t-1]. The judged window is
+/// [t-4.3, t-1.3], so N must be at least 5 (whole samples).
+///
+/// Limit: the test needs about 8 s without a stall that breaks the audio, in
+/// one of two 90 s attempts.
+const GATE_PAIRS: usize = 5;
+/// Overall deadline for the gate.
+const GATE_DEADLINE: Duration = Duration::from_secs(90);
+/// Tracking clamp and slew limit of the clock loop (SPEC §5.6.3). The slew
+/// bound holds only in tracking (acquisition slews up to 20000 ppm/s), so a
+/// trim that respects it for [`GATE_PAIRS`] s is steady. That does not prove
+/// the lock: the samples of a quiet acquisition can agree too. What makes
+/// one audible is a target change, so [`clean_pair`] excludes that (after a
+/// lock it would count `reacquires`).
+const TRACKING_CLAMP_PPM: f64 = 500.0;
+const TRACKING_SLEW_PPM_S: f64 = 8.0;
+
+/// A 1 s meter window of the uninterrupted tone has at least this part of
+/// its RMS: 4 ms of silence in it is less. Not every break is an underrun:
+/// a sender that stalls for 50 ms ends the timeline (SPEC §5.3.4), and the
+/// stream fades out and primes again without counting one.
+const STEADY_RMS: f32 = 0.998;
+
+/// The render part of slot 0.
+fn render(s: &TelemetrySample) -> Option<RenderSample> {
+    s.slot(0).and_then(|t| t.render)
+}
+
+/// Whether the tone ran undisturbed and the trim was steady from `a` to `b`.
+fn clean_pair(a: &TelemetrySample, b: &TelemetrySample) -> bool {
+    let (Some(x), Some(y)) = (render(a), render(b)) else {
+        return false;
+    };
+    // This reading covers the second before `a` (it lags by one sample).
+    let Some(m) = b.slot(0).and_then(|t| t.meters) else {
+        return false;
+    };
+    let full = AMP * std::f32::consts::FRAC_1_SQRT_2;
+    let dt = (b.at_ns - a.at_ns) as f64 * 1e-9;
+    let streaming = |r: &RenderSample| r.state == Some(StreamState::Streaming);
+    streaming(&x)
+        && streaming(&y)
+        && dt < 2.0
+        && m.rms.iter().all(|r| *r >= STEADY_RMS * full)
+        && (x.underrun, x.rebuffers, x.reacquires) == (y.underrun, y.rebuffers, y.reacquires)
+        && x.target_ms == y.target_ms
+        && y.delta_ppm.abs() <= TRACKING_CLAMP_PPM
+        // The loop runs: a frozen one repeats the value exactly.
+        && x.delta_ppm != y.delta_ppm
+        // 0.2 ppm: the sample stamp is not the render block's.
+        && (x.delta_ppm - y.delta_ppm).abs() <= TRACKING_SLEW_PPM_S * dt + 0.2
+}
+
+/// Polls telemetry every 10 ms and pings every 500 ms until `f` returns a
+/// value for a new sample or `limit` passes.
+fn poll_samples<T>(
+    h: &ServerHandle,
+    c: &mut Client,
+    limit: Duration,
+    mut f: impl FnMut(TelemetrySample) -> Option<T>,
+) -> Option<T> {
+    let start = Instant::now();
+    let (mut pings, mut at) = (0u32, None);
+    while start.elapsed() < limit {
+        if start.elapsed() >= Duration::from_millis(500) * pings {
+            pings += 1;
+            c.send(&ControlMessage::Ping(Ping {
+                seq: pings,
                 client_monotonic_us: 0,
                 last_rtt_us: None,
             }));
         }
-        if !checked && seq >= ms / 2 {
-            checked = true;
-            during();
+        if let Some(s) = h.telemetry()
+            && at != Some(s.at_ns)
+        {
+            at = Some(s.at_ns);
+            if let Some(x) = f(s) {
+                return Some(x);
+            }
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(10));
     }
+    None
+}
+
+/// Waits until the last [`GATE_PAIRS`] sample pairs are clean, and returns
+/// their mean trim (ppm); `None` at [`GATE_DEADLINE`]. Pushes every sample
+/// to `log`.
+fn gate(h: &ServerHandle, c: &mut Client, log: &mut Vec<TelemetrySample>) -> Option<f64> {
+    poll_samples(h, c, GATE_DEADLINE, |s| {
+        eprintln!("{}", s.summary_line());
+        log.push(s);
+        let tail = &log[log.len().checked_sub(GATE_PAIRS + 1)?..];
+        if !tail.windows(2).all(|p| clean_pair(&p[0], &p[1])) {
+            return None;
+        }
+        let sum: f64 = tail.iter().filter_map(render).map(|r| r.delta_ppm).sum();
+        Some(sum / (GATE_PAIRS + 1) as f64)
+    })
 }
 
 // ------------------------------------------------------------ WAV reading
@@ -267,33 +400,53 @@ fn read_wav(path: &Path) -> Wav {
     Wav { left }
 }
 
-/// The longest run of 10 ms windows whose RMS exceeds `min_rms`.
-fn loudest_run(x: &[f32], min_rms: f32) -> &[f32] {
-    let w = (FS / 100) as usize;
-    let (mut best, mut cur) = ((0, 0), (0, 0));
-    for (i, win) in x.chunks_exact(w).enumerate() {
-        let rms = (win.iter().map(|s| s * s).sum::<f32>() / w as f32).sqrt();
-        if rms > min_rms {
-            if cur.1 == 0 {
-                cur.0 = i;
-            }
-            cur.1 += 1;
-            if cur.1 > best.1 {
-                best = cur;
-            }
-        } else {
-            cur = (0, 0);
-        }
-    }
-    &x[best.0 * w..(best.0 + best.1) * w]
+/// 10 ms analysis windows.
+const WIN: usize = (FS / 100) as usize;
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
 }
 
-fn pitch_hz(x: &[f32]) -> f64 {
-    let ups: Vec<usize> = (1..x.len())
-        .filter(|&k| x[k - 1] < 0.0 && x[k] >= 0.0)
-        .collect();
-    assert!(ups.len() > 10, "a tone plays: {} crossings", ups.len());
-    (ups.len() - 1) as f64 * f64::from(FS) / (ups[ups.len() - 1] - ups[0]) as f64
+/// Each 10 ms window has the tone (its RMS is 0.177).
+const LOUD: f64 = 0.1;
+/// Each 10 ms window has the tone throughout: no fade or silence of 1 ms.
+const FULL: f64 = 0.17;
+
+/// The RMS of each 10 ms window of `x`.
+fn levels(x: &[f32]) -> Vec<f64> {
+    x.as_chunks::<WIN>().0.iter().map(|w| rms(w)).collect()
+}
+
+/// The tone's phase in a window, in cycles (least-squares sine fit at
+/// [`TONE_HZ`], phase zero at the window's first frame).
+fn phase(w: &[f32]) -> f64 {
+    let (mut ss, mut sc, mut cc, mut xs, mut xc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for (k, x) in w.iter().enumerate() {
+        let (s, c) = (std::f64::consts::TAU * TONE_HZ * k as f64 / f64::from(FS)).sin_cos();
+        ss += s * s;
+        sc += s * c;
+        cc += c * c;
+        xs += f64::from(*x) * s;
+        xc += f64::from(*x) * c;
+    }
+    let det = ss * cc - sc * sc;
+    let a = (xs * cc - xc * sc) / det;
+    let b = (xc * ss - xs * sc) / det;
+    b.atan2(a) / std::f64::consts::TAU
+}
+
+/// The phase error of each window against the one before it, in cycles:
+/// 0 for the exact tone, `TONE_HZ * 0.01 * delta` for a trim `delta`, and
+/// 0.0208 per frame dropped or inserted between (and partly inside) them.
+fn phase_steps(x: &[f32]) -> Vec<f64> {
+    let p: Vec<f64> = x.as_chunks::<WIN>().0.iter().map(|w| phase(w)).collect();
+    let step = TONE_HZ * WIN as f64 / f64::from(FS);
+    p.windows(2)
+        .map(|w| {
+            let d = w[1] - w[0] - step;
+            d - d.round()
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ tests
@@ -335,11 +488,42 @@ fn wav_open_failure_names_the_key() {
     assert!(e.to_string().starts_with("server.wav.path: "), "{e}");
 }
 
-/// Handshake plus 3 s of tone produces a WAV with the tone; goodbye frees
-/// the slot; shutdown finalizes the header.
+/// Handshake plus a tone produces a WAV with the tone; goodbye frees the
+/// slot; shutdown finalizes the header.
+///
+/// Host load cannot be told from a defect by the audio alone: a late WAV
+/// driver or sender moves the buffer target, and the clock loop then spends
+/// tens of seconds at its clamp (story 9a7ea3). So the steady-state checks
+/// apply to 3 s shortly before the tone ends, which it does only once
+/// telemetry has shown [`GATE_PAIRS`] s of steady trim without a break
+/// ([`gate`]). The checks on the whole run allow for the underruns that
+/// telemetry counted and the stalls that [`monitor_stalls`] saw. If the gate is missed, the test fails, except
+/// that a host stall of [`STALL`] allows one more attempt on a fresh server.
+/// No other check is retried, and none is skipped on a missed gate.
 #[test]
 fn raw_socket_session_writes_the_tone_to_the_wav() {
-    let (h, wav) = start("tone", 1);
+    if let Err((took, worst)) = tone_session("tone") {
+        assert!(
+            worst >= STALL,
+            "not steady after {took:?}, and the worst host stall was {worst:?}"
+        );
+        // Not captured by libtest, so it shows in a passing run.
+        let _ = writeln!(
+            std::io::stderr(),
+            "raw_socket_session_writes_the_tone_to_the_wav: RETRY: not steady after {took:?}, \
+             worst host stall {worst:?}"
+        );
+        if let Err((took, worst)) = tone_session("tone_retry") {
+            panic!("not steady twice: after {took:?}, worst host stall {worst:?}");
+        }
+    }
+}
+
+/// One session with every check; `Err` with the duration and the worst host
+/// stall if the gate was missed and every check that does not depend on it
+/// passed.
+fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
+    let (h, wav) = start(name, 1);
     let mut c = Client::connect(h.control_addr());
     c.hello(UUID_A, "fake-a");
     let w = c.welcome().expect("welcome");
@@ -351,16 +535,35 @@ fn raw_socket_session_writes_the_tone_to_the_wav() {
     assert_ne!(w.session_id, 0);
 
     let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let mut seen_active = false;
-    stream_tone(&udp, h.audio_addr(), &w, &mut c, 3000, || {
-        // The 1 Hz sample shows the live session.
-        let s = wait_for(Duration::from_millis(1500), || {
-            h.telemetry()
-                .filter(|s| s.slot(0).is_some_and(|t| t.slot_state == SlotState::Active))
-        });
-        seen_active = s.is_some_and(|s| s.slot(0).is_some_and(|t| t.ingest.is_some()));
+    let to = h.audio_addr();
+    let done = AtomicBool::new(false);
+    let mut log = Vec::new();
+    let started = Instant::now();
+    let (steady, sent_ms, (worst, stalls)) = std::thread::scope(|s| {
+        let monitor = s.spawn(|| monitor_stalls(&done));
+        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+        // Set on a panic too, so the scope ends.
+        let end = SetOnDrop(&done);
+        let steady = gate(&h, &mut c, &mut log);
+        drop(end);
+        (steady, sender.join().unwrap(), monitor.join().unwrap())
     });
-    assert!(seen_active, "telemetry showed the session with ingest data");
+    let took = started.elapsed();
+    // A sample read after the tone's end, so the last second counts too.
+    let ended_ns = monotonic_ns();
+    let last = poll_samples(&h, &mut c, Duration::from_millis(2500), |s| {
+        (s.at_ns > ended_ns + 200_000_000).then_some(s)
+    });
+    let last = last.expect("a sample after the tone");
+    eprintln!("{}", last.summary_line());
+    let slot = last.slot(0).expect("slot 0");
+    assert_eq!(slot.slot_state, SlotState::Active);
+
+    // Loopback loses and reorders nothing.
+    let r = slot.render.expect("a render part");
+    assert_eq!(slot.ingest, Some(IngestCounters::default()));
+    assert_eq!((last.global.malformed, last.global.unknown_session), (0, 0));
+    assert_eq!((r.pending_overflow, r.render_faults), (0, 0));
 
     // Client goodbye: the server closes without a goodbye of its own.
     c.send(&ControlMessage::Goodbye(Goodbye {
@@ -380,26 +583,108 @@ fn raw_socket_session_writes_the_tone_to_the_wav() {
     assert_eq!(bye.reason, GoodbyeReason::Shutdown);
     assert_eq!(bye.session_id, Some(w2.session_id));
 
+    // ---- the whole run
     let x = read_wav(&wav).left;
-    let tone = loudest_run(&x, 0.1);
-    let secs = tone.len() as f64 / f64::from(FS);
-    assert!(secs >= 2.0, "tone ran for {secs:.2} s");
-    // The clock loop is still acquiring in the first second (its trim
-    // shows as a few hundred ppm of pitch): check the second half and the
-    // whole run, and the level on the whole run.
-    let f_all = pitch_hz(tone);
-    let f = pitch_hz(&tone[tone.len() / 2..]);
-    assert!((f - TONE_HZ).abs() < 1.0, "pitch {f:.2} Hz");
+    let levels = levels(&x);
+    let first = levels.iter().position(|l| *l > LOUD).expect("a tone");
+    let end = 1 + levels.iter().rposition(|l| *l > LOUD).expect("a tone");
+    // The tone's end is an underrun too, after everything checked here
+    // (unless the stream was already concealing: then the log has it).
+    let count = |r: RenderSample| usize::try_from(r.underrun + r.rebuffers).unwrap();
+    let seen = log.last().and_then(render).map_or(0, count);
+    let breaks = count(r).saturating_sub(1).max(seen);
+    let loud_ms = 10 * levels.iter().filter(|l| **l > LOUD).count();
     assert!(
-        (f_all - TONE_HZ).abs() < 1.0,
-        "whole-run pitch {f_all:.2} Hz"
+        loud_ms <= sent_ms as usize + 100,
+        "{loud_ms} ms of tone for {sent_ms} ms sent"
     );
-    let rms = (tone.iter().map(|s| f64::from(s * s)).sum::<f64>() / tone.len() as f64).sqrt();
-    let level_db = 20.0 * (rms * std::f64::consts::SQRT_2 / f64::from(AMP)).log10();
+    // The tone spans the time sent: it is neither cut short nor stretched.
+    let span_ms = 10 * (end - first);
+    assert!(
+        (sent_ms as usize).abs_diff(span_ms) <= 100,
+        "the tone spans {span_ms} ms for {sent_ms} ms sent"
+    );
+    // Every silence has a cause: a break that telemetry counted, or a host
+    // stall (a sender gap of 50 ms restarts the timeline uncounted). And it
+    // is no longer than its cause: 50 ms, or the worst stall, plus 30 ms to
+    // prime again.
+    let gaps: Vec<u32> = levels[first..end]
+        .split(|l| *l > LOUD)
+        .filter(|g| !g.is_empty())
+        .map(|g| 10 * g.len() as u32)
+        .collect();
+    let longest = gaps.iter().copied().max().unwrap_or(0);
+    eprintln!("gaps (ms): {gaps:?}");
+    let limit = worst.max(Duration::from_millis(50)) + Duration::from_millis(30);
+    assert!(
+        Duration::from_millis(longest.into()) <= limit,
+        "a gap of {longest} ms (limit {limit:?}) in {gaps:?}, worst host stall {worst:?}"
+    );
+    assert!(
+        gaps.len() <= breaks + stalls,
+        "{} gaps {gaps:?} ms for {breaks} underruns and {stalls} host stalls",
+        gaps.len()
+    );
+    // The trim never passes the 2000 ppm acquisition clamp (TH-9), so
+    // neither does the pitch, except where the tone resumes after a counted
+    // underrun. Only windows with the tone throughout have a phase to
+    // compare; a break inside one affects the steps into and out of it.
+    let clamp = 2000e-6 * TONE_HZ * 0.01 + 0.001;
+    let steps = phase_steps(&x[first * WIN..(end - 8) * WIN]);
+    let full = levels[first..end - 8]
+        .windows(2)
+        .map(|l| l[0] > FULL && l[1] > FULL);
+    let jumps = steps
+        .iter()
+        .zip(full)
+        .filter(|(s, full)| *full && s.abs() > clamp)
+        .count();
+    assert!(
+        jumps <= 2 * breaks,
+        "{jumps} of {} phase steps outside the clamp, {breaks} underruns",
+        steps.len()
+    );
+
+    // ---- the steady part
     eprintln!(
-        "tone: {secs:.2} s, {f:.3} Hz (whole run {f_all:.3} Hz), level {level_db:+.3} dB re input"
+        "tone: {sent_ms} ms sent, {loud_ms} ms loud, {breaks} underruns, {jumps} jumps, \
+         {} gaps, longest {longest} ms, {stalls} stalls, worst {worst:?}",
+        gaps.len()
+    );
+    let Some(trim_ppm) = steady else {
+        return Err((took, worst));
+    };
+    // 3 s that end 1.3 s before the tone does: inside the gate pairs, and
+    // inside what their meter readings (1 s late) covered.
+    assert!(end > first + 430, "{} ms of tone", 10 * (end - first));
+    let judged = end - 430..end - 130;
+    let gaps: Vec<_> = judged.clone().filter(|i| levels[*i] <= LOUD).collect();
+    assert!(
+        gaps.is_empty(),
+        "gaps in the steady tone: windows {gaps:?}, the tone ends at {end}"
+    );
+    let x = &x[judged.start * WIN..judged.end * WIN];
+    let steps = phase_steps(x);
+    let mean = steps.iter().sum::<f64>() / steps.len() as f64;
+    let jump = steps.iter().map(|s| (s - mean).abs()).fold(0.0, f64::max);
+    let pitch_ppm = mean / (TONE_HZ * 0.01) * 1e6;
+    let level_db = 20.0 * (rms(x) * std::f64::consts::SQRT_2 / f64::from(AMP)).log10();
+    eprintln!(
+        "steady after {took:?}: pitch {pitch_ppm:+.2} ppm (trim {trim_ppm:+.2}), largest phase \
+         jump {jump:.5} cycles, level {level_db:+.3} dB re input"
+    );
+    // One dropped or repeated frame is a jump of 0.0208 cycles; half a frame
+    // of ratio error inside one block showed 0.005.
+    assert!(jump <= 0.003, "phase jump of {jump:.4} cycles");
+    assert!(pitch_ppm.abs() <= TRACKING_CLAMP_PPM, "{pitch_ppm} ppm");
+    // Client and sink share a clock, so the pitch is the trim (within the
+    // slew over the gate).
+    assert!(
+        (pitch_ppm - trim_ppm).abs() <= 30.0,
+        "pitch {pitch_ppm:.1} ppm, trim {trim_ppm:.1} ppm"
     );
     assert!(level_db.abs() < 0.5, "level {level_db:.2} dB");
+    Ok(())
 }
 
 #[test]
@@ -560,6 +845,30 @@ fn oversized_datagrams_count_malformed_without_stalling() {
     let took = t.elapsed();
     assert_eq!(s.expect("burst counted").global.malformed, 1 + N);
     eprintln!("{N} oversized datagrams counted by the next 1 Hz sample ({took:?})");
+    stop(h);
+}
+
+/// Counting an oversized datagram costs the loop no sleep: a loop that naps
+/// 1 ms for each makes at most one pass per ms, plus one per wake.
+#[test]
+fn oversized_datagrams_do_not_throttle_the_loop() {
+    let (h, _) = start("throttle", 1);
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (p0, t) = (h.stats().network_passes, Instant::now());
+    loop {
+        for _ in 0..200 {
+            udp.send_to(&[0u8; 2000], h.audio_addr()).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        let passes = u128::from(h.stats().network_passes - p0);
+        let ms = t.elapsed().as_millis();
+        // Once is proof, so a busy host only delays it.
+        if passes >= 2 * ms + 100 {
+            eprintln!("{passes} passes in {ms} ms");
+            break;
+        }
+        assert!(ms < 10_000, "only {passes} passes in {ms} ms");
+    }
     stop(h);
 }
 
