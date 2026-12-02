@@ -219,6 +219,47 @@ jobs:
         if: env.HAS_BUILD == 'true'
         run: cd dist && sha256sum -c SHA256SUMS
 
+      # --verify-tag only checks that the tag exists. Resolve it (following an
+      # annotated tag object to its commit) and require it to still be the
+      # commit this run was triggered for, so a moved tag cannot publish.
+      - name: Verify tag has not moved
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ref="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG")"
+          type="$(jq -r '.object.type' <<< "$ref")"
+          sha="$(jq -r '.object.sha' <<< "$ref")"
+          if [ "$type" = "tag" ]; then
+            sha="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object.sha')"
+          fi
+          if [ "$sha" != "$COMMIT_SHA" ]; then
+            echo "::error::Tag $TAG now points at $sha, but this run is for $COMMIT_SHA. The tag moved; not releasing."
+            exit 1
+          fi
+
+      # Re-run safety: a failed earlier run can leave a draft. Delete it
+      # (without --cleanup-tag, the tag is never touched); refuse if a
+      # published release already exists.
+      - name: Clear stray draft
+        run: |
+          set -euo pipefail
+          if ! out="$(gh release view "$TAG" --json isDraft 2>&1)"; then
+            if grep -qi 'release not found' <<< "$out"; then
+              echo "No existing release for $TAG."
+              exit 0
+            fi
+            echo "::error::Could not check for an existing release: $out"
+            exit 1
+          fi
+          if [ "$(jq -r '.isDraft' <<< "$out")" = "true" ]; then
+            echo "::warning::Deleting stray draft release for $TAG."
+            gh release delete "$TAG" --yes
+          else
+            echo "::error::A published release for $TAG already exists; refusing to overwrite it."
+            exit 1
+          fi
+
       # Draft first, upload assets, then publish, so a half-uploaded release
       # is never public. --verify-tag fails if the tag does not exist.
       - name: Create release

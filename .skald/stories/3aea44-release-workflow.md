@@ -29,7 +29,7 @@ Rescoped at Gate 1 (Fable) for the human's decision that 0.1.0 is Windows-only a
 - [x] v0.1.* tags: no build job; a GitHub Release with notes only
 - [x] ≥ v0.2.0 tags: Windows build with `--locked`, asset `lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README) plus `SHA256SUMS`; release created as a draft, assets uploaded, then published
 - [x] Top-level `permissions: contents: read`; `contents: write` only on the `release` job; no other write scopes
-- [x] All actions SHA-pinned with version comments; `persist-credentials: false`; `timeout-minutes` on every job; concurrency `release-${{ github.ref }}` without cancel
+- [x] All actions SHA-pinned with version comments; `persist-credentials: false`; `timeout-minutes` on every job except the reusable-workflow caller `ci`; concurrency `release-${{ github.ref }}` without cancel
 - [x] No secrets other than `GITHUB_TOKEN`
 - [x] Dry run proven before merge on a throwaway `ci-proof/3aea44` branch (temporary push trigger and a fixture `CHANGELOG.md`, never merged): one run as 0.1.0 (no build) and one as 0.2.0 (zip and `SHA256SUMS` as a workflow artifact, checksum verified after download); run URLs in the handoff note; `gh release list` and `git ls-remote --tags` still empty
 - [x] After merge, `gh workflow run release.yml --ref dev -f version=0.2.0` passes and publishes nothing
