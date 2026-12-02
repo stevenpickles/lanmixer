@@ -179,6 +179,9 @@ pub struct RuntimeStats {
     /// Receives that failed with Windows error 997 and may have lost a
     /// datagram ([`NetStats::io_pending`]); logged at shutdown if not 0.
     pub recv_io_pending: u64,
+    /// Wakes of the network thread that could not be sent
+    /// ([`Waker::send_failures`]); logged at shutdown if not 0.
+    pub wake_send_failures: u64,
     /// Host service passes run while no device was open.
     pub service_passes: u64,
     /// Successful device opens (the first one included).
@@ -198,6 +201,7 @@ struct Shared {
     /// The device-loss request (loss detection, 06af49, and tests).
     lost: AtomicBool,
     net: NetStats,
+    waker: Waker,
     service_passes: AtomicU64,
     device_opens: AtomicU64,
     telemetry: Arc<Mutex<Option<TelemetrySample>>>,
@@ -211,6 +215,7 @@ impl Shared {
             network_passes: self.net.passes.load(Ordering::Relaxed),
             network_polls: self.net.polls.load(Ordering::Relaxed),
             recv_io_pending: self.net.io_pending.load(Ordering::Relaxed),
+            wake_send_failures: self.waker.send_failures(),
             service_passes: self.service_passes.load(Ordering::Relaxed),
             device_opens: self.device_opens.load(Ordering::Relaxed),
         }
@@ -231,7 +236,6 @@ pub struct Server {
     device_key: &'static str,
     control: Option<JoinHandle<()>>,
     net: Option<JoinHandle<()>>,
-    waker: Arc<Waker>,
     wake_timer: Option<JoinHandle<()>>,
 }
 
@@ -370,15 +374,16 @@ impl Server {
     ///
     /// [`StartError`], naming the config key.
     pub fn bind_with_stop(config: &Config, stop: StopSignal) -> Result<Self, StartError> {
-        Self::bind_inner(config, stop, None)
+        Self::bind_inner(config, stop, None, None)
     }
 
-    /// The common body; `factory` replaces the config's device (a test
-    /// seam).
+    /// The common body; `factory` replaces the config's device and `waker`
+    /// the network thread's waker (test seams).
     fn bind_inner(
         config: &Config,
         stop: StopSignal,
         factory: Option<DeviceFactory>,
+        waker: Option<Waker>,
     ) -> Result<Self, StartError> {
         // Decision 5: the time base starts before any runtime thread.
         let _ = monotonic_ns();
@@ -404,11 +409,14 @@ impl Server {
             SocketAddrV4::new(ip, cfg.control_port),
         );
         let audio_addr = local_v4(udp.local_addr(), SocketAddrV4::new(ip, cfg.audio_port));
-        let waker = Arc::new(Waker::new(audio_addr).map_err(|source| StartError::Bind {
-            key: "network.bind_ip",
-            addr: SocketAddrV4::new(ip, 0),
-            source,
-        })?);
+        let waker = match waker {
+            Some(w) => w,
+            None => Waker::new(audio_addr).map_err(|source| StartError::Bind {
+                key: "network.bind_ip",
+                addr: SocketAddrV4::new(ip, 0),
+                source,
+            })?,
+        };
 
         let (mut factory, device_key) = match factory {
             Some(f) => (f, "server.wav.path"),
@@ -433,6 +441,7 @@ impl Server {
             fs_out: Arc::clone(&fs_out),
             lost: AtomicBool::new(false),
             net: NetStats::default(),
+            waker,
             service_passes: AtomicU64::new(0),
             device_opens: AtomicU64::new(1),
             telemetry: Arc::new(Mutex::new(None)),
@@ -458,11 +467,10 @@ impl Server {
             device_key,
             control: None,
             net: None,
-            waker: Arc::clone(&waker),
             wake_timer: None,
         };
         let s = Arc::clone(&shared);
-        let wake_source = waker.source();
+        let wake_source = shared.waker.source();
         // On a spawn failure, `server` drops: its threads and the device
         // stop with it.
         server.net = Some(spawn("lanmixer-net", move || {
@@ -470,7 +478,7 @@ impl Server {
         })?);
         let s = Arc::clone(&shared);
         server.wake_timer = Some(spawn("lanmixer-wake", move || {
-            net::run_wake_timer(&waker, &s.wake_done);
+            net::run_wake_timer(&s.waker, &s.wake_done);
         })?);
         let s = Arc::clone(&shared);
         let control = Control::new(listener, mgr, Arc::clone(&shared.telemetry));
@@ -590,11 +598,17 @@ impl Server {
             std::thread::sleep(HOST_TICK);
         }
         self.join_workers();
-        let io_pending = self.shared.stats().recv_io_pending;
-        if io_pending > 0 {
+        let stats = self.shared.stats();
+        if stats.recv_io_pending > 0 {
             warn!(
-                count = io_pending,
+                count = stats.recv_io_pending,
                 "audio receives failed with error 997; each may have lost a datagram"
+            );
+        }
+        if stats.wake_send_failures > 0 {
+            warn!(
+                count = stats.wake_send_failures,
+                "wakes of the network thread could not be sent"
             );
         }
         self.shared.fs_out.store(0, Ordering::Release);
@@ -631,19 +645,22 @@ impl Server {
 
     /// Stops and joins the control thread (its stop sequence runs while the
     /// render thread still renders), then the network thread, then its wake
-    /// thread.
+    /// thread. A network thread that no wake reaches is left behind after
+    /// [`net::JOIN_LIMIT`], so the device is still stopped.
     fn join_workers(&mut self) {
         self.shared.stop.stop();
         if let Some(h) = self.control.take() {
             let _ = h.join();
         }
-        net::request_stop(&self.shared.net_stop, &self.waker);
-        if let Some(h) = self.net.take() {
-            let _ = h.join();
-        }
-        self.shared.wake_done.store(true, Ordering::Release);
-        if let Some(h) = self.wake_timer.take() {
-            let _ = h.join();
+        let joined = net::stop_threads(
+            self.net.take(),
+            self.wake_timer.take(),
+            &self.shared.net_stop,
+            &self.shared.wake_done,
+            &self.shared.waker,
+        );
+        if !joined {
+            warn!("the network thread did not stop (no wake reached it); left behind");
         }
     }
 }
@@ -704,7 +721,9 @@ impl ServerHandle {
     }
 
     /// Stops the server and waits for every runtime thread (within about
-    /// 300 ms: the 200 ms release wait plus a few ticks).
+    /// 300 ms: the 200 ms release wait plus a few ticks). If no wake reaches
+    /// the network thread, it is left behind after a further 1 s
+    /// ([`net::JOIN_LIMIT`]), and shutdown takes about 1.3 s.
     ///
     /// # Errors
     ///
@@ -856,7 +875,7 @@ mod tests {
     fn run_to_exit(fail_stop: bool) -> (u8, String) {
         let stop = StopSignal::new();
         stop.stop();
-        let bound = Server::bind_inner(&config(), stop, Some(stub_factory(fail_stop)));
+        let bound = Server::bind_inner(&config(), stop, Some(stub_factory(fail_stop)), None);
         let mut err = Vec::new();
         let code = exit_code(bound, &mut err);
         (code, String::from_utf8(err).unwrap_or_default())
@@ -876,11 +895,59 @@ mod tests {
     #[test]
     fn a_stop_before_run_still_shuts_down_cleanly() {
         let stop = StopSignal::new();
-        let server =
-            Server::bind_inner(&config(), stop.clone(), Some(stub_factory(false))).expect("bind");
+        let server = Server::bind_inner(&config(), stop.clone(), Some(stub_factory(false)), None)
+            .expect("bind");
         stop.stop();
         let t = Instant::now();
         assert!(server.run().is_ok());
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    /// No wake can be sent (as when the bound address goes away): shutdown
+    /// still returns, gives up on the network thread, and finalizes the WAV.
+    #[test]
+    fn shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives() {
+        let path =
+            std::env::temp_dir().join(format!("lanmixer-no-wake-{}.wav", std::process::id()));
+        let mut cfg = config();
+        if let Some(w) = cfg.server.as_mut().and_then(|s| s.wav.as_mut()) {
+            w.path = path.to_string_lossy().into_owned();
+        }
+        // On its own thread, so a hang fails the test instead of stalling it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stop = StopSignal::new();
+            let waker = Some(Waker::undeliverable());
+            let server = Server::bind_inner(&cfg, stop.clone(), None, waker).expect("bind");
+            let shared = Arc::clone(&server.shared);
+            let stopper = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.stop();
+                Instant::now()
+            });
+            let result = server.run();
+            let took = stopper.join().expect("stopper").elapsed();
+            let _ = tx.send((result.is_ok(), took, shared.stats()));
+        });
+        let (ok, took, stats) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("shutdown hangs");
+        eprintln!("shutdown without wakes took {took:?}");
+        assert!(ok);
+        assert!(
+            took >= net::JOIN_LIMIT && took < Duration::from_secs(3),
+            "shutdown took {took:?}"
+        );
+        assert!(stats.wake_send_failures > 0);
+        assert_eq!(stats.network_passes, 1, "no wake was delivered");
+        let wav = std::fs::read(&path).expect("wav");
+        let _ = std::fs::remove_file(&path);
+        let u32_at = |o: usize| {
+            let b = wav.get(o..o + 4).and_then(|b| b.try_into().ok());
+            u32::from_le_bytes(b.expect("header")) as usize
+        };
+        assert_eq!(u32_at(4), wav.len() - 8, "RIFF size finalized");
+        assert_eq!(u32_at(54), wav.len() - 58, "data size finalized");
+        assert!(u32_at(54) > 0);
     }
 }

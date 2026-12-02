@@ -18,8 +18,10 @@
 //! can be mistaken for the waker, and anything else is handled as before. A
 //! wake touches no counter, slot or arrival clock and does not bypass the
 //! poll gate, so a forged one only makes the loop pass once more, and a lost
-//! one only delays an idle pass to the next. Stopping ([`request_stop`]) is
-//! the flag plus one wake.
+//! one only delays an idle pass to the next. Stopping ([`stop_threads`]) is
+//! the flag plus one wake. If wakes cannot be delivered at all (the bound
+//! address went away, say), the loop runs on traffic only and the stop gives
+//! up on the thread after [`JOIN_LIMIT`].
 //!
 //! # Real-time rules
 //!
@@ -46,7 +48,8 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::clock::ArrivalClock;
@@ -59,6 +62,8 @@ use crate::server::session::CaptureHints;
 
 /// Pause between two wake datagrams.
 pub const WAKE_INTERVAL: Duration = Duration::from_millis(5);
+/// How long a stop waits for the network thread ([`stop_threads`]).
+pub const JOIN_LIMIT: Duration = Duration::from_secs(1);
 /// Payload of a wake datagram: shorter than any audio datagram (24 bytes).
 const WAKE: [u8; 2] = *b"wk";
 /// Minimum interval between two stall poll passes, ns.
@@ -237,6 +242,7 @@ pub struct Waker {
     socket: UdpSocket,
     to: SocketAddrV4,
     source: SocketAddrV4,
+    send_failures: AtomicU64,
 }
 
 /// Where wakes for a socket bound to `audio` go: loopback if it is bound to
@@ -263,7 +269,12 @@ impl Waker {
         let SocketAddr::V4(source) = socket.local_addr()? else {
             return Err(io::Error::other("the wake socket is not IPv4"));
         };
-        Ok(Self { socket, to, source })
+        Ok(Self {
+            socket,
+            to,
+            source,
+            send_failures: AtomicU64::new(0),
+        })
     }
 
     /// The source address of the wakes (the argument of [`run`]).
@@ -272,10 +283,27 @@ impl Waker {
         self.source
     }
 
-    /// Sends one wake. A failure is ignored: the next one replaces it, and
-    /// a full receive buffer means data is already waking the loop.
+    /// Wakes whose send failed. 0 in normal operation.
+    #[must_use]
+    pub fn send_failures(&self) -> u64 {
+        self.send_failures.load(Ordering::Relaxed)
+    }
+
+    /// Sends one wake. A failure is only counted: the next one replaces it,
+    /// and a full receive buffer means data is already waking the loop.
     pub fn wake(&self) {
-        let _ = self.socket.send_to(&WAKE, self.to);
+        if self.socket.send_to(&WAKE, self.to).is_err() {
+            self.send_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A waker whose every send fails in the OS: a broadcast address needs
+    /// `SO_BROADCAST`, which is not set. Nothing reaches the network.
+    #[cfg(test)]
+    pub(super) fn undeliverable() -> Self {
+        let mut w = Self::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9)).expect("wake socket");
+        w.to = SocketAddrV4::new(Ipv4Addr::BROADCAST, 9);
+        w
     }
 }
 
@@ -293,6 +321,39 @@ pub fn run_wake_timer(waker: &Waker, done: &AtomicBool) {
 pub fn request_stop(stop: &AtomicBool, waker: &Waker) {
     stop.store(true, Ordering::Release);
     waker.wake();
+}
+
+/// Stops and joins the network thread, then its wake thread, in that order:
+/// the timer keeps waking until the network thread has exited, so a lost
+/// stop wake does not matter. Waits at most [`JOIN_LIMIT`] for the network
+/// thread; `false` means it is still in its receive (no wake reached it)
+/// and was left behind. It ends at the next datagram, and keeps its socket
+/// until then.
+#[must_use]
+pub fn stop_threads(
+    net: Option<JoinHandle<()>>,
+    timer: Option<JoinHandle<()>>,
+    stop: &AtomicBool,
+    done: &AtomicBool,
+    waker: &Waker,
+) -> bool {
+    let mut joined = true;
+    if let Some(h) = net {
+        request_stop(stop, waker);
+        let t = Instant::now();
+        while !h.is_finished() && t.elapsed() < JOIN_LIMIT {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        joined = h.is_finished();
+        if joined {
+            let _ = h.join();
+        }
+    }
+    done.store(true, Ordering::Release);
+    if let Some(h) = timer {
+        let _ = h.join();
+    }
+    joined
 }
 
 /// `datagram` from `src` is a wake from the [`Waker`] at `wake_source`.
@@ -620,8 +681,13 @@ mod tests {
         let (mut control, ingest, _hints) = rig(1);
         let l = Loop::start(ingest);
         let t = std::time::Instant::now();
-        l.waker.wake();
-        assert!(wait(|| l.polls() >= 1), "a wake runs the poll");
+        // The first 5 ms of the process clock are inside the gate.
+        let polled = wait(|| {
+            l.waker.wake();
+            std::thread::sleep(WAKE_INTERVAL);
+            l.polls() >= 1
+        });
+        assert!(polled, "a wake runs the poll");
         // Only a poll can publish the generation, and only wakes drive it.
         admit(&mut control, 7);
         assert_eq!(control.telemetry(0).expect("slot").ingest, None);
@@ -644,6 +710,34 @@ mod tests {
         let g = control.global_telemetry();
         assert_eq!((g.malformed, g.unknown_session), (0, 0));
         assert!(l.stop());
+    }
+
+    /// The wake timer runs until the network thread has exited. This
+    /// "network thread" needs several wakes after the stop, as if the stop
+    /// wake had been lost: only the timer can send them.
+    #[test]
+    fn the_wake_timer_runs_until_the_network_thread_exits() {
+        let socket = local_socket();
+        let audio = v4(socket.local_addr().expect("addr"));
+        let waker = Arc::new(Waker::new(audio).expect("waker"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let st = Arc::clone(&stop);
+        let net = std::thread::spawn(move || {
+            let mut left = 10;
+            while left > 0 {
+                socket.recv(&mut [0u8; 8]).expect("recv");
+                if st.load(Ordering::Acquire) {
+                    left -= 1;
+                }
+            }
+        });
+        let (w, d) = (Arc::clone(&waker), Arc::clone(&done));
+        let timer = std::thread::spawn(move || run_wake_timer(&w, &d));
+        assert!(
+            stop_threads(Some(net), Some(timer), &stop, &done, &waker),
+            "the timer stopped first"
+        );
     }
 
     /// Only the waker's exact source with the exact payload is a wake:

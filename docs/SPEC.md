@@ -584,7 +584,7 @@ Example frames (payloads):
 | Hello deadline (server) | 2 s from accept |
 | Connections in AwaitHello at once | ≤ 4. Further connections are accepted and closed at once, without a `goodbye`. |
 | Partial-frame deadline | Once the first byte of a frame (length prefix included) arrives, the whole frame MUST arrive within 2 s, otherwise `timeout`. |
-| Send timeout | 2 s (`SO_SNDTIMEO`). If it expires, close without a `goodbye`. |
+| Send timeout | 2 s without progress. If it expires, close without a `goodbye`. |
 | Heartbeat (client side) | If no `pong` arrives for 3 consecutive pings (3 × interval since the last pong), disconnect and back off. |
 | Heartbeat (server side) | If no frame arrives for 3 × `heartbeat_interval_ms`, send `goodbye timeout` and release the slot. |
 | Connect / welcome timeout (client) | 2 s each |
@@ -870,8 +870,11 @@ every 5 s without connecting.
   `SO_RCVBUF` ≥ 1 MiB. One **network receive thread** serves all slots.
   It is in the latency path and runs at elevated priority (Windows: MMCSS
   task "Pro Audio"; failure is logged and not fatal). It uses a blocking
-  receive with a **5 ms** read timeout, so it services stall timers and
-  slot commands even when no traffic arrives. It timestamps each datagram
+  receive without a timeout (on Windows a receive timeout can lose data).
+  The server sends a wake datagram to the socket every **5 ms**, so the
+  thread services stall timers and slot commands even when no traffic
+  arrives. A wake is recognised by its exact source address and payload
+  and is never counted. It timestamps each datagram
   with the monotonic clock right after the receive returns. The idle
   network-loop period, and so the stall-poll period, is at most 20 ms on
   average, on Windows too.
@@ -914,8 +917,11 @@ capture event loops on clients, and the client sender thread. On them:
   sender (§6.5). A separate **sender thread** performs `sendto`.
 * The **server network receive thread** is in the latency path. It runs at
   elevated priority (§4.D). Its per-datagram path (§5.4) also follows the
-  no-allocation and no-lock rules, and it makes exactly one bounded
-  blocking call: the receive with its 5 ms timeout.
+  no-allocation and no-lock rules, and it makes exactly one
+  blocking call: the receive, whose wait the 5 ms wake (§4.D) bounds. If
+  wakes stop arriving, the thread runs only when a datagram arrives, so
+  stall checks wait for traffic, and shutdown waits at most 1 s for the
+  thread before it goes on without it.
 * Thread priority: Windows audio threads register with MMCSS
   `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
   Other platforms use the audio API's own real-time thread where it has
@@ -1083,8 +1089,8 @@ control thread owns the release.
   set to `true` again by `END_OF_STREAM`. The stall timers run only while
   `idle = false`. A fresh session therefore never stalls before its first
   datagram, and the timers re-arm when the stream leaves Idle.
-* **50 ms.** On every loop pass (after each datagram, or on the 5 ms receive
-  timeout), the network thread checks each slot. It loads `state_gen`
+* **50 ms.** On every loop pass (after each datagram, or on the 5 ms
+  wake, §4.D), the network thread checks each slot. It loads `state_gen`
   (Acquire) and skips slots that are not Active. If `tracking.gen ≠` the
   slot generation, it **rebinds the tracking record first** (the full §5.4
   step 2 reset: `seq_synced = false`, `new_timeline = true` and

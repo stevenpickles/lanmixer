@@ -459,6 +459,7 @@ fn check_idle_loop(h: ServerHandle) {
     let g = later.expect("a later 1 Hz sample").global;
     assert_eq!((g.malformed, g.unknown_session), (0, 0));
     assert_eq!(h.stats().recv_io_pending, 0);
+    assert_eq!(h.stats().wake_send_failures, 0);
     stop(h);
 }
 
@@ -477,7 +478,8 @@ fn idle_network_loop_period_is_bounded_on_0_0_0_0() {
     check_idle_loop(Server::start(&cfg).expect("server starts"));
 }
 
-/// No runtime source sets a receive timeout: on Windows an expiring
+/// No source of this crate sets a receive timeout (tests outside `src` may,
+/// on their own sockets): on Windows an expiring
 /// `SO_RCVTIMEO` can lose data (error 997, story eaf952).
 #[test]
 fn no_runtime_socket_has_a_receive_timeout() {
