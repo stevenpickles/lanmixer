@@ -1,12 +1,12 @@
 ---
 title: "Mixer: per-block render loop, park/bind/release, bus and output mapping"
-status: "review"
-rank: 10
+status: "done"
+rank: 300
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["6e253b", "891428", "a34ce8"]
 assignee: "opus-mixer"
 created_at: "2026-12-01T21:44:20Z"
-updated_at: "2026-12-02T04:16:56Z"
+updated_at: "2026-12-02T04:30:56Z"
 ---
 ## Requirements
 
@@ -146,3 +146,6 @@ SPEC gaps for the coordinator to file:
 - B.1: close the 40 ms row (host rejects > 40 ms; mixer splits at 7680).
 - §5.2: FTZ/DAZ set by the callback wrapper (5380bb).
 - §5.12: a Release with no Bind publishes gate_off under the previous generation's tag.
+
+## [fable] 2026-12-02 04:30 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1 closed (new test is the only one failing without else{park()}); N1 claim correct; N6 guard safe and unreachable; 29/33 mutants killed (survivors accepted/equivalent). Follow-ups: ac71ec (SPEC), 055aa9 (triage).
