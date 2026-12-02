@@ -5,7 +5,7 @@ rank: 590
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["64caf1", "68b97d", "88fc99", "a24577"]
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-01T22:19:26Z"
+updated_at: "2026-12-01T22:31:31Z"
 ---
 ## Requirements
 
@@ -60,3 +60,17 @@ From 070a65 Gate 2 round 1. Lines refer to post-change docs/SPEC.md.
 
 ## [steven] 2026-12-01 22:19 UTC · decision
 Human decisions 2026-12-01 on the stop rule: (1) TH-7 peak/rms judged from 5 s after each lock switch, ±16 ppm peak inside that window; (2) minimum head 2 ms (story 64caf1) — zero-re-acquire rule kept. After 64caf1 merges: merge origin/dev, apply the settle-window mask exactly as 64caf1's SPEC text defines it, re-run the full set (Fable predicts 1600/1600), then finish. Not before.
+
+## [opus-head] 2026-12-01 22:31 UTC
+From 64caf1 (2 ms minimum head, TH-7 post-lock settle window): the exact TH-7 mask, as defined by SPEC §5.11 "Post-lock settle window". Apply it after merging origin/dev once 64caf1 is merged.
+
+- Lock switch: a block whose loop mode is tracking at the end of the block, whose previous block ended in acquisition, and which is not a Start of Streaming (cause != Primed). This is the harness's existing `lock_switch = b.tracking && !prev_tracking && !primed`. Every one opens a window: the first lock, each re-lock after a re-acquire, and a lock after a re-init. A Primed block that resumes in tracking opens none.
+- Window of lock-switch block j: block j and every later block i with sum of B over blocks j..i-1 < 5 * fs_out (output frames; every block counts, whatever the state). With a constant B: (i - j) * B < 5 * 48_000, i.e. i - j < 500 at B = 480, i - j <= 234 at B = 1024, i - j < 1875 at B = 128, i - j < 5000 at B = 48. A block is "settle" if it is in any window; in practice the window of the latest lock switch (a later switch only extends it).
+- Per block, first match wins: (1) not after_lock, or in one of the three §5.11 exclusions (re-acquire until re-lock, re-buffer until tracking resume, loss onward) -> no TH-7; (2) in the 68b97d post-re-phase window (your `th7_mask` false) -> no TH-7 at all, not even the 16 ppm bound; (3) settle -> |delta - d| <= 16 ppm peak only (constant and ramp), not in the rms; (4) otherwise -> steady state: peak <= 8 ppm and rms <= 3 ppm, or ramp peak <= 10 ppm.
+- The settle window does not pause or extend for a re-buffer, loss or post-re-phase window; blocks leaving those exclusions while it is still open fall under (3).
+- TH-7 only. TH-6, TH-8 (from the block after a lock switch), TH-9..TH-12, TH-10 and the reacquires/rebuffers/underrun counts are unchanged: keep TH-10 over every after_lock block, settle or not.
+- Report the settle-window peak separately (new check "TH-7 settle peak <= 16"). The B.1 row "Post-lock settle window for TH-7" names aa635f as the validator; add the measured worst settle peak and steady-state peak/rms there.
+- The 2 ms minimum head (clock.rs MIN_HEAD_NS) also shifts every pre-lock target by +1 ms of fs_in frames (for example 1184 -> 1232 at 48 kHz, 10 ms bursts); any harness constant built on the old 1 ms head needs the same update.
+
+## [opus-head] 2026-12-01 22:31 UTC
+From 64caf1, scratch check (not committed): ff3395f + merge of dev 7d5a138 + the 64caf1 change, with this mask, and sim.rs adapted to the 8cf6ce API (BlockInput rho = pre.rho; post_block returns nothing, so rho_out = pre.rho; PostBlockInput.rebuffer_fade_latched = plc.rebuffer_fade_latched()). Release, seeds 1-20 loss-free matrix: 1600/1600, worst settle peak 8.25 ppm (48k +100, 1024/1024, seed 17), worst steady TH-7 peak 5.39 ppm, ramp 4.66, rms 1.71, lock 11.41 s, 0 rebuffers/reacquires. Event runs not re-run.

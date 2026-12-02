@@ -755,22 +755,62 @@ fn required_frames_worked_examples() {
 
 #[test]
 fn fresh_head_examples_and_25_ms_bound() {
-    assert_eq!(fresh_head(10_000_000, 10_000_000, 48_000), (48, false));
-    assert_eq!(fresh_head(10_100_000, 10_000_000, 48_000), (48, false));
+    assert_eq!(fresh_head(10_000_000, 10_000_000, 48_000), (96, false));
+    assert_eq!(fresh_head(10_100_000, 10_000_000, 48_000), (96, false));
     assert_eq!(fresh_head(12_000_000, 10_000_000, 48_000), (144, false));
-    // 1.5 × 0.1 ms excess is under the 1 ms floor; 1.5 × 1.1 = 1.65 → 1.75.
-    assert_eq!(fresh_head(11_100_000, 10_000_000, 48_000), (84, false));
+    // 1.5 × 1.1 ms excess = 1.65 ms is under the 2 ms floor;
+    // 1.5 × 1.4 = 2.1 → 2.25 ms.
+    assert_eq!(fresh_head(11_100_000, 10_000_000, 48_000), (96, false));
+    assert_eq!(fresh_head(11_400_000, 10_000_000, 48_000), (108, false));
     // Size change: > 1.5 periods and > 5 ms over.
-    assert_eq!(fresh_head(25_000_000, 10_000_000, 48_000), (48, true));
+    assert_eq!(fresh_head(25_000_000, 10_000_000, 48_000), (96, true));
     assert!(!fresh_head(15_000_000, 10_000_000, 48_000).1);
-    // At 1 MHz, frames are µs: head ≤ 25 ms for every pair ≤ 50 ms.
-    let mut worst = 0;
+    // At 1 MHz, frames are µs: 2 ms ≤ head ≤ 25 ms for every pair ≤ 50 ms.
+    let (mut best, mut worst) = (u64::MAX, 0);
     for o in (0..=50_000_000u32).step_by(125_000) {
         for p in (0..=50_000_000u32).step_by(125_000) {
-            worst = worst.max(fresh_head(o, p, 1_000_000).0);
+            let h = fresh_head(o, p, 1_000_000).0;
+            best = best.min(h);
+            worst = worst.max(h);
         }
     }
-    assert_eq!(worst, 25_000);
+    assert_eq!((best, worst), (2_000, 25_000));
+}
+
+#[test]
+fn fresh_head_minimum_is_2_ms() {
+    // 64caf1: the minimum head is 2 ms (was 1 ms), at every rate.
+    assert_eq!(MIN_HEAD_NS, 2_000_000);
+    for (fs, frames) in [(44_100, 89), (48_000, 96), (96_000, 192), (192_000, 384)] {
+        assert_eq!(fresh_head(0, 0, fs), (frames, false), "{fs}");
+        assert_eq!(fresh_head(10_000_000, 10_000_000, fs).0, frames, "{fs}");
+    }
+    // The floor holds up to excess = 4/3 ms (1.5 × excess = 2 ms) and the
+    // next quarter starts one ns later.
+    assert_eq!(fresh_head(11_333_333, 10_000_000, 48_000).0, 96);
+    assert_eq!(fresh_head(11_333_334, 10_000_000, 48_000).0, 108);
+}
+
+#[test]
+fn worked_example_targets_with_the_2_ms_head() {
+    // §5.6.4 worked examples with a steady burst (observed = period, so
+    // excess = 0 and the head is the 2 ms minimum): the pre-lock target is
+    // required_frames + fresh.
+    let target = |burst: u32, fs_in: u32, b: u32, tl: Option<u64>| {
+        let req = required_frames(burst, fs_in, 48_000, b, 32, tl);
+        let (fresh, size_change) = fresh_head(burst, burst, fs_in);
+        let mut t = Target::default();
+        t.update(req, fresh, size_change, false, b, 48_000);
+        (fresh, t.frames())
+    };
+    assert_eq!(target(10_000_000, 44_100, 480, None), (89, 1047 + 89));
+    assert_eq!(target(10_000_000, 48_000, 480, None), (96, 1136 + 96));
+    assert_eq!(target(2_666_666, 48_000, 128, None), (96, 432 + 96));
+    assert_eq!(target(2_666_667, 48_000, 128, None), (96, 433 + 96));
+    assert_eq!(
+        target(2_666_666, 48_000, 128, Some(10_000_000)),
+        (96, 480 + 96)
+    );
 }
 
 #[test]
@@ -990,7 +1030,7 @@ fn first_streaming_starts_in_acquisition_and_locks_to_d_hat() {
     g.drift = 100e-6;
     g.prime();
     assert_eq!(g.clock.mode(), Mode::Acquisition);
-    assert_eq!(g.clock.target_frames(), 1136 + 48);
+    assert_eq!(g.clock.target_frames(), 1136 + 96);
     assert!(g.pre().clocks_ready);
     let mut blocks = 0;
     while !g.clock.locked_once() {
@@ -1173,7 +1213,7 @@ fn rise_rebuffers_when_the_fill_is_short_and_never_before_lock() {
     let mut g = Rig::new();
     g.lock();
     g.raise_burst();
-    // fill ≈ 1184 < W_low + burst_frames = 608 + 720.
+    // fill ≈ 1232 < W_low + burst_frames = 608 + 720.
     g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
     assert!(g.pre().rebuffer);
     assert_eq!(g.clock.reacquires(), 0, "a re-buffer is not a re-acquire");
@@ -1476,7 +1516,7 @@ fn target_change_restarts_hold_and_reacquire_restarts_the_average() {
     assert!(g.clock.pi().hold_s() > 0.25);
     g.raise_burst();
     // Fill on the new target (1376 + 360), so the criterion still holds.
-    g.off = (1376 + 360 - 1184) as f64;
+    g.off = (1376 + 360 - 1232) as f64;
     g.stream(1);
     assert_eq!(g.clock.target_frames(), 1376 + 360);
     assert_eq!(g.clock.pi().hold_s(), 0.01);
@@ -1491,7 +1531,8 @@ fn target_change_restarts_hold_and_reacquire_restarts_the_average() {
     g.block(StreamState::Streaming, None, false, false);
     assert_eq!(g.clock.reacquires(), 1);
     let e = g.clock.fill_ms().unwrap() - g.clock.target_ms();
-    close(e, 1.0, 1e-9);
+    // fill = 1232 + 600, target 1376 + 360: e = 96 frames.
+    close(e, 2.0, 1e-9);
     assert_eq!(g.clock.pi().error_average(), Some(e));
     assert_eq!(g.clock.pi().hold_s(), 0.0);
 }
@@ -1597,7 +1638,7 @@ fn fs_in_change_clears_the_target_at_the_first_update_at_the_new_rate() {
     assert_eq!(before.held(), 144, "not updated while Idle");
     g.block(StreamState::Priming, None, false, false);
     let (fresh, _) = fresh_head(10_000_000, 10_000_000, 96_000);
-    assert_eq!(fresh, 96);
+    assert_eq!(fresh, 192);
     let t = *g.clock.target();
     assert_eq!(t.held(), fresh);
     assert_eq!(
