@@ -1,11 +1,12 @@
 ---
 title: "Release workflow"
-status: "ready"
-rank: 100
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["01a000"]
+assignee: "sonnet-release"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-02T03:01:58Z"
+updated_at: "2026-12-02T03:08:39Z"
 ---
 ## Requirements
 
@@ -17,11 +18,42 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 
 ## Acceptance
 
-- [ ] v* tag (≥ v0.2.0) builds Windows, macOS, Linux artifacts with SHA-256 checksums
-- [ ] Release notes generated from skald release changelog
-- [ ] workflow_dispatch dry-run; nothing published on non-tag builds
-- [ ] macOS packaging matches S2 decision
-- [ ] Release process documented in CONTRIBUTING
+Rescoped at Gate 1 (Fable) for the human's decision that 0.1.0 is Windows-only and tag-only. `release.yml`: `plan` (validate) → `ci` (reuse `ci.yml` via `workflow_call`) → `build` (v0.2+ only, Windows matrix) → `release`. Release notes come from the committed `CHANGELOG.md` section written by `skald release` on the release branch.
+
+- [ ] `release.yml` triggers on `v*` tag push and on `workflow_dispatch` (input `version`); dispatch never publishes (`release` job has `if: github.event_name == 'push'`)
+- [ ] `plan` job rejects tags not matching `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`; the ref name reaches scripts through `env:`, never inline `${{ }}` in `run:`
+- [ ] `plan` fails unless the tagged commit is on the first-parent history of `origin/main` (`fetch-depth: 0`)
+- [ ] `plan` fails unless the `lanmixer` package version equals the tag version
+- [ ] `plan` fails unless `CHANGELOG.md` has a `## X.Y.Z` section; that section becomes the Release body
+- [ ] The full CI job set runs on the tagged commit via `workflow_call` on `ci.yml`, and `release` needs it; `ci-ok` behaviour and check names on PRs are unchanged
+- [ ] v0.1.* tags: no build job; a GitHub Release with notes only
+- [ ] ≥ v0.2.0 tags: Windows build with `--locked`, asset `lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README) plus `SHA256SUMS`; release created as a draft, assets uploaded, then published
+- [ ] Top-level `permissions: contents: read`; `contents: write` only on the `release` job; no other write scopes
+- [ ] All actions SHA-pinned with version comments; `persist-credentials: false`; `timeout-minutes` on every job; concurrency `release-${{ github.ref }}` without cancel
+- [ ] No secrets other than `GITHUB_TOKEN`
+- [ ] Dry run proven before merge on a throwaway `ci-proof/3aea44` branch (temporary push trigger and a fixture `CHANGELOG.md`, never merged): one run as 0.1.0 (no build) and one as 0.2.0 (zip and `SHA256SUMS` as a workflow artifact, checksum verified after download); run URLs in the handoff note; `gh release list` and `git ls-remote --tags` still empty
+- [ ] After merge, `gh workflow run release.yml --ref dev -f version=0.2.0` passes and publishes nothing
+- [ ] CONTRIBUTING "Release process" filled in: cut `release/vX.Y.Z` from `dev`; bump versions; `skald release`; PR to `main`; Gate 3 Fable review; **human-only merge**; human pushes annotated tag `vX.Y.Z` on the merge commit; merge `main` back to `dev`; how to verify `SHA256SUMS`; how to dry-run. "CI checks" updated for `workflow_call`
+- [ ] Follow-up stories filed: build-provenance attestation (0.2.0) and third-party licence notices in the zip (0.2.0)
+
+## Gate 1 decisions (Fable)
+
+1. Trigger: `v*` tag push only; `workflow_dispatch` is dry-run only. No branch or release-event trigger.
+2. Tag format: strict `vMAJOR.MINOR.PATCH`; pre-release or suffixed tags fail in `plan`.
+3. Tag location: must be a first-parent commit of `main` (the release merge commit) and equal the Cargo version; otherwise fail before anything is created.
+4. Notes source: the committed `CHANGELOG.md` section written by `skald release`. Skald is not installed in CI; `skald changelog` is not used.
+5. Artifact threshold: computed in `plan` (`major > 0 || minor >= 2`), not by tag glob.
+6. Naming: `lanmixer-vX.Y.Z-<rust-target-triple>.zip` plus one `SHA256SUMS` (sha256sum format) per release.
+7. Signing: no code signing, Authenticode or attestations in this story.
+8. Release build cache: none.
+9. Tag pusher: the human. The workflow never creates or moves tags.
+
+## Out of scope
+
+- macOS and Linux artifacts, installers/MSI, code signing; attestations and SBOM; crates.io publishing; automating version bumps or the `main`→`dev` merge-back; cutting 0.1.0 itself; changing GitHub settings.
 
 ## [steven] 2026-12-02 03:01 UTC · decision
 Human decision 2026-12-01: 0.1.0 is Windows-only; no longer blocked by S2 (e33efc). macOS packaging is decided in M4 after S2.
+
+## [fable] 2026-12-02 03:08 UTC · decision
+Gate 1 (Fable): READY. Acceptance replaced (Windows-only, tag-only 0.1.0); decisions 1-9 in the body. main is protected by ruleset 'Protect dev and main'; v* tags are not protected (human question).
