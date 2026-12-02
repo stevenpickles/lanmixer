@@ -1,12 +1,12 @@
 ---
 title: "Slot lifecycle and mixer state"
-status: "review"
-rank: 10
+status: "done"
+rank: 250
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["42cc2c", "4b9a58", "acdf5f"]
 assignee: "opus-slots"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T02:15:28Z"
+updated_at: "2026-12-02T02:28:35Z"
 ---
 ## Requirements
 
@@ -100,3 +100,6 @@ SPEC gaps and notes (no SPEC edits made)
 5. 4.A.4 session_id uniqueness among non-Free slots is enforced in admit (SessionInUse) as a backstop; the session layer still generates the id.
 6. Strip defaults passed to admit are validated like set_strip (3 and 5.8 do not say whether saved defaults may be out of range).
 7. When the valve frees a slot the render thread had bound (render not running), the gate returns Off on Free and Bind on the next Active; c2fa21 must treat Off as dropping any binding. Worth one sentence in 5.3.4.
+
+## [fable] 2026-12-02 02:28 UTC · decision
+Gate 2 (Fable): APPROVE. Orderings correct under every constructed interleaving; deterministic tests catch the ordering mutants; deny passes. Non-blocking: 9d7d46 (test strength, wording); SPEC text: 13ce22; c2fa21 notes added.
