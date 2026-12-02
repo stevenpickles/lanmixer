@@ -1,12 +1,12 @@
 ---
 title: "Telemetry counters"
-status: "review"
-rank: 10
+status: "done"
+rank: 260
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["891428"]
 assignee: "opus-telemetry"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T02:48:50Z"
+updated_at: "2026-12-02T02:56:26Z"
 ---
 ## Requirements
 
@@ -96,3 +96,6 @@ SPEC gaps (for 13ce22):
 3. §5.12 does not say counters are per session nor define the reset point; the baseline rule above should be written down (and that malformed/unknown_session are cumulative since start).
 4. §5.9 "max reduction over each processed block" vs telemetry "max since last read" (swap): SPEC should state the reader semantics and single reader.
 5. hw-report "observed min-max fill" and "trim range" need history the snapshot does not keep (out of scope); the soak/runner must track min/max from the 1 Hz samples.
+
+## [fable] 2026-12-02 02:56 UTC · decision
+Gate 2 (Fable): APPROVE. Seqlock matches clock.rs; single writer by type; tagging sound; limiter_gr guards correct; baseline deviation ACCEPTED (exact under the publish-after-every-update contract, now a requirement on 9e8f77/c2fa21). Non-blocking: 65d9b3; SPEC gaps to 13ce22.

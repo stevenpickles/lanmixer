@@ -5,7 +5,7 @@ rank: 600
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["6e253b", "891428"]
 created_at: "2026-12-01T21:44:20Z"
-updated_at: "2026-12-02T02:35:22Z"
+updated_at: "2026-12-02T02:56:22Z"
 ---
 ## Requirements
 
@@ -32,3 +32,6 @@ From PR #60 (891428) Gate 2 (Fable) — carry into c2fa21 Gate 1: (a) park/disca
 
 ## [claude] 2026-12-02 02:35 UTC · context
 From a34ce8 Gate 1: c2fa21 owns telemetry call sites — publish RenderTelemetryCell once per slot per block AFTER gate/park handling (so the new generation's baseline isn't latched a block early); limiter gain reduction fetch_max once per block; create strips with new_metered and hand MeterReaders to the control side; add impl From<SlotTelemetry> for RenderSample if a34ce8 landed first.
+
+## [claude] 2026-12-02 02:56 UTC · context
+From PR #61 Gate 2 (Fable): publish render telemetry on EVERY rendered block, including the Release block; add impl From<SlotTelemetry> for RenderSample if 65d9b3 hasn't.
