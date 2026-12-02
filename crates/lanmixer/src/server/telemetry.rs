@@ -112,18 +112,62 @@ fn write_ingest(out: &mut String, i: &IngestCounters) {
     );
 }
 
-/// Reads every slot's telemetry and the global words through `mixer` and
-/// logs [`summary_line`] at `info` (target `lanmixer::telemetry`). Control
-/// thread only: it allocates and logs.
-pub fn log_summary(mixer: &mut MixerState) {
+/// One telemetry reading: the global words and every slot's snapshot, in
+/// slot order (Free slots included).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TelemetrySample {
+    /// When the sample was read, `lanmixer_audio::monotonic_ns()` (0 when
+    /// the caller does not stamp it).
+    pub at_ns: u64,
+    /// Table-global counters; `limiter_gr_db` is the maximum since the
+    /// previous sample.
+    pub global: GlobalTelemetry,
+    /// `(client_id, snapshot)` for every slot.
+    pub slots: Vec<(u16, SlotTelemetrySnapshot)>,
+}
+
+impl TelemetrySample {
+    /// The snapshot of `client_id`, if it is in range.
+    #[must_use]
+    pub fn slot(&self, client_id: u16) -> Option<&SlotTelemetrySnapshot> {
+        self.slots
+            .iter()
+            .find(|(id, _)| *id == client_id)
+            .map(|(_, s)| s)
+    }
+
+    /// The [`summary_line`] of this sample.
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        summary_line(&self.global, &self.slots)
+    }
+}
+
+/// Reads every slot's telemetry and the global words through `mixer`. It
+/// consumes the limiter maximum and the meter windows, so it should be the
+/// only reader (SPEC §5.12). Allocates.
+pub fn read_sample(mixer: &mut MixerState, at_ns: u64) -> TelemetrySample {
     let global = mixer.global_telemetry();
-    let slots: Vec<(u16, SlotTelemetrySnapshot)> = (0..mixer.max_clients())
+    let slots = (0..mixer.max_clients())
         .filter_map(|i| {
             let id = u16::try_from(i).ok()?;
             mixer.telemetry(id).ok().map(|s| (id, s))
         })
         .collect();
-    tracing::info!(target: "lanmixer::telemetry", "{}", summary_line(&global, &slots));
+    TelemetrySample {
+        at_ns,
+        global,
+        slots,
+    }
+}
+
+/// [`read_sample`], then logs its [`summary_line`] at `info` (target
+/// `lanmixer::telemetry`) and returns it. Control thread only: it
+/// allocates and logs.
+pub fn log_summary(mixer: &mut MixerState) -> TelemetrySample {
+    let sample = read_sample(mixer, 0);
+    tracing::info!(target: "lanmixer::telemetry", "{}", sample.summary_line());
+    sample
 }
 
 #[cfg(test)]
@@ -218,7 +262,11 @@ mod tests {
             .split();
         let mut m = MixerState::new(c);
         r.publish_limiter_gr(2.0);
-        log_summary(&mut m);
+        let s = log_summary(&mut m);
+        assert_eq!(s.global.limiter_gr_db, 2.0);
+        assert_eq!(s.slots.len(), 2);
+        assert!(s.slot(1).is_some() && s.slot(2).is_none());
+        assert!(s.summary_line().ends_with("clients=0"));
         // The emitter took (and cleared) the limiter maximum.
         assert_eq!(m.global_telemetry().limiter_gr_db, 0.0);
     }

@@ -358,7 +358,7 @@ fn current_os() -> Os {
 /// Set by [`request_stop`]; polled by [`run_role`].
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Asks a running [`run_role`] to stop cleanly (for a Ctrl-C handler).
+/// Asks a running [`run_role`] to stop cleanly (its Ctrl-C handler).
 pub fn request_stop() {
     STOP_REQUESTED.store(true, Ordering::Release);
 }
@@ -367,12 +367,12 @@ pub fn request_stop() {
 /// stop, 1 for a runtime failure (SPEC §3.1), with the key path in the
 /// message, including a fatal error on the session thread.
 ///
-/// A stop requested before the call is cleared at entry, so a leftover
-/// request from an earlier run in the same process (tests) does not end
-/// this one at once. A Ctrl-C handler should therefore be installed
-/// before, and only take effect during, this call.
+/// Ctrl-C (or SIGTERM) calls [`request_stop`]. A stop left over from an
+/// earlier run in the same process (tests) is cleared first, *before* the
+/// handler is installed, so no Ctrl-C the handler sees can be lost. The
+/// handler goes in before the client starts, so a Ctrl-C during startup
+/// still stops it cleanly.
 pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
-    STOP_REQUESTED.store(false, Ordering::Release);
     let Some(client) = &cfg.client else {
         let _ = writeln!(err, "error: client: required table is missing");
         return 1;
@@ -420,6 +420,10 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
             return 1;
         }
     };
+    STOP_REQUESTED.store(false, Ordering::Release);
+    if let Err(e) = ctrlc::set_handler(request_stop) {
+        tracing::warn!(error = %e, "Ctrl-C handler not installed");
+    }
     let client = match Client::start(params, Box::new(capture)) {
         Ok(c) => c,
         Err(e) => {

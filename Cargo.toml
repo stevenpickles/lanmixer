@@ -15,6 +15,7 @@ lanmixer-protocol = { path = "crates/lanmixer-protocol" }
 lanmixer-testkit = { path = "crates/lanmixer-testkit" }
 
 clap = "4.6.10"
+ctrlc = { version = "3.5.3", features = ["termination"] }
 getrandom = "0.4.3"
 rtrb = "0.4.1"
 serde = "1.0.229"

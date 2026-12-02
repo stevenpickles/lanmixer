@@ -180,6 +180,222 @@ capture_mode = \"mock\"
     assert!(err(&o).contains("network.server_addr"), "{}", err(&o));
 }
 
+/// A free localhost port for `kind` ("tcp" or "udp"), released at once.
+fn free_port(udp: bool) -> u16 {
+    if udp {
+        std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    } else {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+}
+
+fn wav_server_config(dir: &Path, wav: &Path) -> PathBuf {
+    let f = dir.join("server.toml");
+    let text = format!(
+        "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\ncontrol_port = {}\n\
+         audio_port = {}\nmdns_enabled = false\n[server]\noutput_backend = \"wav\"\n\
+         [server.wav]\npath = '{}'\n",
+        free_port(false),
+        free_port(true),
+        wav.display()
+    );
+    std::fs::write(&f, text).unwrap();
+    f
+}
+
+#[test]
+fn server_wav_open_failure_exits_1_naming_the_key() {
+    let d = scratch("wav_fail");
+    let f = wav_server_config(&d, &d.join("no-such-dir").join("out.wav"));
+    let o = run(&d, &["--config", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("server.wav.path"), "{}", err(&o));
+}
+
+/// `lanmixer --config <server.toml>` runs until Ctrl-C, which finalizes
+/// the WAV. SIGINT is sent with `kill` on Unix; on Windows a console
+/// control event cannot be sent to the child from a test, so the process
+/// is only checked to run and then killed.
+#[test]
+fn server_runs_until_ctrl_c() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+
+    let d = scratch("server_run");
+    let wav = d.join("out.wav");
+    let f = wav_server_config(&d, &wav);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lanmixer"))
+        .args(["--config", f.to_str().unwrap()])
+        .current_dir(&d)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        for line in std::io::BufReader::new(stderr).lines() {
+            let line = line.unwrap_or_default();
+            if line.contains("server listening") {
+                let _ = tx.send(());
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    let up = rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+    if !up {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("server did not start:\n{}", reader.join().unwrap());
+    }
+    // Let it render a little.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    if cfg!(unix) {
+        let pid = child.id().to_string();
+        let k = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        assert!(k.success());
+        let t = std::time::Instant::now();
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            assert!(
+                t.elapsed() < std::time::Duration::from_secs(5),
+                "no exit after SIGINT"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let log = reader.join().unwrap();
+        assert_eq!(status.code(), Some(0), "{log}");
+        assert!(log.contains("server stopped"), "{log}");
+        let b = std::fs::read(&wav).unwrap();
+        let riff = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        let data = u32::from_le_bytes(b[54..58].try_into().unwrap()) as usize;
+        assert_eq!((riff, data), (b.len() - 8, b.len() - 58), "WAV finalized");
+        assert!(data > 0);
+    } else {
+        assert!(child.try_wait().unwrap().is_none(), "still running");
+        child.kill().unwrap();
+        let _ = child.wait();
+        let _ = reader.join();
+        assert!(wav.is_file());
+    }
+}
+
+/// `lanmixer --config <client.toml>` runs until Ctrl-C, which ends the
+/// session with `goodbye shutdown` and exits 0. As for the server, SIGINT
+/// is only sent on Unix; on Windows the process is checked to run and then
+/// killed.
+#[test]
+fn client_runs_until_ctrl_c() {
+    use lanmixer_protocol::control::{
+        ControlMessage, FrameDecoder, GoodbyeReason, ServerWelcome, encode_frame,
+    };
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    fn next(s: &mut std::net::TcpStream, d: &mut FrameDecoder, b: &mut Vec<u8>) -> ControlMessage {
+        loop {
+            let mut input = b.as_slice();
+            let m = d.decode(&mut input).unwrap();
+            let used = b.len() - input.len();
+            b.drain(..used);
+            if let Some(m) = m {
+                return m;
+            }
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0, "client closed the connection");
+            b.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    let d = scratch("client_run");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let f = d.join("client.toml");
+    std::fs::write(
+        &f,
+        format!(
+            "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"{}\"\n\
+             [client]\nname = \"c\"\ncapture_mode = \"mock\"\n",
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lanmixer"))
+        .args(["--config", f.to_str().unwrap()])
+        .current_dir(&d)
+        .spawn()
+        .unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let t = Instant::now();
+    let mut s = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(_) if t.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("client did not connect: {e}");
+            }
+        }
+    };
+    s.set_nonblocking(false).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let (mut dec, mut buf) = (FrameDecoder::new(), Vec::new());
+    let hello = next(&mut s, &mut dec, &mut buf);
+    assert!(matches!(hello, ControlMessage::ClientHello(_)), "{hello:?}");
+    let welcome = ControlMessage::ServerWelcome(ServerWelcome {
+        protocol_version: 1,
+        client_id: 0,
+        session_id: 7,
+        udp_port: udp.local_addr().unwrap().port(),
+        server_sample_rate: 48_000,
+        heartbeat_interval_ms: 10_000,
+    });
+    s.write_all(&encode_frame(&welcome).unwrap()).unwrap();
+    let ping = next(&mut s, &mut dec, &mut buf);
+    assert!(matches!(ping, ControlMessage::Ping(_)), "{ping:?}");
+
+    if cfg!(unix) {
+        let pid = child.id().to_string();
+        let k = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        assert!(k.success());
+        match next(&mut s, &mut dec, &mut buf) {
+            ControlMessage::Goodbye(g) => assert_eq!(g.reason, GoodbyeReason::Shutdown),
+            other => panic!("expected goodbye, got {other:?}"),
+        }
+        drop(s); // ends the client's goodbye linger
+        let t = Instant::now();
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break st;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "no exit after SIGINT");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(0));
+    } else {
+        assert!(child.try_wait().unwrap().is_none(), "still running");
+        child.kill().unwrap();
+        let _ = child.wait();
+    }
+}
+
 #[test]
 fn version_and_help_exit_0() {
     let d = scratch("help");

@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-client"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T14:02:53Z"
+updated_at: "2026-12-02T14:56:37Z"
 ---
 ## Requirements
 
@@ -113,3 +113,42 @@ The session loop uses `SO_RCVTIMEO` (10 ms) as its tick. On Windows the timer gr
 
 ## Verification
 All with `--locked`: fmt, clippy `-D warnings` (workspace, all targets), doc `-D warnings`, `cargo deny check`, and workspace tests in debug and release are all green. The client tests (35) ran 5× debug + 5× release on pre-built binaries under parallel CPU load, all green, plus 5 earlier plain runs.
+
+## [opus-client] 2026-12-02 14:56 UTC · handoff
+Gate 2 round 3 (PR #73): test stability, then merge of `origin/dev` with 0a9415 (PR #74).
+
+## Open runtime defect (NOT fixed: this round was approved for tests only)
+On Windows a receive with `SO_RCVTIMEO` that expires while data arrives can return raw error 997 (`WSA_IO_PENDING`, `ErrorKind::Uncategorized`) and the data is lost. Measured with standalone std-only probes on this machine:
+- TCP, 10 ms timeout: 6 such errors in about 460k 4-byte messages. Exactly 24 bytes were missing (one message per error) with 6 sequence breaks.
+- UDP, 5 ms timeout: 9 such errors in 1.87M datagrams. Exactly 9 datagrams were missing.
+
+Consequences:
+- Client (`session.rs`, 10 ms tick): `Recv::Io`, so the session ends silently and reconnects, or a welcome is lost. Merely ignoring 997 is not enough, because the bytes are gone. The fix is not to use `SO_RCVTIMEO` for the tick (non-blocking reads or a blocking reader thread). This supersedes N6, which called it only jitter.
+- Server (`server/runtime/net.rs`, 5 ms `RECV_TIMEOUT`, SPEC §4.D): the same race drops a datagram. 997 lands in `RecvError::Other` (1 ms sleep). Not observed in the server itself; inferred from the UDP probe.
+
+## Test fixes
+1. Cadence: mean only, 95 % to 130 % of the interval; no floor and no median. The interval in that test is now 500 ms (5 pings), so the 1.5 s loss window is out of reach of stalls. The cadence check was removed from the heartbeat-loss test, where the ping count carries it.
+2. Isolation: every FakeServer issues its own session_id (`0xABCD_0000 + n`), and its collector drops datagrams carrying another server's id. Unknown ids and malformed datagrams are kept. The closed-port test uses UDP port 1: below every ephemeral range, so never given to a bind to port 0. On this machine send_to to a closed port reports no error at all (900 sends), so that test shows only that the session stays up. Error counting is proven by the injected sink.
+3. The heartbeat loop has a 5 s overall deadline.
+4. FakeServer TCP and UDP reads block without a socket timeout (reader threads), and read errors are reported as `Got::Err` instead of `Eof`.
+5. Measurement bugs found with a 32-thread burner: `welcome_timeout` measures from before the client starts (1.99 s to 4.5 s); backoff waits are lower bounds measured from before the server ends the attempt, plus one upper bound (< 3 s after the reset, where an unreset wait is >= 3.2 s); heartbeat is 500 ms to 10 s in tests that do not test it; the wake test uses a 60 s park, a 10 s heartbeat, and waits for 1000 datagrams.
+
+## The one-offs
+- `assert_contiguous` seq failure: the UDP loss above is a proven mechanism. A port collision was possible too; both are closed.
+- Heartbeat test got `Eof`: not reproduced unloaded. Two mechanisms: 997 mapped to `Eof` by the fake server or to a silent close by the client (inferred), and a stall > 2 s before the welcome (seen once under the burner). The client-side 997 remains possible until the runtime fix.
+- Wake test saw 0 datagrams: reproduced once under the burner with `sessions: 1, connect_attempts: 8, pongs: 0`, so the 300 ms heartbeat loss had ended the session. With a 10 s heartbeat it passed 150/150 under the burner. No evidence of a lost wakeup.
+
+## Correction to my earlier notes
+The "under CPU load" runs in rounds 1 and 2 used a test binary that finishes in about 0.2 s as the load, so they were barely loaded. I also attributed the round 1 ping failure to a first-launch stall without evidence; its cause is unknown.
+
+## Merge
+- Cargo.toml, crates/lanmixer/Cargo.toml, Cargo.lock: union, one `getrandom`, with `ctrlc` and `rtrb`; `--locked` and `cargo deny check` pass.
+- `config_cli.rs`: both client tests and both server tests kept, `client_role_is_not_available_yet` dropped. New `client_runs_until_ctrl_c`: SIGINT on Unix gives `goodbye shutdown` and exit 0; on Windows it only checks running, then kills, like the server's test.
+- `config::execute`: one match on the role.
+- `run_role`: clears `STOP_REQUESTED`, installs `ctrlc::set_handler(request_stop)`, then starts the client. No conflicts in story files.
+
+## Stability (post-merge, full `lanmixer` lib binary, 105 tests; no other builds running)
+Windows unloaded: debug 0/10 failed, release 0/10. Windows under 32 spinning threads on 32 cores: debug 0/10, release 0/10. Linux (Docker rust:1.100): debug 0/5, release 0/5. Per-test failure count: 0 for every test.
+Earlier matrices: before the fixes, 3 of 40 unloaded debug runs failed, but two of those were contaminated by my own port-exhausting probe (the third was the cadence check). After the first set of fixes and before item 5, 11 of 20 loaded runs failed and 0 of 20 unloaded.
+Mutants, all KILLED on merged code: ping interval x2, ping interval halved, heartbeat never lost, heartbeat loss at 10x, `wake.register` removed, old wake handle dropped on the callback.
+fmt, clippy, doc, deny, workspace tests in debug and release pass with `--locked`.
