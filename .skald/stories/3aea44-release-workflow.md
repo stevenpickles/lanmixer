@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["01a000"]
 assignee: "sonnet-release"
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-02T03:24:29Z"
+updated_at: "2026-12-02T04:08:05Z"
 ---
 ## Requirements
 
@@ -32,7 +32,7 @@ Rescoped at Gate 1 (Fable) for the human's decision that 0.1.0 is Windows-only a
 - [x] All actions SHA-pinned with version comments; `persist-credentials: false`; `timeout-minutes` on every job; concurrency `release-${{ github.ref }}` without cancel
 - [x] No secrets other than `GITHUB_TOKEN`
 - [x] Dry run proven before merge on a throwaway `ci-proof/3aea44` branch (temporary push trigger and a fixture `CHANGELOG.md`, never merged): one run as 0.1.0 (no build) and one as 0.2.0 (zip and `SHA256SUMS` as a workflow artifact, checksum verified after download); run URLs in the handoff note; `gh release list` and `git ls-remote --tags` still empty
-- [ ] After merge, `gh workflow run release.yml --ref dev -f version=0.2.0` passes and publishes nothing
+- [x] After merge, `gh workflow run release.yml --ref dev -f version=0.2.0` passes and publishes nothing
 - [x] CONTRIBUTING "Release process" filled in: cut `release/vX.Y.Z` from `dev`; bump versions; `skald release`; PR to `main`; Gate 3 Fable review; **human-only merge**; human pushes annotated tag `vX.Y.Z` on the merge commit; merge `main` back to `dev`; how to verify `SHA256SUMS`; how to dry-run. "CI checks" updated for `workflow_call`
 - [x] Follow-up stories filed: build-provenance attestation (0.2.0) and third-party licence notices in the zip (0.2.0)
 
@@ -70,3 +70,6 @@ Still open (item 13, unticked): after merge, orchestrator runs gh workflow run r
 
 ## [fable] 2026-12-02 03:24 UTC · decision
 Gate 2 (Fable): APPROVE. No injection; least privilege; pins verified upstream; plan checks correct incl. CHANGELOG awk edge cases; both deviations ACCEPTED (dispatch can never publish). Follow-up before v0.1.0: a2aca9. Post-merge item 13 (dispatch dry run on dev) to be run by the orchestrator.
+
+## [claude] 2026-12-02 04:08 UTC · context
+Item 13 verified post-merge: dispatch dry run on dev passed — https://github.com/stevenpickles/lanmixer/actions/runs/46803400571 (plan, ci, Windows build success; release skipped; no releases/tags).

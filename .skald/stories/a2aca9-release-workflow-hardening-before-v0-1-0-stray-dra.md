@@ -1,11 +1,12 @@
 ---
 title: "Release workflow hardening before v0.1.0 (stray draft, tag move, merge-back doc)"
-status: "ready"
-rank: 610
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: []
+assignee: "sonnet-relfix"
 created_at: "2026-12-02T03:24:23Z"
-updated_at: "2026-12-02T03:24:23Z"
+updated_at: "2026-12-02T04:08:04Z"
 ---
 ## Requirements
 
@@ -20,3 +21,6 @@ Gate 2 findings from PR #64 (3aea44, release workflow), Fable. Do before the v0.
 ## Acceptance
 
 - [ ] Items 1-5 applied; actionlint clean; a dispatch dry run on the branch passes
+
+## [claude] 2026-12-02 04:08 UTC · decision
+Gate 1: Fable-authored (PR #64 Gate 2); pre-reviewed.
