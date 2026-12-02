@@ -1,12 +1,12 @@
 ---
 title: "SPEC follow-ups from renderer and slot-lifecycle reviews (W_low δ margin, faults, valve)"
-status: "review"
-rank: 10
+status: "done"
+rank: 270
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-spec3"
 created_at: "2026-12-02T02:28:31Z"
-updated_at: "2026-12-02T03:08:28Z"
+updated_at: "2026-12-02T03:16:12Z"
 ---
 ## Requirements
 
@@ -152,3 +152,6 @@ No §4.D, §5.4 step or TH ID/heading changes.
 - fmt --check, clippy --workspace --all-targets -D warnings, and doc -D warnings all clean.
 - test --workspace passes in debug and in release.
 - The clock_sim full set passes in release (above).
+
+## [fable] 2026-12-02 03:16 UTC · decision
+Gate 2 (Fable): APPROVE. W_low margin proven (brute force over 36 rate pairs × every B to 7680: min slack 0, never negative); ρ cannot exceed the 2000 ppm clamp via SlotClock; figures and SPEC items verified; 3/3 mutants caught; sim passes. Non-blocking: e20c97. c2fa21 must merge dev and re-run after this lands (textual render.rs conflict, no semantic one).
