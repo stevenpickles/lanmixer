@@ -44,9 +44,12 @@ use std::time::{Duration, Instant};
 
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::tag_ms;
+use lanmixer_dsp::slot::MAX_CLIENTS;
 use tracing::{debug, info, warn};
 
-use crate::server::session::{Action, CaptureHints, ConnId, SessionEnv, SessionManager};
+use crate::server::session::{
+    Action, CaptureHints, ConnId, MAX_AWAIT_HELLO, SessionEnv, SessionManager,
+};
 use crate::server::telemetry::{TelemetrySample, read_sample};
 
 /// Control tick.
@@ -63,6 +66,9 @@ pub const SEND_DEADLINE: Duration = Duration::from_secs(2);
 pub const CLOSE_DEADLINE: Duration = Duration::from_secs(1);
 /// Closing connections kept at once; one more drops the oldest.
 pub const CLOSING_CAP: usize = 64;
+// A shutdown closes every session, with one parked connection per slot, and
+// every connection in AwaitHello: none may push another out.
+const _: () = assert!(CLOSING_CAP >= 2 * MAX_CLIENTS + MAX_AWAIT_HELLO);
 /// How long the stop sequence waits for releases and closes.
 pub const SHUTDOWN_WAIT: Duration = Duration::from_millis(200);
 /// Connections accepted per tick.
