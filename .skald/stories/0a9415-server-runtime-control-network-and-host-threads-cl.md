@@ -1,12 +1,12 @@
 ---
 title: "Server runtime: control, network and host threads, CLI server role"
-status: "review"
-rank: 10
+status: "done"
+rank: 360
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-server"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T14:18:36Z"
+updated_at: "2026-12-02T14:42:35Z"
 ---
 ## Requirements
 
@@ -107,3 +107,6 @@ Corrections to the first handoff: the "no hint on the datagram path" mutant had 
 Runs: `server_runtime` 5x debug and 5x release on Windows, 4x on Linux (Docker, debug), all green with nothing else running. Flakiness seen: in an earlier round, 3 of 5 Windows release repeats failed while a Docker build ran at the same time. Only the last was inspected (tone run 1.33 s, below 2 s); the cause was not established, host load is the likely one, so a busy runner may trip this test. N6 margin: one earlier Linux whole-run reading was 996.175 Hz (0.18 Hz inside the limit). `target_latency_ms` 50 was tried for robustness and dropped: its acquisition transient breaks N6 (whole run 997.7 Hz).
 
 Deferred: N4 (no cap on closing connections; about 64 suggested), N7 (connections still open 200 ms into the stop sequence are dropped). The fa9678 merge notes above still apply (not on dev yet).
+
+## [fable] 2026-12-02 14:42 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. B1-B3, N1, N2, N5, N6 verified; oversized-datagram probe 584 -> 223646 passes in 1.5 s; mutants killed. Tone-test flakiness under load traced to the wall-clock driver thread and sender stalls during acquisition (no datagram loss; not a defect in this PR). Follow-ups: 0e1b25 (test hardening, before 9e8f77), 9a7ea3 (pre-lock recovery, 0.2.0).

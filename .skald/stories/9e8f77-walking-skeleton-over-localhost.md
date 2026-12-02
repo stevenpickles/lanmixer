@@ -3,9 +3,9 @@ title: "Walking skeleton over localhost: end-to-end acceptance"
 status: "ready"
 rank: 260
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
-blocked_by: ["0a9415", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "f504a9", "fa9678"]
+blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "f504a9", "fa9678"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T12:45:51Z"
+updated_at: "2026-12-02T14:42:30Z"
 ---
 ## Requirements
 
@@ -58,3 +58,6 @@ From ac71ec (SPEC follow-ups from Mixer review): reader-visible change in §5.12
 
 ## [claude] 2026-12-02 12:45 UTC · decision
 Gate 1 (Fable): 9e8f77 split into 0547d7 (session manager), 0a9415 (server runtime), fa9678 (client runtime) and 9e8f77 (end-to-end acceptance). Human decision 2026-12-02 made directly in the orchestrator session: use the ctrlc crate. Order: 0547d7, then 0a9415 and fa9678 in parallel, then 9e8f77.
+
+## [claude] 2026-12-02 14:42 UTC · context
+From PR #74 Gate 2 (Fable): (a) gate the measured window on lock / steady delta from telemetry, not on a fixed 10 s warm-up - one loaded 20 s run never locked; (b) do not run gates during parallel builds until 0e1b25 lands; (c) client Ctrl-C: run_role must install ctrlc::set_handler(|| lanmixer::client::request_stop()) right before the call; (d) a human should press Ctrl-C once in a real Windows console (a GenerateConsoleCtrlEvent check by Fable: 12/12 clean exits, WAV finalized).
