@@ -1,0 +1,1038 @@
+//! End-to-end acceptance (story 9e8f77): real servers and real clients on
+//! localhost, with mock captures and the WAV file sink.
+//!
+//! The thresholds are the contract of the story. A host that is too loaded
+//! to run `two_clients_mix_to_the_wav` fails its gate; no check is loosened
+//! for it.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use lanmixer::client::{self, Client, ClientParams, ClientStatsSnapshot};
+use lanmixer::config::{
+    CaptureMode, ClientConfig, Config, MockConfig, Network, OutputBackend, Role, ServerAddr,
+    ServerConfig, WavConfig,
+};
+use lanmixer::server::runtime::{Server, ServerHandle, StartError};
+use lanmixer::server::telemetry::TelemetrySample;
+use lanmixer_audio::mock::{BlockSizes, MockCapture, MockCaptureParams, Pacing};
+use lanmixer_audio::monotonic_ns;
+use lanmixer_dsp::ingest::{IngestCounters, SlotState};
+use lanmixer_dsp::plc::StreamState;
+use lanmixer_dsp::telemetry::{RenderSample, SlotTelemetrySnapshot};
+use lanmixer_testkit::analysis::{Spectrum, thd_n_db_excluding, to_f64, tone_level_db};
+
+mod common;
+use common::{FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch, wait_for};
+
+// --------------------------------------------------------------- watchdog
+
+/// Ends the process if the test still runs after its limit. Every wait in a
+/// test has its own deadline; this is the backstop. Dropping it disarms it,
+/// so a test binds it first (dropped last).
+struct Watchdog {
+    _disarm: mpsc::Sender<()>,
+}
+
+fn watchdog(name: &'static str, limit: Duration) -> Watchdog {
+    watchdog_with(name, limit, || ())
+}
+
+/// [`watchdog`] that runs `cleanup` before it exits.
+fn watchdog_with(
+    name: &'static str,
+    limit: Duration,
+    cleanup: impl FnOnce() + Send + 'static,
+) -> Watchdog {
+    let (tx, rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if rx.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            let _ = writeln!(std::io::stderr(), "{name}: WATCHDOG: over {limit:?}");
+            cleanup();
+            std::process::exit(101);
+        }
+    });
+    Watchdog { _disarm: tx }
+}
+
+const LIMIT: Duration = Duration::from_secs(60);
+/// Two attempts of [`GATE_DEADLINE`], plus start, stop and analysis.
+const LIMIT_TWO_CLIENTS: Duration = Duration::from_secs(240);
+
+// ------------------------------------------------------ servers and clients
+
+/// (TCP control, UDP audio); 0 lets the OS choose.
+type Ports = (u16, u16);
+
+fn network() -> Network {
+    Network {
+        bind_ip: Ipv4Addr::LOCALHOST,
+        dscp_ef: false,
+    }
+}
+
+fn server_config(wav: &Path, max_clients: u8, (control_port, audio_port): Ports) -> Config {
+    Config {
+        role: Role::Server,
+        network: network(),
+        server: Some(ServerConfig {
+            control_port,
+            audio_port,
+            mdns_enabled: false,
+            output_device: "default".to_owned(),
+            output_backend: OutputBackend::Wav,
+            target_latency_ms: Some(50.0),
+            max_clients,
+            master_gain_db: 0.0,
+            limiter_ceiling_db: -0.3,
+            api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_102),
+            clients: BTreeMap::new(),
+            wav: Some(WavConfig {
+                path: wav.to_string_lossy().into_owned(),
+                sample_rate: FS,
+                block_frames: 480,
+            }),
+        }),
+        client: None,
+    }
+}
+
+/// Stops the server and checks the 1 s bound.
+fn stop_server(h: ServerHandle) {
+    let t = Instant::now();
+    h.shutdown().expect("clean shutdown");
+    let took = t.elapsed();
+    assert!(took < Duration::from_secs(1), "shutdown took {took:?}");
+}
+
+/// Client A of the mix: 48 kHz stereo, 997 Hz.
+const TONE_A: f64 = 997.0;
+/// Client B of the mix: 44.1 kHz mono, 440 Hz.
+const TONE_B: f64 = 440.0;
+/// The amplitude of both tones (-20 dBFS).
+const AMP: f64 = 0.1;
+
+fn mock(
+    sample_rate: u32,
+    channels: u16,
+    frequency_hz: f64,
+    block_frames: u32,
+) -> MockCaptureParams {
+    MockCaptureParams {
+        sample_rate,
+        channels,
+        frequency_hz,
+        level_dbfs: -20.0,
+        drift_ppm: 0.0,
+        block_frames,
+        block_sizes: BlockSizes::Fixed,
+        jitter_ns: 0,
+        seed: 0,
+    }
+}
+
+fn mock_a() -> MockCaptureParams {
+    mock(48_000, 2, TONE_A, 480)
+}
+
+fn mock_b() -> MockCaptureParams {
+    mock(44_100, 1, TONE_B, 441)
+}
+
+/// `Client` is not `Send`: start and stop it on the test thread.
+fn start_client(server: SocketAddrV4, name: &str, mock: &MockCaptureParams) -> Client {
+    let params = ClientParams {
+        bind_ip: Ipv4Addr::LOCALHOST,
+        server,
+        name: name.to_owned(),
+        packet_duration_ms: 1,
+        reconnect_backoff_ms: 200,
+        client_uuid: None,
+    };
+    let capture = MockCapture::new(mock, &Pacing::WallClock).expect("mock capture");
+    Client::start(params, Box::new(capture)).expect("client starts")
+}
+
+// --------------------------------------------------------------- telemetry
+
+/// Reads a server's 1 Hz samples, each once.
+struct Samples<'a> {
+    server: &'a ServerHandle,
+    at_ns: Option<u64>,
+    log: Vec<TelemetrySample>,
+}
+
+impl<'a> Samples<'a> {
+    fn of(server: &'a ServerHandle) -> Self {
+        Self {
+            server,
+            at_ns: None,
+            log: Vec::new(),
+        }
+    }
+
+    /// Polls every 10 ms until `f` returns a value for a new sample or
+    /// `limit` passes.
+    fn until<T>(
+        &mut self,
+        limit: Duration,
+        mut f: impl FnMut(&TelemetrySample) -> Option<T>,
+    ) -> Option<T> {
+        wait_for(limit, || {
+            let s = self
+                .server
+                .telemetry()
+                .filter(|s| Some(s.at_ns) != self.at_ns)?;
+            self.at_ns = Some(s.at_ns);
+            eprintln!("{}", s.summary_line());
+            let out = f(&s);
+            self.log.push(s);
+            out
+        })
+    }
+
+    /// Waits until slot `id` is Active; returns its generation.
+    fn active(&mut self, id: u16, limit: Duration) -> Option<u32> {
+        self.until(limit, |s| {
+            let t = s.slot(id)?;
+            (t.slot_state == SlotState::Active).then_some(t.generation)
+        })
+    }
+
+    /// Waits until slot `id` is Active with a render part in Streaming.
+    fn streaming(&mut self, id: u16, limit: Duration) -> Option<SlotTelemetrySnapshot> {
+        self.until(limit, |s| s.slot(id).copied().filter(is_streaming))
+    }
+
+    /// Waits until slot `id` is Free.
+    fn free(&mut self, id: u16) -> Option<()> {
+        self.until(FREE_WITHIN, |s| {
+            (s.slot(id)?.slot_state == SlotState::Free).then_some(())
+        })
+    }
+
+    /// Waits until every slot is Free.
+    fn all_free(&mut self) -> Option<()> {
+        self.until(FREE_WITHIN, |s| {
+            s.slots
+                .iter()
+                .all(|(_, t)| t.slot_state == SlotState::Free)
+                .then_some(())
+        })
+    }
+
+    /// No datagram was dropped as malformed or without a session.
+    fn assert_no_drops(&self) {
+        for s in &self.log {
+            let drops = (s.global.malformed, s.global.unknown_session);
+            assert_eq!(drops, (0, 0), "{}", s.summary_line());
+        }
+    }
+}
+
+fn is_streaming(t: &SlotTelemetrySnapshot) -> bool {
+    t.slot_state == SlotState::Active
+        && t.render
+            .is_some_and(|r| r.state == Some(StreamState::Streaming))
+}
+
+const ACTIVE_WITHIN: Duration = Duration::from_secs(5);
+const FREE_WITHIN: Duration = Duration::from_secs(2);
+
+// -------------------------------------------------------------------- gate
+
+/// Consecutive clean 1 Hz sample pairs that open the gate.
+///
+/// With N pairs that end at sample t, the counters and the target hold over
+/// [t-N, t], and the meters, whose readings are one sample late, over
+/// [t-N-1, t-1]; both hold only over [t-N, t-1]. The measured window is
+/// [t-11.5, t-1.5], so N is 12.
+const GATE_PAIRS: usize = 12;
+/// Deadline of the gate, per attempt.
+const GATE_DEADLINE: Duration = Duration::from_secs(90);
+/// Start and end of the measured window, before the gate sample.
+const WINDOW_NS: (u64, u64) = (11_500_000_000, 1_500_000_000);
+/// Tracking clamp and slew limit of the clock loop (SPEC §5.6.3). The 0.2
+/// ppm allow for the sample stamp, which is not the render block's.
+const TRACKING_CLAMP_PPM: f64 = 500.0;
+const TRACKING_SLEW_PPM_S: f64 = 8.0;
+
+/// One telemetry sample and both clients' counters when it was first seen.
+struct GateSample {
+    telemetry: TelemetrySample,
+    clients: [ClientStatsSnapshot; 2],
+}
+
+/// Why the pair is not clean; `None` if it is.
+fn unclean(a: &GateSample, b: &GateSample) -> Option<&'static str> {
+    let (x, y) = (&a.telemetry, &b.telemetry);
+    let dt_ns = y.at_ns - x.at_ns;
+    if dt_ns >= 2_000_000_000 {
+        return Some("samples 2 s apart");
+    }
+    if y.global.limiter_gr_db != 0.0 {
+        return Some("limiter gain reduction");
+    }
+    let drops = |s: &TelemetrySample| (s.global.malformed, s.global.unknown_session);
+    if drops(x) != drops(y) {
+        return Some("malformed or unknown_session");
+    }
+    for id in 0..2u16 {
+        let (Some(p), Some(q)) = (x.slot(id), y.slot(id)) else {
+            return Some("no slot");
+        };
+        let i = usize::from(id);
+        let reason = unclean_slot(p, q, dt_ns as f64 * 1e-9)
+            .or_else(|| unclean_client(&a.clients[i], &b.clients[i]));
+        if reason.is_some() {
+            return reason;
+        }
+    }
+    None
+}
+
+fn unclean_slot(
+    p: &SlotTelemetrySnapshot,
+    q: &SlotTelemetrySnapshot,
+    dt: f64,
+) -> Option<&'static str> {
+    let active = |t: &SlotTelemetrySnapshot| t.slot_state == SlotState::Active;
+    if !active(p) || !active(q) || p.generation != q.generation {
+        return Some("not the same Active session");
+    }
+    let (Some(r), Some(s)) = (p.render, q.render) else {
+        return Some("no render part");
+    };
+    if p.ingest.is_none() || q.ingest.is_none() {
+        return Some("no ingest part");
+    }
+    if !is_streaming(p) || !is_streaming(q) {
+        return Some("not Streaming");
+    }
+    let counters = |r: &RenderSample| {
+        (
+            r.underrun,
+            r.rebuffers,
+            r.reacquires,
+            r.pending_overflow,
+            r.render_faults,
+        )
+    };
+    if counters(&r) != counters(&s) {
+        return Some("render counters");
+    }
+    if p.ingest != q.ingest {
+        return Some("ingest counters");
+    }
+    if r.target_ms != s.target_ms || s.target_ms < 50.0 {
+        return Some("target_ms");
+    }
+    if r.delta_ppm.abs() > TRACKING_CLAMP_PPM || s.delta_ppm.abs() > TRACKING_CLAMP_PPM {
+        return Some("trim outside the tracking clamp");
+    }
+    // The loop runs: a frozen one repeats the value exactly.
+    if r.delta_ppm == s.delta_ppm {
+        return Some("trim frozen");
+    }
+    if (r.delta_ppm - s.delta_ppm).abs() > TRACKING_SLEW_PPM_S * dt + 0.2 {
+        return Some("trim slew");
+    }
+    // This reading covers the second before `p` (it lags by one sample).
+    let Some(m) = q.meters else {
+        return Some("no meter reading");
+    };
+    let full = AMP * std::f64::consts::FRAC_1_SQRT_2;
+    let level = |r: &f32| (0.998..=1.06).contains(&(f64::from(*r) / full));
+    if !m.rms.iter().all(level) {
+        return Some("meter RMS");
+    }
+    None
+}
+
+fn unclean_client(a: &ClientStatsSnapshot, b: &ClientStatsSnapshot) -> Option<&'static str> {
+    if a.sessions != 1 || b.sessions != 1 {
+        return Some("client sessions");
+    }
+    let counters = |c: &ClientStatsSnapshot| {
+        (
+            c.dropped_frames,
+            c.gaps_skipped,
+            c.stream_resets,
+            c.send_errors,
+        )
+    };
+    (counters(a) != counters(b)).then_some("client counters")
+}
+
+/// Waits until the last [`GATE_PAIRS`] sample pairs are clean, and returns
+/// them ([`GATE_PAIRS`] + 1 samples); `None` at [`GATE_DEADLINE`].
+fn gate(samples: &mut Samples, clients: [&Client; 2]) -> Option<Vec<GateSample>> {
+    let mut log: Vec<GateSample> = Vec::new();
+    let passed = samples.until(GATE_DEADLINE, |s| {
+        log.push(GateSample {
+            telemetry: s.clone(),
+            clients: clients.map(Client::stats),
+        });
+        if let [.., a, b] = log.as_slice()
+            && let Some(reason) = unclean(a, b)
+        {
+            eprintln!("gate: not clean: {reason}");
+            // No later run of clean pairs can contain this one.
+            log.drain(..log.len() - 1);
+        }
+        (log.len() == GATE_PAIRS + 1).then_some(())
+    });
+    passed.map(|()| log)
+}
+
+// ---------------------------------------------------------- 1. the mixed WAV
+
+/// Two real clients are mixed to the WAV: frequency, level, THD+N and
+/// continuity of both tones in 10 s of audio, with zero counter deltas.
+///
+/// The zero `underrun` and `rebuffers` deltas do not prove that there was no
+/// break: a timeline restart caused by a stall of the sender or of the host
+/// is counted nowhere (story 2161ad). The gate's meter condition on each
+/// slot, the 10 ms RMS check and THD+N are the checks that cover it.
+///
+/// The measured window is the 10 s of wall time from 11.5 s to 1.5 s before
+/// the gate sample. The WAV driver's deadlines are computed from the frame
+/// position, so its lateness never accumulates and frame n of the WAV is
+/// rendered at `start + n / fs`; the test asserts that this anchor is good
+/// to 0.25 s, inside the 0.5 s that the gate covers beyond both window ends.
+///
+/// If the gate is missed, the test fails, except that a host stall of
+/// [`STALL`] during the attempt allows one more attempt on a fresh server
+/// with fresh clients. No other check is retried, and every check that does
+/// not need the window runs on a missed gate too.
+#[test]
+#[ignore = "timing-sensitive; run in release (CI job skeleton)"]
+fn two_clients_mix_to_the_wav() {
+    const NAME: &str = "two_clients_mix_to_the_wav";
+    let _watchdog = watchdog(NAME, LIMIT_TWO_CLIENTS);
+    if let Err((took, worst)) = mix("skeleton_mix") {
+        assert!(
+            worst >= STALL,
+            "gate missed after {took:?}, and the worst host stall was {worst:?}"
+        );
+        let why = format!("{NAME}: gate missed after {took:?}, worst host stall {worst:?}");
+        // Not captured by libtest, so it shows in a passing run.
+        let _ = writeln!(std::io::stderr(), "RETRY {why}");
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
+        }
+        if let Err((took, worst)) = mix("skeleton_mix_retry") {
+            panic!("gate missed twice: after {took:?}, worst host stall {worst:?}");
+        }
+    }
+}
+
+/// What one attempt leaves for the checks after the server has stopped.
+struct Mixed {
+    gate: Option<Vec<GateSample>>,
+    gate_took: Duration,
+    samples: Vec<TelemetrySample>,
+    start_ns: u64,
+    end_ns: u64,
+}
+
+/// One attempt with every check; `Err` with the duration of the gate and the
+/// worst host stall if the gate was missed and every other check passed.
+fn mix(name: &str) -> Result<(), (Duration, Duration)> {
+    let wav = scratch(name).join("out.wav");
+    let done = AtomicBool::new(false);
+    let (m, worst) = std::thread::scope(|s| {
+        let monitor = s.spawn(|| monitor_stalls(&done));
+        // Set on a panic too, so the scope ends.
+        let end = SetOnDrop(&done);
+        let m = run_mix(&wav);
+        drop(end);
+        (m, monitor.join().unwrap().0)
+    });
+
+    // ---- the whole run
+    for s in &m.samples {
+        let line = s.summary_line();
+        assert_eq!(s.global.limiter_gr_db, 0.0, "{line}");
+        assert_eq!(s.global.malformed, 0, "{line}");
+        assert_eq!(s.global.unknown_session, 0, "{line}");
+        for (id, t) in &s.slots {
+            let faults = t.render.map_or(0, |r| r.render_faults);
+            assert_eq!(faults, 0, "slot {id}: {line}");
+        }
+    }
+    let x = read_wav(&wav);
+    let frames = x.left.len();
+    let wav_s = frames as f64 / f64::from(FS);
+    let wall_s = (m.end_ns - m.start_ns) as f64 * 1e-9;
+    eprintln!(
+        "wav: {wav_s:.3} s for {wall_s:.3} s of wall time, anchor error {:+.3} s",
+        wav_s - wall_s
+    );
+    assert!(
+        (wav_s - wall_s).abs() <= 0.25,
+        "the WAV has {wav_s:.3} s for {wall_s:.3} s of wall time"
+    );
+    let peak = |x: &[f32]| {
+        assert!(x.iter().all(|s| s.is_finite()), "a non-finite sample");
+        x.iter().fold(0.0f32, |p, s| p.max(s.abs()))
+    };
+    let (left, right) = (peak(&x.left), peak(&x.right));
+    eprintln!("whole-run peak: left {left:.5}, right {right:.5}");
+    assert!(left <= 0.21 && right <= 0.21, "peak {left} / {right}");
+    for id in 0..2u16 {
+        let last = m.samples.iter().rev().find_map(|s| s.slot(id)?.render);
+        if let Some(r) = last {
+            eprintln!(
+                "slot {id}: whole-run underrun {}, rebuffers {}, reacquires {}",
+                r.underrun, r.rebuffers, r.reacquires
+            );
+        }
+    }
+
+    // ---- the measured window
+    let Some(gate) = &m.gate else {
+        return Err((m.gate_took, worst));
+    };
+    eprintln!(
+        "gate after {:.1} s, worst host stall {worst:?}",
+        m.gate_took.as_secs_f64()
+    );
+    let (first, last) = (&gate[0].telemetry, &gate[gate.len() - 1].telemetry);
+    for id in 0..2u16 {
+        let (a, b) = (first.slot(id).unwrap(), last.slot(id).unwrap());
+        assert_eq!(a.generation, b.generation, "slot {id}");
+        let (p, q) = (a.render.expect("render"), b.render.expect("render"));
+        let delta = [
+            q.underrun - p.underrun,
+            q.rebuffers - p.rebuffers,
+            q.render_faults - p.render_faults,
+        ];
+        eprintln!(
+            "slot {id}: underrun, rebuffers, render_faults deltas {delta:?}, target {:.2} ms, \
+             trim {:+.2} to {:+.2} ppm",
+            q.target_ms, p.delta_ppm, q.delta_ppm
+        );
+        assert_eq!(delta, [0, 0, 0], "slot {id}");
+    }
+    let frame = |before_ns: u64| {
+        let ns = last.at_ns - before_ns - m.start_ns;
+        usize::try_from(ns * u64::from(FS) / 1_000_000_000).unwrap()
+    };
+    let from = frame(WINDOW_NS.0);
+    assert!(frame(WINDOW_NS.1) - from >= 10 * FS as usize - 1);
+    let window = from..from + 10 * FS as usize;
+    assert!(window.end <= frames, "window {window:?} of {frames} frames");
+    check_window(&x.left[window.clone()], &x.right[window]);
+    Ok(())
+}
+
+/// Runs the server and both clients until the gate passes or its deadline,
+/// and stops them.
+fn run_mix(wav: &Path) -> Mixed {
+    let cfg = server_config(wav, 2, (0, 0));
+    let before = monotonic_ns();
+    let h = Server::start(&cfg).expect("server starts");
+    let after = monotonic_ns();
+    assert!(
+        after - before < 100_000_000,
+        "Server::start took {} ms",
+        (after - before) / 1_000_000
+    );
+    let mut samples = Samples::of(&h);
+    let a = start_client(h.control_addr(), "a", &mock_a());
+    samples
+        .active(0, ACTIVE_WITHIN)
+        .expect("slot 0 Active before B starts");
+    let b = start_client(h.control_addr(), "b", &mock_b());
+    let t = Instant::now();
+    let gate = gate(&mut samples, [&a, &b]);
+    let gate_took = t.elapsed();
+
+    a.stop().expect("A stops");
+    b.stop().expect("B stops");
+    samples
+        .all_free()
+        .expect("every slot Free within 2 s of the stop");
+    let samples = samples.log;
+    stop_server(h);
+    Mixed {
+        gate,
+        gate_took,
+        samples,
+        start_ns: before.midpoint(after),
+        end_ns: monotonic_ns(),
+    }
+}
+
+/// Frequency of the strongest bin within 5 Hz of `nominal`.
+fn strongest(s: &Spectrum, nominal: f64) -> f64 {
+    let df = s.bin_hz();
+    let bins = ((nominal - 5.0) / df).ceil() as usize..=((nominal + 5.0) / df).floor() as usize;
+    let k = bins
+        .max_by(|a, b| s.power(*a).total_cmp(&s.power(*b)))
+        .unwrap();
+    k as f64 * df
+}
+
+/// The two FFT records: the first and the last 5.46 s of the window.
+const RECORD: usize = 1 << 18;
+
+fn check_window(left: &[f32], right: &[f32]) {
+    let fs = f64::from(FS);
+    let records = |x: &[f32]| [to_f64(&x[..RECORD]), to_f64(&x[x.len() - RECORD..])];
+    let mut freq = Vec::new();
+    let mut level = Vec::new();
+    let mut thd_n = Vec::new();
+    for (i, (l, r)) in records(left).iter().zip(&records(right)).enumerate() {
+        let s = Spectrum::new(l, fs);
+        // The measurements look 3 bins (0.55 Hz) around the frequency given,
+        // so they get the measured one.
+        let f = [strongest(&s, TONE_A), strongest(&s, TONE_B)];
+        for (tone, nominal) in [TONE_A, TONE_B].into_iter().enumerate() {
+            let at = format!("record {i}, {nominal} Hz");
+            let dl = tone_level_db(l, fs, f[tone]) + 20.0;
+            let dr = tone_level_db(r, fs, f[tone]) + 20.0;
+            let d = thd_n_db_excluding(l, fs, f[tone], &[f[1 - tone]], 20.0, 20_000.0);
+            eprintln!(
+                "{at}: frequency error {:+.3} Hz, level error {dl:+.4} dB left, {dr:+.4} dB right, \
+                 THD+N {d:.2} dB",
+                f[tone] - nominal
+            );
+            freq.push((at.clone(), f[tone] - nominal));
+            level.push((format!("{at}, left"), dl));
+            level.push((format!("{at}, right"), dr));
+            thd_n.push((at, d));
+        }
+    }
+    let db: Vec<f64> = levels(left)
+        .iter()
+        .map(|l| 20.0 * (l / AMP).log10())
+        .collect();
+    assert_eq!(db.len(), 1000, "10 ms windows");
+    let lo = db.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = db.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    eprintln!("10 ms RMS: {lo:+.3} to {hi:+.3} dB");
+
+    for (at, d) in freq {
+        assert!(d.abs() <= 1.0, "{at}: frequency off by {d:+.3} Hz");
+    }
+    for (at, d) in level {
+        assert!(d.abs() <= 0.5, "{at}: level off by {d:+.3} dB");
+    }
+    for (at, d) in thd_n {
+        assert!(d <= -60.0, "{at}: THD+N {d:.2} dB");
+    }
+    assert!(
+        lo >= -1.0 && hi <= 1.0,
+        "10 ms RMS from {lo:+.3} to {hi:+.3} dB"
+    );
+}
+
+// ---------------------------------------------------------- 2. slot reuse
+
+#[test]
+fn stopped_clients_free_their_slots() {
+    let _watchdog = watchdog("stopped_clients_free_their_slots", LIMIT);
+    let wav = scratch("skeleton_slots").join("out.wav");
+    let h = Server::start(&server_config(&wav, 2, (0, 0))).expect("server starts");
+    let mut samples = Samples::of(&h);
+    // A placeholder takes slot 0, so B gets slot 1 and stays there for all
+    // three cycles.
+    let placeholder = start_client(h.control_addr(), "placeholder", &mock_a());
+    let first = samples.active(0, ACTIVE_WITHIN).expect("slot 0 Active");
+    let b = start_client(h.control_addr(), "b", &mock_b());
+    let b_start = samples.streaming(1, ACTIVE_WITHIN).expect("B streams");
+    let b_ingest = b_start.ingest.expect("B's ingest part");
+    placeholder.stop().expect("placeholder stops");
+    samples.free(0).expect("slot 0 Free within 2 s");
+
+    let mut generations = vec![first];
+    for cycle in 1..=3 {
+        let a = start_client(h.control_addr(), "a", &mock_a());
+        let (mut render, mut ingest) = (None, None);
+        let up = samples.until(ACTIVE_WITHIN, |s| {
+            let t = s.slot(0).filter(|t| t.slot_state == SlotState::Active)?;
+            render = render.or(t.render);
+            ingest = ingest.or(t.ingest);
+            is_streaming(t).then_some(t.generation)
+        });
+        let generation = up.unwrap_or_else(|| panic!("cycle {cycle}: A did not stream"));
+        assert!(
+            !generations.contains(&generation),
+            "cycle {cycle}: generation {generation} again ({generations:?})"
+        );
+        generations.push(generation);
+        // The first reading of this session.
+        let r = render.expect("a render part");
+        let counters = [
+            r.underrun,
+            r.rebuffers,
+            r.reacquires,
+            r.pending_overflow,
+            r.render_faults,
+        ];
+        assert_eq!(counters, [0; 5], "cycle {cycle}: render counters");
+        assert_eq!(
+            ingest,
+            Some(IngestCounters::default()),
+            "cycle {cycle}: ingest counters"
+        );
+        a.stop().expect("A stops");
+        samples
+            .free(0)
+            .unwrap_or_else(|| panic!("cycle {cycle}: slot 0 not Free within 2 s"));
+    }
+
+    let b_end = *samples.log.last().and_then(|s| s.slot(1)).expect("slot 1");
+    assert_eq!(b_end.slot_state, SlotState::Active);
+    assert_eq!(b_end.generation, b_start.generation, "B's generation");
+    assert_eq!(b_end.ingest, Some(b_ingest), "B's ingest counters");
+    assert_eq!(b.stats().sessions, 1, "B's sessions");
+    b.stop().expect("B stops");
+    samples.all_free().expect("every slot Free within 2 s");
+    samples.assert_no_drops();
+    drop(samples);
+    stop_server(h);
+}
+
+// ------------------------------------------------ 3. the client role's stop
+
+/// One test only: the stop flag and the Ctrl-C handler are process-wide.
+#[test]
+fn client_role_stops_on_request() {
+    let _watchdog = watchdog("client_role_stops_on_request", LIMIT);
+    let wav = scratch("skeleton_role").join("out.wav");
+    let h = Server::start(&server_config(&wav, 1, (0, 0))).expect("server starts");
+    let cfg = Config {
+        role: Role::Client,
+        network: network(),
+        server: None,
+        client: Some(ClientConfig {
+            server_addr: ServerAddr::Addr(h.control_addr()),
+            name: "role".to_owned(),
+            packet_duration_ms: 1.0,
+            capture_mode: CaptureMode::Mock,
+            capture_device: "default".to_owned(),
+            mute_local_output: false,
+            reconnect_backoff_ms: 200,
+            mock: Some(MockConfig {
+                frequency_hz: TONE_A,
+                level_dbfs: -20.0,
+                sample_rate: FS,
+                channels: 2,
+                block_frames: 480,
+                drift_ppm: 0.0,
+            }),
+        }),
+    };
+    let role = std::thread::spawn(move || {
+        let mut err = Vec::new();
+        let code = client::run_role(&cfg, &mut err);
+        (code, String::from_utf8(err).unwrap_or_default())
+    });
+    let mut samples = Samples::of(&h);
+    samples.active(0, ACTIVE_WITHIN).expect("slot 0 Active");
+    let t = Instant::now();
+    client::request_stop();
+    wait_for(Duration::from_secs(3), || role.is_finished().then_some(()))
+        .expect("run_role returns within 3 s");
+    let took = t.elapsed();
+    assert_eq!(role.join().unwrap(), (0, String::new()));
+    samples.free(0).expect("slot 0 Free within 2 s");
+    eprintln!("run_role returned {took:?} after the request");
+    drop(samples);
+    stop_server(h);
+}
+
+// --------------------------------------------------------------- 4. restart
+
+fn free_ports() -> Ports {
+    let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    (
+        tcp.local_addr().unwrap().port(),
+        udp.local_addr().unwrap().port(),
+    )
+}
+
+/// The number of 10 ms windows with the tone throughout (-20 dBFS, within
+/// 1 dB).
+fn tone_windows(x: &[f32]) -> usize {
+    let full = AMP * std::f64::consts::FRAC_1_SQRT_2;
+    x.as_chunks::<WIN>()
+        .0
+        .iter()
+        .filter(|w| (20.0 * (rms(*w) / full).log10()).abs() <= 1.0)
+        .count()
+}
+
+#[test]
+fn client_reconnects_after_a_server_restart_on_the_same_port() {
+    const RECONNECT_WITHIN: Duration = Duration::from_secs(8);
+    let _watchdog = watchdog(
+        "client_reconnects_after_a_server_restart_on_the_same_port",
+        LIMIT,
+    );
+    let dir = scratch("skeleton_restart");
+    let (wav1, wav2) = (dir.join("first.wav"), dir.join("second.wav"));
+    let mut ports = free_ports();
+    let first = match Server::start(&server_config(&wav1, 1, ports)) {
+        // Someone took a port since it was picked.
+        Err(StartError::Bind { .. }) => {
+            ports = free_ports();
+            Server::start(&server_config(&wav1, 1, ports))
+        }
+        r => r,
+    };
+    let h = first.expect("server starts");
+    let c = start_client(h.control_addr(), "restart", &mock_a());
+    let uuid = c.client_uuid().to_owned();
+    Samples::of(&h)
+        .streaming(0, ACTIVE_WITHIN)
+        .expect("Streaming on the first server");
+    assert_eq!(c.stats().sessions, 1);
+
+    let again = server_config(&wav2, 1, ports);
+    let t = Instant::now();
+    let (stopped, took) = (h.shutdown(), t.elapsed());
+    // The re-bind: the statement after the shutdown, no sleep, no retry.
+    let second = Server::start(&again);
+    let h = second.expect("the same ports bind again at once");
+    stopped.expect("clean shutdown");
+    assert!(took < Duration::from_secs(1), "shutdown took {took:?}");
+
+    // Counted from the return of `shutdown`, just before the second start.
+    let since_start = || t.elapsed() - took;
+    let mut samples = Samples::of(&h);
+    samples
+        .streaming(0, RECONNECT_WITHIN.saturating_sub(since_start()))
+        .expect("Streaming on the second server within 8 s");
+    let reconnected = since_start();
+    eprintln!("streaming again {reconnected:?} after the second start; shutdown took {took:?}");
+    assert!(
+        reconnected <= RECONNECT_WITHIN,
+        "reconnected after {reconnected:?}"
+    );
+    assert_eq!(c.stats().sessions, 2, "sessions");
+    assert_eq!(c.client_uuid(), uuid);
+
+    // Leaves more than 1 s of tone in the second WAV.
+    let more = Instant::now();
+    samples.until(Duration::from_secs(4), |_| {
+        (more.elapsed() >= Duration::from_secs(2)).then_some(())
+    });
+    if let Some(s) = samples.log.last() {
+        eprintln!(
+            "second server: unknown_session {}, malformed {}",
+            s.global.unknown_session, s.global.malformed
+        );
+    }
+    drop(samples);
+    c.stop().expect("client stops");
+    stop_server(h);
+    let windows = tone_windows(&read_wav(&wav2).left);
+    eprintln!("second WAV: {windows} windows of 10 ms with the tone");
+    assert!(windows >= 100, "{windows} windows of 10 ms with the tone");
+}
+
+// ----------------------------------------------------------- 5. the binaries
+
+/// The children, shared with the watchdog.
+#[derive(Clone, Default)]
+struct Children(Arc<Mutex<Vec<Child>>>);
+
+impl Children {
+    fn with<T>(&self, f: impl FnOnce(&mut Vec<Child>) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn kill_all(&self) {
+        self.with(|all| {
+            for c in all {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        });
+    }
+
+    fn spawn(&self, dir: &Path, config: &Path) -> Process {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lanmixer"))
+            .arg("--config")
+            .arg(config)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let index = self.with(|all| {
+            all.push(child);
+            all.len() - 1
+        });
+        let log = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&log);
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+                let mut log = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                log.push_str(&String::from_utf8_lossy(&line));
+                log.push('\n');
+            }
+        });
+        Process {
+            all: self.clone(),
+            index,
+            log,
+            reader,
+        }
+    }
+}
+
+/// Kills the children on every exit path, a panic included.
+struct KillOnDrop(Children);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        self.0.kill_all();
+    }
+}
+
+/// One child; a thread drains its stderr until it exits.
+struct Process {
+    all: Children,
+    index: usize,
+    log: Arc<Mutex<String>>,
+    reader: JoinHandle<()>,
+}
+
+impl Process {
+    fn exited(&self) -> Option<ExitStatus> {
+        self.all.with(|all| all[self.index].try_wait().unwrap())
+    }
+
+    fn log(&self) -> String {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The whole log, once the child has exited.
+    fn finish(self) -> String {
+        let _ = self.reader.join();
+        let log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        log.clone()
+    }
+
+    #[cfg(unix)]
+    fn interrupt_and_expect_exit_0(&self) {
+        let pid = self.all.with(|all| all[self.index].id()).to_string();
+        let k = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        assert!(k.success());
+        let status = wait_for(Duration::from_secs(5), || self.exited());
+        let status = status.unwrap_or_else(|| panic!("no exit in 5 s:\n{}", self.log()));
+        assert_eq!(status.code(), Some(0), "{}", self.log());
+    }
+}
+
+/// Spawns the WAV server on free ports and waits until it listens. Picks
+/// the ports again once if it exits 1 because one was taken.
+fn spawn_server(all: &Children, dir: &Path, wav: &Path) -> (Process, SocketAddrV4) {
+    let config = dir.join("server.toml");
+    for attempt in 1..=2 {
+        let (control, audio) = free_ports();
+        let text = format!(
+            "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\ncontrol_port = {control}\n\
+             audio_port = {audio}\nmdns_enabled = false\n[server]\noutput_backend = \"wav\"\n\
+             [server.wav]\npath = '{}'\n",
+            wav.display()
+        );
+        std::fs::write(&config, text).unwrap();
+        let server = all.spawn(dir, &config);
+        let up = wait_for(Duration::from_secs(10), || {
+            if let Some(status) = server.exited() {
+                return Some(Err(status));
+            }
+            server.log().contains("server listening").then_some(Ok(()))
+        });
+        match up {
+            Some(Ok(())) => return (server, SocketAddrV4::new(Ipv4Addr::LOCALHOST, control)),
+            Some(Err(status)) => {
+                let log = server.finish();
+                let taken =
+                    log.contains("network.control_port") || log.contains("network.audio_port");
+                assert!(
+                    attempt == 1 && status.code() == Some(1) && taken,
+                    "the server exited with {status}:\n{log}"
+                );
+            }
+            None => panic!("the server does not listen:\n{}", server.log()),
+        }
+    }
+    unreachable!("the second attempt returns or panics")
+}
+
+#[test]
+fn binaries_reach_a_streaming_summary() {
+    let all = Children::default();
+    let to_kill = all.clone();
+    let _watchdog = watchdog_with("binaries_reach_a_streaming_summary", LIMIT, move || {
+        to_kill.kill_all();
+    });
+    let _kill = KillOnDrop(all.clone());
+    let dir = scratch("skeleton_binaries");
+    let wav = dir.join("out.wav");
+    let (server, addr) = spawn_server(&all, &dir, &wav);
+    let config = dir.join("client.toml");
+    let text = format!(
+        "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"{addr}\"\n\
+         [client]\nname = \"smoke\"\ncapture_mode = \"mock\"\n[client.mock]\n\
+         frequency_hz = 997.0\nlevel_dbfs = -20.0\nsample_rate = 48000\nchannels = 2\n\
+         block_frames = 480\ndrift_ppm = 0.0\n"
+    );
+    std::fs::write(&config, text).unwrap();
+    let client = all.spawn(&dir, &config);
+    let t = Instant::now();
+    let seen = wait_for(Duration::from_secs(20), || {
+        server
+            .log()
+            .lines()
+            .any(|l| l.contains("clients=1") && l.contains("state=streaming"))
+            .then(|| t.elapsed())
+    });
+    let Some(took) = seen else {
+        panic!(
+            "no streaming summary in 20 s; server:\n{}\nclient:\n{}",
+            server.log(),
+            client.log()
+        );
+    };
+    eprintln!("streaming summary {took:?} after the client's start");
+    assert_eq!(server.exited(), None, "{}", server.log());
+    assert_eq!(client.exited(), None, "{}", client.log());
+
+    // On Windows a console control event cannot be sent to the children from
+    // a test; they are killed, and the WAV header is not finalized.
+    #[cfg(unix)]
+    {
+        // Leaves some tone in the WAV.
+        std::thread::sleep(Duration::from_millis(500));
+        client.interrupt_and_expect_exit_0();
+        server.interrupt_and_expect_exit_0();
+        let windows = tone_windows(&read_wav(&wav).left);
+        eprintln!("WAV: {windows} windows of 10 ms with the tone");
+        assert!(windows >= 20, "{windows} windows of 10 ms with the tone");
+    }
+    all.kill_all();
+    let logs = [server.finish(), client.finish()];
+    assert!(logs.iter().all(|l| !l.is_empty()));
+}

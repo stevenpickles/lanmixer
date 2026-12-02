@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 assignee: "opus-skeleton"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T21:17:33Z"
+updated_at: "2026-12-02T22:32:40Z"
 ---
 ## Requirements
 
@@ -20,17 +20,17 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 Rescoped at Gate 1 (Fable): 9e8f77 is the end-to-end acceptance story; the runtimes are its blockers (0547d7, 0a9415, fa9678). Re-checked at Gate 1 after 0e1b25 (PR #76). Test-only story: no runtime, DSP or SPEC change. If the unmodified code fails a check below, do not loosen or tune the check: report the measured values and stop (new story or `--kind question`).
 
 ### Files and shared helpers
-- [ ] New `crates/lanmixer/tests/skeleton.rs` with exactly five tests: `two_clients_mix_to_the_wav` (`#[ignore]`, timing-sensitive), `stopped_clients_free_their_slots`, `client_role_stops_on_request`, `client_reconnects_after_a_server_restart_on_the_same_port`, `binaries_reach_a_streaming_summary`.
-- [ ] Shared helpers move unchanged from `tests/server_runtime.rs` to `crates/lanmixer/tests/common/mod.rs` (`mod common;` in both files): `scratch`, `wait_for`, `monitor_stalls` with `STALL` (20 ms) and `BREAKING_STALL`, `SetOnDrop`, `rms`, `levels`, `WIN`, `read_wav` (extended to return both channels). The tone test's constants and assertions do not change; its diff is deletions, `use`, and nothing else. `clean_pair`, `gate`, `phase` and the raw-socket `Client` stay where they are (the skeleton gate is a new function, below).
-- [ ] `lanmixer-testkit::analysis` gains one function, `thd_n_db_excluding(signal, fs, f0, others: &[f64], f_lo, f_hi)`: power in the band outside the +-12-bin notches around `f0` and every tone in `others`, relative to the power in the `f0` notch. Unit tests: two clean tones read below -100 dB; a third tone at -50 dBc reads within 0.5 dB; with `others` empty it equals `thd_n_db`.
+- [x] New `crates/lanmixer/tests/skeleton.rs` with exactly five tests: `two_clients_mix_to_the_wav` (`#[ignore]`, timing-sensitive), `stopped_clients_free_their_slots`, `client_role_stops_on_request`, `client_reconnects_after_a_server_restart_on_the_same_port`, `binaries_reach_a_streaming_summary`.
+- [x] Shared helpers move unchanged from `tests/server_runtime.rs` to `crates/lanmixer/tests/common/mod.rs` (`mod common;` in both files): `scratch`, `wait_for`, `monitor_stalls` with `STALL` (20 ms) and `BREAKING_STALL`, `SetOnDrop`, `rms`, `levels`, `WIN`, `read_wav` (extended to return both channels). The tone test's constants and assertions do not change; its diff is deletions, `use`, and nothing else. `clean_pair`, `gate`, `phase` and the raw-socket `Client` stay where they are (the skeleton gate is a new function, below).
+- [x] `lanmixer-testkit::analysis` gains one function, `thd_n_db_excluding(signal, fs, f0, others: &[f64], f_lo, f_hi)`: power in the band outside the +-12-bin notches around `f0` and every tone in `others`, relative to the power in the `f0` notch. Unit tests: two clean tones read below -100 dB; a third tone at -50 dBc reads within 0.5 dB; with `others` empty it equals `thd_n_db`.
 
 ### 1. Two clients, mixed WAV (`two_clients_mix_to_the_wav`)
 Setup, all in one process (real `Server::start`, two real `Client::start` with `MockCapture` on `Pacing::WallClock`):
-- [ ] Server: `output_backend = wav`, 48 kHz, `block_frames = 480`, `max_clients = 2`, `target_latency_ms = 50.0`, `master_gain_db = 0.0`, `limiter_ceiling_db = -0.3`, no strip defaults, ports 0.
-- [ ] Client A (started first; slot 0 must be Active before B starts): 48 kHz, 2 channels, 997 Hz, `level_dbfs = -20.0`, `block_frames = 480`, `drift_ppm = 0`, 1 ms packets. Client B (slot 1): 44.1 kHz, 1 channel, 440 Hz, `level_dbfs = -20.0`, `block_frames = 441`, `drift_ppm = 0`, 1 ms packets. All values set explicitly, not by default.
+- [x] Server: `output_backend = wav`, 48 kHz, `block_frames = 480`, `max_clients = 2`, `target_latency_ms = 50.0`, `master_gain_db = 0.0`, `limiter_ceiling_db = -0.3`, no strip defaults, ports 0.
+- [x] Client A (started first; slot 0 must be Active before B starts): 48 kHz, 2 channels, 997 Hz, `level_dbfs = -20.0`, `block_frames = 480`, `drift_ppm = 0`, 1 ms packets. Client B (slot 1): 44.1 kHz, 1 channel, 440 Hz, `level_dbfs = -20.0`, `block_frames = 441`, `drift_ppm = 0`, 1 ms packets. All values set explicitly, not by default.
 
 Gate (replaces the fixed 10 s warm-up). Poll `ServerHandle::telemetry()` every 10 ms; read `Client::stats()` of both clients at each new sample; a stall monitor (`monitor_stalls`) runs for the whole attempt.
-- [ ] A sample pair (a, b) is clean when `b.at_ns - a.at_ns < 2 s`, `global.limiter_gr_db == 0.0` in b, `malformed` and `unknown_session` are equal in a and b, and for both slots:
+- [x] A sample pair (a, b) is clean when `b.at_ns - a.at_ns < 2 s`, `global.limiter_gr_db == 0.0` in b, `malformed` and `unknown_session` are equal in a and b, and for both slots:
   - the slot is Active with the same `generation` in a and b, and the render and ingest parts are `Some` in both (`None` is never a pass);
   - state is Streaming in both;
   - `underrun`, `rebuffers`, `reacquires`, `pending_overflow`, `render_faults` and all seven ingest counters are equal;
@@ -38,63 +38,63 @@ Gate (replaces the fixed 10 s warm-up). Poll `ServerHandle::telemetry()` every 1
   - `|delta_ppm| <= 500`, the two `delta_ppm` values differ, and they differ by at most `8 ppm/s x dt + 0.2`;
   - b has a meter reading with both channels' RMS within 0.998 to 1.06 of `0.1 / sqrt(2)`;
   - the client's `sessions == 1`, and its `dropped_frames`, `gaps_skipped`, `stream_resets` and `send_errors` are equal in a and b.
-- [ ] The gate passes at sample t when the last `GATE_PAIRS = 12` pairs are clean. Derivation, as in 0e1b25: counters hold over [t-12, t], meters (one sample late) over [t-13, t-1], both over [t-12, t-1]. Gate deadline 90 s per attempt.
-- [ ] Measured window: the 10 s of wall time [t - 11.5 s, t - 1.5 s]. Map it to WAV frames from the WAV start: take `monotonic_ns()` just before and just after `Server::start`, assert the two are under 100 ms apart, and after shutdown assert the WAV length is within 0.25 s of (shutdown - start). An equivalent anchor with an asserted error of at most 0.25 s is acceptable.
-- [ ] Retry: a missed gate fails the test at once, unless the stall monitor saw an overshoot of 20 ms or more in that attempt; then one more attempt on a fresh server and fresh clients; a second miss fails. No other check is retried, and none is skipped after a miss. A retry prints a `RETRY` line to stderr, and `::warning title=skeleton retry::...` when `GITHUB_ACTIONS` is set.
+- [x] The gate passes at sample t when the last `GATE_PAIRS = 12` pairs are clean. Derivation, as in 0e1b25: counters hold over [t-12, t], meters (one sample late) over [t-13, t-1], both over [t-12, t-1]. Gate deadline 90 s per attempt.
+- [x] Measured window: the 10 s of wall time [t - 11.5 s, t - 1.5 s]. Map it to WAV frames from the WAV start: take `monotonic_ns()` just before and just after `Server::start`, assert the two are under 100 ms apart, and after shutdown assert the WAV length is within 0.25 s of (shutdown - start). An equivalent anchor with an asserted error of at most 0.25 s is acceptable.
+- [x] Retry: a missed gate fails the test at once, unless the stall monitor saw an overshoot of 20 ms or more in that attempt; then one more attempt on a fresh server and fresh clients; a second miss fails. No other check is retried, and none is skipped after a miss. A retry prints a `RETRY` line to stderr, and `::warning title=skeleton retry::...` when `GITHUB_ACTIONS` is set.
 
 Checks on the measured window (left channel unless stated; print every measured value):
-- [ ] Two FFT records of N = 2^18 (the first and the last 5.46 s of the window; they overlap), `lanmixer-testkit::analysis`, 7-term Blackman-Harris.
-- [ ] Frequency: the strongest bin within +-5 Hz of each nominal (`Spectrum::power`, not `peak_bin`, which only searches +-3 bins) is within +-1 Hz of 997 and of 440. Resolution is 0.18 Hz.
-- [ ] Level: `tone_level_db` of each tone is -20.0 +-0.5 dBFS, on the left and on the right channel, in both records. Expected -20.00: strips are at unity, centre pan is unity on both sides, mono is L = R at unity (SPEC 5.8), and the 0.2 peak sum (-14 dBFS) is below the limiter knee at -2.3 dBFS, so the limiter is at rest.
-- [ ] THD+N: for each tone, `thd_n_db_excluding` with the other tone excluded, 20 Hz to 20 kHz, is at most -60 dB (provisional) in both records. Report the worst value per tone. The residual is shared: the two figures differ only by the tones' level difference.
-- [ ] No break: every 10 ms window of the measured window has RMS within +-1.0 dB of 0.1 (the two-tone ripple is +-0.4 dB by calculation; one tone missing for 5 ms reads -1.25 dB).
+- [x] Two FFT records of N = 2^18 (the first and the last 5.46 s of the window; they overlap), `lanmixer-testkit::analysis`, 7-term Blackman-Harris.
+- [x] Frequency: the strongest bin within +-5 Hz of each nominal (`Spectrum::power`, not `peak_bin`, which only searches +-3 bins) is within +-1 Hz of 997 and of 440. Resolution is 0.18 Hz.
+- [x] Level: `tone_level_db` of each tone is -20.0 +-0.5 dBFS, on the left and on the right channel, in both records. Expected -20.00: strips are at unity, centre pan is unity on both sides, mono is L = R at unity (SPEC 5.8), and the 0.2 peak sum (-14 dBFS) is below the limiter knee at -2.3 dBFS, so the limiter is at rest.
+- [x] THD+N: for each tone, `thd_n_db_excluding` with the other tone excluded, 20 Hz to 20 kHz, is at most -60 dB (provisional) in both records. Report the worst value per tone. The residual is shared: the two figures differ only by the tones' level difference.
+- [x] No break: every 10 ms window of the measured window has RMS within +-1.0 dB of 0.1 (the two-tone ripple is +-0.4 dB by calculation; one tone missing for 5 ms reads -1.25 dB).
 
 Counters (item "zero deltas"):
-- [ ] `underrun`, `rebuffers` and `render_faults` deltas are 0 over the measured window for both slots, with the render part present for the same generation at both ends. The gate pairs already enforce this; assert it again on the first and last gate samples and print the values.
-- [ ] These zeros do not prove there was no break: a stall-initiated timeline restart is counted nowhere (2161ad). The per-slot meter condition in the gate, the 10 ms RMS check and THD+N are the checks that cover it; say so in the test's doc comment.
-- [ ] Whole run (not only the window): `render_faults == 0` for both slots, `malformed == 0`, `unknown_session == 0`, `limiter_gr_db == 0.0` in every sample, every WAV sample finite with `|x| <= 0.21`. Whole-run `underrun` and `rebuffers` are printed, not asserted.
-- [ ] End: stop A, then B (`Client::stop`); every slot is Free within 2 s; `shutdown()` returns `Ok` within 1 s; the WAV header is finalized.
+- [x] `underrun`, `rebuffers` and `render_faults` deltas are 0 over the measured window for both slots, with the render part present for the same generation at both ends. The gate pairs already enforce this; assert it again on the first and last gate samples and print the values.
+- [x] These zeros do not prove there was no break: a stall-initiated timeline restart is counted nowhere (2161ad). The per-slot meter condition in the gate, the 10 ms RMS check and THD+N are the checks that cover it; say so in the test's doc comment.
+- [x] Whole run (not only the window): `render_faults == 0` for both slots, `malformed == 0`, `unknown_session == 0`, `limiter_gr_db == 0.0` in every sample, every WAV sample finite with `|x| <= 0.21`. Whole-run `underrun` and `rebuffers` are printed, not asserted.
+- [x] End: stop A, then B (`Client::stop`); every slot is Free within 2 s; `shutdown()` returns `Ok` within 1 s; the WAV header is finalized.
 
 ### 2. Slot reuse and leak check (`stopped_clients_free_their_slots`)
-- [ ] `max_clients = 2`, client B connected throughout on slot 1. Three cycles of client A: start, slot 0 Active with a render part in Streaming within 5 s, stop, slot 0 Free within 2 s. The generation of slot 0 differs each cycle, and its counters start from 0.
-- [ ] B is undisturbed: same generation and `sessions == 1` at the end, and its ingest counters did not move.
-- [ ] After B stops, every slot is Free within 2 s (a leaked slot would also make cycle 3 fail with `server_full`). `malformed == 0` and `unknown_session == 0`.
+- [x] `max_clients = 2`, client B connected throughout on slot 1. Three cycles of client A: start, slot 0 Active with a render part in Streaming within 5 s, stop, slot 0 Free within 2 s. The generation of slot 0 differs each cycle, and its counters start from 0.
+- [x] B is undisturbed: same generation and `sessions == 1` at the end, and its ingest counters did not move.
+- [x] After B stops, every slot is Free within 2 s (a leaked slot would also make cycle 3 fail with `server_full`). `malformed == 0` and `unknown_session == 0`.
 
 ### 3. Client stop path on every OS (`client_role_stops_on_request`)
-- [ ] `client::run_role` on a spawned thread against the real server; once slot 0 is Active, `client::request_stop()`; `run_role` returns 0 within 3 s and slot 0 is Free within 2 s. One test only (the stop flag and the Ctrl-C handler are process-wide).
-- [ ] Not covered, stated in the handoff: the OS signal on Windows. The human Ctrl-C check in a real Windows console (PR #74) stays open.
+- [x] `client::run_role` on a spawned thread against the real server; once slot 0 is Active, `client::request_stop()`; `run_role` returns 0 within 3 s and slot 0 is Free within 2 s. One test only (the stop flag and the Ctrl-C handler are process-wide).
+- [x] Not covered, stated in the handoff: the OS signal on Windows. The human Ctrl-C check in a real Windows console (PR #74) stays open.
 
 ### 4. Server restart on the same port (`client_reconnects_after_a_server_restart_on_the_same_port`)
-- [ ] Fixed ports picked as free (bind to 0, read, release). Only the first `Server::start` may be retried, once, with new ports, on a `StartError::Bind`.
-- [ ] One real client (`reconnect_backoff_ms = 200`) reaches Streaming. `shutdown()` returns `Ok` within 1 s.
-- [ ] Immediate re-bind: the next statement is `Server::start` with the same ports (a second WAV path). It must succeed on the first call, with no sleep and no retry.
-- [ ] The client has a new session on the second server (slot Active, Streaming, `sessions == 2`, same `client_uuid`) within 8 s of the second start (5 s backoff cap + 2 s connect timeout + 1 s). Report the time taken.
-- [ ] The second WAV has at least 1 s of 10 ms windows with the tone. `unknown_session` on the second server is printed, not asserted (datagrams of the old session are expected there).
+- [x] Fixed ports picked as free (bind to 0, read, release). Only the first `Server::start` may be retried, once, with new ports, on a `StartError::Bind`.
+- [x] One real client (`reconnect_backoff_ms = 200`) reaches Streaming. `shutdown()` returns `Ok` within 1 s.
+- [x] Immediate re-bind: the next statement is `Server::start` with the same ports (a second WAV path). It must succeed on the first call, with no sleep and no retry.
+- [x] The client has a new session on the second server (slot Active, Streaming, `sessions == 2`, same `client_uuid`) within 8 s of the second start (5 s backoff cap + 2 s connect timeout + 1 s). Report the time taken.
+- [x] The second WAV has at least 1 s of 10 ms windows with the tone. `unknown_session` on the second server is printed, not asserted (datagrams of the old session are expected there).
 
 ### 5. Binary smoke test (`binaries_reach_a_streaming_summary`)
-- [ ] Two `lanmixer --config` processes (`CARGO_BIN_EXE_lanmixer`): a WAV server and a mock client, config files in a scratch directory, free-port pick. If the server exits 1 naming `network.control_port` or `network.audio_port`, pick again once.
-- [ ] Pass: a server stderr line containing `clients=1` and `state=streaming` within 20 s of the client's start.
-- [ ] Both children's stderr are drained on reader threads from spawn to exit, stdout is null, and a drop guard kills both children on every exit path, including a panic.
-- [ ] Unix: SIGINT to the client, then the server; both exit 0 within 5 s; the WAV is finalized and has the tone. Windows: both are still running, then killed (as the existing `*_runs_until_ctrl_c` tests do).
+- [x] Two `lanmixer --config` processes (`CARGO_BIN_EXE_lanmixer`): a WAV server and a mock client, config files in a scratch directory, free-port pick. If the server exits 1 naming `network.control_port` or `network.audio_port`, pick again once.
+- [x] Pass: a server stderr line containing `clients=1` and `state=streaming` within 20 s of the client's start.
+- [x] Both children's stderr are drained on reader threads from spawn to exit, stdout is null, and a drop guard kills both children on every exit path, including a panic.
+- [x] Unix: SIGINT to the client, then the server; both exit 0 within 5 s; the WAV is finalized and has the tone. Windows: both are still running, then killed (as the existing `*_runs_until_ctrl_c` tests do).
 
 ### 6. Bounds and CI
-- [ ] Watchdog: every test in `skeleton.rs` starts a watchdog thread that prints the test name and exits the process with a failure when its limit passes (the smoke test's watchdog kills the children first). Limits: 240 s for `two_clients_mix_to_the_wav` (two attempts of 90 s plus start, stop and analysis), 60 s for each of the other four. Every wait inside a test has its own deadline; the watchdog is the backstop.
+- [x] Watchdog: every test in `skeleton.rs` starts a watchdog thread that prints the test name and exits the process with a failure when its limit passes (the smoke test's watchdog kills the children first). Limits: 240 s for `two_clients_mix_to_the_wav` (two attempts of 90 s plus start, stop and analysis), 60 s for each of the other four. Every wait inside a test has its own deadline; the watchdog is the backstop.
 - [ ] No panics: a panic on any runtime thread aborts the process, which fails the run.
-- [ ] `ci.yml`: new job `skeleton (${{ matrix.os }})` on windows-latest and ubuntu-latest, `timeout-minutes: 20`, with the same Linux dependency step as `check`, added to the `needs` of `ci-ok`. Two steps:
+- [x] `ci.yml`: new job `skeleton (${{ matrix.os }})` on windows-latest and ubuntu-latest, `timeout-minutes: 20`, with the same Linux dependency step as `check`, added to the `needs` of `ci-ok`. Two steps:
   1. build: `cargo test --release --locked -p lanmixer --test skeleton --no-run`;
   2. run, with a step `timeout-minutes: 10`: `cargo test --release --locked -p lanmixer --test skeleton -- --include-ignored --test-threads=1 --nocapture`, piped through `tee`, then `grep -q "test result: ok. 5 passed; 0 failed; 0 ignored"`.
-- [ ] `macos-nightly.yml`: the same two steps as a second job. Not part of `ci-ok`.
-- [ ] The four tests that are not ignored also run in `check` (debug) through `cargo test --workspace`. No GitHub settings change.
+- [x] `macos-nightly.yml`: the same two steps as a second job. Not part of `ci-ok`.
+- [x] The four tests that are not ignored also run in `check` (debug) through `cargo test --workspace`. No GitHub settings change.
 - [ ] Time budget per `skeleton` job: tests about 1 to 2 minutes expected, 7 minutes worst case (240 + 4 x 60 s), inside the 10-minute step limit.
 
 ### 7. Evidence in the handoff
-- [ ] Release, nothing else building; for each row give passes, failures, retries and gate times (min, max):
+- [x] Release, nothing else building; for each row give passes, failures, retries and gate times (min, max):
   - 20 runs of the whole file on a quiet host: 20 of 20 with 0 retries;
   - 10 runs restricted to 4 logical CPUs: 10 of 10;
   - 10 runs restricted to 2 logical CPUs: 10 of 10;
   - 5 runs in Linux Docker: 5 of 5;
   - 5 runs under 16 busy loops: reported, not required.
-- [ ] Measured values from the quiet runs: THD+N per tone (worst), level error, frequency error, `target_ms`, whole-run underruns.
+- [x] Measured values from the quiet runs: THD+N per tone (worst), level error, frequency error, `target_ms`, whole-run underruns.
 - [ ] Mutants, each killed, naming the assertion that fired:
   - slot 1 gain -0.9 dB;
   - mono written to the left channel only;
@@ -103,7 +103,7 @@ Counters (item "zero deltas"):
   - the 44.1 kHz stream treated as 48 kHz;
   - a slot not freed on goodbye;
   - shutdown that does not join the network thread.
-- [ ] fmt, clippy -D warnings, doc -D warnings, `cargo deny check`, workspace tests in debug and release, all `--locked`.
+- [x] fmt, clippy -D warnings, doc -D warnings, `cargo deny check`, workspace tests in debug and release, all `--locked`.
 
 ## Gate 1 decisions (Fable, from the 9e8f77 split; shared by the session manager, server runtime, client runtime and 9e8f77)
 
@@ -147,3 +147,50 @@ From PR #75 Gate 2 (Fable): the server-restart test must assert an immediate re-
 
 ## [claude] 2026-12-02 21:17 UTC · decision
 Gate 1 re-check (Fable) after PR #76: CHANGES; the acceptance section was replaced with Fable's text. Human decisions made directly in the orchestrator session (AskUserQuestion, 2026-12-02): H1 warm-up becomes a telemetry gate (12 clean pairs, 90 s) then the same 10 s; H2 watchdog 240 s for the two-client test, 60 s for the others; H3 THD+N stays <= -60 dB provisional with the stated method; H4 load: quiet, 4 CPUs and 2 CPUs required, 16 busy loops reported only, 30-70 ms stall pattern not required. Model changed to opus.
+
+## [opus-skeleton] 2026-12-02 22:32 UTC · handoff
+Test-only; no runtime, DSP, SPEC or dependency change. NOT moved to review: mutant item 41 is not fully met (question below), and items 34 and 38 are not accurate as written. No check failed on unmodified code and no threshold was set or changed after a run. Not pushed. CI jobs have not run; both workflow files pass actionlint.
+
+## Evidence (release, same test source throughout; Windows 11, 32 logical CPUs)
+| Runs | Pass | Fail | Retries | Gate (s, min-max) | Worst THD+N (dB) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Quiet (system CPU busy 4-7 %) | 20 of 20 | 0 | 0 | 21-24 | -101.67 |
+| 4 logical CPUs (0-3) | 10 of 10 | 0 | 0 | 22-24 | -102.08 |
+| 2 logical CPUs (0-1) | 10 of 10 | 0 | 0 | 19-24 | -82.72 |
+| Linux Docker rust:1.100 | 5 of 5 | 0 | 0 | 14-19 | -69.64 |
+| 16 busy loops (busy 54-57 %, 16/16 alive) | 5 of 5 | 0 | 0 | 22-23 | -103.54 |
+
+Restriction is a process affinity mask: the test shares the CPUs with the rest of the host. Discarded: a first Docker round (5 of 5 passed, gate 14-16, worst -64.47 dB) because the mutant script started during it; its fifth run overlapped a compile, and a run may have overlapped the edit of the mounted tree. My mistake. Extra, not required: 20 two-client runs in Docker, 20 pass, gate 14-18, worst -81.56. One more full run each on Windows and in Docker before the rounds: both passed (-103.52 and -79.65).
+
+**THD+N margin is small on Linux: worst -64.47 dB (discarded round, first run, gate 14.0 s) against -60.** All readings above -90 dB are in record 0 with an early gate, so that record covers the end of acquisition: the gate's 8 ppm/s slew condition at 1 Hz can pass while the loop still settles. The mechanism is inferred from the telemetry. Record 1 in the same runs is -116 dB. I did not tune it. A CI failure of the THD+N check there would not be explained by a retry rule.
+
+Quiet runs, measured: THD+N worst 997 Hz and 440 Hz -101.67 dB (identical); level error at most 0.0000 dB; frequency error at most 0.009 Hz (bin spacing 0.18 Hz); 10 ms RMS -0.387 to +0.282 dB; target_ms 52.00 to 53.76; whole-run underruns and rebuffers 0 (0 in every row); peak 0.20000; anchor error at most 0.015 s (0.068 s in the 4-CPU row); worst host stall 2.7 ms. Reconnect after a restart 1.03-1.04 s; shutdown at most 62 ms; unknown_session on the second server 0.
+
+## Mutants (Windows, one run each unless stated)
+- Slot 1 gain -0.9 dB: before the meter, gate deadline ("meter RMS"); after the meter, level (-0.900 dB).
+- Mono to the left only: gate deadline (meter RMS).
+- One frame dropped per second in slot 1: THD+N -41.62 dB.
+- Uncounted 16 ms silence: before the meter every 5 s, gate deadline (meter RMS); after it every 4 s in the window, THD+N -19.10 dB (slot 0), -19.16 (slot 1).
+- 44.1 kHz as 48 kHz: gate deadline (render counters, not Streaming).
+- Slot not freed on goodbye: "slot 0 Free within 2 s" (two tests), "every slot Free within 2 s" (mix).
+- Network thread neither stopped nor joined: re-bind fails, AddrInUse on network.audio_port.
+- **Network thread asked to stop but detached, not joined: SURVIVES the skeleton** (1 run in the mutant round, then 0 of 20 quiet and 0 of 10 on 1 CPU killed). It ends before the next statement re-binds. An existing unit test kills it (`shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives`, only because that test makes the wake undeliverable); server_runtime passes.
+
+## Deviations and notes
+- `FS` and `struct Wav` also move: the listed helpers need them. `common` allows dead code (each binary uses a part).
+- `stopped_clients_free_their_slots` starts a placeholder client to put B on slot 1; "counters start from 0" is checked on the first telemetry sample of each session, at most 1 s after it starts. Nothing makes them non-zero before a cycle ends, so it does not show that a counter is reset.
+- THD+N and level measurements get the measured frequency as their centre (`peak_bin` looks only +-0.55 Hz).
+- Item 34: the server threads and the mock audio driver abort on a panic. The client's session and sender threads (release test binaries unwind) propagate the panic through `Client::stop`, which fails the test but does not abort the process. I did not tick it.
+- Item 38: 240 + 4 x 60 s is 480 s, 8 minutes, not 7 (still inside 10). Observed 40-45 s. Not ticked.
+- One CONTRIBUTING.md paragraph updated for the new job (`ci-ok` list, which also lacked pipeline-sim).
+- Checked with temporary edits, reverted: the retry path and its two lines (forced gate miss), the watchdog exit and the children it kills, and that children die on a panic.
+- Item 23: not covered: the OS signal on Windows. The human Ctrl-C check in a real Windows console (PR #74) stays open.
+
+## Not run
+The CI jobs themselves, macOS, the 30-70 ms stall pattern (H4), debug builds of the ignored test, a run with a host stall of 20 ms or more (none was seen, so the real retry path was only forced by an edit).
+
+## Checks (`--locked`, Windows)
+fmt, clippy -D warnings, doc -D warnings, `cargo deny check`; workspace tests 653 passed, 0 failed, in debug and in release (each includes the four tests that are not ignored). `cargo test -p lanmixer` on Linux was not run beyond the skeleton.
+
+## [opus-skeleton] 2026-12-02 22:32 UTC · question
+Mutant "shutdown that does not join the network thread": as "neither stopped nor joined" it is killed (AddrInUse on the re-bind). As "asked to stop but detached" (the PR #75 wording) it survives in 31 of 31 runs (20 quiet, 10 on 1 CPU, 1 in the mutant round); the thread has exited before the next statement re-binds, so the test cannot see it. An existing unit test kills it. Options: (a) accept the first reading and the unit test as the kill; (b) a runtime-level seam in a new story that makes the missing join visible (for example a delayed wake); (c) other. I did not choose a looser reading. Also needed: items 34 and 38 corrected (see the handoff), and a decision on the THD+N limit (-64.47 dB worst seen on Linux, limit -60): keep, or close the gate's first pair later. All of these change the contract.
