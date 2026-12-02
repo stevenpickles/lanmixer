@@ -11,3 +11,4 @@ pub mod plc;
 pub mod render;
 pub mod ringbuf;
 pub mod slot;
+pub mod telemetry;

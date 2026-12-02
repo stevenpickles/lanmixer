@@ -249,3 +249,6 @@ Verification with `--locked`: fmt; clippy `-D warnings`; doc `-D warnings`; 449 
 
 ## [fable] 2026-12-02 02:43 UTC · decision
 Gate 2 round 2 (Fable): APPROVE. B1 fixed (0 faults at 0/±100/+400 ppm; zeros path never > 1 frame short in probes, audio deviation ≤ 1.4e-7); N1-N6 resolved; 470 tests on merge with dev. Non-blocking: c8af7c.
+
+## [claude] 2026-12-02 02:35 UTC · context
+Nit from a34ce8 Gate 1: SlotRenderer uses += on underrun/rebuffers counters (debug overflow panic, unreachable at u64); prefer wrapping_add.

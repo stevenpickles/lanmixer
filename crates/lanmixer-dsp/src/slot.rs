@@ -10,14 +10,19 @@
 //!   machine. Admit, format update, release, the render-ack poll with the
 //!   100 ms safety valve, the 3 s stall poll and validated strip publishes.
 //!   It owns the per-slot generation counters and a shadow of the strip
-//!   parameters, so it never reads back what it wrote.
+//!   parameters, so it never reads back what it wrote. It is also the
+//!   telemetry reader ([`ControlSlots::telemetry`],
+//!   [`ControlSlots::global_telemetry`]).
 //! * [`NetSlots`] (network receive thread): per slot the producing halves of
 //!   the ring and the event queue, and the consistent [`SlotSnapshot`]
-//!   loader ([`NetSlot::snapshot`]) that ingest takes on every call.
+//!   loader ([`NetSlot::snapshot`]) that ingest takes on every call; the
+//!   per-slot [`IngestTelemetryPublisher`] and the table-global
+//!   [`DropCounters`].
 //! * [`RenderSlots`] (render thread): per slot the consuming halves, the
 //!   lifecycle gate ([`RenderSlot::gate`], [`RenderSlot::ack`]) and the
-//!   generation-checked strip accessor ([`RenderSlot::strip`]); plus the
-//!   table-global `device_open` flag.
+//!   generation-checked strip accessor ([`RenderSlot::strip`]) and the
+//!   per-slot [`RenderTelemetryPublisher`]; plus the table-global
+//!   `device_open` flag and limiter gain reduction word.
 //!
 //! Nothing allocates after [`SlotTable::new`]: a connect, disconnect, reset
 //! or format change is only atomic-word traffic. Nothing is reclaimed per
@@ -35,6 +40,10 @@
 //! | [`StreamShared`] | `W`, `stalled_since`, `restart_request` (see [`crate::ingest`]) | see there | see there |
 //! | [`ClockShared`] | arrival DLL seqlock and burst word (see [`crate::clock`]) | network | render |
 //! | `device_open: AtomicBool` (one per table) | the render thread has an output device open | render | control |
+//! | [`IngestTelemetryCell`] (128-byte aligned seqlock) | head (31-0 generation), 7 ingest counters (see [`crate::telemetry`]) | network | control |
+//! | [`RenderTelemetryCell`] (128-byte aligned seqlock) | head (31-0 generation, 39-32 stream state, 47-40 flags), 5 counters, 3 `f64` gauges | render | control |
+//! | `malformed`, `unknown_session: AtomicU64` (one per table) | global drop counters | network | control |
+//! | `limiter_gr: AtomicU32` (one per table) | `f32` bits of the largest bus gain reduction since the last read | render (`fetch_max`) | control (`swap(0)`) |
 //!
 //! Every Active generation is `>= 1`: the control thread increments the
 //! per-slot generation on every transition into Active and a wrap skips 0.
@@ -42,10 +51,14 @@
 //!
 //! # Orderings
 //!
-//! Every store is `Release` and every load is `Acquire`. There is no
-//! seqlock: each word has exactly one writer, and the only multi-word
-//! reader is the network snapshot, which is made consistent by the double
-//! read of `state_gen`.
+//! Every control-word store is `Release` and every load is `Acquire`. The
+//! control words need no seqlock: each word has exactly one writer, and
+//! the only multi-word reader of them is the network snapshot, which is
+//! made consistent by the double read of `state_gen`. The two telemetry
+//! cells are seqlocks (the [`ClockShared`] pattern, see
+//! [`crate::telemetry`]): the writer never loops, and the reader returns
+//! `None` for a cell after [`SEQLOCK_RETRIES`](crate::clock::SEQLOCK_RETRIES)
+//! retries or when its generation tag differs from the slot's.
 //!
 //! * **Free -> Active** ([`ControlSlots::admit`]), in this order (SPEC
 //!   §5.3.4): (1) `stalled_since = 0` and `restart_request = 0`; (2)
@@ -85,7 +98,18 @@
 //! * The render bundle is the only writer of `render_ack` and
 //!   `device_open`.
 //! * The network bundle writes only [`StreamShared`] and [`ClockShared`]
-//!   words, as described in [`crate::ingest`] and [`crate::clock`].
+//!   words, as described in [`crate::ingest`] and [`crate::clock`], its
+//!   slot's [`IngestTelemetryCell`] (through the slot's one
+//!   [`IngestTelemetryPublisher`]) and the global drop counters (through
+//!   the table's one [`DropCounters`]).
+//! * The render bundle is also the only writer of each slot's
+//!   [`RenderTelemetryCell`] (through the slot's one
+//!   [`RenderTelemetryPublisher`]) and of `limiter_gr`.
+//! * Publishers and [`DropCounters`] are created only by
+//!   [`SlotTable::new`], are not `Clone` and publish through `&mut self`,
+//!   so each cell has one writer by type. The reader is [`ControlSlots`]
+//!   only (its telemetry methods take `&mut self`; `global_telemetry`
+//!   clears the limiter word).
 //!
 //! # Contract for the render side (c2fa21)
 //!
@@ -102,6 +126,24 @@
 //!     until acked; `Off` afterwards.
 //! * Store [`RenderSlots::set_device_open`] when the output device opens or
 //!   is lost (default: closed).
+//! * Telemetry: per block, per slot, after the gate, rebind and park
+//!   handling, call [`RenderSlot::publish_telemetry`] (or the publisher from
+//!   `into_parts`, tagged with [`RenderGate::bound`]) with `gate_off` set
+//!   for an `Off` block; once per block, after the bus, call
+//!   [`RenderSlots::publish_limiter_gr`] (or [`RenderDevice`]'s) with
+//!   `MasterBus::gain_reduction_db`.
+//!
+//! # Contract for the network side (9e8f77)
+//!
+//! * After every `SlotIngest::on_datagram` for a slot, and after every
+//!   `SlotIngest::poll` (it can rebind), call
+//!   [`NetSlot::publish_telemetry`] (or the publisher from `into_parts`)
+//!   with `bound_generation()` and `counters()`.
+//! * Count a decode failure or [`DropReason::Malformed`](crate::ingest::DropReason::Malformed)
+//!   with [`DropCounters::count_malformed`], and an out-of-range
+//!   `client_id` or [`DropReason::UnknownSession`](crate::ingest::DropReason::UnknownSession)
+//!   with [`DropCounters::count_unknown_session`] ([`DropCounters::count`]
+//!   takes any [`DropReason`](crate::ingest::DropReason)).
 //! * The render bundle (or the parts from `into_parts`) is dropped only at
 //!   shutdown and **off the render thread**: return it from the render
 //!   thread's join handle, or drop it in whoever calls the playback stop.
@@ -112,12 +154,21 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::channel::{GAIN_DB_MAX, GAIN_DB_MIN, StripCommand, StripCommandCell, StripParams};
+use crate::channel::{
+    GAIN_DB_MAX, GAIN_DB_MIN, MeterReader, StripCommand, StripCommandCell, StripParams,
+};
 use crate::clock::ClockShared;
-use crate::ingest::{IngestEvent, SlotSnapshot, SlotState, StreamShared, stall_release_due};
+use crate::ingest::{
+    IngestCounters, IngestEvent, SlotSnapshot, SlotState, StreamShared, stall_release_due,
+};
 use crate::ringbuf::{
     EventConsumer, EventProducer, FrameConsumer, FrameProducer, SLOT_EVENT_CAPACITY,
     SLOT_RING_FRAMES, event_queue, frame_ring,
+};
+use crate::telemetry::{
+    DropCounters, GlobalTelemetry, GlobalTelemetryWords, IngestTelemetryCell,
+    IngestTelemetryPublisher, RenderSample, RenderTelemetryCell, RenderTelemetryPublisher,
+    SlotTelemetrySnapshot,
 };
 
 /// Largest supported `max_clients` (SPEC §3.3: 1-16).
@@ -264,9 +315,8 @@ pub(crate) fn snapshot_with(mut load: impl FnMut(Word) -> u64) -> SlotSnapshot {
 
 /// The per-slot shared words (SPEC §5.3.2). One per slot, behind an [`Arc`]
 /// held by each of the three bundles. The control words are private: they
-/// are written only through [`ControlSlots`] and [`RenderSlot::ack`].
-///
-/// Telemetry words (a34ce8) are to be added here as further fields.
+/// are written only through [`ControlSlots`] and [`RenderSlot::ack`]; the
+/// telemetry cells only through the slot's two publishers.
 #[derive(Debug, Default)]
 pub struct SlotShared {
     state_gen: AtomicU64,
@@ -276,6 +326,8 @@ pub struct SlotShared {
     strip: StripCommandCell,
     stream: StreamShared,
     clock: ClockShared,
+    ingest_telemetry: IngestTelemetryCell,
+    render_telemetry: RenderTelemetryCell,
 }
 
 impl SlotShared {
@@ -326,6 +378,14 @@ impl SlotShared {
             Store::Strip(cmd) => self.strip.publish(&cmd),
             Store::StateGen(v) => self.state_gen.store(v, Ordering::Release),
         }
+    }
+
+    pub(crate) fn ingest_telemetry(&self) -> &IngestTelemetryCell {
+        &self.ingest_telemetry
+    }
+
+    pub(crate) fn render_telemetry(&self) -> &RenderTelemetryCell {
+        &self.render_telemetry
     }
 
     fn load_strip(&self) -> StripCommand {
@@ -548,6 +608,7 @@ impl SlotTable {
             return Err(InvalidMaxClients(max_clients));
         }
         let table = Arc::new(TableShared::default());
+        let telemetry = Arc::new(GlobalTelemetryWords::default());
         let mut control = Vec::with_capacity(max_clients);
         let mut net = Vec::with_capacity(max_clients);
         let mut render = Vec::with_capacity(max_clients);
@@ -560,25 +621,29 @@ impl SlotTable {
                 frames: fp,
                 events: ep,
                 shared: Arc::clone(&shared),
+                telemetry: IngestTelemetryPublisher::new(Arc::clone(&shared)),
             });
             render.push(RenderSlot {
                 frames: fc,
                 events: ec,
-                shared,
+                shared: Arc::clone(&shared),
                 gate: RenderGate::default(),
+                telemetry: RenderTelemetryPublisher::new(shared),
             });
         }
         Ok(Self {
             control: ControlSlots {
                 slots: control.into_boxed_slice(),
                 table: Arc::clone(&table),
+                telemetry: Arc::clone(&telemetry),
             },
             net: NetSlots {
                 slots: net.into_boxed_slice(),
+                drops: DropCounters::new(Arc::clone(&telemetry)),
             },
             render: RenderSlots {
                 slots: render.into_boxed_slice(),
-                device: RenderDevice { table },
+                device: RenderDevice { table, telemetry },
             },
         })
     }
@@ -616,6 +681,7 @@ struct ControlSlot {
     epoch: u8,
     strip: StripParams,
     released_at_ms: u32,
+    meters: Option<MeterReader>,
 }
 
 impl ControlSlot {
@@ -631,6 +697,7 @@ impl ControlSlot {
             epoch: 0,
             strip: StripParams::default(),
             released_at_ms: 0,
+            meters: None,
         }
     }
 
@@ -752,6 +819,7 @@ impl ControlSlot {
 pub struct ControlSlots {
     slots: Box<[ControlSlot]>,
     table: Arc<TableShared>,
+    telemetry: Arc<GlobalTelemetryWords>,
 }
 
 impl ControlSlots {
@@ -777,6 +845,43 @@ impl ControlSlots {
     #[must_use]
     pub fn device_open(&self) -> bool {
         self.table.device_open.load(Ordering::Acquire)
+    }
+
+    /// Telemetry of slot `index` (SPEC §5.12), or `None` for an index out of
+    /// range. Each part is read from its seqlock cell and is `None` if its
+    /// generation tag differs from the slot's current generation or the
+    /// read overlapped a write on every retry. Counters are per session.
+    /// Also reads the slot's meters (arming the next request) if a reader
+    /// was attached. Never blocks; allocation-free.
+    pub fn telemetry(&mut self, index: usize) -> Option<SlotTelemetrySnapshot> {
+        let slot = self.slots.get_mut(index)?;
+        Some(SlotTelemetrySnapshot::read(
+            &slot.shared,
+            slot.state,
+            slot.generation,
+            slot.meters.as_mut(),
+        ))
+    }
+
+    /// Table-global telemetry: `malformed`, `unknown_session` and the
+    /// largest bus limiter gain reduction since the previous call (which
+    /// this call clears, so there should be one caller).
+    pub fn global_telemetry(&mut self) -> GlobalTelemetry {
+        self.telemetry.take()
+    }
+
+    /// Attaches the [`MeterReader`] of slot `index`'s channel strip
+    /// (created by the render side with `ChannelStrip::new_metered`),
+    /// replacing any previous one. Call at startup.
+    ///
+    /// # Errors
+    ///
+    /// [`SlotError::NoSuchSlot`] for an index out of range (the reader is
+    /// dropped).
+    pub fn set_meter_reader(&mut self, index: usize, reader: MeterReader) -> Result<(), SlotError> {
+        let slot = self.slots.get_mut(index).ok_or(SlotError::NoSuchSlot)?;
+        slot.meters = Some(reader);
+        Ok(())
     }
 
     /// Admits a session into the lowest-index Free slot (Free -> Active,
@@ -925,10 +1030,12 @@ impl ControlSlots {
 
 // ----- network -------------------------------------------------------------
 
-/// Network-thread bundle: one [`NetSlot`] per slot.
+/// Network-thread bundle: one [`NetSlot`] per slot and the global
+/// [`DropCounters`].
 #[derive(Debug)]
 pub struct NetSlots {
     slots: Box<[NetSlot]>,
+    drops: DropCounters,
 }
 
 impl NetSlots {
@@ -960,20 +1067,34 @@ impl NetSlots {
         self.slots.iter_mut()
     }
 
-    /// The slots, for building per-slot ingest state at startup.
+    /// The writer of the global `malformed` and `unknown_session` counters.
+    pub fn drop_counters_mut(&mut self) -> &mut DropCounters {
+        &mut self.drops
+    }
+
+    /// The slots, for building per-slot ingest state at startup. Drops the
+    /// global [`DropCounters`]; use [`into_parts`](Self::into_parts) to keep
+    /// them.
     #[must_use]
     pub fn into_slots(self) -> Box<[NetSlot]> {
         self.slots
     }
+
+    /// The slots and the global [`DropCounters`].
+    #[must_use]
+    pub fn into_parts(self) -> (Box<[NetSlot]>, DropCounters) {
+        (self.slots, self.drops)
+    }
 }
 
-/// One slot's network-side parts: the ring and event-queue producers and
-/// the shared words.
+/// One slot's network-side parts: the ring and event-queue producers, the
+/// shared words and the ingest telemetry publisher.
 #[derive(Debug)]
 pub struct NetSlot {
     frames: FrameProducer,
     events: EventProducer<IngestEvent>,
     shared: Arc<SlotShared>,
+    telemetry: IngestTelemetryPublisher,
 }
 
 impl NetSlot {
@@ -990,10 +1111,29 @@ impl NetSlot {
         &self.shared
     }
 
-    /// The parts, for `SlotIngest::new` and the arrival clock.
+    /// Publishes the slot's ingest counters for `generation`; see
+    /// [`IngestTelemetryPublisher::publish`].
+    pub fn publish_telemetry(&mut self, generation: u32, counters: &IngestCounters) {
+        self.telemetry.publish(generation, counters);
+    }
+
+    /// The ingest telemetry publisher.
+    pub fn telemetry_mut(&mut self) -> &mut IngestTelemetryPublisher {
+        &mut self.telemetry
+    }
+
+    /// The parts, for `SlotIngest::new`, the arrival clock and the
+    /// telemetry call site.
     #[must_use]
-    pub fn into_parts(self) -> (FrameProducer, EventProducer<IngestEvent>, Arc<SlotShared>) {
-        (self.frames, self.events, self.shared)
+    pub fn into_parts(
+        self,
+    ) -> (
+        FrameProducer,
+        EventProducer<IngestEvent>,
+        Arc<SlotShared>,
+        IngestTelemetryPublisher,
+    ) {
+        (self.frames, self.events, self.shared, self.telemetry)
     }
 }
 
@@ -1109,6 +1249,12 @@ impl RenderSlots {
         self.device.set_open(open);
     }
 
+    /// Publishes this block's bus limiter gain reduction; see
+    /// [`RenderDevice::publish_limiter_gr`].
+    pub fn publish_limiter_gr(&self, gr_db: f32) {
+        self.device.publish_limiter_gr(gr_db);
+    }
+
     /// The slots and the device flag, for building per-slot renderers at
     /// startup. Drop them off the render thread (see the module docs).
     #[must_use]
@@ -1117,10 +1263,12 @@ impl RenderSlots {
     }
 }
 
-/// Writer of the table-global `device_open` flag.
+/// Writer of the table-global `device_open` flag and the limiter gain
+/// reduction word.
 #[derive(Debug)]
 pub struct RenderDevice {
     table: Arc<TableShared>,
+    telemetry: Arc<GlobalTelemetryWords>,
 }
 
 impl RenderDevice {
@@ -1128,16 +1276,25 @@ impl RenderDevice {
     pub fn set_open(&self, open: bool) {
         self.table.device_open.store(open, Ordering::Release);
     }
+
+    /// Publishes the bus limiter gain reduction of one block (positive dB,
+    /// `MasterBus::gain_reduction_db`): raises the shared word to it with
+    /// one `fetch_max`. Zero, negative and non-finite values are ignored.
+    /// Call once per block, after the bus is processed.
+    pub fn publish_limiter_gr(&self, gr_db: f32) {
+        self.telemetry.publish_limiter_gr(gr_db);
+    }
 }
 
 /// One slot's render-side parts: the ring and event-queue consumers, the
-/// shared words and the lifecycle gate.
+/// shared words, the lifecycle gate and the render telemetry publisher.
 #[derive(Debug)]
 pub struct RenderSlot {
     frames: FrameConsumer,
     events: EventConsumer<IngestEvent>,
     shared: Arc<SlotShared>,
     gate: RenderGate,
+    telemetry: RenderTelemetryPublisher,
 }
 
 impl RenderSlot {
@@ -1160,6 +1317,18 @@ impl RenderSlot {
         self.gate.strip(&self.shared)
     }
 
+    /// Publishes this block's render telemetry, tagged with the gate's bound
+    /// generation; `gate_off` is true when [`gate`](Self::gate) returned
+    /// [`GateAction::Off`]. See [`RenderTelemetryPublisher::publish`].
+    pub fn publish_telemetry(&mut self, gate_off: bool, sample: &RenderSample) {
+        self.telemetry.publish(self.gate.bound(), gate_off, sample);
+    }
+
+    /// The render telemetry publisher.
+    pub fn telemetry_mut(&mut self) -> &mut RenderTelemetryPublisher {
+        &mut self.telemetry
+    }
+
     /// The shared words (for `request_restart` and the clock).
     #[must_use]
     pub fn shared(&self) -> &SlotShared {
@@ -1176,7 +1345,8 @@ impl RenderSlot {
         &mut self.events
     }
 
-    /// The parts, for building the slot renderer at startup.
+    /// The parts, for building the slot renderer at startup. The caller
+    /// then tags each publish with [`RenderGate::bound`].
     #[must_use]
     pub fn into_parts(
         self,
@@ -1185,8 +1355,15 @@ impl RenderSlot {
         EventConsumer<IngestEvent>,
         Arc<SlotShared>,
         RenderGate,
+        RenderTelemetryPublisher,
     ) {
-        (self.frames, self.events, self.shared, self.gate)
+        (
+            self.frames,
+            self.events,
+            self.shared,
+            self.gate,
+            self.telemetry,
+        )
     }
 }
 

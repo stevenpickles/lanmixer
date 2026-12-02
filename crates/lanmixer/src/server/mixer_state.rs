@@ -14,6 +14,7 @@ use std::net::Ipv4Addr;
 use lanmixer_dsp::channel::StripParams;
 use lanmixer_dsp::ingest::SlotState;
 use lanmixer_dsp::slot::{ControlSlots, SlotError, StripError};
+use lanmixer_dsp::telemetry::{GlobalTelemetry, SlotTelemetrySnapshot};
 
 /// Lifecycle status of one client slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +148,25 @@ impl MixerState {
             .filter_map(|i| u16::try_from(i).ok().and_then(|id| self.status(id).ok()))
     }
 
+    /// Telemetry of `client_id` (SPEC §5.12); see
+    /// [`ControlSlots::telemetry`]. Per-session counters; a part is `None`
+    /// until its writer has published for the current generation.
+    ///
+    /// # Errors
+    ///
+    /// [`MixerError::UnknownClient`] for an out-of-range id.
+    pub fn telemetry(&mut self, client_id: u16) -> Result<SlotTelemetrySnapshot, MixerError> {
+        self.slots
+            .telemetry(usize::from(client_id))
+            .ok_or(MixerError::UnknownClient(client_id))
+    }
+
+    /// Table-global telemetry; see [`ControlSlots::global_telemetry`]. The
+    /// limiter gain reduction is the maximum since the previous call.
+    pub fn global_telemetry(&mut self) -> GlobalTelemetry {
+        self.slots.global_telemetry()
+    }
+
     /// Sets the gain of `client_id`, in dB.
     ///
     /// # Errors
@@ -203,6 +223,7 @@ impl MixerState {
 mod tests {
     use super::*;
     use lanmixer_dsp::slot::{GateAction, SlotTable};
+    use lanmixer_dsp::telemetry::RenderSample;
     use lanmixer_testkit::no_alloc::assert_no_alloc;
 
     fn mixer(n: usize) -> (MixerState, lanmixer_dsp::slot::RenderSlots) {
@@ -268,5 +289,32 @@ mod tests {
         assert_eq!(m.status(0).expect("status").status, SlotStatus::Releasing);
         assert_eq!(m.statuses().count(), 2);
         assert!(!MixerError::NotActive(0).to_string().is_empty());
+    }
+
+    #[test]
+    fn telemetry_by_client_id() {
+        let (mut m, mut r) = mixer(2);
+        assert_eq!(
+            m.telemetry(2).map(|_| ()),
+            Err(MixerError::UnknownClient(2))
+        );
+        let g = m
+            .slots_mut()
+            .admit(7, Ipv4Addr::LOCALHOST, 48_000, 2, StripParams::default())
+            .expect("admit")
+            .generation;
+        let rs = r.get_mut(0).expect("slot");
+        assert_eq!(rs.gate(), GateAction::Bind(g));
+        let sample = RenderSample {
+            underrun: 2,
+            ..RenderSample::default()
+        };
+        assert_no_alloc(|| rs.publish_telemetry(false, &sample));
+        r.publish_limiter_gr(3.0);
+        let t = m.telemetry(0).expect("telemetry");
+        assert_eq!((t.generation, t.ingest), (g, None));
+        assert_eq!(t.render.map(|s| s.underrun), Some(2));
+        assert_eq!(m.global_telemetry().limiter_gr_db, 3.0);
+        assert_eq!(m.global_telemetry().limiter_gr_db, 0.0);
     }
 }
