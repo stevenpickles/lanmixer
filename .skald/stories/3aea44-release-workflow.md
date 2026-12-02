@@ -3,9 +3,9 @@ title: "Release workflow"
 status: "ready"
 rank: 100
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
-blocked_by: ["01a000", "e33efc"]
+blocked_by: ["01a000"]
 created_at: "2026-12-01T15:03:18Z"
-updated_at: "2026-12-01T15:06:45Z"
+updated_at: "2026-12-02T03:01:58Z"
 ---
 ## Requirements
 
@@ -22,3 +22,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] workflow_dispatch dry-run; nothing published on non-tag builds
 - [ ] macOS packaging matches S2 decision
 - [ ] Release process documented in CONTRIBUTING
+
+## [steven] 2026-12-02 03:01 UTC · decision
+Human decision 2026-12-01: 0.1.0 is Windows-only; no longer blocked by S2 (e33efc). macOS packaging is decided in M4 after S2.

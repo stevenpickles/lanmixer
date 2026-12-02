@@ -577,7 +577,7 @@ fn primed_exit_with_a_final_segment_pending_takes_no_skip() {
         rig.deliver_until(t);
         let w_old = rig.stream.load_write_index();
         let (r, _) = rig.ren.position();
-        let target = rig.ren.clock().target_frames().max(608);
+        let target = rig.ren.clock().target_frames().max(611);
         if w_old - r >= target + 48 {
             rig.eos_next(true);
             rig.send_until(t + MS);

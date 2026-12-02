@@ -215,6 +215,13 @@ uses 2 for usage errors); `1` runtime failure.
   `server.max_clients: 40 is out of range 1..=16`). Validation reports all
   errors it finds, not just the first.
 * Config parsing and validation MUST NOT `unwrap()` or `expect()` on input.
+* **Values are rejected, never clamped.** A value outside its range is a
+  validation error; it is not clamped into range. This includes the saved
+  strip defaults `server.clients.<name>.gain_db` and `.pan`: an
+  out-of-range or non-finite value (TOML `nan`, `inf`) fails config load
+  with the key path. Admission (§5.3.4) validates the defaults again
+  before publishing them, as a backstop, but a config that loaded never
+  fails that check.
 * **Platform check.** Schema validation (parsing, types, ranges and
   cross-key rules) does not depend on the OS, so both examples in
   §3.4/§3.5 parse on every CI OS. A separate platform check rejects
@@ -983,10 +990,38 @@ non-finite value as 0 dB (gain) or centre (pan).
 The control thread increments the **generation** on every transition into
 Active. Generations start at 0 for a never-used slot, so every Active
 generation is ≥ 1 (wrapping u32 skips 0). That keeps a tagged
-`stalled_since` word nonzero. Every command or telemetry value is tagged with a generation.
+`stalled_since` word nonzero. Every command or telemetry value is tagged
+with a generation, except the meter windows, whose rule is in §5.12.
 Readers ignore any value whose generation differs from the one they have
 bound (this handles stale packets and commands). Orderings: writers
 publish with `Release` and readers load with `Acquire`.
+
+**Releasing → Free keeps the generation.** The control thread stores
+`state_gen = (Free, g)` with the generation `g` of the released session,
+so readers that see Free still see the last generation. The next
+activation increments from it.
+
+**Network snapshot.** The network thread reads a slot's words in this
+order, each with Acquire: `state_gen`, `session`, `format`, then
+`state_gen` again. The re-read is load-bearing. One activation stores
+`session` and `format` before `state_gen` (§5.3.4), but a release and a
+new activation between the network thread's loads could otherwise pair
+generation `g` with the next session's `session` or `format` word. If
+the first read is not Active, the snapshot is that state. If the two
+`state_gen` reads differ, the snapshot is **torn**: it is treated as not
+Active, and the datagram is dropped and counted as `unknown_session`
+(§5.4 step 1), like any datagram for a slot that is not Active. There is
+no retry loop and no separate counter.
+
+The implementation (`lanmixer_dsp::slot`) packs the words as follows
+(informative; any packing that keeps each row in one word is
+conforming):
+
+| Word | Bits |
+| :--- | :--- |
+| `state_gen` | 39–32 state (Free 0, Active 1, Releasing 2); 31–0 generation |
+| `session` | 63–32 `session_id`; 31–0 peer IPv4 |
+| `format` | 63–32 `fs_in`; 15–8 channels; 7–0 epoch |
 
 #### 5.3.3 Ingest events
 
@@ -1018,8 +1053,8 @@ Slot states (control-plane view):
 | Active | `format_update` accepted | Active | Store the new `format` word. The generation is unchanged. |
 | Active | `goodbye`, EOF, I/O error, heartbeat timeout, `replaced`, server shutdown | Releasing | Store `state_gen` (Releasing, same generation). The network thread drops all datagrams for the slot from then on. |
 | Active | The control thread's poll (every ≤ 100 ms) loads the `stalled_since` word first, then samples `now_ms`, and finds the word ≠ 0, with a generation tag equal to the slot's current generation and `(now_ms.wrapping_sub(tag_ms) as i32) ≥ 3000` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
-| Releasing | `render_ack == generation` | Free | The slot can be reused. |
-| Releasing | No render ack within 100 ms **and** the render thread reports no device open | Free | Safety valve for when the render loop is not running at all. |
+| Releasing | `render_ack == generation` | Free | Store `state_gen` (Free, same generation) (§5.3.2). The slot can be reused. |
+| Releasing | No render ack within 100 ms **and** the render thread reports no device open | Free | Safety valve for when the render loop is not running at all. The 100 ms run on the control thread's monotonic ms clock from the release time: the time at which the control thread stored Releasing (for a stall release, the `now_ms` its poll sampled). Store `state_gen` (Free, same generation), as above. |
 
 Stream states (render-side view of an Active slot):
 
@@ -1085,6 +1120,15 @@ reading the ring, and stores `render_ack = g`. Frames left in the ring are
 discarded by the next session's `Reset` (the `Reset.generation` differs
 from the bound generation, §5.5.3).
 
+**After the safety valve.** The valve can free a slot whose generation
+the render thread had bound before it stopped running (no device). When
+the render thread next looks at the slot, it may therefore find Free, or
+Active with a newer generation, without ever having seen Releasing. On
+Free it renders nothing, reads nothing and drops its binding; on Active
+with another generation it binds that generation as new (strip reset
+to the new defaults, Idle-equivalent until the first `Reset`). It never
+fades, parks or acks the old generation in either case.
+
 **Output device loss:** while the render thread has no device (§6.1), it
 runs a 10 ms service loop. In each pass it processes acks and events,
 discards all available frames in every slot, and keeps every Active slot
@@ -1117,9 +1161,11 @@ and publishes `W`, but pushes no event, writes no frame and adds no
 
 For each datagram that passes §4.B.3:
 
-1. **Slot and session.** If `client_id ≥ max_clients`, or the slot state is
-   not Active, or `session_id` differs, or the source IP ≠ the session peer
-   IP: drop, and count `unknown_session` (a global counter).
+1. **Slot and session.** Read the slot through the network snapshot of
+   §5.3.2. If `client_id ≥ max_clients`, or the snapshot is not Active
+   (including a torn snapshot), or `session_id` differs, or the source
+   IP ≠ the session peer IP: drop, and count `unknown_session` (a global
+   counter).
 2. **Generation.** If the slot generation ≠ `tracking.gen`, reset the
    tracking record for the new generation with `seq_synced = false`,
    `new_timeline = true` and `idle = true`.
@@ -1310,25 +1356,69 @@ with `ρ_nom = fs_in / fs_out`. A non-finite or non-positive `ρ` is
 replaced by `ρ_nom`. With the §5.6.3 clamps the guard never engages; it
 bounds the consumer against a corrupt trim.
 
+**Render faults.** A render fault is a block that the consumer cannot
+render from valid input: no ASRC kernel for the bound conversion, an ASRC
+error (a seek backwards, input shorter than the window needs), a ring
+that does not hold the frames below the `W` snapshot, or a block longer
+than the consumer was sized for. A fault never panics. The block's
+rendered frames are output as silence at once: this is an **instant
+cut**, because there is no valid input to fade from, and it is the one
+exception to TH-14 (§5.11). The consumer counts `render_faults` (§5.12),
+moves `(R, φ)` to where the block would have ended, and resets the ASRC
+before it renders again (at `max(R, ring read index)`, since the ring
+cannot go back). The next rendered frames fade in over `F` frames. A
+missing kernel counts only in a block that would render ASRC output, not
+while the slot is silent or unbound. In normal operation `render_faults`
+stays 0; every test that asserts TH-14 also asserts `render_faults == 0`.
+
 #### 5.5.1 Low watermark
 
 ```text
-W_low = ceil((2 ms + T_block) × fs_in / 1000) + H
-      = ceil((2·fs_out + 1000·B) × fs_in / (1000·fs_out)) + H    (integer form)
+D     = (2 ms + T_block) × fs_in / 1000
+      = (2·fs_out + 1000·B) × fs_in / (1000·fs_out)       (integer form)
+M     = ceil(D × δ_max) + 1                               (δ margin; δ_max = 2000 ppm)
+W_low = ceil(D) + M + H
 ```
 
 `T_block = B / fs_out × 1000` is the render period in ms, where `B` is the
-render period in output frames. `H` is the ASRC look-ahead in input frames
+render period in output frames. `D` is 2 ms plus one render period, in
+input frames at `ρ_nom`. `H` is the ASRC look-ahead in input frames
 (§5.7): `H = ceil(N × max(1, fs_in / fs_out) / 2)` with `N = 64`, that is
 32 for every `fs_in ≤ fs_out`, 35 for 48 kHz → 44.1 kHz, 64 for
-96 kHz → 48 kHz and 128 for 192 kHz → 48 kHz. Compute `W_low` with the
-integer form, so that exact products do not round up by a frame. Examples:
+96 kHz → 48 kHz and 128 for 192 kHz → 48 kHz. Compute `ceil(D)` and `M`
+with the integer form (`M = ceil(num × 2000 / (den × 10⁶)) + 1` for
+`D = num / den`), so that exact products do not round up by a frame.
+
+**Why the `δ` margin `M`** (story `13ce22`; before it, `W_low` was
+`ceil(D) + H`). A block renders at `ρ = ρ_nom × (1 + δ)` with
+`|δ| ≤ δ_max`, the acquisition clamp (§5.6.3), from a phase `φ < 1`.
+Suppose a block starts in Streaming with exactly `W − R = W_low`, renders
+its `B` frames, and no frame arrives before the next block, which then
+starts below `W_low` and fades out over `F` frames. The two blocks read
+input up to `R + floor(φ + ρ·(B + F − 1)) + H`, with `R` and `φ` taken at
+the start of the first. Since `F − 1 < 2 ms` of output frames, that is
+below `W` whenever `W − R ≥ W_low` with the margin. So every fade-out
+that starts at the low watermark (or at a re-buffer, which is tested
+first in the same block, §5.5.2) is a full `F`-frame fade from frames
+below `W`, at any trim the clock can apply. Without `M`, with `δ > 0`,
+the last frames of such a fade could need a frame or two past `W`. The
+margin is tight: at some rate pairs and block sizes the bound holds with
+no frame to spare. A consumer MAY, as a defence only, read zeros from
+`W` on for a shortfall of at most `H` frames instead of faulting
+(§5.5, render faults); under this margin that never happens in normal
+operation. Examples:
 
 * 48 kHz input, 10 ms render period (B = 480 at 48 kHz):
-  `W_low = 576 + 32 = 608` frames.
-* 48 kHz input, B = 128 at 48 kHz: `W_low = (96 + 128) + 32 = 256`.
-* 44.1 kHz input, 10 ms render period: `ceil(529.2) = 530`, `+ 32 = 562`.
-* 96 kHz input, B = 480 at 48 kHz: `1152 + 64 = 1216`.
+  `D = 576`, `M = ceil(1.152) + 1 = 3`, `W_low = 576 + 3 + 32 = 611`
+  frames.
+* 48 kHz input, B = 128 at 48 kHz: `D = 96 + 128 = 224`, `M = 2`,
+  `W_low = 224 + 2 + 32 = 258`.
+* 44.1 kHz input, 10 ms render period: `ceil(529.2) = 530`,
+  `M = ceil(1.0584) + 1 = 3`, `+ 32` gives `565`.
+* 96 kHz input, B = 480 at 48 kHz: `1152 + 4 + 64 = 1220`.
+* 192 kHz input, B = 480 at 48 kHz: `2304 + 6 + 128 = 2438`.
+* 48 kHz input, 44.1 kHz output, B = 441: `D = 576` exactly (not 577),
+  `M = 3`, `W_low = 576 + 3 + 35 = 614`.
 
 At the start of each render block in Streaming, after the re-buffer test
 (§5.5.2), if the available frames `W − R` are below `W_low`, the render
@@ -1428,7 +1518,8 @@ waiting for frames.
 At each block the render thread drains the event queue into a pending
 list. Events become visible at least `2 ms + T_block` before `R` reaches
 their `at`, otherwise the low watermark would already have triggered
-(§5.5.1). This ordering is what guarantees a full 2 ms fade.
+(§5.5.1). This ordering, together with the `δ` margin of `W_low`
+(§5.5.1), is what guarantees a full 2 ms fade from frames below `W`.
 
 * **Pending-list overflow.** The pending list has a fixed capacity of
   256 entries (`SLOT_EVENT_CAPACITY`, the event-queue capacity of
@@ -1443,9 +1534,14 @@ their `at`, otherwise the low watermark would already have triggered
   Each drop or replacement counts `pending_overflow` (§5.12).
 * **Canonical position and fade latching.** Output frame `k` of a block
   has the canonical position `P_k = R + φ + ρ·k` (§5.7). "The fade-out
-  reaches 0 at `at`" means that the gain is 0 from the first output frame
+  reaches 0 at `at`" means that the gain is 0 at every output frame
   whose canonical position is ≥ `at`. The fade is scheduled once, when
-  the event is first processed, and is then latched. `R` may therefore
+  the event is first processed, and is then latched in output frames,
+  predicted from the position and `ρ` of the block that processed it.
+  Because `φ + ρ·k` is evaluated in f64 from that block's base, and a
+  later block computes its `P_k` from its own base, the first zero-gain
+  frame may come **one frame before** the first frame with `P_k ≥ at`.
+  It is never later. `R` may therefore
   end slightly before or after `at`. After a foreign-generation `Reset`,
   or an event that leaves less notice than a full fade, `R` can pass
   `at` by up to `F·ρ` frames. Those frames belong to the next timeline
@@ -1463,7 +1559,30 @@ their `at`, otherwise the low watermark would already have triggered
   silence across the gap (the zeros still go through the ASRC, which keeps
   the timeline exact). Fade in from the first output frame whose window
   lies wholly at or after `at + len`. The gap envelope combines with the
-  concealment and end-of-timeline envelopes by minimum (above).
+  concealment and end-of-timeline envelopes by minimum (above). Output
+  frame `k` at `P_k` reads input frames `floor(P_k) − H + 1 ..=
+  floor(P_k) + H` (§5.7). The gap envelope is computed as follows:
+  * **Fade-out latch.** Each block predicts, from its own `(R, φ, ρ)`,
+    the first output frame whose window contains `at`, and schedules the
+    fade-out to reach 0 **one frame before** it (a one-frame guard). The
+    fade-out is latched in output frames once its scheduled start falls
+    within the current block or the first 2 output frames of the next
+    one. From then on a change of `ρ` does not re-time it. The guard covers
+    a `ρ` change of up to 2500 ppm over the rest of the fade (`F + 2`
+    frames, for `F ≤ 398`), which exceeds anything the clock can apply
+    (§5.6.3).
+  * **Late notice.** If the scheduled start has already passed when the
+    gap is first processed, the fade-out starts from the current applied
+    level and steps down by `1/F` per frame (no step above `1/F`, TH-14).
+  * **Fade-in** is positional and is not latched. In each block it starts
+    at the first frame whose window lies wholly at or after `at + len`,
+    computed from that block's position.
+  * Latches are dropped on every entry into Streaming and on every block
+    that renders no ASRC frame, because Priming and Concealing keep or
+    move `R` while output time runs on. The entry fade-in covers that
+    block, and the gap is latched again from the new trajectory. A gap is
+    pruned once its fade-in is done or, while not latched, once no window
+    at or after `R` can reach it.
 * **`EndOfStream{at}`:** play through to `at`, with the fade-out reaching
   0 at `at`. Then go Idle. If the event is processed while in Priming,
   Concealing (after the debt-covered check, §5.5.2) or Stalled, discard
@@ -1924,13 +2043,31 @@ and makes the loop warble.
   one) counts `reacquires` (§5.12). A re-buffer is not a re-acquire.
 * **Start of Streaming.** On Priming → Streaming, the render thread
   advances the read position by
-  `max(0, min(fill − target_frames, (W − R) − W_low))` frames, with
-  `fill` from §5.6.2 at the block's instant. The integer part is
-  discarded from the ring and the fraction goes into `φ`. The rules below
+
+  ```text
+  skip = max(0, min(fill − target_frames − m, (W − R') − W_low))
+  m    = (R' + φ') − (R₀ + φ₀)
+  ```
+
+  frames. `fill` is step 4's fill (§5.5) at the block's instant and at
+  the block-start position `(R₀, φ₀)`. `(R', φ')` is the position after
+  the discards of step 6 in the same block (events that are due), so `m`
+  is the part of the excess those discards already removed. It is
+  nonzero only when a discard to a `Reset.at` that lay past the `W`
+  snapshot of the block that applied the `Reset` completes in the exit
+  block.
+  `W` is the step 1 snapshot. The integer part of `skip` is
+  discarded from the ring and the fraction goes into `φ`. There is
+  **no skip** when `fill` is not finite, on a resume from Concealing
+  (§5.5.2), on the final-segment exit after a re-buffer (§5.5.3), or on
+  a Priming exit whose block already has a known final segment pending
+  (an `EndOfStream{at}` or same-generation `Reset{at}` at the front of
+  the pending list, so its fade-out is latched from the pre-skip
+  position). The rules below
   are applied at step 7 of that block (§5.5), before its PI update, and
   that update computes its error at the read position after the skip.
   The loop therefore starts with zero error whenever the skip is not
-  limited by `0` or by `(W − R) − W_low`. The first Streaming of a session
+  limited by `0` or by `(W − R') − W_low`. The first Streaming of a session
   (and the first after an output device (re)open, §5.6.2) starts in
   acquisition with `I = δ = 0`. A re-prime within the same session,
   including after a re-buffer, resumes in tracking with `δ = I` = the last
@@ -1979,8 +2116,8 @@ over it, with no other change to it. **Why a floor is needed:** the
 arrival DLL tracks the write index after each write, so just before a
 burst arrives the raw fill is about `target − burst`. With the PLAN term
 alone, that is `render_period + 2 ms`. But
-`W_low = render_period + 2 ms + H`, which counts the same 2 ms again and
-adds `H` on top. A locked stream would then dip below the low watermark
+`W_low = render_period + 2 ms + M + H`, which counts the same 2 ms again
+and adds the `δ` margin `M` and `H` on top. A locked stream would then dip below the low watermark
 before every burst and conceal for no reason. The floor keeps the
 pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
 
@@ -2025,12 +2162,12 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
 * The 100 ms cap applies to `plan_ms`. The floor wins over the cap. For
   a render period up to 40 ms, the floor's largest value (a 50 ms burst,
   plus `W_low` and 1 ms) plus the largest head (25 ms, below) is at most
-  118 ms of `fs_in` frames plus `H`. That is 22,796 frames at 192 kHz in
-  and 44.1 kHz out. With one more 50 ms burst in flight it is 32,396
-  frames, which still fits the 57,600-frame ring (§5.3.1) in Streaming, with a
-  margin of 25,204 frames. These fits use the largest head, which the
-  2 ms minimum head (below) does not change, so they were rechecked and
-  are unchanged.
+  118 ms of `fs_in` frames plus the `δ` margin `M` and `H` (§5.5.1).
+  That is 22,814 frames at 192 kHz in and 44.1 kHz out (`M` = 18,
+  `H` = 140). With one more 50 ms burst in flight it is 32,414 frames,
+  which still fits the 57,600-frame ring (§5.3.1) in Streaming, with a
+  margin of 25,186 frames. These fits use the largest head, which the
+  2 ms minimum head (below) does not change.
 * **Priming occupancy.** The Priming exit waits for `target_frames` and
   for both DLLs to have a point. After a re-phase the arrival DLL has one
   a burst after the timeline starts (§5.6.2). Occupancy before the exit
@@ -2045,32 +2182,35 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
 
   | Render period | Worst occupancy (frames) | Margin to 57,600 |
   | :--- | :--- | :--- |
-  | 10 ms | 38,156 | 19,444 |
-  | 20 ms | 41,996 | 15,604 |
-  | 40 ms | 49,676 | 7,924 |
+  | 10 ms | 38,162 | 19,438 |
+  | 20 ms | 42,006 | 15,594 |
+  | 40 ms | 49,694 | 7,906 |
 
-  For `fs_in ≤ 96 kHz` the worst case at 40 ms is 24,838 frames.
+  For `fs_in ≤ 96 kHz` the worst case at 40 ms is 24,848 frames. These
+  figures include the `δ` margin `M` of `W_low` (§5.5.1, story
+  `13ce22`), which added 6 to 18 frames to each of them.
 
 Worked examples (`H = 32`, §5.5.1), computed exactly (integer or rational
-arithmetic). They give `required_frames`. `target_frames` adds the head
+arithmetic). `W_low` includes its `δ` margin (§5.5.1: `M` = 3 at
+B = 480, 2 at B = 128). They give `required_frames`. `target_frames` adds the head
 (below). With a steady burst size, `observed_burst_ms = period_ms`, so
 `excess_ms = 0` and the head is the 2 ms minimum. The last column is then
 the target before the first lock, `required_frames + fresh`:
 
 | Case | `plan_ms` → `plan_frames` | `burst_frames` + `W_low` + 1 ms | `required_frames` | + 2 ms head → `target_frames` |
 | :--- | :--- | :--- | :--- | :--- |
-| 44.1 kHz in, 48 kHz out, 10 ms bursts, B = 480 (10 ms) | 10 + 10 + 2 = 22 ms → ceil(970.2) = 971 | 441 + 562 + 44 = 1047 | **1047** (23.74 ms) | ceil(88.2) = 89 → **1136** (25.76 ms) |
-| 48 kHz in and out, 10 ms bursts, B = 480 | 22 ms → 1056 | 480 + 608 + 48 = 1136 | **1136** (23.67 ms) | 96 → **1232** (25.67 ms) |
-| 48 kHz in and out, 128-frame bursts (2.667 ms), B = 128 | 2.667 + 2.667 + 2 = 7.33 ms → 352 | 128 + 256 + 48 = 432 | **432** (9.00 ms) | 96 → **528** (11.00 ms) |
-| Same, with `target_latency_ms = 10.0` | max(10, 7.33) = 10 ms → 480 | 432 | **max(480, 432) = 480** | 96 → **576** (12.00 ms) |
+| 44.1 kHz in, 48 kHz out, 10 ms bursts, B = 480 (10 ms) | 10 + 10 + 2 = 22 ms → ceil(970.2) = 971 | 441 + 565 + 44 = 1050 | **1050** (23.81 ms) | ceil(88.2) = 89 → **1139** (25.83 ms) |
+| 48 kHz in and out, 10 ms bursts, B = 480 | 22 ms → 1056 | 480 + 611 + 48 = 1139 | **1139** (23.73 ms) | 96 → **1235** (25.73 ms) |
+| 48 kHz in and out, 128-frame bursts (2.667 ms), B = 128 | 2.667 + 2.667 + 2 = 7.33 ms → 352 | 128 + 258 + 48 = 434 | **434** (9.04 ms) | 96 → **530** (11.04 ms) |
+| Same, with `target_latency_ms = 10.0` | max(10, 7.33) = 10 ms → 480 | 434 | **max(480, 434) = 480** | 96 → **576** (12.00 ms) |
 
 The third row uses the exact burst of 128/48000 s. The implementation
 works from the published word in whole ns (above). There the hint for
 128 frames at 48 kHz is 2,666,667 ns (rounded to the nearest ns), which
 gives `plan_frames = ceil(352.00002) = 353`, `burst_frames =
-ceil(128.00002) = 129` and `required_frames = 129 + 256 + 48 =` **433**
-(9.02 ms), so `target_frames` is 433 + 96 = **529** (11.02 ms). A
-measured window maximum of 2,666,666 ns gives 432 and 528. Both are
+ceil(128.00002) = 129` and `required_frames = 129 + 258 + 48 =` **435**
+(9.06 ms), so `target_frames` is 435 + 96 = **531** (11.06 ms). A
+measured window maximum of 2,666,666 ns gives 434 and 530. Both are
 correct; tests compare against the integer-ns values. The fourth row is
 480 and 576 in both cases.
 
@@ -2270,7 +2410,14 @@ Per slot, at `fs_out`, after the ASRC and the fades:
   uses request/ack semantics. The first read only arms a request. The
   render thread publishes at a block end when a request is pending. A
   reading spans from the previous answered request to that block end.
-  There is no hold or decay; an empty window reads 0.
+  There is no hold or decay; an empty window reads 0. Meter windows are
+  not generation-tagged, so a window can span a rebind; §5.12 says how
+  readers handle that.
+* **Strip defaults.** Defaults saved in the config are in range by
+  construction (§3.2: out-of-range values fail config load). Admission
+  re-validates them like any strip command (finite, −60…+12 dB, −1…1)
+  before it publishes them; strip commands are validated, never clamped
+  by the caller (the cell's own clamp, §5.3.2, is only a safety net).
 
 ### 5.9 Master bus and limiter (amendment 10)
 
@@ -2304,8 +2451,10 @@ Consequences, tested in story `29b102`: for any finite input,
 |out| ≤ ceiling; signals at or below −6 dBFS pass within 0.01 dB (the knee
 starts at C − 2 dB = −2.3 dBFS with the default ceiling). The −6 dBFS
 claim holds only for C > −4 dB, a master gain of 0 dB and a limiter at
-rest. Gain-reduction telemetry (§5.12) is the maximum reduction over each
-processed block.
+rest. Gain-reduction telemetry (§5.12) is the maximum reduction since the
+last read: the render thread folds each processed block's maximum
+reduction into a running maximum, and the reader takes it and resets it
+to 0 in one atomic step.
 
 ### 5.10 Output mapping
 
@@ -2488,7 +2637,7 @@ render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
 | TH-11 | Raw fill never drops below one render block's worth of input frames and never reaches ring capacity. |
 | TH-12 | Zero underruns and zero overruns after the 10 s warm-up. |
 | TH-13 | Under loss and NaN/Inf/1e30 injection, the output stays finite and \|out\| ≤ the limiter ceiling. |
-| TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. |
+| TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. Exception: a render fault (§5.5) cuts to silence at once, because there is no valid input to fade; the fade-in after it obeys TH-14. Wherever TH-14 is asserted, `render_faults == 0` is asserted too. |
 | TH-15 | After a loss event, the fill returns to within ±0.5 ms of target within 5 s, without `δ` reaching its clamp. |
 | TH-16 | Test durations: CI simulates 60 s per scenario, except the §7 M1 pause/resume run, which simulates at least 120 s so that its post-re-phase window (§5.11) ends inside the run. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
 
@@ -2504,7 +2653,53 @@ acquisition after the first lock, §5.6.3; a re-buffer is not one),
 filtered fill (ms; the DLL fill of §5.6.2 at the read position the block
 renders from, as used by the PI error, §5.5 step 7), target (ms), `δ`
 (ppm), stream state, meters (§5.8) and limiter gain reduction (dB, on the
-bus). A non-real-time thread logs a periodic summary.
+bus), and `render_faults` (render faults, §5.5; 0 in normal operation).
+A non-real-time thread logs a periodic summary.
+
+* **Per session and global.** Every per-slot counter counts from 0 for
+  each session (generation). `malformed`, `unknown_session` and the
+  limiter gain reduction are global: the two counters are cumulative
+  since server start. Counters are u64 and wrap; differences use
+  wrapping subtraction. The reset is made by the publisher, not by the
+  sources: it keeps the raw source values of its previous publish, and
+  when the generation it publishes for changes, those become the
+  baseline that later publishes subtract. Gauges (fill, target, `δ`,
+  state) are not baselined.
+* **Publish contract** (normative). Per-session counts are exact only if
+  each publisher publishes after every update of its source:
+  * the network thread publishes a slot's ingest counters after every
+    datagram processed for that slot, whatever the outcome (accepted,
+    dropped or counted; `SlotIngest::on_datagram`), and after every
+    per-slot pass of its stall check (§5.3.4; `SlotIngest::poll`),
+    including the one that rebinds the tracking record;
+  * the render thread publishes a slot's render counters and gauges on
+    every render block, including blocks in which the slot is silent,
+    unbound (gate Off) or being released (gate Release).
+
+  A count made after the last publish for the old session (for example
+  by the datagram or block that rebinds) is attributed to the new
+  session.
+* **Tags and absent parts.** Each published part carries the generation
+  it belongs to (§5.3.2). A reader returns a part only when its tag
+  equals the slot's current generation and a consistent read succeeds
+  within the retry bound. A part can therefore be absent: never published
+  for this generation, a tag mismatch, or the retries ran out. Readers
+  MUST treat an absent part as "no data", never as zero counts. The
+  filtered fill is absent while either DLL has no point, and the state
+  is absent while the render thread has the slot unbound.
+* **Meters.** Meter windows (§5.8) are not generation-tagged. A meter
+  reading is reported only together with a render part of the current
+  generation. The first meter window after a rebind can contain the
+  previous session's audio, so the reader discards the first meter
+  reading after the render part's generation changes.
+* **Limiter gain reduction** is the maximum reduction since the last
+  read (§5.9). Reading resets it, so there MUST be a single reader (the
+  control thread); any further consumers (the M5 API, the log summary)
+  get the value from that reader.
+* **History.** A telemetry snapshot holds current values only. Figures
+  over time, such as the observed min–max fill and the trim range in
+  `docs/hw-report-template.md`, are kept by whoever samples the
+  snapshots (the soak runner tracks them from the 1 Hz samples).
 
 ---
 
@@ -2877,7 +3072,7 @@ update.
 | Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative. **`aa635f` (20 seeds):** validated. At most one underrun after the step (16 seeds one, 4 seeds none), back in tracking 0.05–0.06 s after the step (the re-buffer resumes in tracking). TH-7 is asserted with the post-refill recovery window: inside it `δ − d` peaks at 10.39–12.58 ppm (bound ±16 ppm) and is back within ±8 ppm 8.2–9.7 s after the step (8.1–9.7 s into the window; worst-case margin to the window's 15 s is 5.3 s); after it the steady peak is ≤ 3.18 ppm and the rms ≤ 1.49 ppm | §7 M1 |
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
-| Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,676 frames, margin 7,924). The WAV sink enforces 40 ms (§3.3), but WASAPI engine periods are not bounded by this document, so a longer period would need a new fit check | §5.6.4, §6.1 |
+| Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). The WAV sink enforces 40 ms (§3.3), but WASAPI engine periods are not bounded by this document, so a longer period would need a new fit check | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (open, decided after story `aa635f`) | not bounded yet. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probes TH-15 with long outages; a bound on `Δt` in `k2`, if needed, is set from that probe. **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
 

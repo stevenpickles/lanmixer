@@ -539,9 +539,9 @@ fn dc(_: u64) -> Frame {
 fn eos_drained_with_snapshot_below_at_plays_out_without_fault() {
     let mut h = Hand::new(480);
     h.start(phasor);
-    // No new frames before the next block: it starts below W_low (608).
+    // No new frames before the next block: it starts below W_low (611).
     let (r, _) = h.ren.position();
-    assert!(h.w - r < 608, "at the watermark: {}", h.w - r);
+    assert!(h.w - r < 611, "at the watermark: {}", h.w - r);
     assert!(
         h.w - r < 480 + 64,
         "the block needs frames above the snapshot"
@@ -606,7 +606,7 @@ fn late_event_run(next: fn(u64) -> Frame) -> (Hand, u64, usize) {
     h.start(phasor);
     // From here no more frames arrive; R advances about 48 per block. Old
     // content runs to X and 84 frames of the next timeline follow, chosen
-    // so that the watermark (W_low = 176) latches at the block j with
+    // so that the watermark (W_low = 178) latches at the block j with
     // X − R_j ≈ 88: block j's windows (up to R_j + 47 + 32) stay below X,
     // and the latched fade's second block takes R past X.
     let (r, _) = h.ren.position();

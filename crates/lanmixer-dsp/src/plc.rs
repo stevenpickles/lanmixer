@@ -73,13 +73,28 @@ pub const fn fade_frames(fs_out: u32) -> u32 {
     ((fs_out as u64 * 2 + 500) / 1000) as u32
 }
 
+/// Largest trim `δ` the clock can apply, in ppm (the acquisition clamp,
+/// SPEC §5.6.3). [`w_low_frames`] sizes its `δ` margin with it.
+pub const W_LOW_DELTA_MAX_PPM: u32 = 2000;
+
 /// Low watermark in input frames, SPEC §5.5.1 integer form:
-/// `ceil((2·fs_out + 1000·B) × fs_in / (1000·fs_out)) + H`, where `B` is
-/// the render block in output frames and `H` the ASRC look-ahead in input
+/// `W_low = ceil(D) + M + H`, with
+/// `D = (2·fs_out + 1000·B) × fs_in / (1000·fs_out)` (2 ms plus one render
+/// block, in input frames at `ρ_nom`), the `δ` margin
+/// `M = ceil(D × δ_max) + 1` (`δ_max` = [`W_LOW_DELTA_MAX_PPM`]), `B` the
+/// render block in output frames and `H` the ASRC look-ahead in input
+/// frames.
+///
+/// The margin makes the SPEC's full-fade guarantee hold at any trim the
+/// clock can apply: a block that starts with exactly `W_low` available,
+/// followed by an `F`-frame fade-out, reads at most
+/// `floor(φ + ρ·(B + F − 1)) + H + 1 ≤ W_low` frames with
+/// `ρ ≤ ρ_nom·(1 + δ_max)` and `φ < 1`, because `F − 1 < 2 ms` of output
 /// frames.
 ///
 /// The arithmetic is exact integer arithmetic, so an exact product never
-/// rounds up by a frame (48 kHz → 44.1 kHz, `B` = 441, `H` = 35 gives 611).
+/// rounds up by a frame (48 kHz → 44.1 kHz, `B` = 441, `H` = 35:
+/// `D` = 576 exactly, `M` = 3, `W_low` = 614).
 /// It is evaluated in `u128` so that no `u32` input can overflow; for every
 /// supported rate and block size the intermediate values fit in `u64`. The
 /// result saturates at `u64::MAX`; `fs_out = 0` is treated as 1.
@@ -89,6 +104,9 @@ pub const fn w_low_frames(fs_in: u32, fs_out: u32, b: u32, h: u32) -> u64 {
     let num = (2 * fs_out + 1000 * b as u128) * fs_in as u128;
     let den = 1000 * fs_out;
     let q = num.div_ceil(den);
+    // M = ceil(D·δ_max) + 1, with δ_max = ppm / 10^6.
+    let m = (num * W_LOW_DELTA_MAX_PPM as u128).div_ceil(den * 1_000_000) + 1;
+    let q = q.saturating_add(m);
     let q = if q > u64::MAX as u128 {
         u64::MAX
     } else {
@@ -1228,21 +1246,49 @@ mod tests {
 
     #[test]
     fn w_low_integer_form() {
-        assert_eq!(w_low_frames(48_000, 48_000, 480, 32), 608);
-        assert_eq!(w_low_frames(48_000, 48_000, 128, 32), 256);
-        assert_eq!(w_low_frames(44_100, 48_000, 480, 32), 562);
-        assert_eq!(w_low_frames(96_000, 48_000, 480, 64), 1216);
-        assert_eq!(w_low_frames(192_000, 48_000, 480, 128), 2432);
-        // Exact product 576: must not round up to 577.
-        assert_eq!(w_low_frames(48_000, 44_100, 441, 35), 611);
-        assert_eq!(w_low_frames(44_100, 48_000, 128, 32), 238);
+        // ceil(D) + (ceil(D·δ_max) + 1) + H (SPEC §5.5.1 examples).
+        assert_eq!(w_low_frames(48_000, 48_000, 480, 32), 576 + 3 + 32);
+        assert_eq!(w_low_frames(48_000, 48_000, 480, 32), 611);
+        assert_eq!(w_low_frames(48_000, 48_000, 128, 32), 258);
+        assert_eq!(w_low_frames(44_100, 48_000, 480, 32), 565);
+        assert_eq!(w_low_frames(96_000, 48_000, 480, 64), 1220);
+        assert_eq!(w_low_frames(192_000, 48_000, 480, 128), 2438);
+        // Exact product 576: must not round up to 577 (and its margin
+        // ceil(1.152) + 1 = 3 must not become 4).
+        assert_eq!(w_low_frames(48_000, 44_100, 441, 35), 614);
+        assert_eq!(w_low_frames(44_100, 48_000, 128, 32), 240);
+        // Ring-fit worst case (§5.6.4): 192 kHz in, 44.1 kHz out, 40 ms.
+        assert_eq!(w_low_frames(192_000, 44_100, 1764, 140), 8064 + 18 + 140);
         // Totality.
         let _ = w_low_frames(u32::MAX, 0, u32::MAX, u32::MAX);
-        assert_eq!(
-            w_low_frames(u32::MAX, 1, u32::MAX, u32::MAX),
-            18_446_744_069_423_174_255
-        );
-        assert_eq!(w_low_frames(0, 48_000, 480, 7), 7);
+        assert_eq!(w_low_frames(u32::MAX, 1, u32::MAX, u32::MAX), u64::MAX);
+        assert_eq!(w_low_frames(0, 48_000, 480, 7), 1 + 7);
+    }
+
+    #[test]
+    fn w_low_covers_a_full_fade_at_the_trim_clamp() {
+        // SPEC §5.5.1 margin: after a block that starts with exactly W_low
+        // available, the F-frame fade-out at ρ = ρ_nom·(1 + δ_max) with
+        // φ → 1 reads no frame past W.
+        let rates = [44_100u32, 48_000, 88_200, 96_000, 176_400, 192_000];
+        let dmax = f64::from(W_LOW_DELTA_MAX_PPM) * 1e-6;
+        let mut tight = u64::MAX;
+        for fs_out in rates {
+            let f = u64::from(fade_frames(fs_out));
+            for fs_in in rates {
+                let h = crate::asrc::lookahead_frames(fs_in, fs_out);
+                for b in (16..=fs_out / 25).step_by(16).chain([fs_out / 25]) {
+                    let rho = f64::from(fs_in) / f64::from(fs_out) * (1.0 + dmax);
+                    let x = rho * (u64::from(b) + f - 1) as f64;
+                    let need = x.floor() as u64 + 1 + u64::from(h) + 1;
+                    let w = w_low_frames(fs_in, fs_out, b, h);
+                    assert!(w >= need, "{fs_in}->{fs_out} B={b}: {w} < {need}");
+                    tight = tight.min(w - need);
+                }
+            }
+        }
+        // The bound is tight: some case has no slack at all.
+        assert_eq!(tight, 0);
     }
 
     #[test]

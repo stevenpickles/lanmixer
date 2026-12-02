@@ -70,3 +70,6 @@ From PR #61 Gate 2 (Fable): publish render telemetry on EVERY rendered block, in
 
 ## [fable] 2026-12-02 03:00 UTC · decision
 Gate 1 (Fable): READY (split; device runtime + FTZ/DAZ moved to 5380bb). Acceptance and decisions 1-9 in the body.
+
+## [opus-spec3] 2026-12-02 03:07 UTC
+From 13ce22 (SPEC follow-ups from renderer and slot-lifecycle reviews): contract changes for the render loop. (1) §5.5 'Render faults': a fault is an instant cut (the TH-14 exception), counts render_faults, R moves to the block end, ASRC reset at max(R, ring read index), F-frame fade-in after. (2) §5.3.4 'After the safety valve': a slot the valve freed while bound may come back Free (render nothing, drop the binding: gate Off) or Active with a newer generation (Bind as new); never fade, park or ack the old generation. Releasing -> Free stores (Free, same generation). (3) §5.12 publish contract (normative): publish render telemetry on EVERY block, including gate Off and Release blocks. (4) §5.9/§5.12: limiter gain reduction is max since last read with a single reader (control thread). (5) W_low now has a δ margin (§5.5.1; 611 at 48/48 B=480): use plc::w_low_frames, never a local formula.

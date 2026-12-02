@@ -722,17 +722,17 @@ fn required_frames_worked_examples() {
     // 44.1 kHz in, 48 kHz out, 10 ms bursts, B = 480.
     assert_eq!(
         required_frames(10_000_000, 44_100, 48_000, 480, 32, None),
-        1047
+        1050
     );
     // 48 kHz in and out, 10 ms bursts, B = 480.
     assert_eq!(
         required_frames(10_000_000, 48_000, 48_000, 480, 32, None),
-        1136
+        1139
     );
     // 128-frame bursts (2.666 ms, as u32 ns), B = 128.
     assert_eq!(
         required_frames(2_666_666, 48_000, 48_000, 128, 32, None),
-        432
+        434
     );
     // Same, with target_latency_ms = 10.0.
     assert_eq!(
@@ -743,10 +743,10 @@ fn required_frames_worked_examples() {
     // one frame more in burst_frames and plan_frames.
     assert_eq!(
         required_frames(2_666_667, 48_000, 48_000, 128, 32, None),
-        433
+        435
     );
     // A 200 ms latency floor is capped at 100 ms (4800 frames), which is
-    // above the floor (2400 + 608 + 48).
+    // above the floor (2400 + 611 + 48).
     assert_eq!(
         required_frames(50_000_000, 48_000, 48_000, 480, 32, Some(200_000_000)),
         4800
@@ -803,10 +803,10 @@ fn worked_example_targets_with_the_2_ms_head() {
         t.update(req, fresh, size_change, false, b, 48_000);
         (fresh, t.frames())
     };
-    assert_eq!(target(10_000_000, 44_100, 480, None), (89, 1047 + 89));
-    assert_eq!(target(10_000_000, 48_000, 480, None), (96, 1136 + 96));
-    assert_eq!(target(2_666_666, 48_000, 128, None), (96, 432 + 96));
-    assert_eq!(target(2_666_667, 48_000, 128, None), (96, 433 + 96));
+    assert_eq!(target(10_000_000, 44_100, 480, None), (89, 1050 + 89));
+    assert_eq!(target(10_000_000, 48_000, 480, None), (96, 1139 + 96));
+    assert_eq!(target(2_666_666, 48_000, 128, None), (96, 434 + 96));
+    assert_eq!(target(2_666_667, 48_000, 128, None), (96, 435 + 96));
     assert_eq!(
         target(2_666_666, 48_000, 128, Some(10_000_000)),
         (96, 480 + 96)
@@ -1030,7 +1030,7 @@ fn first_streaming_starts_in_acquisition_and_locks_to_d_hat() {
     g.drift = 100e-6;
     g.prime();
     assert_eq!(g.clock.mode(), Mode::Acquisition);
-    assert_eq!(g.clock.target_frames(), 1136 + 96);
+    assert_eq!(g.clock.target_frames(), 1139 + 96);
     assert!(g.pre().clocks_ready);
     let mut blocks = 0;
     while !g.clock.locked_once() {
@@ -1190,7 +1190,7 @@ fn target_rise_in_tracking_reacquires_with_i_kept() {
     assert!(!g.pre().rebuffer);
     assert_eq!(g.clock.reacquires(), 1);
     assert_eq!(g.clock.mode(), Mode::Acquisition);
-    assert_eq!(g.clock.target_frames(), 1376 + 360);
+    assert_eq!(g.clock.target_frames(), 1379 + 360);
     // I was kept by the re-acquire; this block's update (a 12.5 ms error)
     // is slew-limited, so anti-windup keeps it too.
     assert_eq!(g.clock.pi().integrator(), i);
@@ -1213,7 +1213,7 @@ fn rise_rebuffers_when_the_fill_is_short_and_never_before_lock() {
     let mut g = Rig::new();
     g.lock();
     g.raise_burst();
-    // fill ≈ 1232 < W_low + burst_frames = 608 + 720.
+    // fill ≈ 1235 < W_low + burst_frames = 611 + 720.
     g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
     assert!(g.pre().rebuffer);
     assert_eq!(g.clock.reacquires(), 0, "a re-buffer is not a re-acquire");
@@ -1515,10 +1515,10 @@ fn target_change_restarts_hold_and_reacquire_restarts_the_average() {
     assert_eq!(g.clock.mode(), Mode::Acquisition);
     assert!(g.clock.pi().hold_s() > 0.25);
     g.raise_burst();
-    // Fill on the new target (1376 + 360), so the criterion still holds.
-    g.off = (1376 + 360 - 1232) as f64;
+    // Fill on the new target (1379 + 360), so the criterion still holds.
+    g.off = (1379 + 360 - 1235) as f64;
     g.stream(1);
-    assert_eq!(g.clock.target_frames(), 1376 + 360);
+    assert_eq!(g.clock.target_frames(), 1379 + 360);
     assert_eq!(g.clock.pi().hold_s(), 0.01);
 
     // After lock: a re-acquire restarts the hold and ē, which restarts
@@ -1531,7 +1531,7 @@ fn target_change_restarts_hold_and_reacquire_restarts_the_average() {
     g.block(StreamState::Streaming, None, false, false);
     assert_eq!(g.clock.reacquires(), 1);
     let e = g.clock.fill_ms().unwrap() - g.clock.target_ms();
-    // fill = 1232 + 600, target 1376 + 360: e = 96 frames.
+    // fill = 1235 + 600, target 1379 + 360: e = 96 frames.
     close(e, 2.0, 1e-9);
     assert_eq!(g.clock.pi().error_average(), Some(e));
     assert_eq!(g.clock.pi().hold_s(), 0.0);
@@ -1730,4 +1730,12 @@ fn seqlock_reader_is_bounded_and_keeps_the_previous_snapshot() {
     );
     assert!(p.clocks_ready);
     assert_eq!(g.clock.arrival_snapshot(), snap);
+}
+
+#[test]
+fn w_low_delta_margin_uses_the_acquisition_clamp() {
+    // SPEC §5.5.1: the W_low margin is sized for the largest trim, the
+    // acquisition clamp (tracking's 500 ppm is smaller).
+    let ppm = (ACQ_CLAMP.max(TRK_CLAMP) * 1e6).round() as u32;
+    assert_eq!(ppm, crate::plc::W_LOW_DELTA_MAX_PPM);
 }
