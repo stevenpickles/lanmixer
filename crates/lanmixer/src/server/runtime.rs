@@ -1,0 +1,678 @@
+//! The server runtime (story 0a9415): sockets, threads and timers around
+//! the session manager, ingest and the render host.
+//!
+//! # Threads (Gate 1 decision 1)
+//!
+//! | Thread | Owns | Period |
+//! | :--- | :--- | :--- |
+//! | host (the caller of [`Server::run`]; `main` in the CLI) | [`RenderHost`]: open, 10 ms service passes and the 1 s reopen while no device is open, device loss, shutdown | 10 ms |
+//! | `lanmixer-control` | the TCP listener and connections, [`SessionManager`] over [`MixerState`], the slot polls, the 1 Hz telemetry summary | 5 ms tick |
+//! | `lanmixer-net` | the UDP socket, every slot's ingest, arrival clock and ingest telemetry publisher, the global drop counters | 5 ms receive timeout; poll pass at most every 5 ms |
+//! | WAV driver (inside `WavSink`) | the render callback (`Mixer::process`) | `block_frames` |
+//!
+//! Logging (`tracing`) happens on the host and control threads only, never
+//! on the network thread or in the render callback. A panic on a runtime
+//! thread aborts the process (decision 10).
+//!
+//! # Startup ([`Server::bind`])
+//!
+//! `monotonic_ns()` is primed first (decision 5). Then the slot table is
+//! built and split, the TCP listener and the UDP socket are bound to
+//! `network.bind_ip` only (`socket2`; `SO_RCVBUF` 1 MiB requested on the
+//! UDP socket), the output device is opened, and the control and network
+//! threads start. Any failure is a [`StartError`] naming the config key
+//! (exit code 1 in the CLI).
+//!
+//! # Shutdown (decision 9)
+//!
+//! [`StopSignal::stop`] (Ctrl-C in the CLI, or [`ServerHandle::shutdown`])
+//! sets the stop flag. The control thread sends `goodbye shutdown` to every
+//! connection, releases every slot and polls the releases for up to 200 ms
+//! while the render thread still runs; the host joins it, then stops and
+//! joins the network thread, then calls [`RenderHost::device_lost`] (whose
+//! error is the WAV finalize error, logged and returned) and
+//! [`RenderHost::shutdown`]. Render stops last.
+
+pub mod control;
+pub mod net;
+
+use std::fmt;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use lanmixer_audio::mock::{Pacing, WavSink, WavSinkParams};
+use lanmixer_audio::{AudioError, AudioPlayback, monotonic_ns};
+use lanmixer_dsp::slot::SlotTable;
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use tracing::{error, info, warn};
+
+use self::control::{Control, RuntimeEnv};
+use self::net::NetIngest;
+use super::mixer_state::MixerState;
+use super::render_host::RenderHost;
+use super::session::{CaptureHints, SessionConfig, SessionManager};
+use super::telemetry::TelemetrySample;
+use crate::config::{Config, OutputBackend, ServerConfig};
+
+/// Host tick: a service pass while no device is open.
+pub const HOST_TICK: Duration = Duration::from_millis(10);
+/// Reopen period while no device is open (SPEC §6.1).
+pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
+/// Requested UDP receive buffer (SPEC §4.D).
+pub const UDP_RCVBUF: usize = 1 << 20;
+/// TCP listen backlog.
+const LISTEN_BACKLOG: i32 = 16;
+
+/// Why the server did not start. Each message names the config key.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StartError {
+    /// The config has no `[server]` table (not the server role).
+    NotServer,
+    /// A socket could not be created or bound.
+    Bind {
+        /// Config key (`network.control_port` or `network.audio_port`).
+        key: &'static str,
+        /// The address.
+        addr: SocketAddrV4,
+        /// The OS error.
+        source: std::io::Error,
+    },
+    /// The output device could not be opened.
+    Device {
+        /// Config key (`server.wav.path` or `server.output_backend`).
+        key: &'static str,
+        /// What failed.
+        message: String,
+    },
+    /// A runtime thread could not be spawned.
+    Spawn(std::io::Error),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotServer => f.write_str("role: the config is not a server config"),
+            Self::Bind { key, addr, source } => {
+                write!(f, "{key}: cannot bind {addr}: {source}")
+            }
+            Self::Device { key, message } => write!(f, "{key}: {message}"),
+            Self::Spawn(e) => write!(f, "cannot start a runtime thread: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bind { source, .. } => Some(source),
+            Self::Spawn(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// An error at shutdown: the output device's stop (for the WAV sink, the
+/// finalize of the file) failed.
+#[derive(Debug)]
+pub struct RunError {
+    /// Config key of the device (`server.wav.path` or
+    /// `server.output_backend`).
+    pub key: &'static str,
+    /// The device error.
+    pub source: AudioError,
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: output device stop failed: {}",
+            self.key, self.source
+        )
+    }
+}
+
+impl std::error::Error for RunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Requests a stop; cheap to clone and safe to call from a signal handler
+/// thread.
+#[derive(Debug, Clone)]
+pub struct StopSignal(Arc<AtomicBool>);
+
+impl StopSignal {
+    /// Asks the server to stop (idempotent).
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// The stop was requested.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Runtime counters, for tests and diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RuntimeStats {
+    /// Network loop passes (one receive each).
+    pub network_passes: u64,
+    /// Host service passes run while no device was open.
+    pub service_passes: u64,
+    /// Successful device opens (the first one included).
+    pub device_opens: u64,
+}
+
+/// State shared by the runtime threads and the handles.
+#[derive(Debug)]
+struct Shared {
+    stop: StopSignal,
+    /// Set by the host after the control thread has finished.
+    net_stop: AtomicBool,
+    /// The open device's rate, 0 while none is open.
+    fs_out: Arc<AtomicU32>,
+    /// The device-loss request (loss detection, 06af49, and tests).
+    lost: AtomicBool,
+    network_passes: AtomicU64,
+    service_passes: AtomicU64,
+    device_opens: AtomicU64,
+    telemetry: Arc<Mutex<Option<TelemetrySample>>>,
+    control_addr: SocketAddrV4,
+    audio_addr: SocketAddrV4,
+}
+
+impl Shared {
+    fn stats(&self) -> RuntimeStats {
+        RuntimeStats {
+            network_passes: self.network_passes.load(Ordering::Relaxed),
+            service_passes: self.service_passes.load(Ordering::Relaxed),
+            device_opens: self.device_opens.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Opens a stopped output stream.
+type DeviceFactory = Box<dyn FnMut() -> Result<Box<dyn AudioPlayback>, String> + Send>;
+
+/// A bound server whose host loop has not started yet. [`Server::run`]
+/// runs it on the calling thread (the CLI's `main`); [`Server::start`]
+/// runs it on a spawned host thread and returns a [`ServerHandle`].
+pub struct Server {
+    shared: Arc<Shared>,
+    /// `None` only after [`Server::run`] shut it down.
+    host: Option<RenderHost>,
+    factory: DeviceFactory,
+    device_key: &'static str,
+    control: Option<JoinHandle<()>>,
+    net: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("control_addr", &self.shared.control_addr)
+            .field("audio_addr", &self.shared.audio_addr)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A running server (from [`Server::start`]).
+#[derive(Debug)]
+pub struct ServerHandle {
+    shared: Arc<Shared>,
+    host: Option<JoinHandle<Result<(), RunError>>>,
+}
+
+/// Aborts the process if the thread unwinds (Gate 1 decision 10).
+struct AbortOnPanic;
+
+impl Drop for AbortOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("lanmixer: a runtime thread panicked; aborting");
+            std::process::abort();
+        }
+    }
+}
+
+fn spawn<T: Send + 'static>(
+    name: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<JoinHandle<T>, StartError> {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _guard = AbortOnPanic;
+            f()
+        })
+        .map_err(StartError::Spawn)
+}
+
+fn bind_tcp(addr: SocketAddrV4) -> Result<TcpListener, StartError> {
+    let err = |source| StartError::Bind {
+        key: "network.control_port",
+        addr,
+        source,
+    };
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).map_err(err)?;
+    // Lets a restarted server rebind while old connections sit in
+    // TIME_WAIT. Not on Windows, where it would allow port stealing.
+    #[cfg(not(windows))]
+    socket.set_reuse_address(true).map_err(err)?;
+    socket.bind(&SockAddr::from(addr)).map_err(err)?;
+    socket.listen(LISTEN_BACKLOG).map_err(err)?;
+    socket.set_nonblocking(true).map_err(err)?;
+    Ok(socket.into())
+}
+
+fn bind_udp(addr: SocketAddrV4) -> Result<UdpSocket, StartError> {
+    let err = |source| StartError::Bind {
+        key: "network.audio_port",
+        addr,
+        source,
+    };
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).map_err(err)?;
+    if let Err(e) = socket.set_recv_buffer_size(UDP_RCVBUF) {
+        warn!(error = %e, "network.audio_port: SO_RCVBUF of 1 MiB not set");
+    }
+    socket.bind(&SockAddr::from(addr)).map_err(err)?;
+    socket
+        .set_read_timeout(Some(net::RECV_TIMEOUT))
+        .map_err(err)?;
+    Ok(socket.into())
+}
+
+fn local_v4(addr: std::io::Result<SocketAddr>, fallback: SocketAddrV4) -> SocketAddrV4 {
+    match addr {
+        Ok(SocketAddr::V4(a)) => a,
+        _ => fallback,
+    }
+}
+
+/// The device factory and its config key for `cfg`.
+fn device_factory(cfg: &ServerConfig) -> Result<(DeviceFactory, &'static str), StartError> {
+    match (cfg.output_backend, &cfg.wav) {
+        (OutputBackend::Wav, Some(wav)) => {
+            let params = WavSinkParams {
+                path: PathBuf::from(&wav.path),
+                sample_rate: wav.sample_rate,
+                block_frames: wav.block_frames,
+            };
+            let factory: DeviceFactory = Box::new(move || {
+                WavSink::open(params.clone(), &Pacing::WallClock)
+                    .map(|s| Box::new(s) as Box<dyn AudioPlayback>)
+                    .map_err(|e| format!("cannot open {}: {e}", params.path.display()))
+            });
+            Ok((factory, "server.wav.path"))
+        }
+        (OutputBackend::Wav, None) => Err(StartError::Device {
+            key: "server.wav",
+            message: "missing for output_backend = \"wav\"".to_owned(),
+        }),
+        (OutputBackend::Wasapi, _) => Err(StartError::Device {
+            key: "server.output_backend",
+            message: "\"wasapi\" output is not implemented yet; use \"wav\"".to_owned(),
+        }),
+    }
+}
+
+impl Server {
+    /// Builds the slot table, binds the sockets to `network.bind_ip`, opens
+    /// the output device and starts the control and network threads. The
+    /// host loop does not run until [`Server::run`].
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`], naming the config key.
+    pub fn bind(config: &Config) -> Result<Self, StartError> {
+        // Decision 5: the time base starts before any runtime thread.
+        let _ = monotonic_ns();
+        let cfg = config.server.as_ref().ok_or(StartError::NotServer)?;
+        let ip: Ipv4Addr = config.network.bind_ip;
+
+        let (mut control_slots, net_slots, render_slots) =
+            SlotTable::new(usize::from(cfg.max_clients))
+                .map_err(|e| StartError::Device {
+                    key: "server.max_clients",
+                    message: e.to_string(),
+                })?
+                .split();
+        let (mut host, readers) = RenderHost::new(render_slots, cfg);
+        for (i, r) in readers.into_iter().enumerate() {
+            let _ = control_slots.set_meter_reader(i, r);
+        }
+
+        let listener = bind_tcp(SocketAddrV4::new(ip, cfg.control_port))?;
+        let udp = bind_udp(SocketAddrV4::new(ip, cfg.audio_port))?;
+        let control_addr = local_v4(
+            listener.local_addr(),
+            SocketAddrV4::new(ip, cfg.control_port),
+        );
+        let audio_addr = local_v4(udp.local_addr(), SocketAddrV4::new(ip, cfg.audio_port));
+
+        let (mut factory, device_key) = device_factory(cfg)?;
+        let fs_out = Arc::new(AtomicU32::new(0));
+        let stream = factory().map_err(|message| StartError::Device {
+            key: device_key,
+            message,
+        })?;
+        let fs = stream.format().sample_rate;
+        host.open(stream).map_err(|e| StartError::Device {
+            key: device_key,
+            message: e.to_string(),
+        })?;
+        fs_out.store(fs, Ordering::Release);
+
+        let shared = Arc::new(Shared {
+            stop: StopSignal(Arc::new(AtomicBool::new(false))),
+            net_stop: AtomicBool::new(false),
+            fs_out: Arc::clone(&fs_out),
+            lost: AtomicBool::new(false),
+            network_passes: AtomicU64::new(0),
+            service_passes: AtomicU64::new(0),
+            device_opens: AtomicU64::new(1),
+            telemetry: Arc::new(Mutex::new(None)),
+            control_addr,
+            audio_addr,
+        });
+
+        let hints = Arc::new(CaptureHints::new());
+        let mut session_cfg = SessionConfig::from_server(cfg);
+        session_cfg.udp_port = audio_addr.port();
+        let mgr = SessionManager::new(
+            MixerState::new(control_slots),
+            session_cfg,
+            RuntimeEnv::new(fs_out),
+            Arc::clone(&hints),
+        );
+        let ingest = NetIngest::new(net_slots, hints);
+
+        let mut server = Self {
+            shared: Arc::clone(&shared),
+            host: Some(host),
+            factory,
+            device_key,
+            control: None,
+            net: None,
+        };
+        let s = Arc::clone(&shared);
+        // On a spawn failure, `server` drops: the device stops with it.
+        server.net = Some(spawn("lanmixer-net", move || {
+            net::run(&udp, ingest, &s.net_stop, &s.network_passes);
+        })?);
+        let s = Arc::clone(&shared);
+        let control = Control::new(listener, mgr, Arc::clone(&shared.telemetry));
+        match spawn("lanmixer-control", move || control.run(&s.stop.0)) {
+            Ok(h) => server.control = Some(h),
+            Err(e) => {
+                server.join_workers();
+                return Err(e);
+            }
+        }
+        info!(
+            control = %control_addr,
+            audio = %audio_addr,
+            fs_out = fs,
+            "server listening"
+        );
+        if cfg.mdns_enabled {
+            // SPEC §3.3: accepted, no effect before M5, one warning.
+            warn!("network.mdns_enabled: mDNS is not implemented yet; ignored");
+        }
+        Ok(server)
+    }
+
+    /// [`Server::bind`] and the host loop, both on a spawned
+    /// `lanmixer-host` thread (an output stream is not `Send`, so it is
+    /// opened on the thread that drives it). Returns once the server is
+    /// bound.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`], naming the config key.
+    pub fn start(config: &Config) -> Result<ServerHandle, StartError> {
+        let config = config.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let host = std::thread::Builder::new()
+            .name("lanmixer-host".to_owned())
+            .spawn(move || {
+                let _guard = AbortOnPanic;
+                match Self::bind(&config) {
+                    Ok(server) => {
+                        let _ = tx.send(Ok(Arc::clone(&server.shared)));
+                        server.run()
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        Ok(())
+                    }
+                }
+            })
+            .map_err(StartError::Spawn)?;
+        match rx.recv() {
+            Ok(Ok(shared)) => Ok(ServerHandle {
+                shared,
+                host: Some(host),
+            }),
+            Ok(Err(e)) => {
+                let _ = host.join();
+                Err(e)
+            }
+            Err(_) => Err(StartError::Spawn(std::io::Error::other(
+                "the host thread ended during startup",
+            ))),
+        }
+    }
+
+    /// The stop signal (for a Ctrl-C handler).
+    #[must_use]
+    pub fn stop_signal(&self) -> StopSignal {
+        self.shared.stop.clone()
+    }
+
+    /// The bound control (TCP) address.
+    #[must_use]
+    pub fn control_addr(&self) -> SocketAddrV4 {
+        self.shared.control_addr
+    }
+
+    /// The bound audio (UDP) address.
+    #[must_use]
+    pub fn audio_addr(&self) -> SocketAddrV4 {
+        self.shared.audio_addr
+    }
+
+    /// Runs the host loop on this thread until the stop signal, then the
+    /// shutdown sequence (module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`RunError`] when the device's stop (the WAV finalize) failed; it is
+    /// also logged.
+    pub fn run(mut self) -> Result<(), RunError> {
+        let Some(mut host) = self.host.take() else {
+            return Ok(());
+        };
+        let mut next_reopen = Instant::now() + REOPEN_PERIOD;
+        while !self.shared.stop.is_stopped() {
+            if self.shared.lost.swap(false, Ordering::AcqRel) && host.is_open() {
+                self.shared.fs_out.store(0, Ordering::Release);
+                if let Err(e) = host.device_lost() {
+                    error!(key = self.device_key, error = %e, "output device stop failed");
+                }
+                warn!(
+                    key = self.device_key,
+                    "output device lost; reopening every 1 s"
+                );
+                next_reopen = Instant::now() + REOPEN_PERIOD;
+            }
+            if !host.is_open() {
+                if host.service() {
+                    self.shared.service_passes.fetch_add(1, Ordering::Relaxed);
+                }
+                if Instant::now() >= next_reopen {
+                    next_reopen = Instant::now() + REOPEN_PERIOD;
+                    self.reopen(&mut host);
+                }
+            }
+            std::thread::sleep(HOST_TICK);
+        }
+        self.join_workers();
+        self.shared.fs_out.store(0, Ordering::Release);
+        let result = host.device_lost().map_err(|source| RunError {
+            key: self.device_key,
+            source,
+        });
+        if let Err(e) = &result {
+            error!("{e}");
+        }
+        drop(host.shutdown());
+        info!("server stopped");
+        result
+    }
+
+    fn reopen(&mut self, host: &mut RenderHost) {
+        let stream = match (self.factory)() {
+            Ok(s) => s,
+            Err(message) => {
+                warn!(key = self.device_key, %message, "output device reopen failed");
+                return;
+            }
+        };
+        let fs = stream.format().sample_rate;
+        match host.open(stream) {
+            Ok(()) => {
+                self.shared.fs_out.store(fs, Ordering::Release);
+                self.shared.device_opens.fetch_add(1, Ordering::Relaxed);
+                info!(key = self.device_key, fs_out = fs, "output device reopened");
+            }
+            Err(e) => warn!(key = self.device_key, error = %e, "output device reopen failed"),
+        }
+    }
+
+    /// Stops and joins the control thread (its stop sequence runs while the
+    /// render thread still renders), then the network thread.
+    fn join_workers(&mut self) {
+        self.shared.stop.stop();
+        if let Some(h) = self.control.take() {
+            let _ = h.join();
+        }
+        self.shared.net_stop.store(true, Ordering::Release);
+        if let Some(h) = self.net.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.join_workers();
+    }
+}
+
+impl ServerHandle {
+    /// The bound control (TCP) address (`bind_ip`, and the real port when
+    /// the config asked for port 0).
+    #[must_use]
+    pub fn control_addr(&self) -> SocketAddrV4 {
+        self.shared.control_addr
+    }
+
+    /// The bound audio (UDP) address.
+    #[must_use]
+    pub fn audio_addr(&self) -> SocketAddrV4 {
+        self.shared.audio_addr
+    }
+
+    /// The latest 1 Hz telemetry sample (`None` during the first second).
+    #[must_use]
+    pub fn telemetry(&self) -> Option<TelemetrySample> {
+        self.shared.telemetry.lock().ok().and_then(|c| c.clone())
+    }
+
+    /// The output device's rate, or `None` while no device is open.
+    #[must_use]
+    pub fn device_rate(&self) -> Option<u32> {
+        match self.shared.fs_out.load(Ordering::Acquire) {
+            0 => None,
+            fs => Some(fs),
+        }
+    }
+
+    /// Runtime counters.
+    #[must_use]
+    pub fn stats(&self) -> RuntimeStats {
+        self.shared.stats()
+    }
+
+    /// Reports output device loss to the host thread, which closes the
+    /// device, runs service passes and reopens it every 1 s. The hook for
+    /// loss detection (story 06af49) and tests. For the WAV sink the reopen
+    /// truncates the file.
+    pub fn report_device_lost(&self) {
+        self.shared.lost.store(true, Ordering::Release);
+    }
+
+    /// The stop signal.
+    #[must_use]
+    pub fn stop_signal(&self) -> StopSignal {
+        self.shared.stop.clone()
+    }
+
+    /// Stops the server and waits for every runtime thread (within about
+    /// 300 ms: the 200 ms release wait plus a few ticks).
+    ///
+    /// # Errors
+    ///
+    /// [`RunError`] when the device's stop (the WAV finalize) failed.
+    pub fn shutdown(mut self) -> Result<(), RunError> {
+        self.stop_and_join()
+    }
+
+    fn stop_and_join(&mut self) -> Result<(), RunError> {
+        self.shared.stop.stop();
+        match self.host.take() {
+            Some(h) => h.join().unwrap_or(Ok(())),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        let _ = self.stop_and_join();
+    }
+}
+
+/// The CLI server role: [`Server::bind`], a Ctrl-C handler that stops it,
+/// then [`Server::run`] on this (the main) thread. Returns the exit code
+/// (0, or 1 for a start or shutdown error, which is written to `err`).
+pub fn run_cli(config: &Config, err: &mut dyn std::io::Write) -> u8 {
+    let server = match Server::bind(config) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return 1;
+        }
+    };
+    let stop = server.stop_signal();
+    if let Err(e) = ctrlc::set_handler(move || stop.stop()) {
+        warn!(error = %e, "Ctrl-C handler not installed");
+    }
+    match server.run() {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}

@@ -148,12 +148,125 @@ fn list_devices_conflicts_with_validate_config() {
 }
 
 #[test]
-fn no_flags_reports_runtime_not_implemented() {
+fn client_role_is_not_available_yet() {
     let d = scratch("runtime");
     let c = example("client.example.toml");
     let o = run(&d, &["--config", c.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("runtime not implemented"));
+    assert!(err(&o).contains("client role"), "{}", err(&o));
+}
+
+/// A free localhost port for `kind` ("tcp" or "udp"), released at once.
+fn free_port(udp: bool) -> u16 {
+    if udp {
+        std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    } else {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+}
+
+fn wav_server_config(dir: &Path, wav: &Path) -> PathBuf {
+    let f = dir.join("server.toml");
+    let text = format!(
+        "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\ncontrol_port = {}\n\
+         audio_port = {}\nmdns_enabled = false\n[server]\noutput_backend = \"wav\"\n\
+         [server.wav]\npath = '{}'\n",
+        free_port(false),
+        free_port(true),
+        wav.display()
+    );
+    std::fs::write(&f, text).unwrap();
+    f
+}
+
+#[test]
+fn server_wav_open_failure_exits_1_naming_the_key() {
+    let d = scratch("wav_fail");
+    let f = wav_server_config(&d, &d.join("no-such-dir").join("out.wav"));
+    let o = run(&d, &["--config", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("server.wav.path"), "{}", err(&o));
+}
+
+/// `lanmixer --config <server.toml>` runs until Ctrl-C, which finalizes
+/// the WAV. SIGINT is sent with `kill` on Unix; on Windows a console
+/// control event cannot be sent to the child from a test, so the process
+/// is only checked to run and then killed.
+#[test]
+fn server_runs_until_ctrl_c() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+
+    let d = scratch("server_run");
+    let wav = d.join("out.wav");
+    let f = wav_server_config(&d, &wav);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lanmixer"))
+        .args(["--config", f.to_str().unwrap()])
+        .current_dir(&d)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        for line in std::io::BufReader::new(stderr).lines() {
+            let line = line.unwrap_or_default();
+            if line.contains("server listening") {
+                let _ = tx.send(());
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    let up = rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+    if !up {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("server did not start:\n{}", reader.join().unwrap());
+    }
+    // Let it render a little.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    if cfg!(unix) {
+        let pid = child.id().to_string();
+        let k = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        assert!(k.success());
+        let t = std::time::Instant::now();
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            assert!(
+                t.elapsed() < std::time::Duration::from_secs(5),
+                "no exit after SIGINT"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let log = reader.join().unwrap();
+        assert_eq!(status.code(), Some(0), "{log}");
+        assert!(log.contains("server stopped"), "{log}");
+        let b = std::fs::read(&wav).unwrap();
+        let riff = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        let data = u32::from_le_bytes(b[54..58].try_into().unwrap()) as usize;
+        assert_eq!((riff, data), (b.len() - 8, b.len() - 58), "WAV finalized");
+        assert!(data > 0);
+    } else {
+        assert!(child.try_wait().unwrap().is_none(), "still running");
+        child.kill().unwrap();
+        let _ = child.wait();
+        let _ = reader.join();
+        assert!(wav.is_file());
+    }
 }
 
 #[test]

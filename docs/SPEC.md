@@ -3087,7 +3087,7 @@ criteria**. PLAN §5 adds the process rules.
 
 ## 9. Recommended Crates (starting point)
 
-* **CLI and config:** `clap` (derive), `serde`, `toml`.
+* **CLI and config:** `clap` (derive), `serde`, `toml`; `ctrlc` for the Ctrl-C handler.
 * **Control plane:** `serde_json`; `uuid` (v4); `getrandom` for
   `session_id`.
 * **Networking:** `std::net` and `socket2` (DSCP, buffer sizes, bind).

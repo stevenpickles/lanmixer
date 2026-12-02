@@ -1,12 +1,12 @@
 ---
 title: "Server runtime: control, network and host threads, CLI server role"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-server"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T13:23:37Z"
+updated_at: "2026-12-02T13:46:02Z"
 ---
 ## Requirements
 
@@ -14,16 +14,16 @@ Split from 9e8f77 at Gate 1 (Fable). Server runtime: control I/O thread around t
 
 ## Acceptance
 
-- [ ] `Server::start(&Config)` binds only `bind_ip`; the handle reports bound addresses (port 0 for tests); `shutdown()` returns within 1 s
-- [ ] Network thread follows §5.4 and §5.12: publish after every `on_datagram` whatever the outcome, and after every `poll`; `DropCounters` via `NetSlots::into_parts`; malformed and unknown-session counted; hint applied before a generation's first datagram
-- [ ] Test: a `Dropped` outcome just before a rebind does not appear in the next session
-- [ ] No allocation, lock or log on the per-datagram path (review plus no-alloc test of the handler function)
-- [ ] Raw-socket test (fake client via `lanmixer-protocol`): handshake plus 3 s of tone produces a WAV containing the tone; goodbye frees the slot; the WAV header is finalized
-- [ ] 1 Hz `summary_line` logged from the control thread; the handle exposes the latest telemetry sample
-- [ ] Host loop: 10 ms `service` and 1 s reopen while no device is open; WAV open failure exits 1 naming `server.wav.path`; the WAV finalize error is logged (decision 9)
-- [ ] `lanmixer --config <server.toml>` runs; Ctrl-C (`ctrlc` crate) finalizes the WAV; `tests/config_cli.rs` updated (no "runtime not implemented"); `ctrlc` passes cargo-deny and is added to SPEC §9
-- [ ] Windows `SO_RCVTIMEO` granularity: assert the idle network-loop period ≤ 20 ms
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
+- [x] `Server::start(&Config)` binds only `bind_ip`; the handle reports bound addresses (port 0 for tests); `shutdown()` returns within 1 s
+- [x] Network thread follows §5.4 and §5.12: publish after every `on_datagram` whatever the outcome, and after every `poll`; `DropCounters` via `NetSlots::into_parts`; malformed and unknown-session counted; hint applied before a generation's first datagram
+- [x] Test: a `Dropped` outcome just before a rebind does not appear in the next session
+- [x] No allocation, lock or log on the per-datagram path (review plus no-alloc test of the handler function)
+- [x] Raw-socket test (fake client via `lanmixer-protocol`): handshake plus 3 s of tone produces a WAV containing the tone; goodbye frees the slot; the WAV header is finalized
+- [x] 1 Hz `summary_line` logged from the control thread; the handle exposes the latest telemetry sample
+- [x] Host loop: 10 ms `service` and 1 s reopen while no device is open; WAV open failure exits 1 naming `server.wav.path`; the WAV finalize error is logged (decision 9)
+- [x] `lanmixer --config <server.toml>` runs; Ctrl-C (`ctrlc` crate) finalizes the WAV; `tests/config_cli.rs` updated (no "runtime not implemented"); `ctrlc` passes cargo-deny and is added to SPEC §9
+- [x] Windows `SO_RCVTIMEO` granularity: assert the idle network-loop period ≤ 20 ms
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 ## Gate 1 decisions (Fable, from the 9e8f77 split; shared by the session manager, server runtime, client runtime and 9e8f77)
 
 1. Server threads: main is the host thread and owns `RenderHost` (open, service, reopen, shutdown). `lanmixer-control` owns `MixerState`/`ControlSlots`, all TCP, the polls and the 1 Hz summary. `lanmixer-net` owns the `NetSlot` parts, `SlotIngest`, `ArrivalClock` and `DropCounters`. Render runs on the WAV driver thread.
@@ -48,3 +48,40 @@ Gate 1 (Fable): 9e8f77 split into 0547d7 (session manager), 0a9415 (server runti
 
 ## [claude] 2026-12-02 13:17 UTC · context
 From PR #72 Gate 2 (Fable): SessionManager::on_bytes processes the whole slice (three parse passes per frame) — cap bytes read per connection per tick so one flooding session cannot starve the stall poll; out-buffer overflow policy must be 'close'; rate-limit or debug-level pre-welcome refusal logs. Gap 6 in the 0547d7 handoff is overstated: on the ack path no other hello can take the freed slot.
+
+## [opus-server] 2026-12-02 13:45 UTC · handoff
+Implemented the server runtime in `crates/lanmixer/src/server/runtime.rs`, `runtime/control.rs` and `runtime/net.rs`; wired the CLI server role; added `ctrlc` 3.5.3 and `getrandom` 0.4.3 (SPEC §9 one-line edit for `ctrlc`). Not pushed.
+
+## API for 9e8f77 (`lanmixer::server::runtime`)
+- `Server::start(&Config) -> Result<ServerHandle, StartError>`: binds and opens the device on a spawned `lanmixer-host` thread (an `AudioPlayback` is not `Send`) and returns once bound. Ports 0 work: the handle reports the real ports, and `server_welcome.udp_port` is the bound UDP port.
+- `ServerHandle`: `control_addr()`, `audio_addr()` (`SocketAddrV4` on `bind_ip`), `telemetry() -> Option<TelemetrySample>` (the latest 1 Hz sample; `None` during the first second), `device_rate() -> Option<u32>`, `stats() -> RuntimeStats { network_passes, service_passes, device_opens }`, `report_device_lost()` (hook for 06af49 and tests), `stop_signal()`, `shutdown(self) -> Result<(), RunError>` (measured well under 1 s; `Drop` also stops and joins).
+- `TelemetrySample { at_ns, global: GlobalTelemetry, slots: Vec<(u16, SlotTelemetrySnapshot)> }` with `slot(id)` and `summary_line()`, in `server::telemetry` next to the new `read_sample`; `log_summary` now returns the sample. Every slot is included (Free too), so a leak check is "all `slot_state == Free`". For "zero underruns", read `slot(id)?.render` and treat `None` as no data.
+- `Server::bind(&Config) -> Result<Server, StartError>` plus `Server::run(self)` runs the host loop on the calling thread; the CLI uses this (`main` is the host thread). `Server::stop_signal()` gives a `StopSignal` (`stop()`, `is_stopped()`).
+- `StartError` Display starts with the key path: `network.control_port: cannot bind ...`, `network.audio_port: ...`, `server.wav.path: cannot open ...`, `server.output_backend: "wasapi" output is not implemented yet; use "wav"`. `RunError` = the device stop (WAV finalize) error at shutdown, also logged; the CLI exits 1 on either.
+- CLI: `lanmixer --config <server.toml>` runs the server (exit 0 after Ctrl-C, 1 on start or finalize error). The client role prints `error: role: the client role is not available yet` and exits 1. fa9678 replaces that branch in `config::execute`.
+- Log lines a smoke test can wait for: `server listening control=... audio=... fs_out=...` (info), the 1 Hz `telemetry ...` summary (target `lanmixer::telemetry`), and `server stopped`.
+
+## Threads and timers
+- Host (caller of `run`): 10 ms tick. While no device is open: `RenderHost::service()` every tick, a reopen through the device factory every 1 s. A loss request runs `device_lost()` (error logged). At stop: join control, then set `net_stop` and join net, then `device_lost()` (finalize error logged and returned), `shutdown()`. Render stops last.
+- `lanmixer-control`: 5 ms tick, non-blocking listener and streams. Per tick: accept (≤ 16), read ≤ 16400 B per connection (the PR #72 cap), `SessionManager::poll`, actions, writes. Out-buffer cap 64 KiB: overflow closes the connection (`on_closed`, no goodbye). No write progress for 2 s also closes it. `Action::Close`: flush, `shutdown(Write)`, then read and discard until EOF (so unread input cannot turn the close into an RST that destroys the goodbye), dropped after 1 s. 1 Hz: `read_sample` + `info!` summary + copy into the `Mutex<Option<TelemetrySample>>` (the only telemetry reader). Stop: `mgr.shutdown()`, then tick (no accepts) until no release is pending and every connection has closed, at most 200 ms, then drop the rest. `SessionEnv`: `now_ms = tag_ms(monotonic_ns())`, `getrandom::u32()` (0 on error, so the manager redraws), `server_sample_rate` from an `AtomicU32` the host stores (0 without a device).
+- `lanmixer-net`: blocking `recv_from` with a 5 ms `SO_RCVTIMEO` (the only blocking call); the poll pass runs when ≥ 5 ms have passed since the last one. `NetIngest::on_datagram`: decode failure gives `count_malformed`; a `client_id` out of range gives `count_unknown_session`. Otherwise it takes the snapshot, applies the hint on a new generation, runs `SlotIngest::on_datagram` with the `ArrivalClock` hook, does `drops.count(reason)` for `Dropped`, and publishes **unconditionally**. `poll`: snapshot, hint, `SlotIngest::poll`, publish, for every slot. Non-timeout recv errors sleep 1 ms (no spin, no log). DropCounters come from `NetSlots::into_parts`.
+- Sockets: `socket2` then std. TCP `SO_REUSEADDR` is set on non-Windows only (it would allow port stealing on Windows), so a restarted server can rebind past TIME_WAIT. UDP requests `SO_RCVBUF` 1 MiB; a failure is a warning. Both bind `bind_ip` only. A one-time warn for `network.mdns_enabled = true` (SPEC §3.3). DSCP is not set (1655a2).
+- Panics: an `AbortOnPanic` guard on the host, control and net threads.
+- PR #72 note on refusal logs: pre-welcome refusals in `session.rs` (protocol violation, invalid first message, bad_format, name_in_use, server_full) are now `debug!`; the same events in a live session stay `info!`. The AwaitHello-cap refusal was already debug.
+
+## Tests
+- `runtime::net` unit tests (4): `handler_and_poll_do_not_allocate` (written, wrong-epoch, unknown-session, out-of-range, garbage datagrams and two poll passes, including the 50 ms stall firing, all under `assert_no_alloc`; global counts checked); `dropped_before_rebind_stays_with_the_old_session` (duplicate and wrong-epoch drops, then release, valve and re-admit: the new generation reads all-zero counters); `poll_publishes_the_new_generation`; `hint_is_applied_when_a_new_generation_appears` (through poll and through the datagram path).
+- Mutants on `net.rs`, each caught: no publish after `Dropped`, no publish after `poll`, no hint on the datagram path or the poll path.
+- `tests/server_runtime.rs` (7): binds only `bind_ip` with real ports and `device_rate`; bind conflicts name `network.control_port` / `network.audio_port`; WAV open failure names `server.wav.path`; the raw-socket session (hello and welcome fields, 3 s of 997 Hz at 0.25 in 1 ms datagrams paced by the wall clock with pings, telemetry showing the session, client goodbye then EOF, a second client gets `client_id` 0 on the single slot, `goodbye shutdown` with `session_id` at shutdown, WAV header finalized, a loud run ≥ 2 s, pitch ±1 Hz on the second half, level ±0.5 dB); malformed/unknown_session counted end to end; idle network loop period ≤ 20 ms (average over 1 s from `network_passes`); device loss: no device within 500 ms, reopen after 0.9–2.5 s, `device_opens` 2, ≥ 30 service passes. Every test checks shutdown < 1 s.
+- `tests/config_cli.rs`: "runtime not implemented" test replaced by `client_role_is_not_available_yet`; new `server_wav_open_failure_exits_1_naming_the_key`; new `server_runs_until_ctrl_c` (on Unix: SIGINT via `kill -INT`, exit 0, `server stopped`, WAV RIFF and data sizes finalized; on Windows a console control event cannot be sent from the test, so it only checks the process runs and kills it; the in-process tests cover the finalize there).
+- Flakiness: `server_runtime` ran 8× debug + 8× release on Windows and 6× on Linux (Docker `rust:1.100`, 5 debug + 1 release), all green. Tone 2.97–2.99 s. Second-half pitch 996.75–997.06 Hz. The whole-run pitch is 996.2–996.7 Hz, because the clock loop is still acquiring in the first second, so the test judges only the second half. Level −0.002 dB. Idle network loop: 15.2–15.4 ms per pass on Windows (`SO_RCVTIMEO` follows the 15.6 ms timer), 12–14.5 ms in Docker on WSL2. It should be about 5 ms on a native Linux runner.
+- Verified with `--locked`: fmt, clippy `--workspace --all-targets -D warnings`, `test --workspace` debug and release (Windows; Linux for `-p lanmixer`), doc `-D warnings`, `cargo deny check` (advisories, bans, licenses, sources ok).
+
+## SPEC gaps / notes (no SPEC edits beyond §9)
+1. §4.D / §4.A.6: SPEC states the 5 ms receive timeout and 2 s `SO_SNDTIMEO` but not timer granularity. On Windows the idle network loop passes every ~15.6 ms, so the stall poll's real period there is ~15 ms (the acceptance bound is 20 ms). The control side uses non-blocking sockets with a manual 2 s no-progress deadline instead of `SO_SNDTIMEO` (decision 3).
+2. SPEC has no per-connection read cap or out-buffer cap; the runtime uses 16400 B/tick and 64 KiB (overflow closes without a goodbye).
+3. §3.6 does not say what the WAV sink does across a device loss. A reopen (only through `report_device_lost` today) re-creates and truncates `server.wav.path`.
+4. §3.3 `output_backend = "wasapi"`: no WASAPI backend exists yet, so the runtime fails to start with exit 1 naming `server.output_backend`. Running `config/server.example.toml` on Windows therefore exits 1.
+5. §3.3 `network.dscp_ef` is accepted and not applied (1655a2); no log, since the default is true and SPEC only asks for a warn on a failed set.
+6. §4.A.1 close: the runtime half-closes and drains input before dropping, to avoid an RST that would discard the `goodbye`. SPEC's "flush, shut down its write half and close within 1 s" allows this but does not mention the drain.
+7. SPEC §3.1 exit code 1 for a WAV finalize failure at shutdown is my reading of "runtime failure".

@@ -1,0 +1,477 @@
+//! Server runtime (0a9415): `Server::start` / `ServerHandle` over real
+//! sockets on localhost with the wall-clock WAV sink. The client side is a
+//! raw-socket fake built from `lanmixer-protocol`.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use lanmixer::config::{Config, Network, OutputBackend, Role, ServerConfig, WavConfig};
+use lanmixer::server::runtime::{Server, ServerHandle, StartError};
+use lanmixer_dsp::ingest::SlotState;
+use lanmixer_protocol::control::{
+    ClientHello, ControlMessage, FrameDecoder, Goodbye, GoodbyeReason, Os, Ping, ServerWelcome,
+    encode_frame,
+};
+use lanmixer_protocol::packet::{Header, encode};
+
+const FS: u32 = 48_000;
+const FRAMES: u16 = 48;
+const TONE_HZ: f64 = 997.0;
+const AMP: f32 = 0.25;
+
+fn scratch(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("server_runtime_{name}"));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn config(wav: &Path, max_clients: u8) -> Config {
+    Config {
+        role: Role::Server,
+        network: Network {
+            bind_ip: Ipv4Addr::LOCALHOST,
+            dscp_ef: false,
+        },
+        server: Some(ServerConfig {
+            control_port: 0,
+            audio_port: 0,
+            mdns_enabled: false,
+            output_device: "default".to_owned(),
+            output_backend: OutputBackend::Wav,
+            target_latency_ms: Some(20.0),
+            max_clients,
+            master_gain_db: 0.0,
+            limiter_ceiling_db: -0.3,
+            api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_102),
+            clients: BTreeMap::new(),
+            wav: Some(WavConfig {
+                path: wav.to_string_lossy().into_owned(),
+                sample_rate: FS,
+                block_frames: 480,
+            }),
+        }),
+        client: None,
+    }
+}
+
+fn start(name: &str, max_clients: u8) -> (ServerHandle, PathBuf) {
+    let wav = scratch(name).join("out.wav");
+    let h = Server::start(&config(&wav, max_clients)).expect("server starts");
+    (h, wav)
+}
+
+/// Stops the server and checks the 1 s bound.
+fn stop(h: ServerHandle) {
+    let t = Instant::now();
+    h.shutdown().expect("clean shutdown");
+    let took = t.elapsed();
+    assert!(took < Duration::from_secs(1), "shutdown took {took:?}");
+}
+
+/// Polls `f` every 10 ms until it returns `Some` or `limit` passes.
+fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let t = Instant::now();
+    loop {
+        if let Some(x) = f() {
+            return Some(x);
+        }
+        if t.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// ------------------------------------------------------------ fake client
+
+struct Client {
+    stream: TcpStream,
+    dec: FrameDecoder,
+    pending: Vec<u8>,
+}
+
+impl Client {
+    fn connect(addr: SocketAddrV4) -> Self {
+        let stream = TcpStream::connect(addr).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        Self {
+            stream,
+            dec: FrameDecoder::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, msg: &ControlMessage) {
+        self.stream
+            .write_all(&encode_frame(msg).expect("encode"))
+            .expect("send");
+    }
+
+    fn hello(&mut self, uuid: &str, name: &str) {
+        self.send(&ControlMessage::ClientHello(ClientHello {
+            protocol_version: 1,
+            client_uuid: uuid.to_owned(),
+            client_name: name.to_owned(),
+            os: Os::Linux,
+            sample_rate: FS,
+            channels: 2,
+            sample_format: "f32le".to_owned(),
+            packet_duration_ms: 1,
+            capture_block_frames: u32::from(FRAMES),
+        }));
+    }
+
+    /// The next message; `None` on EOF, error or the 2 s read timeout.
+    fn recv(&mut self) -> Option<ControlMessage> {
+        loop {
+            let mut input: &[u8] = &self.pending;
+            let r = self.dec.decode(&mut input).expect("server frames decode");
+            let used = self.pending.len() - input.len();
+            self.pending.drain(..used);
+            if let Some(m) = r {
+                return Some(m);
+            }
+            let mut buf = [0u8; 4096];
+            match self.stream.read(&mut buf) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => self.pending.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+
+    fn welcome(&mut self) -> Result<ServerWelcome, Option<ControlMessage>> {
+        match self.recv() {
+            Some(ControlMessage::ServerWelcome(w)) => Ok(w),
+            other => Err(other),
+        }
+    }
+
+    /// Reads until EOF, skipping pongs; returns any goodbye seen.
+    fn until_eof(&mut self) -> Option<Goodbye> {
+        let mut bye = None;
+        while let Some(m) = self.recv() {
+            if let ControlMessage::Goodbye(g) = m {
+                bye = Some(g);
+            }
+        }
+        bye
+    }
+}
+
+const UUID_A: &str = "6f1c2a9e-3b7d-4c55-9a0e-2f4b8d1e7c33";
+const UUID_B: &str = "0b8e7c1d-5a2f-4e9b-8c3d-7f6a5b4c3d2e";
+
+/// A welcome for a fresh session, retrying while the server is full (a
+/// slot that is still Releasing).
+fn admitted(addr: SocketAddrV4, uuid: &str, name: &str) -> (Client, ServerWelcome) {
+    for _ in 0..40 {
+        let mut c = Client::connect(addr);
+        c.hello(uuid, name);
+        match c.welcome() {
+            Ok(w) => return (c, w),
+            Err(Some(ControlMessage::Goodbye(g))) if g.reason == GoodbyeReason::ServerFull => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(other) => panic!("expected a welcome, got {other:?}"),
+        }
+    }
+    panic!("the slot never became free");
+}
+
+/// Sends `ms` ms of the tone as 1 ms datagrams, paced by the wall clock,
+/// with a ping every 500 ms. Calls `during` once, half way.
+fn stream_tone(
+    udp: &UdpSocket,
+    to: SocketAddrV4,
+    w: &ServerWelcome,
+    control: &mut Client,
+    ms: u32,
+    mut during: impl FnMut(),
+) {
+    let start = Instant::now();
+    let mut buf = vec![0u8; 1500];
+    let mut samples = Vec::with_capacity(usize::from(FRAMES) * 2);
+    let mut seq = 0u32;
+    let mut pinged = 0u32;
+    let mut checked = false;
+    while seq < ms {
+        let due = u32::try_from(start.elapsed().as_millis()).unwrap().min(ms);
+        while seq < due.max(1) {
+            let fi = seq * u32::from(FRAMES);
+            samples.clear();
+            for k in 0..u32::from(FRAMES) {
+                let t = f64::from(fi + k) / f64::from(FS);
+                let x = ((std::f64::consts::TAU * TONE_HZ * t).sin() as f32) * AMP;
+                samples.extend_from_slice(&[x, x]);
+            }
+            let header = Header {
+                flags: 0,
+                client_id: w.client_id,
+                channels: 2,
+                session_id: w.session_id,
+                seq,
+                frame_index: fi,
+                frame_count: FRAMES,
+                stream_epoch: 0,
+            };
+            let n = encode(&header, &samples, &mut buf).unwrap();
+            udp.send_to(&buf[..n], to).unwrap();
+            seq += 1;
+        }
+        if seq / 500 > pinged {
+            pinged = seq / 500;
+            control.send(&ControlMessage::Ping(Ping {
+                seq: pinged,
+                client_monotonic_us: 0,
+                last_rtt_us: None,
+            }));
+        }
+        if !checked && seq >= ms / 2 {
+            checked = true;
+            during();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// ------------------------------------------------------------ WAV reading
+
+struct Wav {
+    left: Vec<f32>,
+}
+
+/// Parses the sink's 58-byte header and checks that it was finalized.
+fn read_wav(path: &Path) -> Wav {
+    let b = std::fs::read(path).unwrap();
+    let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    assert_eq!(&b[0..4], b"RIFF");
+    assert_eq!(&b[50..54], b"data");
+    let len = b.len();
+    assert_eq!(u32_at(4) as usize, len - 8, "RIFF size finalized");
+    let data = u32_at(54) as usize;
+    assert_eq!(data, len - 58, "data size finalized");
+    assert_eq!(u32_at(46) as usize, data / 8, "fact frame count");
+    assert_eq!(u32_at(24), FS);
+    let left = b[58..]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]]))
+        .collect();
+    Wav { left }
+}
+
+/// The longest run of 10 ms windows whose RMS exceeds `min_rms`.
+fn loudest_run(x: &[f32], min_rms: f32) -> &[f32] {
+    let w = (FS / 100) as usize;
+    let (mut best, mut cur) = ((0, 0), (0, 0));
+    for (i, win) in x.chunks_exact(w).enumerate() {
+        let rms = (win.iter().map(|s| s * s).sum::<f32>() / w as f32).sqrt();
+        if rms > min_rms {
+            if cur.1 == 0 {
+                cur.0 = i;
+            }
+            cur.1 += 1;
+            if cur.1 > best.1 {
+                best = cur;
+            }
+        } else {
+            cur = (0, 0);
+        }
+    }
+    &x[best.0 * w..(best.0 + best.1) * w]
+}
+
+fn pitch_hz(x: &[f32]) -> f64 {
+    let ups: Vec<usize> = (1..x.len())
+        .filter(|&k| x[k - 1] < 0.0 && x[k] >= 0.0)
+        .collect();
+    assert!(ups.len() > 10, "a tone plays: {} crossings", ups.len());
+    (ups.len() - 1) as f64 * f64::from(FS) / (ups[ups.len() - 1] - ups[0]) as f64
+}
+
+// ------------------------------------------------------------------ tests
+
+#[test]
+fn binds_only_bind_ip_and_reports_addresses() {
+    let (h, _) = start("bind", 2);
+    for a in [h.control_addr(), h.audio_addr()] {
+        assert_eq!(*a.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(a.port(), 0);
+    }
+    assert_eq!(h.device_rate(), Some(FS));
+    // The listener answers on the reported port.
+    drop(TcpStream::connect(h.control_addr()).expect("listening"));
+    stop(h);
+}
+
+#[test]
+fn bind_failures_name_the_key() {
+    let wav = scratch("bind_fail").join("out.wav");
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut cfg = config(&wav, 1);
+    cfg.server.as_mut().unwrap().control_port = taken.local_addr().unwrap().port();
+    let e = Server::start(&cfg).expect_err("port in use");
+    assert!(matches!(e, StartError::Bind { .. }), "{e:?}");
+    assert!(e.to_string().starts_with("network.control_port: "), "{e}");
+
+    let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut cfg = config(&wav, 1);
+    cfg.server.as_mut().unwrap().audio_port = taken.local_addr().unwrap().port();
+    let e = Server::start(&cfg).expect_err("port in use");
+    assert!(e.to_string().starts_with("network.audio_port: "), "{e}");
+}
+
+#[test]
+fn wav_open_failure_names_the_key() {
+    let wav = scratch("wav_fail").join("missing-dir").join("out.wav");
+    let e = Server::start(&config(&wav, 1)).expect_err("no such directory");
+    assert!(e.to_string().starts_with("server.wav.path: "), "{e}");
+}
+
+/// Handshake plus 3 s of tone produces a WAV with the tone; goodbye frees
+/// the slot; shutdown finalizes the header.
+#[test]
+fn raw_socket_session_writes_the_tone_to_the_wav() {
+    let (h, wav) = start("tone", 1);
+    let mut c = Client::connect(h.control_addr());
+    c.hello(UUID_A, "fake-a");
+    let w = c.welcome().expect("welcome");
+    assert_eq!(
+        (w.client_id, w.udp_port, w.server_sample_rate),
+        (0, h.audio_addr().port(), FS)
+    );
+    assert_eq!(w.heartbeat_interval_ms, 1000);
+    assert_ne!(w.session_id, 0);
+
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut seen_active = false;
+    stream_tone(&udp, h.audio_addr(), &w, &mut c, 3000, || {
+        // The 1 Hz sample shows the live session.
+        let s = wait_for(Duration::from_millis(1500), || {
+            h.telemetry()
+                .filter(|s| s.slot(0).is_some_and(|t| t.slot_state == SlotState::Active))
+        });
+        seen_active = s.is_some_and(|s| s.slot(0).is_some_and(|t| t.ingest.is_some()));
+    });
+    assert!(seen_active, "telemetry showed the session with ingest data");
+
+    // Client goodbye: the server closes without a goodbye of its own.
+    c.send(&ControlMessage::Goodbye(Goodbye {
+        reason: GoodbyeReason::Shutdown,
+        session_id: Some(w.session_id),
+        message: None,
+    }));
+    assert_eq!(c.until_eof(), None);
+    // The single slot is free again: a new client gets client_id 0.
+    let (mut c2, w2) = admitted(h.control_addr(), UUID_B, "fake-b");
+    assert_eq!(w2.client_id, 0);
+    assert_ne!(w2.session_id, w.session_id);
+
+    stop(h);
+    // The connection got `goodbye shutdown` before the close.
+    let bye = c2.until_eof().expect("goodbye at shutdown");
+    assert_eq!(bye.reason, GoodbyeReason::Shutdown);
+    assert_eq!(bye.session_id, Some(w2.session_id));
+
+    let x = read_wav(&wav).left;
+    let tone = loudest_run(&x, 0.1);
+    let secs = tone.len() as f64 / f64::from(FS);
+    assert!(secs >= 2.0, "tone ran for {secs:.2} s");
+    // The clock loop is still acquiring in the first second (its trim
+    // shows as a few hundred ppm of pitch); judge the pitch on the second
+    // half, the level on the whole run.
+    let f_all = pitch_hz(tone);
+    let f = pitch_hz(&tone[tone.len() / 2..]);
+    assert!((f - TONE_HZ).abs() < 1.0, "pitch {f:.2} Hz");
+    let rms = (tone.iter().map(|s| f64::from(s * s)).sum::<f64>() / tone.len() as f64).sqrt();
+    let level_db = 20.0 * (rms * std::f64::consts::SQRT_2 / f64::from(AMP)).log10();
+    eprintln!(
+        "tone: {secs:.2} s, {f:.3} Hz (whole run {f_all:.3} Hz), level {level_db:+.3} dB re input"
+    );
+    assert!(level_db.abs() < 0.5, "level {level_db:.2} dB");
+}
+
+#[test]
+fn malformed_and_unknown_session_datagrams_are_counted() {
+    let (h, _) = start("drops", 2);
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    udp.send_to(&[0u8; 40], h.audio_addr()).unwrap();
+    let header = Header {
+        flags: 0,
+        client_id: 1,
+        channels: 1,
+        session_id: 99,
+        seq: 0,
+        frame_index: 0,
+        frame_count: 4,
+        stream_epoch: 0,
+    };
+    let mut buf = [0u8; 64];
+    let n = encode(&header, &[0.0; 4], &mut buf).unwrap();
+    udp.send_to(&buf[..n], h.audio_addr()).unwrap();
+    let s = wait_for(Duration::from_secs(3), || {
+        h.telemetry()
+            .filter(|s| s.global.malformed >= 1 && s.global.unknown_session >= 1)
+    });
+    let s = s.expect("drops counted");
+    assert_eq!((s.global.malformed, s.global.unknown_session), (1, 1));
+    assert_eq!(s.slots.len(), 2);
+    assert!(s.slots.iter().all(|(_, t)| t.slot_state == SlotState::Free));
+    stop(h);
+}
+
+/// Windows `SO_RCVTIMEO` granularity: the idle loop still passes at least
+/// every 20 ms on average.
+#[test]
+fn idle_network_loop_period_is_at_most_20_ms() {
+    let (h, _) = start("idle", 1);
+    std::thread::sleep(Duration::from_millis(100));
+    let (p0, t0) = (h.stats().network_passes, Instant::now());
+    std::thread::sleep(Duration::from_secs(1));
+    let (p1, dt) = (h.stats().network_passes, t0.elapsed());
+    let passes = p1 - p0;
+    assert!(passes > 0);
+    let period_ms = dt.as_secs_f64() * 1000.0 / passes as f64;
+    eprintln!("idle network loop: {passes} passes, {period_ms:.2} ms each");
+    assert!(period_ms <= 20.0, "idle period {period_ms:.2} ms");
+    stop(h);
+}
+
+/// Device loss: no device, 10 ms service passes, reopen after about 1 s.
+#[test]
+fn device_loss_runs_service_passes_and_reopens_after_1_s() {
+    let (h, _) = start("loss", 1);
+    assert_eq!(h.stats().device_opens, 1);
+    let t = Instant::now();
+    h.report_device_lost();
+    assert!(
+        wait_for(Duration::from_millis(500), || h
+            .device_rate()
+            .is_none()
+            .then_some(()))
+        .is_some()
+    );
+    let reopened = wait_for(Duration::from_secs(3), || h.device_rate()).expect("reopened");
+    let took = t.elapsed();
+    assert_eq!(reopened, FS);
+    assert!(
+        took >= Duration::from_millis(900) && took < Duration::from_millis(2500),
+        "reopen after {took:?}"
+    );
+    let st = h.stats();
+    assert_eq!(st.device_opens, 2);
+    // About 100 passes in 1 s at 10 ms (sleep granularity allows fewer).
+    assert!(
+        st.service_passes >= 30,
+        "{} service passes",
+        st.service_passes
+    );
+    stop(h);
+}
