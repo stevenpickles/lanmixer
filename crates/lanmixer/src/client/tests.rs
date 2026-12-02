@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use lanmixer_audio::mock::{MockCapture, MockCaptureParams, Pacing};
 use lanmixer_protocol::control::{
-    ClientHello, ControlMessage, FrameDecoder, Goodbye, GoodbyeReason, Pong, ServerWelcome,
+    ClientHello, ControlMessage, FrameDecoder, Goodbye, GoodbyeReason, Ping, Pong, ServerWelcome,
     encode_frame,
 };
 use lanmixer_protocol::packet::{
@@ -108,7 +108,21 @@ fn assert_contiguous(hs: &[Header], seq0: u32, fi0: u32) {
 fn capture_callback_does_not_allocate() {
     let stats = Arc::new(ClientStats::default());
     let (mut producer, mut consumer, mut wake) = capture_ring(FS, CH, Arc::clone(&stats));
-    assert!(wake.register(thread::current()));
+    // Wake targets of named threads (like the real `lanmixer-sender`) that
+    // have been joined: each `Thread` is then the only reference, so
+    // dropping it frees memory (an unnamed joined thread's handle frees
+    // nothing in current std, which would hide the bug). The swap below
+    // must retire the old one to the outbox instead.
+    let dead_thread = || {
+        let h = thread::Builder::new()
+            .name("lanmixer-sender".to_owned())
+            .spawn(|| ())
+            .expect("spawn");
+        let t = h.thread().clone();
+        h.join().expect("join");
+        t
+    };
+    assert!(wake.register(dead_thread()));
     let b480 = block(0, 480);
     let big = block(0, RING_FRAMES);
     let info = lanmixer_audio::BlockInfo::new(0);
@@ -123,8 +137,7 @@ fn capture_callback_does_not_allocate() {
     assert_no_alloc(|| callback(&big, &info));
     // Registration happens off the audio thread; the callback swaps the
     // wake target and retires the old handle without freeing it.
-    let helper = thread::spawn(|| ()).thread().clone();
-    assert!(wake.register(helper));
+    assert!(wake.register(dead_thread()));
     let mut scratch = vec![0.0f32; RING_FRAMES * 2];
     assert_eq!(consumer.pop_frames(&mut scratch), RING_FRAMES);
     // Gap publication and the wake swap.
@@ -734,22 +747,22 @@ impl FakeConn {
 
     /// Answers pings with pongs for `dur`; returns the pings and whatever
     /// non-ping message ended the wait early.
-    fn serve_pings(&mut self, dur: Duration) -> (Vec<u32>, Option<ControlMessage>) {
+    fn serve_pings(&mut self, dur: Duration) -> (Vec<Ping>, Option<ControlMessage>) {
         self.serve_n_pings(usize::MAX, dur)
     }
 
     /// As [`Self::serve_pings`], but also stops after `n` pings.
-    fn serve_n_pings(&mut self, n: usize, dur: Duration) -> (Vec<u32>, Option<ControlMessage>) {
+    fn serve_n_pings(&mut self, n: usize, dur: Duration) -> (Vec<Ping>, Option<ControlMessage>) {
         let t0 = Instant::now();
         let mut seqs = Vec::new();
         while t0.elapsed() < dur && seqs.len() < n {
             match self.recv(Duration::from_millis(10)) {
                 Got::Msg(ControlMessage::Ping(p)) => {
-                    seqs.push(p.seq);
                     self.send(&ControlMessage::Pong(Pong {
                         seq: p.seq,
                         client_monotonic_us: p.client_monotonic_us,
                     }));
+                    seqs.push(p);
                 }
                 Got::Msg(other) => return (seqs, Some(other)),
                 Got::Timeout => {}
@@ -776,6 +789,34 @@ fn start_client(server: &FakeServer, backoff_ms: u32) -> Client {
         client_uuid: None,
     };
     Client::start(params, mock_capture()).expect("client start")
+}
+
+/// Asserts a 100 ms ping cadence from the pings' own client timestamps
+/// (client clock, so scheduling delays on the test side do not matter).
+///
+/// The client pings on a fixed-rate schedule (`next_ping += interval`), so
+/// one ping that is late by a timer tick (about 15 ms on Windows, where
+/// the 10 ms read timeout is the loop tick) makes the following gap that
+/// much shorter. Hence: mean and median spacing within 95..=130 ms, and no
+/// gap below 75 ms.
+fn assert_100ms_cadence(pings: &[Ping]) {
+    let mut deltas: Vec<u64> = pings
+        .windows(2)
+        .map(|w| w[1].client_monotonic_us - w[0].client_monotonic_us)
+        .collect();
+    assert!(!deltas.is_empty(), "need two pings");
+    let mean = deltas.iter().sum::<u64>() / deltas.len() as u64;
+    deltas.sort_unstable();
+    let min = deltas[0];
+    let median = deltas[deltas.len() / 2];
+    assert!(
+        min >= 75_000 && (95_000..=130_000).contains(&mean) && (95_000..=130_000).contains(&median),
+        "ping spacing (us) min {min}, mean {mean}, median {median}: {deltas:?}"
+    );
+}
+
+fn seqs(pings: &[Ping]) -> Vec<u32> {
+    pings.iter().map(|p| p.seq).collect()
 }
 
 fn expect_goodbye(m: Option<ControlMessage>) -> Goodbye {
@@ -814,16 +855,11 @@ fn session_hello_welcome_ping_stream_and_clean_stop() {
     assert!(server.udp_datagrams().is_empty());
 
     conn.welcome(server.udp_port(), 100);
-    let t0 = Instant::now();
     let (pings, other) = conn.serve_n_pings(6, Duration::from_secs(5));
-    let took = t0.elapsed();
     assert!(other.is_none(), "{other:?}");
-    assert_eq!(pings, [0, 1, 2, 3, 4, 5], "seq increments from 0");
+    assert_eq!(seqs(&pings), [0, 1, 2, 3, 4, 5], "seq increments from 0");
     // The first ping goes out at the welcome, then one every 100 ms.
-    assert!(
-        took >= Duration::from_millis(480),
-        "pings too fast: {took:?}"
-    );
+    assert_100ms_cadence(&pings);
 
     // Clean stop: the session thread finishes the sender (EOS), then sends
     // goodbye shutdown; the stop blocks until we close after the goodbye.
@@ -872,9 +908,10 @@ fn heartbeat_loss_disconnects_and_reconnects_with_the_same_uuid() {
     conn.welcome(server.udp_port(), 100);
     let t0 = Instant::now();
     // Never answer pings.
+    let mut pings = Vec::new();
     let bye = loop {
-        match conn.msg(Duration::from_secs(3)) {
-            ControlMessage::Ping(_) => {}
+        match conn.msg(Duration::from_secs(5)) {
+            ControlMessage::Ping(p) => pings.push(p),
             ControlMessage::Goodbye(g) => break g,
             other => panic!("unexpected {other:?}"),
         }
@@ -882,8 +919,18 @@ fn heartbeat_loss_disconnects_and_reconnects_with_the_same_uuid() {
     let after = t0.elapsed();
     assert_eq!(bye.reason, GoodbyeReason::Timeout);
     assert_eq!(bye.session_id, Some(0xABCD_1234));
+    // Pings go out at 0, 100 and 200 ms; at 300 ms the loss check runs
+    // before the next ping would, so at most 3 pings precede the goodbye.
     assert!(
-        after >= Duration::from_millis(290) && after < Duration::from_millis(1500),
+        (1..=3).contains(&pings.len()),
+        "pings before goodbye timeout: {:?}",
+        seqs(&pings)
+    );
+    if pings.len() >= 2 {
+        assert_100ms_cadence(&pings);
+    }
+    assert!(
+        after >= Duration::from_millis(290),
         "3 x 100 ms without pong, took {after:?}"
     );
     drop(conn);
@@ -891,7 +938,7 @@ fn heartbeat_loss_disconnects_and_reconnects_with_the_same_uuid() {
     let t1 = Instant::now();
     let mut conn = server.accept(Duration::from_secs(3)).expect("reconnect");
     assert!(
-        t1.elapsed() < Duration::from_millis(900),
+        t1.elapsed() < Duration::from_millis(1500),
         "{:?}",
         t1.elapsed()
     );
@@ -910,13 +957,13 @@ fn welcome_timeout_is_2_s() {
     let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
     let _ = conn.hello();
     let t0 = Instant::now();
-    let bye = match conn.msg(Duration::from_secs(4)) {
-        ControlMessage::Goodbye(g) => g,
-        other => panic!("unexpected {other:?}"),
-    };
+    // Before the welcome the client sends nothing, not even a goodbye: it
+    // just closes.
+    match conn.recv(Duration::from_secs(4)) {
+        Got::Eof => {}
+        other => panic!("expected a silent close, got {other:?}"),
+    }
     let after = t0.elapsed();
-    assert_eq!(bye.reason, GoodbyeReason::Timeout);
-    assert_eq!(bye.session_id, None);
     assert!(
         after >= Duration::from_millis(1900) && after < Duration::from_millis(3000),
         "{after:?}"
@@ -1004,7 +1051,7 @@ fn udp_send_errors_never_end_the_session() {
     conn.welcome(closed, 100);
     let (pings, other) = conn.serve_n_pings(6, Duration::from_secs(5));
     assert!(other.is_none(), "session ended: {other:?}");
-    assert_eq!(pings.len(), 6, "{pings:?}");
+    assert_eq!(pings.len(), 6, "{:?}", seqs(&pings));
     let s = client.stats();
     assert!(s.datagrams_sent + s.send_errors > 20, "{s:?}");
     assert_eq!(s.sessions, 1);
@@ -1037,5 +1084,58 @@ fn server_goodbye_in_session_triggers_reconnect() {
     let mut conn = server.accept(Duration::from_secs(3)).expect("reconnect");
     let _ = conn.hello();
     drop(conn);
+    client.stop().expect("stop");
+}
+
+#[test]
+fn sender_is_woken_by_capture_not_by_its_safety_timeout() {
+    let server = FakeServer::new();
+    let params = ClientParams {
+        bind_ip: LOCAL,
+        server: server.addr(),
+        name: "win-c".to_owned(),
+        packet_duration_ms: 1,
+        reconnect_backoff_ms: 100,
+        client_uuid: None,
+    };
+    // A 10 s safety park: datagrams flow at capture cadence only if the
+    // capture callback unparks the sender.
+    let client = Client::start_with_park(params, mock_capture(), Duration::from_secs(10))
+        .expect("client start");
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 100);
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(10)).1);
+    thread::sleep(Duration::from_millis(300));
+    let a = server.udp_datagrams().len();
+    thread::sleep(Duration::from_millis(400));
+    let b = server.udp_datagrams().len();
+    // 10 ms blocks of 480 frames = 10 datagrams each: about 400 in 400 ms.
+    assert!(
+        b - a >= 200,
+        "datagrams in 400 ms: {} (sender not woken by capture?)",
+        b - a
+    );
+    client.stop().expect("stop");
+    let end = server_side.join().expect("server side");
+    assert_eq!(expect_goodbye(end).reason, GoodbyeReason::Shutdown);
+}
+
+#[test]
+fn welcome_with_udp_port_0_is_a_protocol_error() {
+    let server = FakeServer::new();
+    let client = start_client(&server, 100);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(0, 100);
+    let bye = match conn.msg(Duration::from_secs(2)) {
+        ControlMessage::Goodbye(g) => g,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(bye.reason, GoodbyeReason::ProtocolError);
+    assert_eq!(bye.session_id, None);
+    drop(conn);
+    assert_eq!(client.stats().sessions, 0);
+    assert!(server.udp_datagrams().is_empty());
     client.stop().expect("stop");
 }

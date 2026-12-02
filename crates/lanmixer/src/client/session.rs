@@ -8,7 +8,9 @@
 //!    `client_hello`.
 //! 2. Waits up to 2 s for `server_welcome`, sending **nothing** meanwhile
 //!    (a parked admission that receives a frame answers `protocol_error`).
-//!    A `protocol_version` other than 1 gets `goodbye version_mismatch`.
+//!    A stop request or the 2 s timeout in this phase closes the socket
+//!    without a `goodbye` for the same reason. A `protocol_version` other
+//!    than 1 gets `goodbye version_mismatch`.
 //! 3. On welcome: opens the UDP socket (`bind_ip:0`), starts the session's
 //!    sender thread (which discards stale ring content), registers it as
 //!    the capture callback's wake target, and pings every
@@ -145,6 +147,9 @@ pub struct SessionConfig {
     pub hello: ClientHello,
     /// `client.reconnect_backoff_ms`.
     pub reconnect_backoff_ms: u32,
+    /// The sender's safety-net park timeout ([`SAFETY_PARK`](super::sender::SAFETY_PARK) in the
+    /// runtime). Tests raise it to prove the capture wake drives the sender.
+    pub sender_safety_park: Duration,
 }
 
 /// Body of the session thread: attempts, sessions and backoff until `stop`
@@ -161,7 +166,12 @@ pub fn run_session_thread(
     while !stop.load(Ordering::Acquire) {
         stats.connect_attempts.fetch_add(1, Ordering::Relaxed);
         let end = attempt(cfg, &mut ring, &mut wake, stats, stop);
-        if matches!(end, AttemptEnd::Stopped | AttemptEnd::Fatal) {
+        if end == AttemptEnd::Fatal {
+            error!("client session thread stopped after a fatal error");
+            stats.session_fatal.store(true, Ordering::Release);
+            break;
+        }
+        if end == AttemptEnd::Stopped {
             break;
         }
         let delay = backoff.after(end);
@@ -230,17 +240,15 @@ fn attempt(
 fn await_welcome(mut conn: Conn, stop: &AtomicBool) -> Result<(Conn, ServerWelcome), AttemptEnd> {
     let deadline = Instant::now() + WELCOME_TIMEOUT;
     loop {
+        // Before the welcome the client sends nothing, not even a goodbye:
+        // a parked admission (§4.A.5) treats any frame as protocol_error.
         if stop.load(Ordering::Acquire) {
-            conn.close_with(GoodbyeReason::Shutdown, None, None);
+            conn.close_now();
             return Err(AttemptEnd::Stopped);
         }
         if Instant::now() >= deadline {
             warn!("no server_welcome within 2 s");
-            conn.close_with(
-                GoodbyeReason::Timeout,
-                None,
-                Some("no server_welcome within 2 s"),
-            );
+            conn.close_now();
             return Err(AttemptEnd::Failed);
         }
         match conn.poll() {
@@ -350,7 +358,13 @@ fn run_session(
         conn.close_with(GoodbyeReason::Shutdown, sid, None);
         return AttemptEnd::Fatal;
     };
-    let sender = match spawn_sender(params, r, Box::new(sink), Arc::clone(stats)) {
+    let sender = match spawn_sender(
+        params,
+        r,
+        Box::new(sink),
+        Arc::clone(stats),
+        cfg.sender_safety_park,
+    ) {
         Ok(s) => s,
         Err(e) => {
             error!(error = %e, "cannot spawn the sender thread");

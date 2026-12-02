@@ -72,6 +72,9 @@ pub struct ClientStats {
     pub sessions: AtomicU64,
     /// `pong`s received.
     pub pongs: AtomicU64,
+    /// The session thread hit a fatal error (a thread could not be
+    /// spawned) and exited: the client no longer connects or streams.
+    pub session_fatal: AtomicBool,
 }
 
 /// A copy of [`ClientStats`] at one instant.
@@ -95,6 +98,8 @@ pub struct ClientStatsSnapshot {
     pub sessions: u64,
     /// See [`ClientStats::pongs`].
     pub pongs: u64,
+    /// See [`ClientStats::session_fatal`].
+    pub session_fatal: bool,
 }
 
 impl ClientStats {
@@ -111,6 +116,7 @@ impl ClientStats {
             connect_attempts: r(&self.connect_attempts),
             sessions: r(&self.sessions),
             pongs: r(&self.pongs),
+            session_fatal: self.session_fatal.load(Ordering::Acquire),
         }
     }
 }
@@ -195,6 +201,11 @@ impl fmt::Display for ClientError {
 impl std::error::Error for ClientError {}
 
 /// A running client. Dropping it stops it like [`Client::stop`].
+///
+/// `Client` is **not `Send`**: it owns the `Box<dyn AudioCapture>`, and
+/// capture streams need not be `Send` (COM objects are apartment-bound).
+/// Start, stop and drop it on one thread; run anything that must proceed
+/// while [`stop`](Self::stop) blocks (a test's fake server) on another.
 pub struct Client {
     capture: Box<dyn AudioCapture>,
     stop: Arc<AtomicBool>,
@@ -216,7 +227,18 @@ impl Client {
     /// [`ClientError`]; nothing is left running.
     pub fn start(
         params: ClientParams,
+        capture: Box<dyn AudioCapture>,
+    ) -> Result<Self, ClientError> {
+        Self::start_with_park(params, capture, sender::SAFETY_PARK)
+    }
+
+    /// [`start`](Self::start) with the sender's safety-net park timeout
+    /// set to `safety_park`. Tests use a long park to prove the sender is
+    /// woken by the capture callback rather than by the timeout.
+    pub(crate) fn start_with_park(
+        params: ClientParams,
         mut capture: Box<dyn AudioCapture>,
+        safety_park: Duration,
     ) -> Result<Self, ClientError> {
         // Prime the process time base before any thread starts (decision 5).
         let _ = monotonic_ns();
@@ -249,6 +271,7 @@ impl Client {
             server: params.server,
             hello,
             reconnect_backoff_ms: params.reconnect_backoff_ms,
+            sender_safety_park: safety_park,
         };
         let stats = Arc::new(ClientStats::default());
         let (mut producer, consumer, wake) =
@@ -342,8 +365,14 @@ pub fn request_stop() {
 
 /// The CLI client role. Returns the process exit code: 0 after a clean
 /// stop, 1 for a runtime failure (SPEC §3.1), with the key path in the
-/// message.
+/// message, including a fatal error on the session thread.
+///
+/// A stop requested before the call is cleared at entry, so a leftover
+/// request from an earlier run in the same process (tests) does not end
+/// this one at once. A Ctrl-C handler should therefore be installed
+/// before, and only take effect during, this call.
 pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
+    STOP_REQUESTED.store(false, Ordering::Release);
     let Some(client) = &cfg.client else {
         let _ = writeln!(err, "error: client: required table is missing");
         return 1;
@@ -369,17 +398,12 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
         );
         return 1;
     }
-    let mock = client
-        .mock
-        .clone()
-        .unwrap_or_else(|| crate::config::MockConfig {
-            frequency_hz: 997.0,
-            level_dbfs: -20.0,
-            sample_rate: 48_000,
-            channels: 2,
-            block_frames: 480,
-            drift_ppm: 0.0,
-        });
+    // Config validation fills `client.mock` (defaults included) whenever
+    // capture_mode is "mock".
+    let Some(mock) = &client.mock else {
+        let _ = writeln!(err, "error: client.mock: missing for capture_mode \"mock\"");
+        return 1;
+    };
     let mock_params = MockCaptureParams {
         sample_rate: mock.sample_rate,
         channels: u16::from(mock.channels),
@@ -403,10 +427,19 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
             return 1;
         }
     };
+    let mut fatal = false;
     while !STOP_REQUESTED.load(Ordering::Acquire) {
+        if client.stats().session_fatal {
+            fatal = true;
+            break;
+        }
         thread::sleep(Duration::from_millis(50));
     }
     match client.stop() {
+        Ok(()) if fatal => {
+            let _ = writeln!(err, "error: client session thread failed (see log)");
+            1
+        }
         Ok(()) => 0,
         Err(e) => {
             let _ = writeln!(err, "error: capture stop: {e}");

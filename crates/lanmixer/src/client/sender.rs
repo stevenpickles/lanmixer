@@ -307,7 +307,9 @@ impl SenderThread {
 }
 
 /// Starts the sender thread for one session. It first discards stale ring
-/// content, then sends until told to finish.
+/// content, then sends until told to finish. Between pumps it parks for at
+/// most `safety_park` ([`SAFETY_PARK`] in the runtime); the capture
+/// callback's unpark is the real wake.
 ///
 /// # Errors
 ///
@@ -318,6 +320,7 @@ pub fn spawn_sender(
     mut ring: CaptureConsumer,
     mut sink: Box<dyn DatagramSink + Send>,
     stats: Arc<ClientStats>,
+    safety_park: Duration,
 ) -> io::Result<SenderThread> {
     let mode = Arc::new(AtomicU8::new(SenderMode::Run as u8));
     let thread_mode = Arc::clone(&mode);
@@ -336,7 +339,7 @@ pub fn spawn_sender(
                     break;
                 }
                 core.pump(&mut ring, sink.as_mut(), false);
-                thread::park_timeout(SAFETY_PARK);
+                thread::park_timeout(safety_park);
             }
             ring
         })?;

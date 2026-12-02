@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-client"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T13:45:46Z"
+updated_at: "2026-12-02T14:02:53Z"
 ---
 ## Requirements
 
@@ -85,3 +85,31 @@ Not tested: the 2 s connect timeout itself (needs a black-hole address; the cons
 9. `client_uuid` is per `Client` instance, which is per process for the CLI.
 10. A send error still consumes the datagram's seq and frames (the receiver sees ordinary loss).
 11. Sender thread priority (§6.5 "elevated priority") is not set: MMCSS belongs to 1655a2.
+
+## [opus-client] 2026-12-02 14:02 UTC · handoff
+Gate 2 round 2 (PR #73, CHANGES REQUIRED): every blocking and non-blocking item is addressed. Runtime behaviour changes only for N3 (silent close before welcome), N5 (fatal flag) and N7/N8 (`run_role`). Merged `origin/dev`: nothing new; 0a9415 has not landed yet.
+
+## Blocking
+- B1, heartbeat. `heartbeat_loss_...` counts the pings sent before `goodbye timeout` and asserts `1..=3`. Cadence is checked from the pings' own `client_monotonic_us` in both the session test (6 pings) and the loss test. The bounds are mean and median within 95..=130 ms and min ≥ 75 ms, not min ≥ 95 ms. Reason: the client pings on a fixed-rate schedule (`next_ping += interval`). On Windows the 10 ms read-timeout tick is about 15 ms (N6), so one ping that is late by a tick makes the next gap that much shorter. A real run showed gaps of 92.5/92.6/106/106/108 ms, mean 101 ms. Removed the old 1.5 s upper bound on the loss time; the ping count now carries that check.
+- B2, wake-on-capture. `spawn_sender` takes `safety_park`, carried in `SessionConfig::sender_safety_park`. `Client::start` uses `SAFETY_PARK` (20 ms) and delegates to `pub(crate) Client::start_with_park`. New test `sender_is_woken_by_capture_not_by_its_safety_timeout` uses a 10 s park and asserts ≥ 200 datagrams in a 400 ms window; about 400 are expected at 10 datagrams per 10 ms block.
+
+## Mutants (script applies, runs `cargo test -p lanmixer --lib client`, restores)
+- Ping interval ×2 (`next_ping += interval * 2`): KILLED by both the session test and the heartbeat test (cadence).
+- Heartbeat loss at 10× interval: KILLED by the heartbeat test (ping count).
+- `wake.register(...)` removed: KILLED by `sender_is_woken_by_capture_not_by_its_safety_timeout`.
+- Old wake handle dropped on the callback (`drop(self.wake.replace(t))`): KILLED by `capture_callback_does_not_allocate`. Finding: in this std, dropping the last handle of a joined **unnamed** thread deallocates nothing (count_allocs probe: 0 deallocs), while a **named** one deallocates (1 dealloc). The test therefore registers joined threads named `lanmixer-sender`, like the real senders. With unnamed threads the mutant survived.
+
+## Non-blocking
+- N1: done as above.
+- N2: `welcome_with_udp_port_0_is_a_protocol_error` expects `goodbye protocol_error` without a session_id, no session and no UDP.
+- N3: before the welcome, stop and the 2 s timeout now close silently (`shutdown(Both)`, no goodbye). `welcome_timeout_is_2_s` expects EOF at 1.9 to 3 s. Version mismatch and protocol errors before the welcome still send their goodbye.
+- N4: rustdoc on `Client` states it is `!Send` and why.
+- N5: `ClientStats::session_fatal` (AtomicBool) and `ClientStatsSnapshot::session_fatal`. It is set and logged when the session thread exits on `AttemptEnd::Fatal`. `run_role` polls it and exits 1. Not covered by a test: the trigger is a failed thread spawn.
+- N7: `run_role` clears `STOP_REQUESTED` at entry (documented). A Ctrl-C handler should only take effect during the call.
+- N8: removed the fallback mock constants. `run_role` relies on validation filling `client.mock` for `capture_mode = "mock"`, and errors (exit 1) if it is ever missing.
+
+## Follow-up only (N6)
+The session loop uses `SO_RCVTIMEO` (10 ms) as its tick. On Windows the timer granularity is about 15.6 ms, so ping times and deadlines jitter by up to one tick. Ping cadence holds on average thanks to the fixed-rate schedule. A later story could move to a non-blocking socket with explicit waits, or raise timer resolution.
+
+## Verification
+All with `--locked`: fmt, clippy `-D warnings` (workspace, all targets), doc `-D warnings`, `cargo deny check`, and workspace tests in debug and release are all green. The client tests (35) ran 5× debug + 5× release on pre-built binaries under parallel CPU load, all green, plus 5 earlier plain runs.
