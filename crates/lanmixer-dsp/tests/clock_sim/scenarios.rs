@@ -298,11 +298,14 @@ pub struct Stats {
 struct Class {
     after_lock: bool,
     th8: bool,
-    /// The block opens a post-lock settle window (§5.11): a lock switch
-    /// (the lock criterion moved the loop from acquisition to tracking;
-    /// a Primed block resuming in tracking is not one), or the first Streaming block in tracking after a re-buffer (human
-    /// decision 2026-12-01, PR #58 Gate 2).
-    opener: bool,
+    /// A lock switch (§5.11): the lock criterion moved the loop from
+    /// acquisition to tracking (a Primed block resuming in tracking is
+    /// not one). It opens a 5 s post-lock settle window.
+    lock_switch: bool,
+    /// The first Streaming block in tracking after a re-buffer: it starts
+    /// the 15 s post-refill recovery window (§5.11; human decision
+    /// 2026-12-01, aa635f Q2).
+    refill: bool,
 }
 
 fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
@@ -334,17 +337,18 @@ fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
         if in_rebuf && rebuf_resumed && streaming_trk {
             in_rebuf = false;
         }
-        let mut opener = lock_switch;
+        let mut refill = false;
         if rebuf_open && streaming_trk && !b.rebuffered {
             rebuf_open = false;
-            opener = true;
+            refill = true;
         }
         let in_loss = loss_from_ns.is_some_and(|l| b.t_ns >= l);
         let after_lock = b.locked_once && streaming_trk && !in_reacq && !in_rebuf && !in_loss;
         out.push(Class {
             after_lock,
             th8: after_lock && !lock_switch && !primed && i > 0,
-            opener,
+            lock_switch,
+            refill,
         });
         prev_tracking = b.tracking;
         prev_reacq = b.reacquires;
@@ -382,8 +386,8 @@ enum Th7 {
 /// Where TH-7 applies, block by block.
 struct Th7Map {
     rule: Vec<Th7>,
-    /// First block 5 s of render time after the first settle-window
-    /// opener: the steady-state sample floor counts blocks from here.
+    /// First block 5 s of render time after the first lock switch:
+    /// the steady-state sample floor counts blocks from here.
     steady_from: Option<usize>,
 }
 
@@ -426,6 +430,10 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map
     // block i with the sum of B over blocks j..i-1 below 5·fs_out.
     let settle_frames = 5 * u64::from(FS_OUT);
     let mut since_switch: Option<u64> = None;
+    // Post-refill recovery window (§5.11): from the first Streaming block
+    // in tracking after a re-buffer, 15·fs_out output frames.
+    let recovery_frames = 15 * u64::from(FS_OUT);
+    let mut since_refill: Option<u64> = None;
     let mut since_first: Option<u64> = None;
     let mut map = Th7Map {
         rule: Vec::with_capacity(tr.blocks.len()),
@@ -433,7 +441,10 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map
     };
     for (i, b) in tr.blocks.iter().enumerate() {
         let c = cls[i];
-        if c.opener {
+        if c.refill {
+            since_refill = Some(0);
+        }
+        if c.lock_switch {
             since_switch = Some(0);
             if since_first.is_none() {
                 since_first = Some(0);
@@ -442,7 +453,8 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map
         if map.steady_from.is_none() && since_first.is_some_and(|f| f >= settle_frames) {
             map.steady_from = Some(i);
         }
-        let settle = since_switch.is_some_and(|f| f < settle_frames);
+        let settle = since_switch.is_some_and(|f| f < settle_frames)
+            || since_refill.is_some_and(|f| f < recovery_frames);
         let t = secs(b.t_ns);
         let clamp = if b.tracking { TRK_CLAMP } else { ACQ_CLAMP };
         s.th9_ratio = s.th9_ratio.max(b.delta.abs() / clamp);
@@ -468,8 +480,12 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map
         if let Some(f) = &mut since_first {
             *f += u64::from(tr.cfg.render);
         }
+        if let Some(f) = &mut since_refill {
+            *f += u64::from(tr.cfg.render);
+        }
         // TH-7, first matching rule: (1) not after lock or excluded;
-        // (2) post-re-phase window; (3) settle window: ±16 ppm peak only;
+        // (2) post-re-phase window; (3) settle or post-refill recovery
+        // window: ±16 ppm peak only (`th7_settle_peak`);
         // (4) steady state. TH-10 applies in (3) and (4) alike.
         let th7_ok = th7_mask.is_none_or(|m| m[i]);
         map.rule.push(match (c.after_lock && th7_ok, settle) {
@@ -678,9 +694,9 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
             let map;
             (s, map) = stats(tr, &cls, None);
             common_checks(&s, &mut c);
-            // TH-7 with the settle window reopened at the first Streaming
-            // block in tracking after the re-buffer (human decision
-            // 2026-12-01, PR #58 Gate 2 B1).
+            // TH-7 with the 15 s post-refill recovery window from the first
+            // Streaming block in tracking after the re-buffer (human
+            // decision 2026-12-01, aa635f Q2).
             c.push(floor_check("TH-7 steady samples", map.floor(|_| true)));
             th7_checks(&s, false, &mut c);
             let back8 = settle(
@@ -740,6 +756,17 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 format!("{:+.2}", peak_trim_err_from(tr, step_ns)),
             ));
             info.push(("back within 8 ppm after step (s)", fmt_opt(back8, 2)));
+            // Margin of the return to ±8 ppm inside the recovery window.
+            let start = cls.iter().position(|x| x.refill).map(|i| tr.blocks[i].t_ns);
+            let into = start
+                .zip(back8)
+                .map(|(t0, b8)| b8 - (secs(t0) - secs(step_ns)));
+            info.push((
+                "recovery start after step (s)",
+                fmt_opt(start.map(|t0| secs(t0) - secs(step_ns)), 3),
+            ));
+            info.push(("back within 8 ppm into window (s)", fmt_opt(into, 2)));
+            info.push(("margin to 15 s (s)", fmt_opt(into.map(|x| 15.0 - x), 2)));
         }
         EventRun::PauseEos | EventRun::PauseReset => {
             let eos = e == EventRun::PauseEos;

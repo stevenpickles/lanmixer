@@ -1,12 +1,12 @@
 ---
 title: "Clock loop closed-loop CI simulation and B.1 validation"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["64caf1", "68b97d", "88fc99", "a24577"]
 assignee: "opus-sim"
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-02T00:14:32Z"
+updated_at: "2026-12-02T01:02:07Z"
 ---
 ## Requirements
 
@@ -293,3 +293,57 @@ Question for the human: how should the burst-step TH-7 be judged? Options the da
 - (b) Exclude the burst-step from steady TH-7, keeping the settle bound or ±16 ppm through the run.
 - (c) A loop or design change in a new story, to remove the post-re-buffer drift.
 - (d) Something else.
+
+## [steven] 2026-12-02 00:58 UTC · decision
+Human decision 2026-12-01 (aa635f Q2, burst-step TH-7): after a buffer refill, and only then, a 15 s post-refill recovery window starts at the first Streaming block in tracking after a re-buffer. Inside it the steady TH-7 limits (8 ppm peak, 3 ppm rms) do not apply; TH-7 is bounded by ±16 ppm and those blocks are left out of the rms. After 15 s the steady limits apply again. The post-lock settle window stays 5 s for lock switches. This replaces the earlier 're-buffer resume is a lock switch' extension. (The question first reached the human with an incorrect '~3 s' settle figure; the measured 8.2–9.7 s was given before this decision.)
+
+## [opus-sim] 2026-12-02 00:58 UTC · decision
+Answers Q2 [opus-sim] 2026-12-02 00:14 UTC · STOP RULE (PR #58 Gate 2 B1, after the human decision): with the settle window opened at the first Streaming block in tracking after the re-buffer, the burst-step run still FAILS TH-7 in 20 of 20 seeds. It is not a harness bug, as checked below. Windows and Linux (Docker rust:1.100) give byte-identical tables. Nothing was retuned or adjusted. The story moves back to in progress, unmerged.
+Answered by the human decision of 2026-12-01 recorded above (steven): a separate 15 s post-refill recovery window from the first Streaming block in tracking after a re-buffer, ±16 ppm inside, not in the rms; steady limits after it; the 5 s settle window for lock switches is unchanged.
+
+## [opus-sim] 2026-12-02 01:02 UTC · handoff
+Done after the human's Q2 decision: a 15 s post-refill recovery window. This supersedes the ab412f4 stop. origin/dev was already merged (no new commits). Windows and Linux (Docker rust:1.100) give identical tables.
+
+Changes
+- SPEC §5.11: the ab412f4 extension ("a re-buffer resume is a lock switch") is reverted. A separate bullet now defines the "Post-refill recovery window" (provisional):
+  - It is 15 s long and starts at the first Streaming block in tracking after a re-buffer, and only then.
+  - It is counted in output frames (sum of B < 15·fs_out, every block counting), like the settle window.
+  - A re-buffer inside an open recovery window starts a new one at its own resume.
+- Bounds: ±16 ppm inside the settle window or the recovery window, and those blocks are left out of the rms; steady limits outside both.
+- Combination rules:
+  - rule 3 now covers either window;
+  - the re-buffer exclusion ends at the block where the recovery window starts, so that block falls under rule 3;
+  - a loss or a post-re-phase window does not pause or extend a window, and a re-buffer only starts its own.
+  - The four rules were rechecked as consistent.
+- TH-7 row: the limits apply from 5 s after each lock switch and from 15 s after each re-buffer resume.
+- B.1:
+  - the settle-window row points re-buffers to the new window;
+  - new PROVISIONAL row "Post-refill recovery window for TH-7";
+  - the burst-step row has the measured figures.
+- Harness: `classify` marks lock switches (the 5 s window) and the re-buffer resume (the 15 s window) separately; `stats` applies rule 3 in either window. Burst-step asserts `th7_checks`: ±16 ppm in the window, steady peak and rms after it. The N2 sample floor holds.
+- Gate 2 non-blocking fixes N1–N5 are in (ab412f4).
+- Questions Q1 and Q2 are closed with the human decisions.
+
+Results, 20 seeds, release, Windows and Linux identical
+- Loss-free matrix: 1600/1600, tables identical to the earlier handoff:
+  - worst settle peak 8.25 ppm;
+  - steady peak 5.39 ppm (ramp 4.66 ppm);
+  - rms 1.71 ppm;
+  - lock 11.41 s;
+  - 0 rebuffers and 0 reacquires.
+- Burst-step: 20/20.
+  - Exactly 1 re-buffer, TH-9 holds, at most 1 underrun, back in tracking 0.05–0.06 s after the step, 0 reacquires.
+  - Recovery window starts 0.046–0.059 s after the step.
+  - Peak δ−d in the window: 10.39–12.58 ppm (≤ 16).
+  - Back within ±8 ppm 8.16–9.74 s after the step, which is 8.11–9.68 s into the window. The worst margin to 15 s is 5.32 s (seed 19).
+  - After the window: steady peak ≤ 3.18 ppm, rms ≤ 1.49 ppm, and the steady-sample floor passes.
+- Pause/resume EOS and RESET_STREAM: 20/20 each, unchanged. The N5 check (every block between the EOS and resume datagrams holds the EOS word) passes.
+- Dropout: 20/20. Shift(fd) equals the lost frames (9600) in every seed (N3).
+- Jump: 20/20.
+- Long-outage probe: unchanged; the table is on 070a65.
+
+Timings
+- Release full set: 3.87 s on Windows, 3.51 s on Linux.
+- Debug default run (clock_sim binary alone): 14.5 s.
+
+Verification (all `--locked`): fmt, clippy -D warnings, workspace tests in debug and release, and doc -D warnings all pass. No new dependencies and no `unsafe`.
