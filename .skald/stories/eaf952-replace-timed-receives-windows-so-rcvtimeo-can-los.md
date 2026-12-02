@@ -1,12 +1,12 @@
 ---
 title: "Replace timed receives: Windows SO_RCVTIMEO can lose data (error 997)"
-status: "review"
-rank: 10
+status: "done"
+rank: 380
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-recv"
 created_at: "2026-12-02T15:11:11Z"
-updated_at: "2026-12-02T16:14:07Z"
+updated_at: "2026-12-02T16:26:20Z"
 ---
 ## Requirements
 
@@ -77,3 +77,6 @@ Mutants, all KILLED: unbounded join (test reports a hang at 10 s); send failures
 Verification, `--locked`: fmt, clippy, doc, deny; workspace tests 639 passed, 0 failed in debug and in release; `server_runtime` 10 times on Windows (debug, nothing else building), 0 failures, idle loop 5.16-5.24 ms; Linux Docker rust:1.100 `cargo test -p lanmixer` green. The soak and the arrival-stamp measurements were not repeated: the receive loop itself did not change.
 
 Follow-ups, not done: a startup self-check that a wake arrives (today a failure is only reported at shutdown); a 997 counter in SPEC 5.12 and the 1 Hz summary. SPEC section 8, security row, "A missing read timeout": left as is; it can only mean the control-plane deadlines of 4.A.6 now.
+
+## [fable] 2026-12-02 16:26 UTC · decision
+Gate 2 round 2 (Fable): APPROVE. Every new test passes alone; shutdown without wakes 1.01 s; 120 same-port restarts with 0 failures; detach safe; SPEC diff is exactly the four sentences; 7/8 mutants killed (survivor filed). Follow-up: ddd8e7.

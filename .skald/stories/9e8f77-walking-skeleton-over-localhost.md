@@ -5,7 +5,7 @@ rank: 260
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
 blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T15:11:11Z"
+updated_at: "2026-12-02T16:26:15Z"
 ---
 ## Requirements
 
@@ -61,3 +61,6 @@ Gate 1 (Fable): 9e8f77 split into 0547d7 (session manager), 0a9415 (server runti
 
 ## [claude] 2026-12-02 14:42 UTC · context
 From PR #74 Gate 2 (Fable): (a) gate the measured window on lock / steady delta from telemetry, not on a fixed 10 s warm-up - one loaded 20 s run never locked; (b) do not run gates during parallel builds until 0e1b25 lands; (c) client Ctrl-C: run_role must install ctrlc::set_handler(|| lanmixer::client::request_stop()) right before the call; (d) a human should press Ctrl-C once in a real Windows console (a GenerateConsoleCtrlEvent check by Fable: 12/12 clean exits, WAV finalized).
+
+## [claude] 2026-12-02 16:26 UTC · context
+From PR #75 Gate 2 (Fable): the server-restart test must assert an immediate re-bind on the same port (no real-server test fails today if the normal path detaches instead of joining).
