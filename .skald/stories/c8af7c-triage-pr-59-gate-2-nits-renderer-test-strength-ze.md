@@ -5,7 +5,7 @@ rank: 90
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: []
 created_at: "2026-12-02T02:43:23Z"
-updated_at: "2026-12-02T02:43:23Z"
+updated_at: "2026-12-02T03:07:42Z"
 ---
 ## Requirements
 
@@ -21,3 +21,6 @@ Non-blocking Gate 2 round-2 findings from PR #59 (6e253b, SlotRenderer), Fable:
 ## Acceptance
 
 - [ ] Items 1-6 applied; each new test kills its mutant; checks green
+
+## [opus-spec3] 2026-12-02 03:07 UTC
+From 13ce22: item 4 is partly done there. W_low now has a δ margin (SPEC §5.5.1), so the zeros-past-W branch is defence only; render.rs module docs, the process() comment and the new BlockReport::zeros_past_w probe say so. The B1 test now asserts the branch is never taken (incl. at the 2000 ppm clamp), and a_short_w_snapshot_reads_zeros_past_w_instead_of_faulting exercises it via a W snapshot that trails the ring. Item 1's fade-audio assertion still applies to that new test.
