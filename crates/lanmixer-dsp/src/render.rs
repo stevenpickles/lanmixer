@@ -62,12 +62,29 @@
 //!   `at`). Nothing at or after `zero_from` is ever popped, and nothing
 //!   past the snapshot otherwise. `R` may pass `zero_from` (a latched
 //!   fade); the ASRC then reads zeros there.
+//! * `W_low` is sized at `ρ_nom` with no margin for `δ`, so with `δ > 0`
+//!   the last frames of a low-watermark fade (gain ≤ 2/F) can need up to
+//!   `H` input frames past the snapshot. The ASRC then reads zeros from
+//!   `W` on (`zero_from = Some(W)` for that block) instead of failing; a
+//!   larger shortfall, or a ring that does not hold the frames below `W`,
+//!   is a render fault.
 //! * In the silent states (Priming, Concealing, Stalled, Idle) nothing is
-//!   popped; the ring is skipped to `min(R − H + 1, W)` so that a re-prime
-//!   in the same timeline still finds its `H` frames of history, and every
-//!   discard the core plans is applied (the core repeats discards the ring
-//!   cannot satisfy yet). This keeps the PLC discard floor at or below `R`
-//!   in Streaming and Concealing, which a device reopen relies on.
+//!   popped; the ring is skipped to `min(R, W)` and every discard the core
+//!   plans is applied (the core repeats discards the ring cannot satisfy
+//!   yet). This keeps the PLC discard floor at or below `R` in Streaming
+//!   and Concealing, which a device reopen relies on. History for a
+//!   re-prime in the same timeline (a re-buffer, a Concealing resume) is
+//!   still there: those states keep `R` below the ring, which stays at the
+//!   ASRC's `next_input()` (`≈ R + H`) from the last Streaming block.
+//! * A reset on a Priming exit can find `R` below `ring_pos`: after a
+//!   reopen from Streaming the ring sits at the ASRC's last `next_input()`
+//!   (`≈ R + H + 1`). The block then renders from `max(R + skip,
+//!   ring_pos)`. With a backlog above that raise (any real device
+//!   downtime) the skip is the larger and the start is aligned (`e = 0`).
+//!   Otherwise the start is up to `H + 1` frames late, which is
+//!   unavoidable because the ring cannot go back, and the first PI error
+//!   is in `[−(H + 1), 0]` frames. Applying the raise before computing
+//!   the skip gives the same position, so it is not done separately.
 //!
 //! # Fades
 //!
@@ -773,7 +790,7 @@ impl SlotRenderer {
         }
         if ok && n > 0 {
             ok = match kernel {
-                Some(k) => self.process(k, &plan, w, n, scratch, out),
+                Some(k) => self.process(k, &plan, w, h, n, scratch, out),
                 None => false,
             };
         }
@@ -784,7 +801,7 @@ impl SlotRenderer {
             if let Some(o) = out.get_mut(..n) {
                 o.fill([0.0; 2]);
             }
-            self.fault(&plan, rr, rphi, n, h, w);
+            self.fault(&plan, rr, rphi, n, w);
         }
         if let Some(o) = out.get_mut(n..) {
             o.fill([0.0; 2]);
@@ -807,9 +824,7 @@ impl SlotRenderer {
             self.phi = 0.0;
         }
         if plan.after != StreamState::Streaming {
-            let h_after = lookahead_frames(self.plc.fs_in(), self.fs_out);
-            let keep = self.r.saturating_add(1).saturating_sub(u64::from(h_after));
-            self.skip_ring_to(keep.min(w));
+            self.skip_ring_to(self.r.min(w));
         }
         if let Some(g) = plan.restart_request {
             stream.request_restart(g);
@@ -860,8 +875,7 @@ impl SlotRenderer {
     /// the ring to `next_input()`. `false` if the ring cannot reach it.
     fn place_asrc(&mut self, kernel: &AsrcKernel, refill: bool, fs_in: u32) -> bool {
         let rates = (fs_in, self.fs_out);
-        let mut need_reset =
-            self.asrc_dirty || self.asrc_rates != Some(rates) || !self.asrc.is_bound();
+        let mut need_reset = self.reset_pending(fs_in);
         if refill && !need_reset {
             if self.asrc.seek(self.r, self.phi).is_err() {
                 // SeekBackward: a broken invariant. Fault (silent block,
@@ -886,20 +900,39 @@ impl SlotRenderer {
         self.ring_pos == ni
     }
 
+    /// The next render resets the ASRC (before any seek is tried).
+    fn reset_pending(&self, fs_in: u32) -> bool {
+        self.asrc_dirty || self.asrc_rates != Some((fs_in, self.fs_out)) || !self.asrc.is_bound()
+    }
+
     /// Pops this block's input and runs the ASRC into `out[..n]`.
+    #[allow(clippy::too_many_arguments)]
     fn process(
         &mut self,
         kernel: &AsrcKernel,
         plan: &BlockPlan,
         w: u64,
+        h: u32,
         n: usize,
         scratch: &mut RenderScratch,
         out: &mut [Frame],
     ) -> bool {
         let need = self.asrc.input_needed(n, plan.rho);
-        let limit = match plan.zero_from {
-            None => w.saturating_sub(self.ring_pos),
-            Some(at) => at.saturating_sub(self.ring_pos),
+        let (limit, zero_from) = match plan.zero_from {
+            None => {
+                let limit = w.saturating_sub(self.ring_pos);
+                // `W_low` is sized at ρ_nom: with δ > 0 the last frames of
+                // a watermark fade (gain ≤ 2/F) can need up to H frames
+                // past the snapshot. Read zeros there instead of failing.
+                // A shortfall the ring cannot cover still fails `process`.
+                let short = (need as u64).saturating_sub(limit);
+                if short > 0 && short <= u64::from(h) {
+                    (limit, Some(w))
+                } else {
+                    (limit, None)
+                }
+            }
+            Some(at) => (at.saturating_sub(self.ring_pos), Some(at)),
         };
         let take = need.min(usize::try_from(limit).unwrap_or(usize::MAX));
         let Some(buf) = scratch.input.get_mut(..take) else {
@@ -912,7 +945,7 @@ impl SlotRenderer {
         };
         if self
             .asrc
-            .process(kernel, plan.rho, input, plan.zero_from, dst)
+            .process(kernel, plan.rho, input, zero_from, dst)
             .is_err()
         {
             return false;
@@ -969,7 +1002,7 @@ impl SlotRenderer {
 
     /// A render fault: silent block, count, `(R, φ)` to the plan's end
     /// position, ASRC reset before the next render.
-    fn fault(&mut self, plan: &BlockPlan, r: u64, phi: f64, n: usize, h: u32, w: u64) {
+    fn fault(&mut self, plan: &BlockPlan, r: u64, phi: f64, n: usize, w: u64) {
         self.render_faults = self.render_faults.saturating_add(1);
         if n > 0 {
             let end = phi + plan.rho * n as f64;
@@ -981,8 +1014,7 @@ impl SlotRenderer {
         self.fault_pending = true;
         self.fault_ramp = None;
         self.gaps.clear_latches();
-        let keep = self.r.saturating_add(1).saturating_sub(u64::from(h));
-        self.skip_ring_to(keep.min(w));
+        self.skip_ring_to(self.r.min(w));
     }
 
     /// A block over `max_block`: silent, counted, nothing else changes.
@@ -1165,19 +1197,29 @@ mod tests {
         }
 
         fn block(&mut self, push: u64) -> BlockReport {
+            let line = (self.w + push) as f64;
+            self.block_line(push, 0, Some((line, 48_000.0)))
+        }
+
+        /// Pushes `push` frames, publishes `W` = frames pushed + `lie`
+        /// and, if given, an arrival line `(p at the block time, rate)`,
+        /// then renders one block.
+        fn block_line(&mut self, push: u64, lie: u64, line: Option<(f64, f64)>) -> BlockReport {
             assert!(self.fp.push_with(push as usize, |_| [0.5, 0.5]));
             self.w += push;
             let t = self.y * 1_000_000 / 48;
             self.stream
                 .write_index
-                .store(self.w, std::sync::atomic::Ordering::Release);
-            self.shared.publish_dll(&DllSnapshot {
-                has_point: true,
-                p: self.w as f64,
-                r: 48_000.0,
-                t_p_ns: t,
-                sigma_r: 0.0,
-            });
+                .store(self.w + lie, std::sync::atomic::Ordering::Release);
+            if let Some((p, r)) = line {
+                self.shared.publish_dll(&DllSnapshot {
+                    has_point: true,
+                    p,
+                    r,
+                    t_p_ns: t,
+                    sigma_r: 0.0,
+                });
+            }
             self.dll.on_block(t, self.y);
             let ctx = BlockCtx {
                 t_ns: t,
@@ -1234,6 +1276,173 @@ mod tests {
         assert!(h.out[200][0] > 0.4);
         assert_eq!(h.ren.read_index(), h.ren.asrc().next_input());
         assert_eq!(h.ren.telemetry().render_faults, 1);
+    }
+
+    /// Streams with a sender `eps` fast (so the loop settles at `δ ≈ eps`),
+    /// then repeats `cycles` times: a few steady blocks, one block that
+    /// leaves exactly `W − R = W_low` (608) for the next, a two-block
+    /// stall (the second block is the watermark fade, published with `W`
+    /// `lie` frames past the ring), and a late burst that resumes. The
+    /// read phase differs from cycle to cycle. Returns each fade block.
+    fn watermark_cycles(eps: f64, cycles: usize, lie: u64) -> Vec<BlockReport> {
+        let mut h = Hand::new();
+        assert!(h.ep.push(IngestEvent::Reset {
+            at: 0,
+            generation: 1,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        let rate = 48_000.0 * (1.0 + eps);
+        let mut line = 0.0f64;
+        let steady = |h: &mut Hand, line: &mut f64| {
+            *line += 480.0 * (1.0 + eps);
+            let push = (line.floor() as u64).saturating_sub(h.w);
+            h.block_line(push, 0, Some((*line, rate)))
+        };
+        for _ in 0..300 {
+            steady(&mut h, &mut line);
+        }
+        let mut fades = Vec::new();
+        for _ in 0..cycles {
+            for _ in 0..6 {
+                steady(&mut h, &mut line);
+            }
+            assert_eq!(h.ren.plc().state(), StreamState::Streaming);
+            let (r, phi) = h.ren.position();
+            let rho = 1.0 + h.ren.clock().delta();
+            let want = r + (phi + rho * 480.0).floor() as u64 + 608;
+            assert!(want >= h.w);
+            line += 480.0 * (1.0 + eps);
+            let rep = h.block_line(want - h.w, 0, Some((line, rate)));
+            assert!(!rep.fault);
+            assert_eq!(h.w - h.ren.position().0, 608);
+            // Stall: the arrival DLL extrapolates. The first block still
+            // passes the watermark; the second fades.
+            let rep1 = h.block_line(0, 0, None);
+            assert!(!rep1.fault && rep1.render_frames == 480, "{rep1:?}");
+            assert_eq!(h.scratch.levels()[479], 96);
+            let rep2 = h.block_line(0, lie, None);
+            if !rep2.fault {
+                for (k, &l) in h.scratch.levels().iter().take(97).enumerate() {
+                    assert_eq!(l, 96u32.saturating_sub(k as u32), "fade frame {k}");
+                }
+            }
+            fades.push(rep2);
+            // The sender kept time: a late burst covers the debt.
+            line += 2.0 * 480.0 * (1.0 + eps);
+            if lie > 0 {
+                // Make the published W true again.
+                assert!(h.fp.push_with(lie as usize, |_| [0.5, 0.5]));
+                h.w += lie;
+            }
+            steady(&mut h, &mut line);
+            for _ in 0..3 {
+                if h.ren.plc().state() == StreamState::Streaming {
+                    break;
+                }
+                steady(&mut h, &mut line);
+            }
+        }
+        fades
+    }
+
+    #[test]
+    fn watermark_fade_with_positive_trim_reads_zeros_past_w_instead_of_faulting() {
+        // Gate 2 B1 regression: W_low is sized at ρ_nom, so with δ > 0 the
+        // fade after a block that left exactly W_low needs a frame or two
+        // past W. Before the fix about 5 % (+100 ppm) and 23 % (+400 ppm)
+        // of phases faulted with an instant cut from full level.
+        for (eps, cycles) in [(400e-6, 60), (100e-6, 60), (0.0, 15), (-400e-6, 15)] {
+            for (i, rep) in watermark_cycles(eps, cycles, 0).iter().enumerate() {
+                assert!(!rep.fault, "eps {eps:e} cycle {i}: {rep:?}");
+                assert_eq!(rep.cause, Some(Cause::LowWatermark));
+                assert_eq!(rep.render_frames, 96);
+            }
+        }
+    }
+
+    #[test]
+    fn a_lying_w_within_h_still_faults() {
+        // W published a few frames past what the ring holds: the zeros
+        // past W do not excuse frames below W that are missing.
+        let fades = watermark_cycles(400e-6, 30, 8);
+        assert!(fades.iter().any(|r| r.fault));
+    }
+
+    #[test]
+    fn gap_latched_before_a_rebuffer_is_relatched_at_the_reprime() {
+        // Gate 2 N1: a gap fade latched in the block that starts a
+        // re-buffer fade. Priming keeps R while output time runs on, so
+        // that latch is stale at the re-prime; the entry drops it and the
+        // gap is latched again from the new trajectory.
+        let mut h = Hand::new();
+        assert!(h.ep.push(IngestEvent::Reset {
+            at: 0,
+            generation: 1,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        for _ in 0..300 {
+            h.block(480);
+        }
+        assert!(h.ren.clock().locked_once());
+        // Next block j: a 48-frame gap 420 frames after R_j (first window
+        // on it about 388 frames in: latched in block j), and a burst rise
+        // that re-buffers in block j.
+        let (rj, _) = h.ren.position();
+        let pre = (rj + 420).checked_sub(h.w).unwrap();
+        assert!(h.fp.push_with(pre as usize, |_| [0.5, 0.5]));
+        h.w += pre;
+        let g = h.w;
+        assert!(h.ep.push(IngestEvent::Gap { at: g, len: 48 }));
+        assert!(h.fp.push_zeros(48));
+        h.w += 48;
+        h.shared.publish_burst(10_000_000, 1_000_000);
+        let rep = h.block(480 - pre - 48);
+        assert_eq!(rep.cause, Some(Cause::Rebuffer));
+        assert_eq!(rep.r, rj);
+        let (r_kept, _) = h.ren.position();
+        // Fill exactly to the new target: the Priming exit takes no skip
+        // and the re-prime starts at the kept R, before the gap.
+        let mut rep = h.block(0);
+        for _ in 0..10 {
+            if rep.cause == Some(Cause::Primed) {
+                break;
+            }
+            let target = h.ren.clock().target_frames().max(608);
+            let push = (r_kept + target).saturating_sub(h.w);
+            rep = h.block(push);
+        }
+        assert_eq!(rep.cause, Some(Cause::Primed));
+        assert_eq!((rep.r, rep.skip), (r_kept, 0.0), "{rep:?}");
+        // The gap's first window comes 324 − 32 frames into the block: a
+        // full fade-in first, then the gap's fade-out ending one frame
+        // before it.
+        let l = h.scratch.levels();
+        for (k, &v) in l.iter().take(96).enumerate() {
+            assert_eq!(v, k as u32 + 1, "fade-in frame {k}");
+        }
+        let first = (0..480)
+            .find(|&k| rep.r + (rep.phi + rep.rho * k as f64).floor() as u64 + 32 >= g)
+            .unwrap();
+        assert_eq!(l[first - 1], 0);
+        assert_eq!(l[first - 2], 1);
+        assert_eq!(l[first - 97], 96);
+        assert_eq!(h.ren.telemetry().render_faults, 0);
+    }
+
+    #[test]
+    fn inline_state_sizes() {
+        // Per-slot state outside the heap buffers (Gate 2 N6): the gap
+        // list and PlcCore's pending array dominate.
+        let gaps = core::mem::size_of::<GapList>();
+        let plc = core::mem::size_of::<PlcCore>();
+        let ren = core::mem::size_of::<SlotRenderer>();
+        eprintln!("GapList {gaps} B, PlcCore {plc} B, SlotRenderer {ren} B");
+        assert_eq!(core::mem::size_of::<GapRamp>() * GAP_CAPACITY + 16, gaps);
+        assert!(ren < 24 * 1024);
     }
 
     #[test]

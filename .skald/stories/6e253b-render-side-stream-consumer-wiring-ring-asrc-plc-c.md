@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "5e4660", "8cf6ce", "a24577", "acdf5f", "ed78ef"]
 assignee: "opus-render"
 created_at: "2026-12-01T17:34:46Z"
-updated_at: "2026-12-02T01:54:18Z"
+updated_at: "2026-12-02T02:33:08Z"
 ---
 ## Requirements
 
@@ -194,3 +194,55 @@ Handoff (opus-render): SlotRenderer implemented, all 14 acceptance items met; re
 7. TH-14's "≤ 1/F + 1e-6" on DC does not hold at a 44.1 kHz reference without the per-phase DC allowance (above).
 
 **Not done (by design):** `debug_assert` that the discard floor is ≤ R. The floor is private to PlcCore, and every `discard_to` is applied.
+
+## [opus-render] 2026-12-02 02:33 UTC · handoff
+Gate 2 round 1 fixes (opus-render): B1 and N1-N6 are addressed. Merged origin/dev first.
+
+**B1 (blocking): watermark fade faulted with δ > 0.** Fixed in `render.rs` `process`. When there is no `zero_from` and the input the ASRC needs exceeds `W − ring_pos` by 1..=H frames, the block pops up to `W` and passes `zero_from = Some(W)` to `Asrc::process`. The last fade frames (gain ≤ 2/F) then read zeros past W.
+- A W that lies about the ring still faults, because `short_ok` fails when frames below W are missing.
+- A shortfall larger than H also still faults. `PlcCore` cannot plan one (the "any shortfall" mutant survives as equivalent).
+- Regression tests in `render.rs`:
+  - `watermark_fade_with_positive_trim_reads_zeros_past_w_instead_of_faulting`. It turns Fable's probe into stall/resume cycles after one warm-up, for speed: 60 cycles at +400 ppm and +100 ppm, and 15 each at 0 and −400 ppm. It fails on the old code (+400 ppm faults at cycle 3).
+  - `a_lying_w_within_h_still_faults`.
+- **Correction to my first handoff:** I wrote that the snapshot pop limit "cannot bind". That is false for δ > 0. `W_low` is sized at ρ_nom, so the F-frame fade after a block that left exactly `W_low` can need one or two frames past W.
+
+**N1.** New `gap_latched_before_a_rebuffer_is_relatched_at_the_reprime` (hand-fed, in `render.rs`). A gap fade is latched in the block that starts a re-buffer fade. Priming keeps R while output time runs on. The re-prime is made exact (no skip), so it starts 324 frames before the gap. The test asserts a full fade-in, then the gap's fade-out ending one frame before its first window.
+- An ingest-driven version did not work: the Priming-exit skip, up to one block, jumped past the gap.
+- A watermark → resume path cannot show a stale latch: the debt discard keeps the trajectory, so the latch stays valid.
+- Replacing the `clear_latches` condition with `false` is now caught.
+
+**N2.** `th14_dc_across_scenarios` gains a DC run covering a re-buffer, the final segment after it (FinalSegment → EndOfStream), a restart, Stalled (DebtLimit), a reopen at 44.1 kHz and a format change to 96 kHz (H = 70).
+- That run: step excess 8.2e-7 and overshoot 0.65 %.
+- Worst overshoot overall is still 1.23 %.
+- The per-phase DC allowance now takes the maximum over every conversion used.
+
+**N3: documented, not changed.** Folding the reset raise into the skip gives exactly the same position, `max(R + skip, ring_pos)`, because the raise only binds when it exceeds the wanted skip. I tried the fold and the mutant survived as equivalent, so I removed it. The module docs now explain why.
+- With a backlog above `H + 1` (any real device downtime), the start is aligned and `e = 0`. `reopen_scenario` now models 40 ms of downtime (`Rig::idle_ms`) and asserts `skip > 0` and `e_f == 0`.
+- With no downtime, the first error is in `[−(H + 2)/48, 0]` ms, also asserted. This is unavoidable because the ring cannot go back.
+
+**N4.** Dropped the "keep H−1 history in the ring" rule. Silent states and faults now skip the ring to `min(R, W)`. The docs explain that re-prime history survives anyway: Concealing and re-buffered Priming keep R below the ring, which stays at the ASRC's last `next_input()`.
+
+**N5.** `check_playout` now asserts `z ≤ r && r − z ≤ 1`: never late, at most one frame early.
+
+**N6. Memory** (inline, measured by the new `inline_state_sizes` test):
+- `GapList` 12,304 B
+- `PlcCore` 6,272 B (mostly its 256-entry pending array)
+- `SlotRenderer` 19,208 B inline in total
+
+The heap buffers are as before:
+- Asrc: about 35 / 133 / 525 KiB at max_block 480 / 1920 / 7680
+- RenderScratch: about the same again, once per render thread
+- KernelSet: 869 KiB at 48 kHz, 941 KiB at 44.1 kHz
+
+**Mutants this round** (`render::` unit tests plus the two integration files):
+- Caught: zero_from capped at the snapshot; pops past zero_from; B1 off; reset without `max(to, ring_pos)`; latches kept on entry/silence; skip with zero_from / on every entry / without the discard term; post_block at the pre-skip position; gaps multiplied; no one-frame guard; δ applied twice; no reset after a rebind.
+- Survived (equivalent): B1 allowing any shortfall.
+
+**SPEC gaps for the SPEC story.** Per Fable, numbers 1, 2, 3, 5 and the new 8 need SPEC changes; 4, 6 and 7 need none.
+1. §5.6.3 Start of Streaming (decision 6). The skip subtracts a same-block discard. There is no skip on Resumed, on FinalSegment, or on a Primed plan with zero_from.
+2. §5.5.3 Gap: state the latching rule. It latches once the fade start is within the block plus 2 frames, uses a one-frame guard, starts from the current level on late notice, and fades in positionally.
+3. §5.5.3: a play-out zero can land one frame before the first `P_k ≥ at` (latched f64 rounding). It is never late.
+5. §5.12 has no `render_faults` counter. A render fault is an instant cut, so TH-14 needs a fault exception.
+8. (new) `W_low` has no margin for δ. With δ > 0 the fade after a block that left exactly `W_low` needs up to a frame or two past W. So §5.5.1 and §5.5.3's "guarantees a full 2 ms fade" are false as worded. The renderer reads zeros past W for those last frames (gain ≤ 2/F). The SPEC should either state that or add a margin of about `ceil(δ_max·(B + F)) + 1` frames to `W_low`.
+
+Verification with `--locked`: fmt; clippy `-D warnings`; doc `-D warnings`; 449 tests passing in debug and in release.

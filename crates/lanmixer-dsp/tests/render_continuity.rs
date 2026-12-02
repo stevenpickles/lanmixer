@@ -121,21 +121,27 @@ fn straddles(rig: &Rig, blk: &BlockRec, k: usize) -> bool {
 }
 
 /// Largest deviation of a kernel phase's DC gain from 1.
-fn kernel_dc_dev(rig: &Rig) -> f64 {
-    let k = rig.kernels.get(rig.fs_in).unwrap();
-    (0..=256)
-        .map(|q| {
-            let s: f64 = k.row(q).unwrap().iter().map(|&c| f64::from(c)).sum();
-            (s - 1.0).abs()
-        })
-        .fold(0.0, f64::max)
+fn kernel_dc_dev() -> f64 {
+    // Every conversion the DC runs use (48 kHz and 44.1 kHz out; 48, 44.1
+    // and 96 kHz in).
+    let mut dev = 0.0f64;
+    for fs_out in [48_000, 44_100] {
+        for fs_in in [48_000, 44_100, 96_000] {
+            let k = lanmixer_dsp::asrc::AsrcKernel::new(fs_in, fs_out).unwrap();
+            for q in 0..=256 {
+                let s: f64 = k.row(q).unwrap().iter().map(|&c| f64::from(c)).sum();
+                dev = dev.max((s - 1.0).abs());
+            }
+        }
+    }
+    dev
 }
 
 /// TH-14 on DC audio: returns (largest step excess in clean windows over
 /// `1/F`, largest step-response overshoot where a window straddles zeroed
 /// input).
 fn th14_dc(rig: &Rig) -> (f64, f64) {
-    let dev = kernel_dc_dev(rig);
+    let dev = kernel_dc_dev();
     let mut excess = 0.0f64;
     let mut overshoot = 0.0f64;
     let mut prev: Option<(f64, bool)> = None;
@@ -215,9 +221,8 @@ fn th14_dc_across_scenarios() {
             }
             let (excess, overshoot) = th14_dc(&rig);
             eprintln!(
-                "B {b} {fs_in}->48000: DC step excess {excess:.3e}, overshoot {:.2} % (kernel DC dev {:.1e})",
+                "B {b} {fs_in}->48000: DC step excess {excess:.3e}, overshoot {:.2} %",
                 overshoot * 100.0,
-                kernel_dc_dev(&rig)
             );
             worst_overshoot = worst_overshoot.max(overshoot);
 
@@ -233,6 +238,51 @@ fn th14_dc_across_scenarios() {
                 worst_overshoot = worst_overshoot.max(o);
             }
         }
+    }
+    // Re-buffer, final segment, Stalled, reopen at another rate and a
+    // format change, on DC.
+    {
+        let mut rig = dc_rig(Config::default());
+        rig.run_ms(1500);
+        rig.burst_override = Some((10_000_000, 1_000_000));
+        assert!(rig.run_until(10, |r, _| r.cause == Some(Cause::Rebuffer)));
+        rig.eos_next(true);
+        rig.run_ms(150);
+        rig.burst_override = None;
+        rig.sending = true;
+        rig.run_ms(400);
+        rig.stall_ms(200);
+        rig.run_ms(500);
+        rig.reopen(44_100, 441);
+        rig.run_ms(400);
+        rig.format_change(96_000);
+        rig.fc = 96;
+        rig.run_ms(400);
+        rig.check_levels();
+        assert_eq!(rig.faults(), 0);
+        let causes: Vec<_> = rig.blocks.iter().filter_map(|b| b.rep.cause).collect();
+        for c in [
+            Cause::Rebuffer,
+            Cause::FinalSegment,
+            Cause::EndOfStream,
+            Cause::DebtLimit,
+            Cause::Primed,
+        ] {
+            assert!(causes.contains(&c), "{c:?} in {causes:?}");
+        }
+        // 96 kHz into the 44.1 kHz device: H = 70.
+        assert!(
+            rig.blocks
+                .iter()
+                .any(|b| b.rep.h == 70 && b.rep.cause == Some(Cause::Primed))
+        );
+        assert!(rig.blocks.iter().any(|b| b.reopened));
+        let (excess, overshoot) = th14_dc(&rig);
+        eprintln!(
+            "re-buffer/final segment/stall/reopen/format run: DC step excess {excess:.3e}, overshoot {:.2} %",
+            overshoot * 100.0
+        );
+        worst_overshoot = worst_overshoot.max(overshoot);
     }
     eprintln!(
         "worst step-response overshoot {:.2} %",

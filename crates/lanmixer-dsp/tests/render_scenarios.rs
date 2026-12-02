@@ -203,7 +203,8 @@ fn check_playout(rig: &Rig, at: u64, from_block: usize) -> usize {
     }
     let z = zero.expect("fade reached 0");
     let r = reach.expect("position reached at");
-    assert!(z.abs_diff(r) <= 1, "zero at {z}, P reaches at at {r}");
+    // Never late; at most one frame early (latched rounding).
+    assert!(z <= r && r - z <= 1, "zero at {z}, P reaches at at {r}");
     let f = rig.blocks[from_block].rep.fade_len as usize;
     for d in 1..=f {
         assert_eq!(rig.levels[z - d], d as u32, "play-out fade {d} before");
@@ -453,11 +454,12 @@ fn final_segment_after_a_rebuffer_plays_the_tail() {
     assert_eq!(rig.ren.telemetry().state, Some(StreamState::Idle));
 }
 
-fn reopen_scenario(fs_out: u32, b: usize) -> Rig {
+fn reopen_scenario(fs_out: u32, b: usize, downtime_ms: u64) -> Rig {
     let mut rig = Rig::new(Config::default());
     rig.run_ms(1500);
     assert!(rig.ren.clock().locked_once());
     let j = rig.blocks.len();
+    rig.idle_ms(downtime_ms);
     rig.reopen(fs_out, b);
     rig.run_ms(400);
     common(&rig);
@@ -477,6 +479,17 @@ fn reopen_scenario(fs_out: u32, b: usize) -> Rig {
     let pb = rig.blocks[p];
     assert!(pb.rep.asrc_reset.is_some());
     assert_eq!(pb.mode, Mode::Acquisition);
+    // The reset's raise to the ring index (`R + H + 1` after Streaming)
+    // is folded into the skip (Gate 2 N3). With a backlog above the
+    // raise, the first PI update sees zero error; without one, the ring
+    // cannot go back and the error is at most the raise.
+    if downtime_ms > 0 {
+        assert!(pb.rep.skip > 0.0, "{:?}", pb.rep);
+        assert!(pb.e_f.abs() < 1e-9, "e_f {} after reopen", pb.e_f);
+    } else {
+        let raise_ms = f64::from(pb.rep.h + 2) / 48.0;
+        assert!(pb.e_f <= 1e-9 && pb.e_f >= -raise_ms, "e_f {}", pb.e_f);
+    }
     for b in &rig.blocks[j..=p] {
         assert_eq!(b.rep.rho, nom);
     }
@@ -488,13 +501,15 @@ fn reopen_scenario(fs_out: u32, b: usize) -> Rig {
 
 #[test]
 fn device_reopen_at_the_same_rate_reprimes() {
-    let rig = reopen_scenario(48_000, 480);
+    let rig = reopen_scenario(48_000, 480, 0);
+    assert_eq!(rig.blocks.last().unwrap().rep.h, 32);
+    let rig = reopen_scenario(48_000, 480, 40);
     assert_eq!(rig.blocks.last().unwrap().rep.h, 32);
 }
 
 #[test]
 fn device_reopen_at_another_rate_reprimes() {
-    let rig = reopen_scenario(44_100, 441);
+    let rig = reopen_scenario(44_100, 441, 40);
     let last = rig.blocks.last().unwrap();
     assert_eq!((last.rep.h, last.rep.fade_len), (35, 88));
     assert!((last.rep.rho - 48_000.0 / 44_100.0).abs() < 48_000.0 / 44_100.0 * 2e-3);

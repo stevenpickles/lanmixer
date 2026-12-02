@@ -478,6 +478,14 @@ impl Rig {
         self.hold_until = Some(self.now() + ms * MS);
     }
 
+    /// No device for `ms`: datagrams keep arriving, nothing renders.
+    pub fn idle_ms(&mut self, ms: u64) {
+        self.t_block += ms as f64 * 1e6;
+        let t = self.now();
+        self.send_until(t);
+        self.deliver_until(t);
+    }
+
     /// The output device is reopened at `fs_out` with block `b`.
     pub fn reopen(&mut self, fs_out: u32, b: usize) {
         self.dll.on_device_open(fs_out);
