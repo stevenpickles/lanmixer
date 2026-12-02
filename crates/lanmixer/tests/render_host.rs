@@ -67,6 +67,8 @@ struct TapLog {
     blocks: AtomicU64,
     /// Blocks where FTZ/DAZ was not set or a subnormal product survived.
     not_flushed: AtomicU64,
+    /// `left` has capacity: record into it.
+    record: bool,
     /// Channel 0 of every frame.
     left: Mutex<Vec<f32>>,
 }
@@ -88,13 +90,18 @@ fn mock(fs: u32, block: u32, pacing: &Pacing, log: &Arc<TapLog>) -> Box<dyn Audi
     let log = Arc::clone(log);
     play.set_output_tap(Box::new(move |x, _| {
         log.blocks.fetch_add(1, Ordering::Relaxed);
-        let flushed =
-            denormals::is_enabled() && black_box(f32::MIN_POSITIVE) * black_box(0.5f32) == 0.0;
-        if !flushed {
+        // FTZ: a normal input with a subnormal result. DAZ: a subnormal
+        // input with a normal result (FTZ cannot mask it).
+        let ftz = (black_box(f32::MIN_POSITIVE) * black_box(0.5f32)).to_bits() == 0;
+        let daz = (black_box(f32::from_bits(0x007F_FFFF)) * black_box(4.0f32)).to_bits() == 0;
+        if !(denormals::is_enabled() && ftz && daz) {
             log.not_flushed.fetch_add(1, Ordering::Relaxed);
         }
-        // Capacity is reserved up front: no allocation on the tap.
-        if let Ok(mut left) = log.left.lock() {
+        // Capacity is reserved up front: no allocation on the tap. A log
+        // with no capacity records nothing and takes no lock.
+        if log.record
+            && let Ok(mut left) = log.left.lock()
+        {
             let room = left.capacity() - left.len();
             left.extend(x.as_chunks::<2>().0.iter().take(room).map(|f| f[0]));
         }
@@ -104,6 +111,7 @@ fn mock(fs: u32, block: u32, pacing: &Pacing, log: &Arc<TapLog>) -> Box<dyn Audi
 
 fn tap_log(capacity: usize) -> Arc<TapLog> {
     Arc::new(TapLog {
+        record: capacity > 0,
         left: Mutex::new(Vec::with_capacity(capacity)),
         ..TapLog::default()
     })

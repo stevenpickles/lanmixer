@@ -214,27 +214,27 @@ impl RenderHost {
     /// See [`OpenError`]. On any error the stream is dropped and, except
     /// for [`OpenError::AlreadyOpen`], the host is in the no-device state
     /// with its `Mixer` (after a failed start, [`Mixer::on_device_lost`]
-    /// has run again, so `device_open` is false).
+    /// has run again, so `device_open` is false; between
+    /// [`Mixer::on_device_open`] and the failed `start` it was briefly
+    /// true, with no block rendered).
     pub fn open(&mut self, mut stream: Box<dyn AudioPlayback>) -> Result<(), OpenError> {
-        let mut mixer = match self.state.take() {
-            Some(State::NoDevice(m)) => m,
-            other => {
-                self.state = other;
-                return Err(OpenError::AlreadyOpen);
-            }
+        // Everything that can fail or allocate runs before the Mixer is
+        // taken out of `state`, so a panic there cannot lose it.
+        let Some(current) = self.mixer() else {
+            return Err(OpenError::AlreadyOpen);
         };
-        if let Err(e) = validate(stream.as_ref()) {
-            self.state = Some(State::NoDevice(mixer));
-            return Err(e);
-        }
+        validate(stream.as_ref())?;
         let format = stream.format();
         let fs = format.sample_rate;
-        let kernels = match mixer.kernels() {
+        let kernels = match current.kernels() {
             Some(k) if k.fs_out() == fs => k.clone(),
             _ => {
                 self.kernel_builds += 1;
                 KernelSet::new(fs)
             }
+        };
+        let Some(State::NoDevice(mut mixer)) = self.state.take() else {
+            unreachable_state()
         };
         // The previous set is dropped here, on the host thread.
         drop(mixer.on_device_open(fs, usize::from(format.channels), kernels));
@@ -350,6 +350,12 @@ fn close(
 /// The `Mixer` from the hand-off channel. The callback has been dropped
 /// by now (the `stop` / `Drop` / failed-`start` contract of
 /// [`AudioPlayback`]), and its `Drop` always sends the `Mixer`.
+///
+/// `Empty` means the backend broke that contract and the callback is still
+/// alive. The host panics here; when the backend later drops the callback,
+/// its `try_send` fails (this receiver is gone by then) and the `Mixer` is
+/// dropped wherever the backend drops the callback, possibly on the audio
+/// thread. Only a contract-breaking backend can reach that.
 fn take_home(home: &Receiver<Box<Mixer>>) -> Box<Mixer> {
     match home.try_recv() {
         Ok(m) => m,

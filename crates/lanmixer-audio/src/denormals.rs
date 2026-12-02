@@ -14,13 +14,28 @@
 //! | other | none | [`enable`] does nothing, [`is_enabled`] is false |
 //!
 //! The registers are read and written with `core::arch::asm!`; this module
-//! holds the crate's only `unsafe` blocks. The deprecated
-//! `_mm_getcsr`/`_mm_setcsr` intrinsics are not used.
+//! holds the crate's only `unsafe` blocks.
 //!
-//! The setting is per thread and stays set after the callback returns.
-//! Only subnormal operands and results change (they become zero), which
-//! is the intended numerics of the render path; no memory safety depends
-//! on floating-point results anywhere in lanmixer.
+//! # Deliberate deviation from Rust's floating-point model
+//!
+//! Rust assumes every thread runs with the default floating-point
+//! environment. Its documentation (`_mm_setcsr`) states that changing the
+//! denormal or rounding-mode flags is immediate undefined behaviour, and
+//! the MXCSR control bits are callee-saved under the Win64 and SysV ABIs.
+//! Using `asm!` instead of the deprecated intrinsics does **not** avoid
+//! this: [`enable`] is a deliberate deviation from Rust's rules.
+//!
+//! It is accepted (project owner decision, 2026-12-01, story 5380bb;
+//! PLAN §6 item 17) because flushing subnormals on the render thread is
+//! standard real-time audio practice and SPEC §5.2 requires it. The
+//! practical exposure: the compiler may fold constant expressions that
+//! involve subnormals at compile time with IEEE semantics, so such a
+//! result can differ from what the same expression gives at run time
+//! (zero). No memory safety in lanmixer depends on floating-point results.
+//!
+//! The flags are left set on the callback thread after the callback
+//! returns, intentionally: the render path is the thread's only job, and
+//! the next callback needs them again.
 //!
 //! The aarch64 path is compiled and tested only by the `macos-nightly` CI
 //! job.
@@ -73,10 +88,15 @@ mod imp {
         // returned with FTZ and DAZ or-ed in: every reserved bit keeps the
         // value the CPU reported, so the load cannot fault (#GP is raised
         // only for set reserved bits; DAZ is supported by every x86-64
-        // CPU). Only the flush behaviour of SSE/AVX arithmetic on this
-        // thread changes: subnormal operands and results become zero,
-        // which is the documented intent and affects no memory safety.
-        // Exception masks and the rounding mode are unchanged.
+        // CPU). Exception masks and the rounding mode are unchanged.
+        // Setting FTZ/DAZ is, by Rust's rules, a change of the assumed
+        // floating-point environment and therefore UB, and the bits are
+        // callee-saved but deliberately left set on return. This is the
+        // accepted deviation documented in the module docs (owner
+        // decision, SPEC §5.2, PLAN §6 item 17): standard real-time audio
+        // practice, whose practical exposure is that compile-time folding
+        // of subnormal constants may differ from the flushed run-time
+        // result. No memory safety depends on floating-point results.
         unsafe {
             asm!("ldmxcsr [{p}]", p = in(reg) p, options(nostack, preserves_flags, readonly));
         }
@@ -115,11 +135,16 @@ mod imp {
     fn write(fpcr: u64) {
         // SAFETY: `msr fpcr` is permitted at EL0. `fpcr` is the value
         // `read` returned with FZ or-ed in, so every other field (rounding
-        // mode, trap enables, reserved bits) keeps its current value. Only
-        // the flush behaviour of floating-point arithmetic on this thread
-        // changes: subnormal operands and results become zero, which is
-        // the documented intent and affects no memory safety. It touches
-        // no memory, no stack and no NZCV flag.
+        // mode, trap enables, reserved bits) keeps its current value. It
+        // touches no memory, no stack and no NZCV flag. Setting FZ is, by
+        // Rust's rules, a change of the assumed floating-point environment
+        // and therefore UB, and it is deliberately left set on return.
+        // This is the accepted deviation documented in the module docs
+        // (owner decision, SPEC §5.2, PLAN §6 item 17): standard real-time
+        // audio practice, whose practical exposure is that compile-time
+        // folding of subnormal constants may differ from the flushed
+        // run-time result. No memory safety depends on floating-point
+        // results.
         unsafe {
             asm!("msr fpcr, {}", in(reg) fpcr, options(nomem, nostack, preserves_flags));
         }
@@ -151,22 +176,33 @@ mod tests {
     use super::{enable, is_enabled};
     use std::hint::black_box;
 
+    /// Bits of a normal input times 0.5 whose result is subnormal: 0 only
+    /// with FTZ (the input is normal, so DAZ cannot zero it). `to_bits`
+    /// also rejects `-0.0` and any non-zero result.
+    fn ftz_product() -> u32 {
+        (black_box(f32::MIN_POSITIVE) * 0.5).to_bits()
+    }
+
+    /// Bits of the largest subnormal times 4.0: the result is normal, so
+    /// FTZ cannot flush it; it is 0 only with DAZ (FZ on inputs on
+    /// aarch64).
+    fn daz_product() -> u32 {
+        (black_box(f32::from_bits(0x007F_FFFF)) * black_box(4.0f32)).to_bits()
+    }
+
     /// Runs on a fresh thread so the test runner's thread keeps its
     /// default floating-point environment.
     #[test]
     fn enable_sets_ftz_and_daz_on_a_fresh_thread() {
         std::thread::spawn(|| {
             assert!(!is_enabled(), "a new thread starts with IEEE subnormals");
-            let half = black_box(f32::MIN_POSITIVE) * 0.5;
-            assert!(half > 0.0, "subnormal result kept before enable");
+            assert_ne!(ftz_product(), 0, "subnormal result kept before enable");
+            assert_ne!(daz_product(), 0, "subnormal input kept before enable");
             enable();
             if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
                 assert!(is_enabled());
-                assert_eq!(black_box(f32::MIN_POSITIVE) * 0.5, 0.0, "FTZ");
-                // DAZ (x86-64) / FZ on inputs (aarch64): a subnormal
-                // operand reads as zero.
-                let sub = black_box(f32::from_bits(1));
-                assert_eq!(sub * black_box(2.0f32), 0.0, "DAZ");
+                assert_eq!(ftz_product(), 0, "FTZ");
+                assert_eq!(daz_product(), 0, "DAZ");
                 enable();
                 assert!(is_enabled(), "idempotent");
             } else {

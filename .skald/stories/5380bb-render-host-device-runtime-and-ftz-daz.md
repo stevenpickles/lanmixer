@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["c2fa21"]
 assignee: "opus-host"
 created_at: "2026-12-02T03:00:34Z"
-updated_at: "2026-12-02T04:53:40Z"
+updated_at: "2026-12-02T11:38:13Z"
 ---
 ## Requirements
 
@@ -104,3 +104,23 @@ Notes
 
 ## [opus-spec4] 2026-12-02 04:39 UTC
 From ac71ec (SPEC follow-ups from Mixer review): SPEC now states the render host's contract normatively. (1) §5.2: FTZ/DAZ are set by the render host's callback wrapper at the top of EVERY device callback, before Mixer::process (lanmixer_audio::denormals); lanmixer-dsp never sets them. (2) §6.1 + Appendix B.1 (row closed): a device period above floor(0.040 x fs_out) frames is rejected at open and the host stays without a device (service loop); the mixer still splits longer callbacks at MIXER_MAX_BLOCK = 7680 frames. No change to the acceptance already in this story.
+
+## [steven] 2026-12-02 11:38 UTC · decision
+HUMAN DECISION (2026-12-01): accept FTZ/DAZ in the render callback as SPEC §5.2 requires. Rust assumes the default floating-point environment (the `_mm_setcsr` docs call changing the denormal or rounding flags immediate UB), and MXCSR control bits are callee-saved under the Win64 and SysV ABIs. `lanmixer_audio::denormals` deviates from this deliberately: `asm!` sets MXCSR FTZ/DAZ (x86-64) or FPCR.FZ (aarch64) and leaves the flags set on the callback thread, on purpose. It is accepted as industry practice for real-time audio. The practical exposure is that compile-time folding of subnormal constants may differ from the flushed run-time result. This is the project's first `unsafe`; it is recorded in the module docs, the SAFETY comments and PLAN §6 item 17.
+
+## [opus-host] 2026-12-02 11:38 UTC · handoff
+Gate 2 round 1 fixes (opus-host), PR #68. Merged origin/dev first (9fbf9e0, clean).
+
+BLOCKING
+- B1: the denormals tests now tell the two bits apart. The FTZ check is `(black_box(f32::MIN_POSITIVE) * 0.5).to_bits() == 0`. The DAZ check is `(black_box(f32::from_bits(0x007F_FFFF)) * black_box(4.0)).to_bits() == 0`: without DAZ the result is normal, so FTZ cannot mask it. The unit test also asserts both values are non-zero before `enable()`. The tap in `tests/render_host.rs` uses the same `to_bits()` form for both checks. Mutants `FTZ = 1 << 14` and `DAZ = 1 << 5` each now fail the denormals unit test and both FTZ tests in render_host.
+- B2: the module docs have a new section, "Deliberate deviation from Rust's floating-point model". It covers Rust's UB statement, that MXCSR control bits are callee-saved, and that `asm!` does not avoid the UB. It gives the reasons for accepting it (owner decision, SPEC §5.2, real-time audio practice) and the practical exposure (compile-time folding of subnormals). It also says the flags are left set on the callback thread on purpose. Both `write` SAFETY comments say the same. The misleading line about the deprecated intrinsics is gone. The decision is recorded as a `steven` note. PLAN §6 has a new item 17.
+
+NON-BLOCKING
+- N2: `open` now validates and builds or clones the kernels while the Mixer is still in `state`, by borrowing it through `mixer()`. It takes the Mixer out only after that, so a panic during the build cannot lose it.
+- N3: the `take_home` docs now cover the `Empty` case. The still-live callback's later `try_send` fails and the Mixer drops wherever the backend drops the callback. Only a backend that breaks the contract reaches this.
+- N4: the `open` docs now say that when `start` fails, `device_open` was briefly true between `on_device_open` and the failure, with no block rendered.
+- N5: the test tap takes no lock when the log has no capacity (`TapLog::record`).
+
+Mutants (all killed; script runs the `lanmixer-audio` and `lanmixer` lib tests plus `render_host`): FTZ bit 14, DAZ bit 5, `enable` dropped, any period accepted, KernelSet rebuilt at the same fs_out, Mixer dropped instead of sent home.
+
+Verified with `--locked`: fmt, clippy `-D warnings`, test in debug and release, doc `-D warnings`.
