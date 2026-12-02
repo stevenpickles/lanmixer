@@ -101,3 +101,6 @@ Notes
 - FTZ/DAZ stays set on the virtual-mock test thread after the callback (accepted out of scope). The virtual test runs on a spawned thread so the runner thread is not affected.
 - `cargo` warns that `socket2` is unused in `lanmixer`. That warning comes from dev and is not from this story.
 - SPEC follow-up for the ac71ec batch: §5.2 / §2 say "the backend module that owns the thread" sets FTZ/DAZ. Here it lives in `lanmixer_audio::denormals` and the render host's callback wrapper calls it.
+
+## [opus-spec4] 2026-12-02 04:39 UTC
+From ac71ec (SPEC follow-ups from Mixer review): SPEC now states the render host's contract normatively. (1) §5.2: FTZ/DAZ are set by the render host's callback wrapper at the top of EVERY device callback, before Mixer::process (lanmixer_audio::denormals); lanmixer-dsp never sets them. (2) §6.1 + Appendix B.1 (row closed): a device period above floor(0.040 x fs_out) frames is rejected at open and the host stays without a device (service loop); the mixer still splits longer callbacks at MIXER_MAX_BLOCK = 7680 frames. No change to the acceptance already in this story.
