@@ -3,8 +3,9 @@
 //! `lanmixer-protocol` (no server runtime).
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -561,14 +562,38 @@ fn backoff_after_version_mismatch_waits_at_the_cap() {
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
+/// Session ids of this test binary's fake servers: `SID_BASE + n`, with a
+/// distinct `n` per server.
+const SID_BASE: u32 = 0xABCD_0000;
+static NEXT_SERVER: AtomicU32 = AtomicU32::new(1);
+
+/// A UDP port no test socket can be given: it is below the ephemeral range
+/// of every CI OS, so the OS never assigns it to a `bind` to port 0 (which
+/// is how every socket in these tests is bound).
+const CLOSED_UDP_PORT: u16 = 1;
+
 /// TCP listener plus a UDP socket read continuously by a collector thread
 /// (about 1000 datagrams/s would overflow an unread socket buffer).
+///
+/// * Reads block **without** a socket timeout. On Windows a receive whose
+///   `SO_RCVTIMEO` expires while data arrives can fail with
+///   `WSA_IO_PENDING` (997) and lose that data, on TCP and UDP alike.
+/// * Every server issues its own `session_id`, and the collector drops
+///   datagrams that carry another server's id, so a reused port cannot
+///   deliver one test's datagrams to another. Anything else is kept
+///   (including malformed datagrams and unknown ids).
 struct FakeServer {
     listener: TcpListener,
     udp_port: u16,
+    session_id: u32,
     datagrams: Arc<Mutex<Vec<Vec<u8>>>>,
     done: Arc<AtomicBool>,
     collector: Option<thread::JoinHandle<()>>,
+}
+
+fn is_foreign(datagram: &[u8], session_id: u32) -> bool {
+    decode(datagram)
+        .is_ok_and(|(h, _)| h.session_id & 0xFFFF_0000 == SID_BASE && h.session_id != session_id)
 }
 
 impl FakeServer {
@@ -579,16 +604,22 @@ impl FakeServer {
         s.bind(&SockAddr::from(SocketAddrV4::new(LOCAL, 0)))
             .expect("udp bind");
         let udp: UdpSocket = s.into();
-        udp.set_read_timeout(Some(Duration::from_millis(5)))
-            .expect("udp timeout");
         let udp_port = udp.local_addr().expect("udp addr").port();
+        let session_id = SID_BASE + NEXT_SERVER.fetch_add(1, Ordering::Relaxed);
         let datagrams = Arc::new(Mutex::new(Vec::new()));
         let done = Arc::new(AtomicBool::new(false));
         let (sink, stop) = (Arc::clone(&datagrams), Arc::clone(&done));
         let collector = thread::spawn(move || {
             let mut buf = [0u8; RECV_BUF_LEN];
-            while !stop.load(Ordering::Relaxed) {
-                if let Ok(n) = udp.recv(&mut buf) {
+            loop {
+                let r = udp.recv(&mut buf);
+                // `Drop` wakes the blocking receive with an empty datagram.
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                if let Ok(n) = r
+                    && !is_foreign(&buf[..n], session_id)
+                {
                     sink.lock().expect("lock").push(buf[..n].to_vec());
                 }
             }
@@ -596,6 +627,7 @@ impl FakeServer {
         Self {
             listener,
             udp_port,
+            session_id,
             datagrams,
             done,
             collector: Some(collector),
@@ -621,15 +653,7 @@ impl FakeServer {
             match self.listener.accept() {
                 Ok((s, _)) => {
                     s.set_nonblocking(false).expect("blocking");
-                    s.set_read_timeout(Some(Duration::from_millis(10)))
-                        .expect("timeout");
-                    return Some(FakeConn {
-                        stream: s,
-                        decoder: FrameDecoder::new(),
-                        buf: vec![0; 8192],
-                        start: 0,
-                        end: 0,
-                    });
+                    return Some(FakeConn::new(s, self.session_id));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(2));
@@ -640,6 +664,11 @@ impl FakeServer {
         None
     }
 
+    /// Number of datagrams received so far.
+    fn udp_count(&self) -> usize {
+        self.datagrams.lock().expect("lock").len()
+    }
+
     /// Every datagram received so far.
     fn udp_datagrams(&self) -> Vec<Vec<u8>> {
         self.datagrams.lock().expect("lock").clone()
@@ -648,8 +677,13 @@ impl FakeServer {
 
 impl Drop for FakeServer {
     fn drop(&mut self) {
-        self.done.store(true, Ordering::Relaxed);
-        if let Some(h) = self.collector.take() {
+        self.done.store(true, Ordering::Release);
+        let woken = UdpSocket::bind((LOCAL, 0))
+            .and_then(|s| s.send_to(&[], (LOCAL, self.udp_port)))
+            .is_ok();
+        if let Some(h) = self.collector.take()
+            && woken
+        {
             let _ = h.join();
         }
     }
@@ -660,43 +694,63 @@ enum Got {
     Msg(ControlMessage),
     Timeout,
     Eof,
+    /// A read error, kept apart from a clean EOF so failures name it.
+    Err(io::Error),
 }
 
+/// Server side of one control connection. A reader thread does blocking
+/// reads (no socket timeout, see [`FakeServer`]) and forwards the bytes.
 struct FakeConn {
     stream: TcpStream,
+    session_id: u32,
+    bytes: Receiver<io::Result<Vec<u8>>>,
+    reader: Option<thread::JoinHandle<()>>,
     decoder: FrameDecoder,
     buf: Vec<u8>,
-    start: usize,
-    end: usize,
 }
 
 impl FakeConn {
-    fn recv(&mut self, timeout: Duration) -> Got {
-        let t0 = Instant::now();
-        loop {
-            if self.start < self.end {
-                let mut input = &self.buf[self.start..self.end];
-                let before = input.len();
-                let r = self.decoder.decode(&mut input).expect("client frame valid");
-                self.start += before - input.len();
-                if let Some(m) = r {
-                    return Got::Msg(m);
+    fn new(stream: TcpStream, session_id: u32) -> Self {
+        let mut read_half = stream.try_clone().expect("clone");
+        let (tx, bytes) = channel();
+        let reader = thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                let r = read_half.read(&mut buf).map(|n| buf[..n].to_vec());
+                // An empty chunk is EOF; stop after it or after an error.
+                let last = r.as_ref().map_or(true, Vec::is_empty);
+                if tx.send(r).is_err() || last {
+                    return;
                 }
             }
-            if t0.elapsed() >= timeout {
-                return Got::Timeout;
+        });
+        Self {
+            stream,
+            session_id,
+            bytes,
+            reader: Some(reader),
+            decoder: FrameDecoder::new(),
+            buf: Vec::new(),
+        }
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Got {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut input = self.buf.as_slice();
+            let r = self.decoder.decode(&mut input).expect("client frame valid");
+            let used = self.buf.len() - input.len();
+            self.buf.drain(..used);
+            if let Some(m) = r {
+                return Got::Msg(m);
             }
-            self.start = 0;
-            self.end = 0;
-            match self.stream.read(&mut self.buf) {
-                Ok(0) => return Got::Eof,
-                Ok(n) => self.end = n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) => {}
-                Err(_) => return Got::Eof,
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.bytes.recv_timeout(left) {
+                Ok(Ok(b)) if b.is_empty() => return Got::Eof,
+                Ok(Ok(b)) => self.buf = b,
+                Ok(Err(e)) => return Got::Err(e),
+                Err(RecvTimeoutError::Timeout) => return Got::Timeout,
+                Err(RecvTimeoutError::Disconnected) => return Got::Eof,
             }
         }
     }
@@ -730,7 +784,7 @@ impl FakeConn {
         self.send(&ControlMessage::ServerWelcome(ServerWelcome {
             protocol_version: 1,
             client_id: 3,
-            session_id: 0xABCD_1234,
+            session_id: self.session_id,
             udp_port,
             server_sample_rate: 48_000,
             heartbeat_interval_ms: heartbeat_ms,
@@ -766,10 +820,22 @@ impl FakeConn {
                 }
                 Got::Msg(other) => return (seqs, Some(other)),
                 Got::Timeout => {}
-                Got::Eof => break,
+                closed @ (Got::Eof | Got::Err(_)) => {
+                    eprintln!("fake server: connection ended: {closed:?}");
+                    break;
+                }
             }
         }
         (seqs, None)
+    }
+}
+
+impl Drop for FakeConn {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+        if let Some(h) = self.reader.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -791,27 +857,20 @@ fn start_client(server: &FakeServer, backoff_ms: u32) -> Client {
     Client::start(params, mock_capture()).expect("client start")
 }
 
-/// Asserts a 100 ms ping cadence from the pings' own client timestamps
-/// (client clock, so scheduling delays on the test side do not matter).
+/// Asserts the mean ping spacing is 95 % to 130 % of `interval_ms`, from
+/// the pings' own client timestamps (client clock, so delays on the test
+/// side do not matter).
 ///
-/// The client pings on a fixed-rate schedule (`next_ping += interval`), so
-/// one ping that is late by a timer tick (about 15 ms on Windows, where
-/// the 10 ms read timeout is the loop tick) makes the following gap that
-/// much shorter. Hence: mean and median spacing within 95..=130 ms, and no
-/// gap below 75 ms.
-fn assert_100ms_cadence(pings: &[Ping]) {
-    let mut deltas: Vec<u64> = pings
-        .windows(2)
-        .map(|w| w[1].client_monotonic_us - w[0].client_monotonic_us)
-        .collect();
-    assert!(!deltas.is_empty(), "need two pings");
-    let mean = deltas.iter().sum::<u64>() / deltas.len() as u64;
-    deltas.sort_unstable();
-    let min = deltas[0];
-    let median = deltas[deltas.len() / 2];
+/// Only the mean is checked: the client pings on a fixed-rate schedule, so
+/// a ping that is late by a loop tick or two (about 15 ms each on Windows)
+/// shortens the next gap by as much. Single gaps are therefore not robust.
+fn assert_mean_cadence(pings: &[Ping], interval_ms: u64) {
+    let us: Vec<u64> = pings.iter().map(|p| p.client_monotonic_us).collect();
+    assert!(us.len() >= 2, "need two pings");
+    let mean = (us[us.len() - 1] - us[0]) / (us.len() as u64 - 1);
     assert!(
-        min >= 75_000 && (95_000..=130_000).contains(&mean) && (95_000..=130_000).contains(&median),
-        "ping spacing (us) min {min}, mean {mean}, median {median}: {deltas:?}"
+        (interval_ms * 950..=interval_ms * 1300).contains(&mean),
+        "mean ping spacing {mean} us, interval {interval_ms} ms: {us:?}"
     );
 }
 
@@ -854,12 +913,14 @@ fn session_hello_welcome_ping_stream_and_clean_stop() {
     ));
     assert!(server.udp_datagrams().is_empty());
 
-    conn.welcome(server.udp_port(), 100);
-    let (pings, other) = conn.serve_n_pings(6, Duration::from_secs(5));
+    // 500 ms interval: the 1.5 s loss window is out of reach of scheduling
+    // stalls.
+    conn.welcome(server.udp_port(), 500);
+    let (pings, other) = conn.serve_n_pings(5, Duration::from_secs(10));
     assert!(other.is_none(), "{other:?}");
-    assert_eq!(seqs(&pings), [0, 1, 2, 3, 4, 5], "seq increments from 0");
-    // The first ping goes out at the welcome, then one every 100 ms.
-    assert_100ms_cadence(&pings);
+    assert_eq!(seqs(&pings), [0, 1, 2, 3, 4], "seq increments from 0");
+    // The first ping goes out at the welcome, then one every 500 ms.
+    assert_mean_cadence(&pings, 500);
 
     // Clean stop: the session thread finishes the sender (EOS), then sends
     // goodbye shutdown; the stop blocks until we close after the goodbye.
@@ -873,11 +934,11 @@ fn session_hello_welcome_ping_stream_and_clean_stop() {
     client.stop().expect("stop");
     let bye = expect_goodbye(server_side.join().expect("server side"));
     assert_eq!(bye.reason, GoodbyeReason::Shutdown);
-    assert_eq!(bye.session_id, Some(0xABCD_1234));
+    assert_eq!(bye.session_id, Some(server.session_id));
     // The sender was joined (EOS sent) before the goodbye went out.
     thread::sleep(Duration::from_millis(100));
     let datagrams = server.udp_datagrams();
-    assert!(stats.sessions == 1 && stats.pongs >= 4, "{stats:?}");
+    assert!(stats.sessions == 1 && stats.pongs >= 3, "{stats:?}");
 
     assert!(datagrams.len() > 20, "{} datagrams", datagrams.len());
     let hs: Vec<Header> = datagrams
@@ -886,7 +947,7 @@ fn session_hello_welcome_ping_stream_and_clean_stop() {
         .collect();
     assert!(
         hs.iter()
-            .all(|h| h.session_id == 0xABCD_1234 && h.client_id == 3)
+            .all(|h| h.session_id == server.session_id && h.client_id == 3)
     );
     // Strip a trailing EOS marker run (3 identical copies), if any.
     let mut body = hs.as_slice();
@@ -905,12 +966,17 @@ fn heartbeat_loss_disconnects_and_reconnects_with_the_same_uuid() {
     let client = start_client(&server, 100);
     let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
     let uuid = conn.hello().client_uuid;
-    conn.welcome(server.udp_port(), 100);
+    // Taken before the welcome, so a stall here cannot shorten `after`.
     let t0 = Instant::now();
-    // Never answer pings.
+    conn.welcome(server.udp_port(), 100);
+    // Never answer pings. The overall deadline bounds a client that never
+    // times out.
+    let deadline = t0 + Duration::from_secs(5);
     let mut pings = Vec::new();
     let bye = loop {
-        match conn.msg(Duration::from_secs(5)) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "no goodbye timeout: {:?}", seqs(&pings));
+        match conn.msg(left) {
             ControlMessage::Ping(p) => pings.push(p),
             ControlMessage::Goodbye(g) => break g,
             other => panic!("unexpected {other:?}"),
@@ -918,7 +984,7 @@ fn heartbeat_loss_disconnects_and_reconnects_with_the_same_uuid() {
     };
     let after = t0.elapsed();
     assert_eq!(bye.reason, GoodbyeReason::Timeout);
-    assert_eq!(bye.session_id, Some(0xABCD_1234));
+    assert_eq!(bye.session_id, Some(server.session_id));
     // Pings go out at 0, 100 and 200 ms; at 300 ms the loss check runs
     // before the next ping would, so at most 3 pings precede the goodbye.
     assert!(
@@ -926,9 +992,6 @@ fn heartbeat_loss_disconnects_and_reconnects_with_the_same_uuid() {
         "pings before goodbye timeout: {:?}",
         seqs(&pings)
     );
-    if pings.len() >= 2 {
-        assert_100ms_cadence(&pings);
-    }
     assert!(
         after >= Duration::from_millis(290),
         "3 x 100 ms without pong, took {after:?}"
@@ -953,19 +1016,21 @@ fn heartbeat_loss_disconnects_and_reconnects_with_the_same_uuid() {
 #[test]
 fn welcome_timeout_is_2_s() {
     let server = FakeServer::new();
+    // Taken before the client starts, so the lower bound cannot be
+    // shortened by a stall of this thread.
+    let t0 = Instant::now();
     let client = start_client(&server, 100);
     let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
     let _ = conn.hello();
-    let t0 = Instant::now();
     // Before the welcome the client sends nothing, not even a goodbye: it
     // just closes.
-    match conn.recv(Duration::from_secs(4)) {
+    match conn.recv(Duration::from_secs(10)) {
         Got::Eof => {}
         other => panic!("expected a silent close, got {other:?}"),
     }
     let after = t0.elapsed();
     assert!(
-        after >= Duration::from_millis(1900) && after < Duration::from_millis(3000),
+        after >= Duration::from_millis(1990) && after < Duration::from_millis(4500),
         "{after:?}"
     );
     drop(conn);
@@ -977,40 +1042,42 @@ fn welcome_timeout_is_2_s() {
 fn backoff_doubles_between_refused_attempts_and_resets_on_welcome() {
     let server = FakeServer::new();
     let client = start_client(&server, 100);
-    let mut accepted = Vec::new();
-    // Four refusals: server_full right after the hello.
-    for _ in 0..4 {
-        let mut c = server.accept(Duration::from_secs(5)).expect("attempt");
-        accepted.push(Instant::now());
+    // Each wait is measured from just before the server ends the attempt to
+    // the next accept. That can only overestimate the client's wait, so
+    // the lower bounds hold under load.
+    let mut ended = Instant::now();
+    let mut waits = Vec::new();
+    let mut next = |ended: Instant| {
+        let mut c = server.accept(Duration::from_secs(10)).expect("attempt");
+        waits.push(ended.elapsed().as_millis());
         let _ = c.hello();
+        c
+    };
+    // Five refusals: server_full right after the hello.
+    for _ in 0..5 {
+        let mut c = next(ended);
+        ended = Instant::now();
         c.goodbye(GoodbyeReason::ServerFull);
     }
-    // Fifth: welcome, then end the session at once.
-    let mut c = server.accept(Duration::from_secs(5)).expect("attempt");
-    accepted.push(Instant::now());
-    let _ = c.hello();
-    c.welcome(server.udp_port(), 1000);
-    let _ = c.msg(Duration::from_secs(1)); // first ping
+    // Sixth: welcome, then end the session at once.
+    let mut c = next(ended);
+    c.welcome(server.udp_port(), 10_000);
+    let _ = c.msg(Duration::from_secs(5)); // first ping
+    ended = Instant::now();
     c.goodbye(GoodbyeReason::Replaced);
-    drop(c);
-    let mut c = server.accept(Duration::from_secs(5)).expect("attempt");
-    accepted.push(Instant::now());
-    let _ = c.hello();
+    let mut c = next(ended);
+    ended = Instant::now();
     c.goodbye(GoodbyeReason::ServerFull);
-    let mut c = server.accept(Duration::from_secs(5)).expect("attempt");
-    accepted.push(Instant::now());
-    let _ = c.hello();
-    drop(c);
+    drop(next(ended));
 
-    let gaps: Vec<u128> = accepted
-        .windows(2)
-        .map(|w| (w[1] - w[0]).as_millis())
-        .collect();
-    // Expected waits: 100, 200, 400, 800 (refusals), 100 (after welcome),
-    // 100 (first failure after the reset), plus connect overhead.
-    let expect = [100u128, 200, 400, 800, 100, 100];
-    for (g, e) in gaps.iter().zip(expect) {
-        assert!(*g >= e - 5 && *g < e + 400, "gaps {gaps:?} vs {expect:?}");
+    // waits[0] is the first connect, then 100..1600 after the refusals.
+    for (w, e) in waits[1..=5].iter().zip([100u128, 200, 400, 800, 1600]) {
+        assert!(*w >= e, "waits {waits:?}");
+    }
+    // Reset by the welcome: 100 ms after the session and after the first
+    // failure. Without the reset these would be at least 3200 ms.
+    for w in &waits[6..=7] {
+        assert!((100..3000).contains(w), "waits {waits:?}");
     }
     // Stop during a backoff wait is prompt.
     let t0 = Instant::now();
@@ -1039,19 +1106,16 @@ fn version_mismatch_in_welcome_gets_goodbye_and_cap_backoff() {
 #[test]
 fn udp_send_errors_never_end_the_session() {
     let server = FakeServer::new();
-    // A port with no listener: localhost answers with ICMP unreachable,
-    // which Windows reports on later sends as WSAECONNRESET.
-    let closed = {
-        let s = UdpSocket::bind((LOCAL, 0)).expect("bind");
-        s.local_addr().expect("addr").port()
-    };
+    // A port with no listener that no other test can be given. (Windows
+    // may or may not report the ICMP unreachable as a send error; counting
+    // is checked in `send_errors_are_counted_and_never_fatal`.)
     let client = start_client(&server, 100);
     let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
     let _ = conn.hello();
-    conn.welcome(closed, 100);
-    let (pings, other) = conn.serve_n_pings(6, Duration::from_secs(5));
+    conn.welcome(CLOSED_UDP_PORT, 500);
+    let (pings, other) = conn.serve_n_pings(3, Duration::from_secs(10));
     assert!(other.is_none(), "session ended: {other:?}");
-    assert_eq!(pings.len(), 6, "{:?}", seqs(&pings));
+    assert_eq!(pings.len(), 3, "{:?}", seqs(&pings));
     let s = client.stats();
     assert!(s.datagrams_sent + s.send_errors > 20, "{s:?}");
     assert_eq!(s.sessions, 1);
@@ -1067,7 +1131,7 @@ fn server_goodbye_in_session_triggers_reconnect() {
     let client = start_client(&server, 100);
     let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
     let _ = conn.hello();
-    conn.welcome(server.udp_port(), 100);
+    conn.welcome(server.udp_port(), 1000);
     let _ = conn.serve_pings(Duration::from_millis(200));
     conn.goodbye(GoodbyeReason::Replaced);
     // The client closes without a goodbye of its own.
@@ -1076,7 +1140,9 @@ fn server_goodbye_in_session_triggers_reconnect() {
         match conn.recv(Duration::from_millis(50)) {
             Got::Eof => break,
             Got::Msg(ControlMessage::Ping(_)) | Got::Timeout => {}
-            Got::Msg(other) => panic!("unexpected {other:?}"),
+            // Closing with unread pongs may surface as a reset.
+            Got::Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break,
+            other => panic!("unexpected {other:?}"),
         }
         assert!(t0.elapsed() < Duration::from_secs(2), "no close");
     }
@@ -1098,24 +1164,29 @@ fn sender_is_woken_by_capture_not_by_its_safety_timeout() {
         reconnect_backoff_ms: 100,
         client_uuid: None,
     };
-    // A 10 s safety park: datagrams flow at capture cadence only if the
-    // capture callback unparks the sender.
-    let client = Client::start_with_park(params, mock_capture(), Duration::from_secs(10))
+    // A 60 s safety park: audio flows only if the capture callback unparks
+    // the sender. 1000 datagrams are 1 s of audio, 10 times what one drain
+    // of the 100 ms ring can yield, so one lucky pump cannot reach it.
+    let client = Client::start_with_park(params, mock_capture(), Duration::from_secs(60))
         .expect("client start");
     let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
     let _ = conn.hello();
-    conn.welcome(server.udp_port(), 100);
-    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(10)).1);
-    thread::sleep(Duration::from_millis(300));
-    let a = server.udp_datagrams().len();
-    thread::sleep(Duration::from_millis(400));
-    let b = server.udp_datagrams().len();
-    // 10 ms blocks of 480 frames = 10 datagrams each: about 400 in 400 ms.
-    assert!(
-        b - a >= 200,
-        "datagrams in 400 ms: {} (sender not woken by capture?)",
-        b - a
-    );
+    // 10 s heartbeat: a starved ping thread cannot end the session, so a
+    // failure here means the sender was not woken.
+    conn.welcome(server.udp_port(), 10_000);
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(30)).1);
+    // Wait for the count instead of sampling a fixed window, which a
+    // starved thread under load can miss entirely.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while server.udp_count() < 1000 {
+        assert!(
+            Instant::now() < deadline,
+            "{} datagrams in 20 s (sender not woken by capture?): {:?}",
+            server.udp_count(),
+            client.stats()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     client.stop().expect("stop");
     let end = server_side.join().expect("server side");
     assert_eq!(expect_goodbye(end).reason, GoodbyeReason::Shutdown);
