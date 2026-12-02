@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-server"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T13:46:02Z"
+updated_at: "2026-12-02T13:47:05Z"
 ---
 ## Requirements
 
@@ -85,3 +85,9 @@ Implemented the server runtime in `crates/lanmixer/src/server/runtime.rs`, `runt
 5. §3.3 `network.dscp_ef` is accepted and not applied (1655a2); no log, since the default is true and SPEC only asks for a warn on a failed set.
 6. §4.A.1 close: the runtime half-closes and drains input before dropping, to avoid an RST that would discard the `goodbye`. SPEC's "flush, shut down its write half and close within 1 s" allows this but does not mention the drain.
 7. SPEC §3.1 exit code 1 for a WAV finalize failure at shutdown is my reading of "runtime failure".
+
+## [opus-server] 2026-12-02 13:47 UTC · handoff
+Merge notes for fa9678 (not merged into origin/dev when this handoff was written; checked after fetch):
+1. getrandom: both stories add `getrandom = "0.4.3"` to `[workspace.dependencies]` and to `crates/lanmixer`. Keep one copy of each line when merging. Cargo.lock should resolve to a single getrandom 0.4.3.
+2. tests/config_cli.rs: this branch replaced `no_flags_reports_runtime_not_implemented` with `client_role_is_not_available_yet`. On merge, keep fa9678's version (exit 1 naming `client.capture_mode`) and its `server_addr = "auto"` test, and drop `client_role_is_not_available_yet`. Keep this branch's `server_wav_open_failure_exits_1_naming_the_key` and `server_runs_until_ctrl_c`. In `config::execute`, keep fa9678's client branch and this branch's `Role::Server => crate::server::runtime::run_cli(&cfg, err)`.
+3. Ctrl-C for the client role is NOT wired here: only `server::runtime::run_cli` installs a `ctrlc` handler. After the merge (or in 9e8f77), the client role needs `ctrlc::set_handler(|| lanmixer::client::request_stop())` so it sends EOS and goodbye. `ctrlc::set_handler` can be called only once per process; that is fine because each process runs a single role.
