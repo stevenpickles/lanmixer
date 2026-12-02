@@ -1,12 +1,12 @@
 ---
 title: "Clock loop closed-loop CI simulation and B.1 validation"
-status: "review"
+status: "in_progress"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: ["64caf1", "68b97d", "88fc99", "a24577"]
 assignee: "opus-sim"
 created_at: "2026-12-01T19:58:59Z"
-updated_at: "2026-12-01T23:07:36Z"
+updated_at: "2026-12-02T00:14:32Z"
 ---
 ## Requirements
 
@@ -249,3 +249,47 @@ B.1 outcomes, all validated:
 - The k2 row has the probe figures and stays open; the bound decision is not this story's.
 
 Verification (all `--locked`): fmt --check, clippy --workspace --all-targets -D warnings, workspace tests in debug and release, doc -D warnings, and the full `--ignored` set in release on Windows and on Linux (Docker). No new dependencies, no `unsafe`, and clock.rs, plc.rs and ingest.rs are unchanged by this story.
+
+## [steven] 2026-12-02 00:09 UTC · decision
+Human decision 2026-12-01 (PR #58 Gate 2, B1): the first Streaming block in tracking after a re-buffer is treated like a lock switch for TH-7: the same 5 s post-lock settle window applies (±16 ppm peak inside it, the steady 8 ppm peak / 3 ppm rms limits after it). SPEC §5.11 'Lock switch' bullet, the TH-7 row reference and the B.1 settle-window row are extended minimally to match; aa635f asserts TH-7 in the burst-step run.
+
+## [opus-sim] 2026-12-02 00:14 UTC · question
+STOP RULE (PR #58 Gate 2 B1, after the human decision): with the settle window opened at the first Streaming block in tracking after the re-buffer, the burst-step run still FAILS TH-7 in 20 of 20 seeds. It is not a harness bug, as checked below. Windows and Linux (Docker rust:1.100) give byte-identical tables. Nothing was retuned or adjusted. The story moves back to in progress, unmerged.
+
+Why it still fails: the excursion peaks after the window has closed.
+- The re-buffer is at 30.025–30.036 s. The resume is a Primed block in tracking at 30.055–30.056 s, and that block opens the 5 s window, which closes at about 35.06 s.
+- δ − d keeps drifting and peaks at about 35.78–35.80 s, roughly 5.7 s after the resume.
+- Seeds 1 and 4 were traced block by block. The window opener, the re-buffer block and the peak times match the numbers above.
+- The spike's own burst-step run (clock_burst_step.csv, hysteresis policy) also showed a 9.0 ppm tracking peak, so the excursion comes from the loop, not from the harness.
+
+Burst-step, 20 seeds (48 kHz → 48 kHz, +100 ppm, render 480, capture 480 → 1024 at 30 s, 60 s run)
+- Passes: rebuffers == 1, TH-9, at most 1 underrun after the step, back in tracking at 0.05–0.06 s, 0 re-acquires, TH-10, and the steady-sample floor.
+- TH-7 settle-window peak (limit 16): 9.84–12.35 ppm, passes.
+- TH-7 steady peak (limit 8): 10.39–12.58 ppm, fails in 20/20.
+  - Per seed 1–20: 12.19, 10.59, 10.89, 12.58, 11.35, 11.50, 12.48, 11.21, 11.87, 12.04, 11.79, 11.20, 11.36, 11.90, 12.10, 11.12, 12.14, 11.42, 10.39, 10.96.
+  - The sign is negative in every seed (δ < d).
+- TH-7 rms (limit 3): 3.27–3.89 ppm, fails in 20/20. Only about 25 s of steady state follow the step, and the excursion is most of it.
+- Back within ±8 ppm 8.16–9.74 s after the step.
+- Failing list (scenario, C/B, seed, TH, measured, limit): every one of seeds 1–20 of "burst-step 480->1024" at 480/480 fails both "TH-7 peak" (as above, ≤ 8) and "TH-7 rms" (3.27–3.89, ≤ 3).
+
+Everything else in the full set passes, with tables identical to the previous run:
+- matrix 1600/1600;
+- both pause/resume variants, dropout and jump 20/20 each;
+- the long-outage probe.
+The new non-blocking checks pass too:
+- N2: the steady-sample floors;
+- N3: Shift(fd) equals the lost frames, 9600 in every seed;
+- N5: every block between the EOS and resume datagrams holds the EOS word.
+
+Done regardless of the outcome:
+- SPEC §5.11 extended as the decision says: the "Lock switch" bullet, a combination-rules sentence for the re-buffer exclusion, the TH-7 row and the B.1 settle-window row.
+- The B.1 burst-step row records the measured failure; it no longer says "validated" for TH-7.
+- N1–N5 are fixed.
+
+CI state: the default `cargo test` burst_step test (seeds 1 and 2) now FAILS honestly, so the `check` job would be red. The full set is still `#[ignore]` and fails in `clock-sim`. Nothing is pushed.
+
+Question for the human: how should the burst-step TH-7 be judged? Options the data supports, with no choice made here:
+- (a) Extend the post-re-buffer settle span. About 10 s from the resume would cover every seed: the worst return to ±8 ppm is 9.74 s after the step.
+- (b) Exclude the burst-step from steady TH-7, keeping the settle bound or ±16 ppm through the run.
+- (c) A loop or design change in a new story, to remove the post-re-buffer drift.
+- (d) Something else.

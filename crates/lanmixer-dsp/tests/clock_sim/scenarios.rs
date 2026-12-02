@@ -298,9 +298,11 @@ pub struct Stats {
 struct Class {
     after_lock: bool,
     th8: bool,
-    /// The lock criterion moved the loop from acquisition to tracking in
-    /// this block (§5.6.3; a Primed block resuming in tracking is not one).
-    lock_switch: bool,
+    /// The block opens a post-lock settle window (§5.11): a lock switch
+    /// (the lock criterion moved the loop from acquisition to tracking;
+    /// a Primed block resuming in tracking is not one), or the first Streaming block in tracking after a re-buffer (human
+    /// decision 2026-12-01, PR #58 Gate 2).
+    opener: bool,
 }
 
 fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
@@ -310,6 +312,7 @@ fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
     let mut in_reacq = false;
     let mut in_rebuf = false;
     let mut rebuf_resumed = false;
+    let mut rebuf_open = false;
     for (i, b) in tr.blocks.iter().enumerate() {
         let primed = b.cause == Some(Cause::Primed);
         let lock_switch = b.tracking && !prev_tracking && !primed;
@@ -319,6 +322,7 @@ fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
         if b.rebuffered {
             in_rebuf = true;
             rebuf_resumed = false;
+            rebuf_open = true;
         }
         if in_reacq && lock_switch {
             in_reacq = false;
@@ -330,12 +334,17 @@ fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
         if in_rebuf && rebuf_resumed && streaming_trk {
             in_rebuf = false;
         }
+        let mut opener = lock_switch;
+        if rebuf_open && streaming_trk && !b.rebuffered {
+            rebuf_open = false;
+            opener = true;
+        }
         let in_loss = loss_from_ns.is_some_and(|l| b.t_ns >= l);
         let after_lock = b.locked_once && streaming_trk && !in_reacq && !in_rebuf && !in_loss;
         out.push(Class {
             after_lock,
             th8: after_lock && !lock_switch && !primed && i > 0,
-            lock_switch,
+            opener,
         });
         prev_tracking = b.tracking;
         prev_reacq = b.reacquires;
@@ -359,9 +368,47 @@ fn trim_err_signed(tr: &Trace, i: usize) -> f64 {
     b.delta * 1e6 - tr.cfg.drift_at(secs(b.t_ns))
 }
 
+/// Per-block TH-7 rule (§5.11 "Combination with the exclusions").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Th7 {
+    /// Rules 1 and 2: TH-7 does not apply.
+    None,
+    /// Rule 3: settle window, ±16 ppm peak only.
+    Settle,
+    /// Rule 4: steady-state limits.
+    Steady,
+}
+
+/// Where TH-7 applies, block by block.
+struct Th7Map {
+    rule: Vec<Th7>,
+    /// First block 5 s of render time after the first settle-window
+    /// opener: the steady-state sample floor counts blocks from here.
+    steady_from: Option<usize>,
+}
+
+impl Th7Map {
+    /// Steady-state samples and eligible blocks (from `steady_from`) among
+    /// the blocks `sel` selects.
+    fn floor(&self, sel: impl Fn(usize) -> bool) -> (usize, usize) {
+        let from = self.steady_from.unwrap_or(self.rule.len());
+        let n = (0..self.rule.len())
+            .filter(|&i| sel(i) && self.rule[i] == Th7::Steady)
+            .count();
+        let eligible = (from..self.rule.len()).filter(|&i| sel(i)).count();
+        (n, eligible)
+    }
+}
+
+/// The steady-state TH-7 sample floor (PR #58 Gate 2 N2): at least half
+/// the blocks from 5 s after the first lock to the end of the region.
+fn floor_check(th: &'static str, (n, eligible): (usize, usize)) -> Check {
+    Check::ge(th, n as f64, (eligible as f64 / 2.0).ceil().max(1.0))
+}
+
 /// §5.11 metrics. `th7_mask` limits TH-7/TH-10 to the given blocks (the
 /// pause/resume run asserts them only outside its window).
-fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> Stats {
+fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map) {
     let tb = tr.cfg.tb_s();
     let fs_in = f64::from(tr.cfg.fs_in);
     let mut s = Stats {
@@ -379,10 +426,21 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> Stats {
     // block i with the sum of B over blocks j..i-1 below 5·fs_out.
     let settle_frames = 5 * u64::from(FS_OUT);
     let mut since_switch: Option<u64> = None;
+    let mut since_first: Option<u64> = None;
+    let mut map = Th7Map {
+        rule: Vec::with_capacity(tr.blocks.len()),
+        steady_from: None,
+    };
     for (i, b) in tr.blocks.iter().enumerate() {
         let c = cls[i];
-        if c.lock_switch {
+        if c.opener {
             since_switch = Some(0);
+            if since_first.is_none() {
+                since_first = Some(0);
+            }
+        }
+        if map.steady_from.is_none() && since_first.is_some_and(|f| f >= settle_frames) {
+            map.steady_from = Some(i);
         }
         let settle = since_switch.is_some_and(|f| f < settle_frames);
         let t = secs(b.t_ns);
@@ -407,10 +465,18 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> Stats {
         if let Some(f) = &mut since_switch {
             *f += u64::from(tr.cfg.render);
         }
+        if let Some(f) = &mut since_first {
+            *f += u64::from(tr.cfg.render);
+        }
         // TH-7, first matching rule: (1) not after lock or excluded;
         // (2) post-re-phase window; (3) settle window: ±16 ppm peak only;
         // (4) steady state. TH-10 applies in (3) and (4) alike.
         let th7_ok = th7_mask.is_none_or(|m| m[i]);
+        map.rule.push(match (c.after_lock && th7_ok, settle) {
+            (false, _) => Th7::None,
+            (true, true) => Th7::Settle,
+            (true, false) => Th7::Steady,
+        });
         if c.after_lock && th7_ok {
             let e = trim_err(tr, i);
             if settle {
@@ -438,7 +504,7 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> Stats {
         }
     }
     s.reacquires = tr.blocks.last().map_or(0, |b| b.reacquires);
-    s
+    (s, map)
 }
 
 fn common_checks(s: &Stats, checks: &mut Vec<Check>) {
@@ -447,7 +513,6 @@ fn common_checks(s: &Stats, checks: &mut Vec<Check>) {
 }
 
 fn th7_checks(s: &Stats, ramp: bool, checks: &mut Vec<Check>) {
-    checks.push(Check::ge("TH-7 samples", s.th7_n as f64, 1.0));
     checks.push(Check::le("TH-7 settle peak", s.th7_settle_peak, 16.0));
     if ramp {
         checks.push(Check::le("TH-7 peak (ramp)", s.th7_peak, 10.0));
@@ -484,13 +549,14 @@ fn result(cfg: &Config, label: String, stats: Stats, checks: Vec<Check>) -> RunR
 /// A loss-free matrix run (§7 M1 item 5, loss-free runs).
 pub fn check_matrix(d: Drift, tr: &Trace) -> RunResult {
     let cls = classify(tr, None);
-    let s = stats(tr, &cls, None);
+    let (s, map) = stats(tr, &cls, None);
     let mut c = Vec::new();
     c.push(Check::le(
         "TH-6 lock (s)",
         s.lock_s.unwrap_or(f64::INFINITY),
         15.0,
     ));
+    c.push(floor_check("TH-7 steady samples", map.floor(|_| true)));
     th7_checks(&s, d == Drift::Ramp, &mut c);
     c.push(Check::le("TH-8 slew (ppm/s)", s.th8_max, 10.0));
     common_checks(&s, &mut c);
@@ -609,8 +675,20 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
         EventRun::BurstStep => {
             let step_ns = 30_000_000_000;
             let cls = classify(tr, None);
-            s = stats(tr, &cls, None);
+            let map;
+            (s, map) = stats(tr, &cls, None);
             common_checks(&s, &mut c);
+            // TH-7 with the settle window reopened at the first Streaming
+            // block in tracking after the re-buffer (human decision
+            // 2026-12-01, PR #58 Gate 2 B1).
+            c.push(floor_check("TH-7 steady samples", map.floor(|_| true)));
+            th7_checks(&s, false, &mut c);
+            let back8 = settle(
+                tr,
+                step_ns,
+                |i| cls[i].after_lock,
+                |i| trim_err(tr, i) > 8.0,
+            );
             c.push(Check::eq("rebuffers", f64::from(s.rebuffers), 1.0));
             let ur_after = tr
                 .blocks
@@ -656,6 +734,12 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 format!("{:.2}", s.th7_settle_peak),
             ));
             info.push(("TH-7 steady peak (ppm)", format!("{:.2}", s.th7_peak)));
+            info.push(("TH-7 rms (ppm)", format!("{:.2}", s.th7_rms)));
+            info.push((
+                "peak delta-d after step (ppm)",
+                format!("{:+.2}", peak_trim_err_from(tr, step_ns)),
+            ));
+            info.push(("back within 8 ppm after step (s)", fmt_opt(back8, 2)));
         }
         EventRun::PauseEos | EventRun::PauseReset => {
             let eos = e == EventRun::PauseEos;
@@ -686,7 +770,8 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 .map(|i| tr.blocks[i].t_ns < cut_ns || we.is_some_and(|w| i > w))
                 .collect();
             let cls = classify(tr, None);
-            s = stats(tr, &cls, Some(&mask));
+            let map;
+            (s, map) = stats(tr, &cls, Some(&mask));
             common_checks(&s, &mut c);
             c.push(Check::yes(
                 "last action Rephase",
@@ -705,18 +790,15 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 resumed.is_some_and(|b| b.tracking),
             ));
             c.push(Check::le("TH-8 slew (ppm/s)", s.th8_max, 10.0));
-            // TH-7/TH-10 before the cut and after the window, separately.
-            let pre_n = (0..n)
-                .filter(|&i| cls[i].after_lock && tr.blocks[i].t_ns < cut_ns)
-                .count();
-            let post_n = (0..n)
-                .filter(|&i| cls[i].after_lock && we.is_some_and(|w| i > w))
-                .count();
-            c.push(Check::ge("TH-7/10 samples before cut", pre_n as f64, 1.0));
-            c.push(Check::ge(
-                "TH-7/10 samples after window",
-                post_n as f64,
-                1.0,
+            // TH-7 steady samples before the cut and after the window,
+            // separately: at least half the eligible blocks of each region.
+            c.push(floor_check(
+                "TH-7 steady samples before cut",
+                map.floor(|i| tr.blocks[i].t_ns < cut_ns),
+            ));
+            c.push(floor_check(
+                "TH-7 steady samples after window",
+                map.floor(|i| we.is_some_and(|w| i > w)),
             ));
             th7_checks(&s, false, &mut c);
             let we_t = we.map(|i| secs(tr.blocks[i].t_ns));
@@ -763,6 +845,17 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                     .map(|(a, bi)| (tr.blocks[bi].target_frames, tr.blocks[a].target_frames));
                 let ok = matches!((targets, words), (Some((t0, t1)), Some((w0, w1))) if t0 == t1 && w0 == w1);
                 c.push(Check::yes("pause freeze", ok));
+                // Every block between the EOS and the resume datagram
+                // loads the EOS datagram's word (PR #58 Gate 2 N5).
+                let held = words.is_some_and(|(w0, _)| {
+                    let mut between = tr
+                        .blocks
+                        .iter()
+                        .filter(|b| b.t_ns >= cut_ns && b.t_ns < rp_ns)
+                        .peekable();
+                    between.peek().is_some() && between.all(|b| b.burst == w0)
+                });
+                c.push(Check::yes("pause freeze: blocks hold the EOS word", held));
                 // Harness sanity: copies 2 and 3 of the EOS marker are
                 // dropped as duplicates (§4.B.4).
                 c.push(Check::eq(
@@ -823,13 +916,15 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 _ => t0,
             };
             let cls = classify(tr, Some(loss_from));
-            s = stats(tr, &cls, None);
+            (s, _) = stats(tr, &cls, None);
             common_checks(&s, &mut c);
             let action = rec.and_then(|r| r.action);
             if e == EventRun::Dropout {
+                // The shift is exactly the frames of the lost datagrams.
+                let want = i32::try_from(tr.lost_frames).unwrap_or(i32::MAX);
                 c.push(Check::yes(
-                    "action Shift",
-                    matches!(action, Some(TimelineAction::Shift(_))),
+                    "action Shift(lost frames)",
+                    want > 0 && action == Some(TimelineAction::Shift(want)),
                 ));
                 c.push(Check::eq("reacquires", s.reacquires as f64, 0.0));
             } else {
@@ -871,7 +966,7 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
             let rec = mark(tr, m);
             let t0 = rec.map_or(u64::MAX, |r| r.t_ns);
             let cls = classify(tr, Some(t0));
-            s = stats(tr, &cls, None);
+            (s, _) = stats(tr, &cls, None);
             common_checks(&s, &mut c);
             c.push(Check::yes("finite state", tr.finite));
             // The largest rate step in the first 5 s after the resume.
@@ -925,12 +1020,12 @@ pub fn run_all<R: Send>(
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(cfg) = cfgs.get(i) else { break };
                     let r = f(cfg);
-                    if let Ok(mut g) = results.lock() {
-                        g[i] = Some(r);
-                    }
+                    results.lock().expect("a run panicked")[i] = Some(r);
                 }
             });
         }
     });
-    slots.into_iter().flatten().collect()
+    let out: Vec<R> = slots.into_iter().flatten().collect();
+    assert_eq!(out.len(), cfgs.len(), "every run returns a result");
+    out
 }

@@ -154,6 +154,8 @@ struct Client {
     event_done: bool,
     eos_sent: bool,
     loss_seen: bool,
+    /// Frames carried by lost datagrams.
+    lost_frames: u64,
     pending: VecDeque<Dgram>,
 }
 
@@ -256,7 +258,9 @@ impl Client {
                 flags |= FLAG_END_OF_STREAM;
                 mark = Mark::EosLast;
             }
-            if !lost {
+            if lost {
+                self.lost_frames += u64::from(sz);
+            } else {
                 self.last_arrival = ta;
                 self.pending.push_back(Dgram {
                     t_ns: to_ns(ta),
@@ -386,6 +390,8 @@ pub struct Trace {
     pub resume_bound_ms: Option<f64>,
     /// Every `δ`, `ρ` and fill seen was finite.
     pub finite: bool,
+    /// Frames carried by the datagrams a dropout lost (the expected `fd`).
+    pub lost_frames: u64,
 }
 
 /// Records the classification of each accepted datagram, then forwards to
@@ -439,6 +445,7 @@ pub fn run(cfg: &Config) -> Trace {
         event_done: false,
         eos_sent: false,
         loss_seen: false,
+        lost_frames: 0,
         pending: VecDeque::new(),
     };
     let ren_mean = REN_P99_S / ln100;
@@ -478,6 +485,7 @@ pub fn run(cfg: &Config) -> Trace {
         resume_audible_ns: None,
         resume_bound_ms: None,
         finite: true,
+        lost_frames: 0,
     };
 
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
@@ -644,6 +652,11 @@ pub fn run(cfg: &Config) -> Trace {
             final_segment_pending: plc.final_segment_pending(),
             rebuffer_fade_latched: plc.rebuffer_fade_latched(),
         });
+        // Mirrors `SlotClock::post_block`'s update condition (clock.rs,
+        // `frozen = out.after != Streaming || out.final_segment_pending ||
+        // !blk.arrival_ok || !blk.render_ok`, then `!frozen && fill.is_some()`):
+        // `pre.clocks_ready` is `arrival_ok && render_ok`, and the fill is
+        // finite whenever both DLLs have a point.
         let pi_updated = plan.after == StreamState::Streaming
             && !plc.final_segment_pending()
             && pre.clocks_ready;
@@ -725,6 +738,7 @@ pub fn run(cfg: &Config) -> Trace {
         }
     }
     tr.counters = ing.counters();
+    tr.lost_frames = client.lost_frames;
     tr.last_action = arrival.last_timeline_action();
     tr
 }
