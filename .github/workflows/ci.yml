@@ -85,6 +85,40 @@ jobs:
       - name: Clock simulation (full set)
         run: cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture
 
+  # End-to-end pipeline simulation (story 2bacdb): the clock_sim timing
+  # through the real ingest and Mixer, with loss and NaN/Inf injection,
+  # 20 seeds over six cells, plus the loop-driven TH-1/TH-2 tone runs, in
+  # release. The debug default subset runs in `check`.
+  pipeline-sim:
+    name: pipeline-sim (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads rust-toolchain.toml (channel and components); no version here.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The five release-set tests by exact name; the step fails unless all
+      # five ran and passed (a rename cannot silently match nothing).
+      - name: Pipeline simulation (release set)
+        shell: bash
+        run: |
+          cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- \
+            --ignored --nocapture --exact \
+            release_set_control release_set_random_loss release_set_burst_loss \
+            release_set_injection release_set_tones 2>&1 | tee pipeline-sim.log
+          grep -q "test result: ok. 5 passed" pipeline-sim.log
+
   deny:
     name: deny
     runs-on: ubuntu-latest
@@ -100,7 +134,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, clock-sim, deny]
+    needs: [check, clock-sim, pipeline-sim, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

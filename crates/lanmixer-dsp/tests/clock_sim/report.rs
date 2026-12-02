@@ -6,24 +6,24 @@ use std::fmt::Write as _;
 use crate::scenarios::{BLOCKS, Check, Drift, EventRun, RunResult};
 
 /// A text table with right-aligned columns.
-struct Table {
+pub struct Table {
     head: Vec<String>,
     rows: Vec<Vec<String>>,
 }
 
 impl Table {
-    fn new(head: &[&str]) -> Self {
+    pub fn new(head: &[&str]) -> Self {
         Self {
             head: head.iter().map(|s| (*s).to_string()).collect(),
             rows: Vec::new(),
         }
     }
 
-    fn row(&mut self, r: Vec<String>) {
+    pub fn row(&mut self, r: Vec<String>) {
         self.rows.push(r);
     }
 
-    fn render(&self, out: &mut String) {
+    pub fn render(&self, out: &mut String) {
         let n = self.head.len();
         let mut w = vec![0usize; n];
         for r in std::iter::once(&self.head).chain(&self.rows) {
@@ -55,7 +55,8 @@ impl Table {
     }
 }
 
-fn f(x: f64, p: usize) -> String {
+/// `x` with `p` decimals; `nan`, `inf` and `-inf` spelled out.
+pub fn f(x: f64, p: usize) -> String {
     if x.is_finite() {
         format!("{x:.p$}")
     } else if x.is_nan() {

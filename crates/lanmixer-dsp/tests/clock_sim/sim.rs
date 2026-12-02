@@ -40,16 +40,19 @@ const FIXED_DELAY_S: f64 = 0.0003;
 /// Spacing of the datagrams of one capture block, s (as in the spike).
 const DGRAM_SPACING_S: f64 = 5e-6;
 /// Largest stereo datagram, frames (§4.B.6).
-const MAX_DGRAM: u32 = 172;
+pub const MAX_DGRAM: u32 = 172;
 /// Network-thread receive timeout: `poll` runs at least this often.
-const POLL_NS: u64 = 5_000_000;
+pub const POLL_NS: u64 = 5_000_000;
 /// Warm-up, s (§5.11).
 pub const WARMUP_S: f64 = 10.0;
 
-const PEER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
-const SESSION: u32 = 0x5EED_0001;
+/// The client's source address.
+pub const PEER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
+/// The client's `session_id`.
+pub const SESSION: u32 = 0x5EED_0001;
 const GENERATION: u32 = 1;
-const CHANNELS: u8 = 2;
+/// The client's channel count.
+pub const CHANNELS: u8 = 2;
 
 /// One static zero payload, sliced to each datagram's length.
 static ZERO_PAYLOAD: [u8; MAX_DGRAM as usize * 8] = [0; MAX_DGRAM as usize * 8];
@@ -123,11 +126,13 @@ pub enum Mark {
     Jump,
 }
 
+/// One datagram as the client sends it.
 #[derive(Debug, Clone, Copy)]
-struct Dgram {
-    t_ns: u64,
-    header: Header,
-    mark: Mark,
+pub struct Dgram {
+    /// Arrival time, ns.
+    pub t_ns: u64,
+    pub header: Header,
+    pub mark: Mark,
 }
 
 fn to_ns(t_s: f64) -> u64 {
@@ -136,7 +141,7 @@ fn to_ns(t_s: f64) -> u64 {
 
 /// The client: capture clock with drift, packetizer and arrival jitter,
 /// as `Client` in the spike's `sim.rs`.
-struct Client {
+pub struct Client {
     fs: f64,
     c: u32,
     p: u32,
@@ -288,13 +293,88 @@ impl Client {
         }
     }
 
-    fn peek(&mut self) -> Dgram {
+    /// The next datagram to arrive (generating capture blocks as needed).
+    pub fn peek(&mut self) -> Dgram {
         loop {
             if let Some(d) = self.pending.front() {
                 return *d;
             }
             self.next_block();
         }
+    }
+
+    /// Removes the datagram [`Self::peek`] returned.
+    pub fn pop(&mut self) {
+        self.pending.pop_front();
+    }
+}
+
+/// The timing generator of a run: the client and the render wake-ups, with
+/// the RNG streams drawn in the spike's order (capture phase, client RNG,
+/// render RNG, render start offset). Shared with the `pipeline_sim`
+/// harness (story 2bacdb), so both see the same timing for a config.
+pub struct Timing {
+    pub client: Client,
+    ren_rng: Rng,
+    ren_mean: f64,
+    t_r0: f64,
+    tb: f64,
+    duration_s: f64,
+    last_wake: u64,
+}
+
+impl Timing {
+    pub fn new(cfg: &Config) -> Self {
+        let fs_in = f64::from(cfg.fs_in);
+        let tb = cfg.tb_s();
+        let ln100 = 100f64.ln();
+        let mut rng = Rng::new(cfg.seed ^ hash_str(&cfg.name));
+        let f0 = rng.uniform() * f64::from(cfg.capture);
+        let client_rng = Rng::new(rng.next_u64());
+        let ren_rng = Rng::new(rng.next_u64());
+        let t_r0 = 0.05 + rng.uniform() * tb;
+        let client = Client {
+            fs: fs_in,
+            c: cfg.capture,
+            p: ((cfg.fs_in + 500) / 1000).min(MAX_DGRAM),
+            d0: cfg.drift_ppm * 1e-6,
+            a: cfg.ramp_ppm_s * 1e-6,
+            f0,
+            cum: 0,
+            t_prev: 0.0,
+            rng: client_rng,
+            jit_mean: ARR_P99_S / ln100,
+            last_arrival: 0.0,
+            seq: 0,
+            frame_index: 0,
+            event: cfg.event,
+            event_done: false,
+            eos_sent: false,
+            loss_seen: false,
+            lost_frames: 0,
+            pending: VecDeque::new(),
+        };
+        Self {
+            client,
+            ren_rng,
+            ren_mean: REN_P99_S / ln100,
+            t_r0,
+            tb,
+            duration_s: cfg.duration_s,
+            last_wake: 0,
+        }
+    }
+
+    /// Wake-up time `t_w` of render block `j` (blocks are taken in order),
+    /// ns; `None` once the block's nominal time is past the run.
+    pub fn wake(&mut self, j: u64) -> Option<u64> {
+        let t_dev = self.t_r0 + j as f64 * self.tb;
+        if t_dev > self.duration_s {
+            return None;
+        }
+        let t_w = to_ns(t_dev + self.ren_rng.exponential(self.ren_mean)).max(self.last_wake);
+        self.last_wake = t_w;
+        Some(t_w)
     }
 }
 
@@ -418,37 +498,9 @@ pub fn run(cfg: &Config) -> Trace {
     let fs_in = f64::from(cfg.fs_in);
     let b = cfg.render;
     let tb = cfg.tb_s();
-    let ln100 = 100f64.ln();
 
-    // RNG streams in the spike's order: capture phase, client RNG, render
-    // RNG, render start offset.
-    let mut rng = Rng::new(cfg.seed ^ hash_str(&cfg.name));
-    let f0 = rng.uniform() * f64::from(cfg.capture);
-    let client_rng = Rng::new(rng.next_u64());
-    let mut ren_rng = Rng::new(rng.next_u64());
-    let t_r0 = 0.05 + rng.uniform() * tb;
-    let mut client = Client {
-        fs: fs_in,
-        c: cfg.capture,
-        p: ((cfg.fs_in + 500) / 1000).min(MAX_DGRAM),
-        d0: cfg.drift_ppm * 1e-6,
-        a: cfg.ramp_ppm_s * 1e-6,
-        f0,
-        cum: 0,
-        t_prev: 0.0,
-        rng: client_rng,
-        jit_mean: ARR_P99_S / ln100,
-        last_arrival: 0.0,
-        seq: 0,
-        frame_index: 0,
-        event: cfg.event,
-        event_done: false,
-        eos_sent: false,
-        loss_seen: false,
-        lost_frames: 0,
-        pending: VecDeque::new(),
-    };
-    let ren_mean = REN_P99_S / ln100;
+    // RNG streams in the spike's order (`Timing::new`).
+    let mut timing = Timing::new(cfg);
 
     // The slot, wired as in clock_ingest.rs.
     let (fp, mut fc) = frame_ring(SLOT_RING_FRAMES);
@@ -489,26 +541,18 @@ pub fn run(cfg: &Config) -> Trace {
     };
 
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
-    let mut last_wake = 0u64;
     let mut next_poll = 0u64;
     let mut resume_primed = false;
     let mut j: u64 = 0;
-    loop {
-        let t_dev = t_r0 + j as f64 * tb;
-        if t_dev > cfg.duration_s {
-            break;
-        }
-        let t_w = to_ns(t_dev + ren_rng.exponential(ren_mean)).max(last_wake);
-        last_wake = t_w;
-
+    while let Some(t_w) = timing.wake(j) {
         // ---- network thread: every datagram that arrived by t_w, and the
         // stall poll on every pass (after each datagram, and every 5 ms).
         loop {
-            let d = client.peek();
+            let d = timing.client.peek();
             if d.t_ns > t_w {
                 break;
             }
-            client.pending.pop_front();
+            timing.client.pop();
             while next_poll <= d.t_ns {
                 ing.poll(&stream, &slot_snap, next_poll);
                 next_poll += POLL_NS;
@@ -738,7 +782,7 @@ pub fn run(cfg: &Config) -> Trace {
         }
     }
     tr.counters = ing.counters();
-    tr.lost_frames = client.lost_frames;
+    tr.lost_frames = timing.client.lost_frames;
     tr.last_action = arrival.last_timeline_action();
     tr
 }

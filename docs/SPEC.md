@@ -2712,7 +2712,7 @@ render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
 | ID | Requirement |
 | :--- | :--- |
 | TH-1 | ASRC: a 997 Hz tone at −1 dBFS has THD+N ≤ −100 dB, measured over 20 Hz–20 kHz, for both 48 kHz + 100 ppm → 48 kHz and 44.1 kHz → 48 kHz. With `ρ` driven by the locked clock loop, THD+N ≤ −100 dB at `N_fft` = 2^20 with a ±2 Hz notch, and the close-in level ≤ −80 dBc (§5.7). |
-| TH-2 | ASRC: a 19 kHz tone at −1 dBFS has THD+N ≤ −90 dB for the same two conversions. With `ρ` driven by the locked clock loop, THD+N ≤ −90 dB at `N_fft` = 2^20 with a ±2 Hz notch, and the close-in level ≤ −54 dBc (§5.7). |
+| TH-2 | ASRC: a 19 kHz tone at −1 dBFS has THD+N ≤ −90 dB for the same two conversions. With `ρ` driven by the locked clock loop, THD+N ≤ −85 dB at `N_fft` = 2^20 with a ±2 Hz notch, and the close-in level ≤ −54 dBc (§5.7); the fixed-ratio limit stays −90 dB (Appendix B.1). |
 | TH-3 | ASRC: passband ripple ≤ 0.1 dB from 20 Hz to 20 kHz. |
 | TH-4 | ASRC 96 kHz → 48 kHz: alias products of input tones above 24 kHz that land in 20 Hz–20 kHz are ≤ −90 dB relative to the input tone level. The level of products that land in 20–24 kHz is reported, not asserted. |
 | TH-5 | Clock loop design: about 1 Hz bandwidth in acquisition and 0.05–0.1 Hz in tracking, with ζ ≈ 0.7–1.0. This is shown by the S4 simulation and design note. |
@@ -3004,13 +3004,16 @@ Exit gates are judged at Gate 3 (PLAN §3).
          §5.6.4; the 2 ms head puts them 48 frames higher), but `target_ms + 1.04·T` at a target of 1921
          frames, so the margin depends on the target.
      * **Loss and injection runs** repeat each scenario with 2 % random
-       loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. A 20 ms burst
-       necessarily enters Concealing and counts an underrun, so these runs
-       assert **TH-9 and TH-13 to TH-15**, plus "no underruns other than
-       those caused by the injected loss". Every entry into Concealing
-       must be attributable to an injected loss event: it starts no
-       earlier than that event and no later than `target_ms + T_block`
-       after it.
+       loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. The burst
+       drops every datagram whose first frame is sampled in a 20 ms window;
+       it enters Concealing only when the arrival gap exceeds the fill above
+       `W_low`, so underrun counts are reported, not asserted. These runs
+       assert **TH-9 and TH-13 to TH-15** (for a burst, TH-15 when it caused
+       an underrun), plus "no underruns other than those caused by the
+       injected loss" after the §5.11 10 s warm-up (as TH-12). Every entry
+       into Concealing after the warm-up must be attributable to an
+       injected loss event: it starts no earlier than that event and no
+       later than `target_ms + T_block` after it.
      * Durations follow **TH-16**.
   6. ASRC: TH-1 to TH-4, measured with `lanmixer-testkit::analysis` at
      the FFT lengths of §5.7. The loop-driven parts of TH-1/TH-2 apply the
@@ -3169,6 +3172,7 @@ update.
 | Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative. **`aa635f` (20 seeds):** validated. At most one underrun after the step (16 seeds one, 4 seeds none), back in tracking 0.05–0.06 s after the step (the re-buffer resumes in tracking). TH-7 is asserted with the post-refill recovery window: inside it `δ − d` peaks at 10.39–12.58 ppm (bound ±16 ppm) and is back within ±8 ppm 8.2–9.7 s after the step (8.1–9.7 s into the window; worst-case margin to the window's 15 s is 5.3 s); after it the steady peak is ≤ 3.18 ppm and the rms ≤ 1.49 ppm | §7 M1 |
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
+| Loop-driven TH-2 (human decision 2026-12-02; story `2bacdb`) | With `ρ` driven by the locked clock loop, the 19 kHz THD+N limit (`thd_n_db_notch`, ±2 Hz) is −85 dB; the fixed-ratio ASRC limit stays −90 dB, and TH-1 and both close-in limits are unchanged. Measured (pipeline simulation, 20 seeds, 480/480): worst −89.12 dB at 44.1 kHz + 100 ppm → 48 kHz, seed 10. The run's `ρ` sequence equals `clock_sim`'s bit for bit; the ASRC driven alone with that `ρ` reproduces the analysis window bit for bit; the same ASRC at a fixed `ρ` gives −107.61 dB. The loss is the ASRC's response to the loop's δ wander (phase modulation) | §5.11 TH-2, §7 M1 |
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (open, decided after story `aa635f`) | not bounded yet. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probes TH-15 with long outages; a bound on `Δt` in `k2`, if needed, is set from that probe. **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |

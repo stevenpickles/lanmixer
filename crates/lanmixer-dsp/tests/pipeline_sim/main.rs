@@ -1,0 +1,424 @@
+//! End-to-end pipeline simulation (story 2bacdb): encoded datagrams →
+//! the real `SlotIngest` + `ArrivalClock` → the real `Mixer` (slot
+//! renderer, PLC, clock loop, ASRC, strip, master bus and limiter), in a
+//! deterministic, single-threaded, in-process loop driven by the
+//! `clock_sim` timing generator at the SPEC §5.11 jitter budget. It
+//! validates the §7 M1 item 5 loss-free, loss and injection runs and the
+//! loop-driven parts of TH-1 and TH-2 on the real server audio path.
+//!
+//! The `clock_sim` modules are compiled in here unchanged in behaviour
+//! (`#[path]`): the RNG, the timing generator, the scenario names (which
+//! seed the runs), the checkers and masks, and the report tables.
+//!
+//! * Default run (`cargo test`, debug): seed 1 of the loss-free control
+//!   (48 kHz +100 ppm, 480/480), one run of each impairment kind and one
+//!   tone run, plus the determinism check.
+//! * Release set (`#[ignore]`, the `pipeline-sim` CI job):
+//!   `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim --
+//!   --ignored --nocapture release_set`: the control over seeds 1 to 3 and
+//!   the three impairment kinds over seeds 1 to 20, for the five
+//!   scenarios and six cells, plus the tone runs over seeds 1 to 20.
+//! * Manual (`#[ignore]`, `-- --ignored --nocapture manual_`): the full
+//!   16-cell set, a 1 h run (TH-16), and the tone isolation (the ASRC
+//!   alone under a tone run's own `ρ` sequence and under a fixed `ρ`).
+//!
+//! Each run's timing seed is `seed ^ FNV-1a(cell name)`, the `clock_sim`
+//! seed of the same cell; impairments use `seed ^ FNV-1a(cell name +
+//! " impairment")`. Results are printed as fixed-width tables under
+//! `--nocapture`.
+
+#[allow(dead_code)]
+#[path = "../clock_sim/report.rs"]
+mod report;
+#[path = "../clock_sim/rng.rs"]
+mod rng;
+#[allow(dead_code)]
+#[path = "../clock_sim/scenarios.rs"]
+mod scenarios;
+#[allow(dead_code)]
+#[path = "../clock_sim/sim.rs"]
+mod sim;
+
+mod checks;
+mod harness;
+mod tables;
+
+use checks::{ControlResult, ImpairResult, ToneResult};
+use harness::{Impair, PipeConfig};
+use scenarios::{BLOCKS, Drift, RunResult, run_all};
+
+/// The six cells of the CI set: (capture, render).
+const CI_CELLS: [(u32, u32); 6] = [
+    (48, 48),
+    (128, 128),
+    (480, 480),
+    (1024, 1024),
+    (48, 1024),
+    (1024, 48),
+];
+/// Seeds of the loss-free control in the release set.
+const CONTROL_SEEDS: std::ops::RangeInclusive<u64> = 1..=3;
+/// Seeds of the impairment and tone runs in the release set.
+const FULL_SEEDS: std::ops::RangeInclusive<u64> = 1..=20;
+/// The two tone conversions: 48 kHz + 100 ppm → 48 kHz and 44.1 kHz
+/// (+100 ppm) → 48 kHz.
+const TONE_DRIFTS: [Drift; 2] = [Drift::Plus100, Drift::In44k1];
+
+fn all_cells() -> Vec<(u32, u32)> {
+    BLOCKS
+        .iter()
+        .flat_map(|&c| BLOCKS.iter().map(move |&b| (c, b)))
+        .collect()
+}
+
+fn controls(
+    drifts: &[Drift],
+    cells: &[(u32, u32)],
+    seeds: &[u64],
+    parallel: bool,
+) -> Vec<(Drift, Vec<ControlResult>)> {
+    drifts
+        .iter()
+        .map(|&d| {
+            let cfgs: Vec<sim::Config> = cells
+                .iter()
+                .flat_map(|&(c, b)| {
+                    seeds
+                        .iter()
+                        .map(move |&s| checks::cell(d, c, b, s, Impair::None).sim)
+                })
+                .collect();
+            let rs = run_all(&cfgs, parallel, |cfg| {
+                let pc = PipeConfig {
+                    sim: cfg.clone(),
+                    ..checks::cell(d, cfg.capture, cfg.render, cfg.seed, Impair::None)
+                };
+                checks::check_control(d, &harness::run(&pc))
+            });
+            (d, rs)
+        })
+        .collect()
+}
+
+fn impairs(
+    kind: Impair,
+    drifts: &[Drift],
+    cells: &[(u32, u32)],
+    seeds: &[u64],
+    parallel: bool,
+) -> Vec<(Drift, Vec<ImpairResult>)> {
+    drifts
+        .iter()
+        .map(|&d| {
+            let cfgs: Vec<sim::Config> = cells
+                .iter()
+                .flat_map(|&(c, b)| {
+                    seeds
+                        .iter()
+                        .map(move |&s| checks::cell(d, c, b, s, kind).sim)
+                })
+                .collect();
+            let rs = run_all(&cfgs, parallel, |cfg| {
+                let pc = PipeConfig {
+                    sim: cfg.clone(),
+                    ..checks::cell(d, cfg.capture, cfg.render, cfg.seed, kind)
+                };
+                checks::check_impair(kind, d, &harness::run(&pc))
+            });
+            (d, rs)
+        })
+        .collect()
+}
+
+fn tones(drifts: &[Drift], seeds: &[u64], parallel: bool) -> Vec<ToneResult> {
+    let mut out = Vec::new();
+    for &d in drifts {
+        let cfgs: Vec<sim::Config> = seeds.iter().map(|&s| checks::tone_cell(d, s).sim).collect();
+        out.extend(run_all(&cfgs, parallel, |cfg| {
+            let pc = PipeConfig {
+                sim: cfg.clone(),
+                ..checks::tone_cell(d, cfg.seed)
+            };
+            checks::check_tones(d, &harness::run(&pc))
+        }));
+    }
+    out
+}
+
+/// Panics with the failing checks of `results`.
+fn assert_passed(results: &[&RunResult]) {
+    let mut msg = String::new();
+    for r in results {
+        for c in r.failures() {
+            msg.push_str(&format!(
+                "\n  {} C{} B{} seed {}: {} = {:.4} (limit {}{:.4})",
+                r.label,
+                r.capture,
+                r.render,
+                r.seed,
+                c.th,
+                c.measured,
+                if c.upper { "<= " } else { ">= " },
+                c.limit
+            ));
+        }
+    }
+    assert!(msg.is_empty(), "pipeline checks failed:{msg}");
+}
+
+fn control_report(all: &[(Drift, Vec<ControlResult>)]) -> (String, Vec<&RunResult>) {
+    let mut out = String::new();
+    for (d, rs) in all {
+        let runs: Vec<RunResult> = rs.iter().map(|r| r.run.clone()).collect();
+        report::matrix_table(*d, &runs, &mut out);
+    }
+    tables::control_table(all, &mut out);
+    let refs: Vec<&RunResult> = all
+        .iter()
+        .flat_map(|(_, rs)| rs.iter().map(|r| &r.run))
+        .collect();
+    report::failures_and_margins(&refs, &mut out);
+    (out, refs)
+}
+
+fn impair_report(kind: Impair, all: &[(Drift, Vec<ImpairResult>)]) -> (String, Vec<&RunResult>) {
+    let mut out = String::new();
+    tables::impair_table(kind, all, &mut out);
+    let refs: Vec<&RunResult> = all
+        .iter()
+        .flat_map(|(_, rs)| rs.iter().map(|r| &r.run))
+        .collect();
+    report::failures_and_margins(&refs, &mut out);
+    (out, refs)
+}
+
+fn tone_report(rs: &[ToneResult]) -> (String, Vec<&RunResult>) {
+    let mut out = String::new();
+    tables::tone_table(rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().map(|r| &r.run).collect();
+    report::failures_and_margins(&refs, &mut out);
+    (out, refs)
+}
+
+fn control_test(drifts: &[Drift], cells: &[(u32, u32)], seeds: &[u64], parallel: bool) {
+    let all = controls(drifts, cells, seeds, parallel);
+    let (out, refs) = control_report(&all);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+fn impair_test(
+    kind: Impair,
+    drifts: &[Drift],
+    cells: &[(u32, u32)],
+    seeds: &[u64],
+    parallel: bool,
+) {
+    let all = impairs(kind, drifts, cells, seeds, parallel);
+    let (out, refs) = impair_report(kind, &all);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+fn tone_test(drifts: &[Drift], seeds: &[u64], parallel: bool) {
+    let rs = tones(drifts, seeds, parallel);
+    let (out, refs) = tone_report(&rs);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+// ------------------------------------------------------------ default run
+
+#[test]
+fn control_default() {
+    control_test(&[Drift::Plus100], &[(480, 480)], &[1], false);
+}
+
+#[test]
+fn random_loss_default() {
+    impair_test(
+        Impair::Random,
+        &[Drift::Plus100],
+        &[(480, 480)],
+        &[1],
+        false,
+    );
+}
+
+#[test]
+fn burst_loss_default() {
+    impair_test(Impair::Burst, &[Drift::Plus100], &[(480, 480)], &[1], false);
+}
+
+#[test]
+fn injection_default() {
+    impair_test(
+        Impair::Inject,
+        &[Drift::Plus100],
+        &[(480, 480)],
+        &[1],
+        false,
+    );
+}
+
+#[test]
+fn tones_default() {
+    tone_test(&[Drift::Plus100], &[1], false);
+}
+
+fn determinism_report() -> String {
+    let mut pc = checks::cell(Drift::In44k1, 128, 480, 1, Impair::Random);
+    pc.sim.duration_s = 20.0;
+    let pt = harness::run(&pc);
+    let r = checks::check_impair(Impair::Random, Drift::In44k1, &pt);
+    let (mut out, _) = impair_report(Impair::Random, &[(Drift::In44k1, vec![r])]);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in &pt.tr.blocks {
+        for v in [
+            b.t_ns,
+            b.delta.to_bits(),
+            b.rho_in.to_bits(),
+            b.target_frames,
+        ] {
+            h ^= v;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    out.push_str(&format!(
+        "block digest {h:016x}\noutput digest {:016x}\n",
+        pt.out_digest
+    ));
+    out
+}
+
+/// Two runs of the same config on one platform give byte-identical
+/// report text (with digests of the blocks and of every output sample).
+#[test]
+fn report_is_deterministic() {
+    let a = determinism_report();
+    let b = determinism_report();
+    assert_eq!(a, b);
+}
+
+// ------------------------------------------------------------ release set
+
+#[test]
+#[ignore = "release set: run in release by the pipeline-sim CI job"]
+fn release_set_control() {
+    let seeds: Vec<u64> = CONTROL_SEEDS.collect();
+    control_test(&Drift::ALL, &CI_CELLS, &seeds, true);
+}
+
+#[test]
+#[ignore = "release set: run in release by the pipeline-sim CI job"]
+fn release_set_random_loss() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    impair_test(Impair::Random, &Drift::ALL, &CI_CELLS, &seeds, true);
+}
+
+#[test]
+#[ignore = "release set: run in release by the pipeline-sim CI job"]
+fn release_set_burst_loss() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    impair_test(Impair::Burst, &Drift::ALL, &CI_CELLS, &seeds, true);
+}
+
+#[test]
+#[ignore = "release set: run in release by the pipeline-sim CI job"]
+fn release_set_injection() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    impair_test(Impair::Inject, &Drift::ALL, &CI_CELLS, &seeds, true);
+}
+
+#[test]
+#[ignore = "release set: run in release by the pipeline-sim CI job"]
+fn release_set_tones() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    tone_test(&TONE_DRIFTS, &seeds, true);
+}
+
+// ------------------------------------------------------------ manual
+
+/// The full 16-cell set: the control over seeds 1 to 3 and every
+/// impairment over seeds 1 to 20, five scenarios, every (capture, render)
+/// pair of {48, 128, 480, 1024}.
+#[test]
+#[ignore = "manual: the full 16-cell set, run once in release per OS"]
+fn manual_full_16_cells() {
+    let cells = all_cells();
+    let cseeds: Vec<u64> = CONTROL_SEEDS.collect();
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all = controls(&Drift::ALL, &cells, &cseeds, true);
+    let (mut out, mut refs) = control_report(&all);
+    type KindResults = (Impair, Vec<(Drift, Vec<ImpairResult>)>);
+    let imps: Vec<KindResults> = Impair::KINDS
+        .iter()
+        .map(|&k| (k, impairs(k, &Drift::ALL, &cells, &seeds, true)))
+        .collect();
+    for (k, a) in &imps {
+        let (o, r) = impair_report(*k, a);
+        out.push_str(&o);
+        refs.extend(r);
+    }
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// TH-16: a 1 h loss-free run (48 kHz +100 ppm, 480/480, seed 1) judged
+/// by the `clock_sim` loss-free checker.
+#[test]
+#[ignore = "manual: 1 h simulated run (TH-16), release"]
+fn manual_one_hour() {
+    let mut pc = checks::cell(Drift::Plus100, 480, 480, 1, Impair::None);
+    pc.sim.duration_s = 3600.0;
+    let r = checks::check_control(Drift::Plus100, &harness::run(&pc));
+    let all = vec![(Drift::Plus100, vec![r])];
+    let (out, refs) = control_report(&all);
+    println!("1 h run\n{out}");
+    assert_passed(&refs);
+}
+
+/// Isolates the worst tone runs: the ASRC alone under the run's own `ρ`
+/// sequence (must equal the pipeline's output bit for bit) and under a
+/// fixed `ρ`, on the same analysis window. Report-only besides the
+/// bit-identity check.
+#[test]
+#[ignore = "manual: tone isolation of the worst TH-1/TH-2 seeds, release"]
+fn manual_tone_isolation() {
+    let mut out = String::from("\n## Tone isolation: pipeline vs ASRC alone\n\n");
+    let mut t = report::Table::new(&[
+        "scenario",
+        "seed",
+        "bit-identical",
+        "TH-1 dB driven/fixed",
+        "TH-1 close-in dBc driven/fixed",
+        "TH-2 dB driven/fixed",
+        "TH-2 close-in dBc driven/fixed",
+    ]);
+    let mut ok = true;
+    for (d, s) in [(Drift::In44k1, 10u64), (Drift::Plus100, 10)] {
+        let pc = checks::tone_cell(d, s);
+        let pt = harness::run(&pc);
+        let iso = checks::tone_isolation(&pc, &pt);
+        ok &= iso.bit_identical;
+        let pair = |i: usize| {
+            format!(
+                "{}/{}",
+                report::f(iso.driven[i], 2),
+                report::f(iso.fixed[i], 2)
+            )
+        };
+        t.row(vec![
+            d.name().into(),
+            s.to_string(),
+            format!("{} ({:e})", iso.bit_identical, iso.max_diff),
+            pair(0),
+            pair(1),
+            pair(2),
+            pair(3),
+        ]);
+    }
+    t.render(&mut out);
+    println!("{out}");
+    assert!(ok, "the ASRC alone reproduces the pipeline output");
+}

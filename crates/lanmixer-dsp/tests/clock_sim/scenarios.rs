@@ -180,7 +180,7 @@ pub struct Check {
 }
 
 impl Check {
-    fn le(th: &'static str, measured: f64, limit: f64) -> Self {
+    pub fn le(th: &'static str, measured: f64, limit: f64) -> Self {
         Self {
             th,
             measured,
@@ -191,7 +191,7 @@ impl Check {
         }
     }
 
-    fn ge(th: &'static str, measured: f64, limit: f64) -> Self {
+    pub fn ge(th: &'static str, measured: f64, limit: f64) -> Self {
         Self {
             th,
             measured,
@@ -203,22 +203,22 @@ impl Check {
     }
 
     /// A yes/no requirement, as `1 ≤ 1` (pass) or `0 ≥ 1` (fail).
-    fn yes(th: &'static str, ok: bool) -> Self {
+    pub fn yes(th: &'static str, ok: bool) -> Self {
         Self::ge(th, if ok { 1.0 } else { 0.0 }, 1.0)
     }
 
-    fn eq(th: &'static str, measured: f64, want: f64) -> Self {
+    pub fn eq(th: &'static str, measured: f64, want: f64) -> Self {
         // |measured − want| ≤ 0.
         Self::le(th, (measured - want).abs(), 0.0).no_margin()
     }
 
     /// Not listed among the thinnest margins (a clamp or a count).
-    fn no_margin(mut self) -> Self {
+    pub fn no_margin(mut self) -> Self {
         self.has_margin = false;
         self
     }
 
-    fn prov(mut self) -> Self {
+    pub fn prov(mut self) -> Self {
         self.provisional = true;
         self
     }
@@ -295,20 +295,20 @@ pub struct Stats {
 
 /// Per-block classification for the "after lock" thresholds (§5.11).
 #[derive(Debug, Clone, Copy, Default)]
-struct Class {
-    after_lock: bool,
-    th8: bool,
+pub struct Class {
+    pub after_lock: bool,
+    pub th8: bool,
     /// A lock switch (§5.11): the lock criterion moved the loop from
     /// acquisition to tracking (a Primed block resuming in tracking is
     /// not one). It opens a 5 s post-lock settle window.
-    lock_switch: bool,
+    pub lock_switch: bool,
     /// The first Streaming block in tracking after a re-buffer: it starts
     /// the 15 s post-refill recovery window (§5.11; human decision
     /// 2026-12-01, aa635f Q2).
-    refill: bool,
+    pub refill: bool,
 }
 
-fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
+pub fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
     let mut out = Vec::with_capacity(tr.blocks.len());
     let mut prev_tracking = false;
     let mut prev_reacq = 0u64;
@@ -384,7 +384,7 @@ enum Th7 {
 }
 
 /// Where TH-7 applies, block by block.
-struct Th7Map {
+pub struct Th7Map {
     rule: Vec<Th7>,
     /// First block 5 s of render time after the first lock switch:
     /// the steady-state sample floor counts blocks from here.
@@ -412,7 +412,7 @@ fn floor_check(th: &'static str, (n, eligible): (usize, usize)) -> Check {
 
 /// §5.11 metrics. `th7_mask` limits TH-7/TH-10 to the given blocks (the
 /// pause/resume run asserts them only outside its window).
-fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map) {
+pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map) {
     let tb = tr.cfg.tb_s();
     let fs_in = f64::from(tr.cfg.fs_in);
     let mut s = Stats {
@@ -523,7 +523,7 @@ fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th7Map
     (s, map)
 }
 
-fn common_checks(s: &Stats, checks: &mut Vec<Check>) {
+pub fn common_checks(s: &Stats, checks: &mut Vec<Check>) {
     // δ reaches the clamp by design (acquisition), so no margin.
     checks.push(Check::le("TH-9 |delta|/clamp", s.th9_ratio, 1.0).no_margin());
 }
@@ -540,7 +540,7 @@ fn th7_checks(s: &Stats, ramp: bool, checks: &mut Vec<Check>) {
     checks.push(Check::le("TH-10 e_f", s.th10_ef, 0.5));
 }
 
-fn result(cfg: &Config, label: String, stats: Stats, checks: Vec<Check>) -> RunResult {
+pub fn result(cfg: &Config, label: String, stats: Stats, checks: Vec<Check>) -> RunResult {
     let th10_disagree = {
         let f = checks
             .iter()
@@ -598,7 +598,7 @@ fn mark(tr: &Trace, m: Mark) -> Option<&sim::MarkRec> {
 }
 
 /// Index of the first block at or after `t_ns`.
-fn block_at(tr: &Trace, t_ns: u64) -> Option<usize> {
+pub fn block_at(tr: &Trace, t_ns: u64) -> Option<usize> {
     tr.blocks.iter().position(|b| b.t_ns >= t_ns)
 }
 
@@ -628,7 +628,7 @@ fn settle(
 
 /// TH-15 recovery from `t0_ns`: the fill within ±0.5 ms of target in every
 /// Streaming block from then on. `None` if it never settles.
-fn th15_recovery(tr: &Trace, t0_ns: u64) -> Option<f64> {
+pub fn th15_recovery(tr: &Trace, t0_ns: u64) -> Option<f64> {
     settle(
         tr,
         t0_ns,
@@ -638,7 +638,7 @@ fn th15_recovery(tr: &Trace, t0_ns: u64) -> Option<f64> {
 }
 
 /// Largest `|δ|` over its clamp from `t0_ns` on.
-fn clamp_ratio_from(tr: &Trace, t0_ns: u64) -> f64 {
+pub fn clamp_ratio_from(tr: &Trace, t0_ns: u64) -> f64 {
     tr.blocks
         .iter()
         .filter(|b| b.t_ns >= t0_ns)
@@ -647,7 +647,7 @@ fn clamp_ratio_from(tr: &Trace, t0_ns: u64) -> f64 {
 }
 
 /// Largest `|δ − d|` (signed) over Streaming blocks from `t0_ns` on.
-fn peak_trim_err_from(tr: &Trace, t0_ns: u64) -> f64 {
+pub fn peak_trim_err_from(tr: &Trace, t0_ns: u64) -> f64 {
     let mut peak = 0.0f64;
     for (i, b) in tr.blocks.iter().enumerate() {
         if b.t_ns >= t0_ns && b.after == StreamState::Streaming {
@@ -660,7 +660,7 @@ fn peak_trim_err_from(tr: &Trace, t0_ns: u64) -> f64 {
     peak
 }
 
-fn fmt_opt(v: Option<f64>, p: usize) -> String {
+pub fn fmt_opt(v: Option<f64>, p: usize) -> String {
     v.map_or_else(|| "none".into(), |x| format!("{x:.p$}"))
 }
 
