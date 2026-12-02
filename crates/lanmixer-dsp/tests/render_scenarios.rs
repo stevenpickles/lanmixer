@@ -263,26 +263,36 @@ fn same_generation_reset_plays_out_then_reprimes() {
 }
 
 #[test]
-fn foreign_generation_reset_fades_now_and_never_plays_old_audio() {
+fn new_session_releases_fades_parks_and_never_plays_old_audio() {
+    // c2fa21: a session ends with a release (fade from the current level,
+    // park), then the renderer is bound to the next generation and drains
+    // until that generation's Reset. The old foreign-Reset fade of the
+    // core is no longer reachable through the renderer.
     let mut rig = Rig::new(Config::default());
     rig.run_ms(1500);
     let before = rig.blocks.len();
     rig.new_session();
+    assert!(rig.ren.is_parked() || rig.ren.expected_generation() == Some(2));
     rig.run_ms(300);
     common(&rig);
     let at = timeline_start(&rig, 2);
-    // The block that drained the foreign Reset fades from the current
-    // level at once.
-    let j = find(&rig, before, |b| b.rep.zero_from.is_some()).unwrap();
-    let blk = rig.blocks[j];
-    assert_eq!(blk.rep.zero_from, Some(at));
+    // The release block fades from full level by 1/F per frame, reaches 0
+    // inside the block (B = 480 > F) and the renderer parks after it.
+    let blk = rig.blocks[before];
     assert_eq!(rig.levels[blk.start - 1], F48);
     for k in 0..=F48 as usize {
-        assert_eq!(rig.levels[blk.start + k], F48 - k as u32);
+        assert_eq!(
+            rig.levels[blk.start + k],
+            F48 - k as u32,
+            "release frame {k}"
+        );
     }
-    assert_eq!(blk.rep.after, StreamState::Priming);
+    assert_eq!(blk.rep.after, StreamState::Idle);
+    assert!(rig.blocks[before + 1].gen_start.is_none(), "parked");
+    let j = find(&rig, before, |b| b.rep.rebind.is_some()).unwrap();
     assert!(
-        blk.rep
+        rig.blocks[j]
+            .rep
             .rebind
             .is_some_and(|r| r.new_session && r.generation == 2)
     );
@@ -299,9 +309,6 @@ fn foreign_generation_reset_fades_now_and_never_plays_old_audio() {
     // New session: acquisition from δ = 0, ρ = ρ_nom.
     assert_eq!(pb.mode, Mode::Acquisition);
     assert_eq!(pb.rep.rho, 1.0);
-    for b in &rig.blocks[j + 1..=p] {
-        assert_eq!(b.rep.rho, 1.0);
-    }
 }
 
 #[test]

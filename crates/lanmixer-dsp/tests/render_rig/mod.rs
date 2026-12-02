@@ -190,6 +190,9 @@ pub struct Rig {
     pub blocks: Vec<BlockRec>,
     reopened: bool,
     zero_below: u64,
+    /// The live `state_gen` generation the renderer's filter sees;
+    /// `slot.generation` when `None`.
+    pub live_override: Option<u32>,
 }
 
 impl Rig {
@@ -216,7 +219,14 @@ impl Rig {
                 channels: 2,
                 epoch: 0,
             },
-            ren: SlotRenderer::new(fc, ec, cfg.fs_out, cfg.max_block, cfg.target_latency_ms),
+            ren: {
+                // Bound to generation 1, as the mixer does on the gate's
+                // Bind(1).
+                let mut ren =
+                    SlotRenderer::new(fc, ec, cfg.fs_out, cfg.max_block, cfg.target_latency_ms);
+                ren.bind(1);
+                ren
+            },
             dll: RenderDll::new(cfg.fs_out),
             kernels,
             scratch: RenderScratch::new(cfg.max_block),
@@ -249,6 +259,7 @@ impl Rig {
             blocks: Vec::new(),
             reopened: false,
             zero_below: 0,
+            live_override: None,
         }
     }
 
@@ -414,7 +425,8 @@ impl Rig {
         let shared = &self.shared;
         let scratch = &mut self.scratch;
         let out = &mut self.buf[..b];
-        let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, scratch, out));
+        let live = self.live_override.unwrap_or(self.slot.generation);
+        let rep = assert_no_alloc(|| ren.render(&ctx, stream, shared, &move || live, scratch, out));
         if let Some(z) = rep.asrc_reset {
             self.zero_below = z;
         }
@@ -500,9 +512,39 @@ impl Rig {
         self.reopened = true;
     }
 
-    /// A new session in the slot: generation + 1, fresh sender state.
+    /// A new session in the slot through the path the mixer takes with a
+    /// device open: the slot goes Releasing (ingest drops every datagram),
+    /// the renderer fades out from its current level and parks (the
+    /// mixer's ack), then generation + 1 goes Active and the renderer is
+    /// bound to it (the gate's `Bind`). Fresh sender state.
     pub fn new_session(&mut self) {
+        self.slot.state = SlotState::Releasing;
+        self.ren.release();
+        let mut n = 0;
+        while !self.ren.is_parked() {
+            self.step();
+            n += 1;
+            assert!(n < 1000, "the release never parked");
+        }
+        self.slot.state = SlotState::Active;
         self.slot.generation += 1;
+        self.ren.bind(self.slot.generation);
+        self.slot.epoch = 0;
+        self.seq = 0;
+        self.fi = 0;
+        self.sending = true;
+    }
+
+    /// The next generation goes Active with no release seen by the
+    /// renderer (the valve path, or a race): the sender starts a fresh
+    /// session. `bind` says whether the renderer is bound to it now (the
+    /// gate's `Bind`) or left to meet its `Reset` unbound.
+    pub fn next_generation(&mut self, bind: bool) {
+        self.slot.state = SlotState::Active;
+        self.slot.generation += 1;
+        if bind {
+            self.ren.bind(self.slot.generation);
+        }
         self.slot.epoch = 0;
         self.seq = 0;
         self.fi = 0;
