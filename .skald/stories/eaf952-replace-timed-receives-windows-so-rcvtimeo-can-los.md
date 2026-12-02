@@ -1,11 +1,12 @@
 ---
 title: "Replace timed receives: Windows SO_RCVTIMEO can lose data (error 997)"
-status: "ready"
-rank: 660
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-recv"
 created_at: "2026-12-02T15:11:11Z"
-updated_at: "2026-12-02T15:11:12Z"
+updated_at: "2026-12-02T15:16:58Z"
 ---
 ## Requirements
 
