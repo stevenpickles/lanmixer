@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0b18ec", "29b102", "42cc2c", "6e253b", "842a4d", "a24577", "aa635f", "c2fa21"]
 assignee: "opus-pipe"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T05:08:06Z"
+updated_at: "2026-12-02T11:35:53Z"
 ---
 ## Requirements
 
@@ -75,3 +75,6 @@ Harness ruled out (`manual_tone_isolation`): (1) the run's block times, burst wo
 **F3, start-up underruns (SPEC conflict).** 48k +100 ppm 128/128 seeds 6 and 9 (one entry each at 0.104 s) and 44.1k +100 ppm 128/128 seed 15 (16 entries between 0.079 s and 0.666 s) have Concealing entries in the first second, before any impairment (which starts at 15 s). They are identical in clock_sim (same block times; d delta 0), and TH-12 exempts the 10 s warm-up, so the clock_sim and pipeline loss-free matrices pass. The acceptance (and §7 M1 item 5, "no underruns other than those caused by the injected loss"; injection "underrun ... all 0") counts the whole run, so the 3 timings fail in all three impairment kinds. I report them as separate "(warm-up)" checks, still asserted. Question: does the §5.11 warm-up apply to these counts?
 
 Timings: debug default run 9.7 s (binary, 16.3 s under load); release set 38 s on Windows (32 threads), 43 s on Linux Docker, 110 s on Linux Docker limited to 4 CPUs (`--cpus=4`, the CI runner size), so the six-cell set fits the 5 min budget. 16-cell manual set plus 1 h run plus isolation: 102 s on Linux. clock_sim report byte-identical before and after (full set, Windows).
+
+## [opus-pipe] 2026-12-02 11:35 UTC · decision
+Relayed by the coordinator as a HUMAN DECISION (2026-12-01; recorded by opus-pipe, not authored by the human). F1, TH-2 loop-driven: the ASRC-only TH-2 stays at -90 dB (fixed-rho test, passes at about -106 dB). The clock-loop-driven 19 kHz THD+N limit (thd_n_db_notch, +/-2 Hz) is -85 dB; the 997 Hz TH-1 limit and both close-in limits are unchanged. Evidence: worst -89.12 dB (44.1k +100 ppm, 480/480, seed 10); rho sequence equal to clock_sim; ASRC-alone replay bit-exact; -107.61 dB at fixed rho. SPEC §5.11 and B.1 are edited in this story under this decision. F2 and F3 (coordinator decisions): the burst drops every datagram whose first frame is sampled in [30 s, 30.020 s), no 'at least one underrun' assertion, attribution and TH-15 as for random loss; the §5.11 10 s warm-up applies to the underrun assertions of the impairment runs (as TH-12).
