@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["eaf952"]
 assignee: "opus-harden"
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-02T19:57:08Z"
+updated_at: "2026-12-02T20:13:33Z"
 ---
 ## Requirements
 
@@ -99,3 +99,6 @@ Decision needed from the human or the orchestrator: (a) the loud-time allowance 
 - Unmodified, 20 s pattern: 6 of 6 pass, 0 retries.
 - NOT done: 20x quiet, 10x 16 and 10x 32 loops, full binary; release, doc, deny and Linux runs. The earlier table is for 7456237, not for this source. fmt, clippy and the debug workspace tests (646 passed, 0 failed) were run on this source.
 - A harness error produced no results: the first `r2/base7.sum` batch never started the test binary (a path quoting mistake in my wrapper).
+
+## [claude] 2026-12-02 20:13 UTC · decision
+Human decision made directly in the orchestrator session (AskUserQuestion, 2026-12-02), on Fable's design ruling for PR #76. Approved: (1) whole-run pitch: 10 ms phase steps within the clamp, counted only between full-level windows, 2 exceptions per counted underrun or rebuffer; (2) silence: each gap <= max(50 ms, worst monitored stall) + 30 ms, gap count <= counted breaks + monitored stalls of 10 ms or more, WAV span within 100 ms of time sent (replaces 50 ms per break); (3) GATE_PAIRS 5; (4) one retry of a missed gate if a stall of 20 ms or more was seen, then fail; (5) stall target 30-70 ms every 10 s on 4 CPUs, 7 s a stated limit; (6) worst-case run time about 185 s. Cleanups: fix only those that affect correctness or the SPEC's accuracy in 0.1.0, rest to 0.2.0. The S1 probe stays in 0.1.0.
