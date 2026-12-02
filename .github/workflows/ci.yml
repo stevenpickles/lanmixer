@@ -5,6 +5,8 @@ on:
     branches: [dev, main]
   push:
     branches: [dev, main]
+  # Reused by release.yml on the tagged commit (story 3aea44).
+  workflow_call:
 
 permissions:
   contents: read
