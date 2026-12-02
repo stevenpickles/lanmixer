@@ -3,9 +3,9 @@ title: "Walking skeleton over localhost: end-to-end acceptance"
 status: "ready"
 rank: 260
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0"]
-blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "f504a9", "fa9678"]
+blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T14:42:30Z"
+updated_at: "2026-12-02T15:11:11Z"
 ---
 ## Requirements
 

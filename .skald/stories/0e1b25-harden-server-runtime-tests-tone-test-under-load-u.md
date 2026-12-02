@@ -3,9 +3,9 @@ title: "Harden server runtime tests (tone test under load, untested mutants)"
 status: "ready"
 rank: 650
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
-blocked_by: []
+blocked_by: ["eaf952"]
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-02T14:42:29Z"
+updated_at: "2026-12-02T15:11:12Z"
 ---
 ## Requirements
 

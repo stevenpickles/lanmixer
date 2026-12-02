@@ -1,12 +1,12 @@
 ---
 title: "Client runtime: capture ring, sender, control session, CLI client role"
-status: "review"
-rank: 10
+status: "done"
+rank: 370
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0547d7"]
 assignee: "opus-client"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T14:56:37Z"
+updated_at: "2026-12-02T15:11:16Z"
 ---
 ## Requirements
 
@@ -152,3 +152,6 @@ Windows unloaded: debug 0/10 failed, release 0/10. Windows under 32 spinning thr
 Earlier matrices: before the fixes, 3 of 40 unloaded debug runs failed, but two of those were contaminated by my own port-exhausting probe (the third was the cadence check). After the first set of fixes and before item 5, 11 of 20 loaded runs failed and 0 of 20 unloaded.
 Mutants, all KILLED on merged code: ping interval x2, ping interval halved, heartbeat never lost, heartbeat loss at 10x, `wake.register` removed, old wake handle dropped on the callback.
 fmt, clippy, doc, deny, workspace tests in debug and release pass with `--locked`.
+
+## [fable] 2026-12-02 15:11 UTC · decision
+Gate 2 round 3 (Fable, extra round approved by the human in the orchestrator session): APPROVE. Cadence mutants killed, isolation and merge verified, 50/50 stability runs by the worker, 30 more by Fable all green. Error-997 finding confirmed real; follow-up eaf952.
