@@ -1,11 +1,12 @@
 ---
 title: "Server control session manager (sans-I/O)"
-status: "ready"
-rank: 620
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: []
+assignee: "opus-session"
 created_at: "2026-12-02T12:45:49Z"
-updated_at: "2026-12-02T12:45:51Z"
+updated_at: "2026-12-02T12:51:34Z"
 ---
 ## Requirements
 
