@@ -231,7 +231,13 @@ jobs:
           type="$(jq -r '.object.type' <<< "$ref")"
           sha="$(jq -r '.object.sha' <<< "$ref")"
           if [ "$type" = "tag" ]; then
-            sha="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object.sha')"
+            obj="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object.type + " " + .object.sha')"
+            type="${obj%% *}"
+            sha="${obj##* }"
+          fi
+          if [ "$type" != "commit" ]; then
+            echo "::error::Tag $TAG does not resolve to a commit."
+            exit 1
           fi
           if [ "$sha" != "$COMMIT_SHA" ]; then
             echo "::error::Tag $TAG now points at $sha, but this run is for $COMMIT_SHA. The tag moved; not releasing."
@@ -244,12 +250,14 @@ jobs:
       - name: Clear stray draft
         run: |
           set -euo pipefail
-          if ! out="$(gh release view "$TAG" --json isDraft 2>&1)"; then
-            if grep -qi 'release not found' <<< "$out"; then
+          err="$(mktemp)"
+          if ! out="$(gh release view "$TAG" --json isDraft 2>"$err")"; then
+            if grep -qi 'release not found' "$err"; then
               echo "No existing release for $TAG."
               exit 0
             fi
-            echo "::error::Could not check for an existing release: $out"
+            echo "::error::Could not check for an existing release:"
+            cat "$err"
             exit 1
           fi
           if [ "$(jq -r '.isDraft' <<< "$out")" = "true" ]; then

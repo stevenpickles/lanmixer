@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #66 Gate 2 nits (merge-back steps, draft note, stderr capture)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: []
 assignee: "sonnet-relnits"
 created_at: "2026-12-02T04:13:57Z"
-updated_at: "2026-12-02T12:52:02Z"
+updated_at: "2026-12-02T12:52:56Z"
 ---
 ## Requirements
 
@@ -20,4 +20,7 @@ Non-blocking Gate 2 findings from PR #66 (a2aca9), Fable. Doc items 1, 2 and 4 s
 
 ## Acceptance
 
-- [ ] Items 1-5 applied; actionlint clean
+- [x] Items 1-5 applied; actionlint clean
+
+## [sonnet-relnits] 2026-12-02 12:52 UTC · handoff
+Items 1-5 applied in CONTRIBUTING.md and release.yml. Clear stray draft now captures stderr to a temp file (not found continues; other errors print stderr and fail; JSON parsed from stdout only). Tag verification now checks the resolved object type is commit and says 'tag does not resolve to a commit'. actionlint (Docker) clean. Not pushed.

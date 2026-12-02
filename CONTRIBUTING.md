@@ -239,8 +239,15 @@ uses no secrets other than `GITHUB_TOKEN`.
 6. The human pushes an annotated tag on the merge commit:
    `git tag -a vX.Y.Z -m vX.Y.Z <merge-commit> && git push origin vX.Y.Z`.
 7. Merge `main` back into `dev` through a PR (`dev` is protected: PR
-   required, merge commits only, strict `ci-ok`; no direct push). Do this
-   before the next release is cut.
+   required, merge commits only, strict `ci-ok`; no direct push). Cut
+   `chore/merge-back-vX.Y.Z` from `dev`, merge `main` into it, then open a
+   PR from that branch to `dev`. Do not open a PR from `main` to `dev`
+   directly: with strict `ci-ok` it only merges if `dev` has not moved, and
+   "Update branch" would merge `dev` into protected `main`. Do this before
+   the next release is cut.
+
+Do not pre-create a draft release for the tag; the workflow deletes any draft
+release for the tag before it creates its own.
 
 What the workflow does on a tag push: `plan` rejects anything but a strict
 `vMAJOR.MINOR.PATCH` tag, requires the tagged commit to be on the first-parent
@@ -276,11 +283,14 @@ The release job creates a draft, uploads assets, then publishes. If a run
 fails part-way, a draft release may be left behind; nothing is public.
 
 - Fix the cause, then re-run the failed `Release` run (or the failed job).
+  Re-running depends on the `dist` workflow artifact, which is kept for 7
+  days; after that, re-push the tag instead.
   Before creating the release the job deletes a leftover draft for the tag
   (never the tag itself) and carries on.
 - If a published release for the tag already exists, the job fails on
   purpose. Delete or edit that release by hand if it is wrong.
-- If the job fails with "tag moved", the tag no longer points at the commit
+- If the job fails with "tag moved", or with "tag does not resolve to a
+  commit", the tag no longer points at the commit
   the run was triggered for. Do not move tags to force it through: delete the
   bad tag and push a new one (a new patch version if the old one was ever
   public), after fixing what moved it.
