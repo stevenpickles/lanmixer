@@ -2791,9 +2791,10 @@ A non-real-time thread logs a periodic summary.
   render part stays absent.
 * **Meters.** Meter windows (§5.8) are not generation-tagged. A meter
   reading is reported only together with a render part of the current
-  generation. The first meter window after a rebind can contain the
-  previous session's audio, so the reader discards the first meter
-  reading after the render part's generation changes.
+  generation. A reading lags its request by one read, so the first two
+  meter windows after a rebind can contain the previous session's audio;
+  the reader discards the first two meter readings after the slot's
+  generation changes.
 * **Limiter gain reduction** is the maximum reduction since the last
   read (§5.9). Reading resets it, so there MUST be a single reader (the
   control thread); any further consumers (the M5 API, the log summary)

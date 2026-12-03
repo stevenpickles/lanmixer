@@ -554,11 +554,62 @@ fn meters_follow_the_render_part() {
     let rs = r.get_mut(0).expect("slot");
     assert_eq!(rs.gate(), GateAction::Bind(g));
     strip.reset_to(StripParams::default());
-    let mut block = [[0.5f32, -0.25]; 64];
-    strip.process(&mut block);
+    let mut process = || {
+        let mut block = [[0.5f32, -0.25]; 64];
+        strip.process(&mut block);
+    };
+    process();
     rs.publish_telemetry(false, &sample(0));
+    // The first two readings after the generation changed (0 -> g) are
+    // discarded, even with a render part.
+    for _ in 0..2 {
+        let t = c.telemetry(0).expect("slot");
+        assert!(t.render.is_some());
+        assert_eq!(t.meters, None);
+        process();
+    }
     let m = c.telemetry(0).expect("slot").meters.expect("answered");
     assert_eq!(m.peak, [0.5, 0.25]);
+}
+
+#[test]
+fn the_first_two_meter_readings_after_a_rebind_are_discarded() {
+    let (mut c, _n, mut r) = table(1);
+    let (mut strip, reader) = ChannelStrip::new_metered(48_000);
+    c.set_meter_reader(0, reader).expect("slot");
+    strip.reset_to(StripParams::default());
+    let mut process = |x: f32| {
+        let mut block = [[x, -x]; 64];
+        strip.process(&mut block);
+    };
+
+    // Session g1: arm a request, then a 0.5 block answers it and a 0.9
+    // block starts the next window, still unread at the rebind.
+    let g1 = admit(&mut c, 1);
+    let rs = r.get_mut(0).expect("slot");
+    assert_eq!(rs.gate(), GateAction::Bind(g1));
+    rs.publish_telemetry(false, &sample(0));
+    let _ = c.telemetry(0);
+    process(0.5);
+    process(0.9);
+    release_and_free(&mut c, &mut r, 0, g1);
+
+    // Session g2 on the same strip.
+    let g2 = admit(&mut c, 2);
+    let rs = r.get_mut(0).expect("slot");
+    assert_eq!(rs.gate(), GateAction::Bind(g2));
+    rs.publish_telemetry(false, &sample(0));
+    // The first reading is g1's 0.5 window.
+    let t = c.telemetry(0).expect("slot");
+    assert!(t.render.is_some());
+    assert_eq!(t.meters, None);
+    // The second starts before the rebind: g1's 0.9 and g2's 0.1.
+    process(0.1);
+    assert_eq!(c.telemetry(0).expect("slot").meters, None);
+    // The third is g2's alone.
+    process(0.1);
+    let m = c.telemetry(0).expect("slot").meters.expect("answered");
+    assert_eq!(m.peak, [0.1, 0.1]);
 }
 
 // ---------------------------------------------------------------------------
