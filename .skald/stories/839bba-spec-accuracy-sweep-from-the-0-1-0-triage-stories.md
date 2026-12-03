@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: ["0e1b25", "9d54f9", "fcf759"]
 assignee: "sonnet-spec"
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T14:20:23Z"
+updated_at: "2026-12-03T14:27:47Z"
 ---
 ## Requirements
 
@@ -192,6 +192,22 @@ Added after Gate 1 (human decisions and PR #81 Gate 2)
 - [x] 37. §5.6.2 "Rate bound" (PR #81): add that clock offsets beyond ±1000 ppm against the server clock are unsupported: the DLL rate is pinned at the bound and the fill estimate carries a constant bias (measured on the arrival DLL at 48 kHz, 10 ms points: 0.23-0.27 ms at +1050 ppm, 0.92-0.97 ms at ±1200 ppm, 4.7 ms at +2000 ppm); such offsets are also outside the ±500 ppm tracking clamp (TH-9). Source: Fable's PR #81 Gate 2 note on 839bba.
 - [x] 38. B.1 "DLL rate bound" row (PR #81): (a) the 32,000- and 56,000-run figures come from the `clock_sim_startup` target, not `clock_sim`; (b) after "the simulation does not discriminate", add that the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm (weak evidence for the smaller bound).
 
+PR #82 Gate 2 round 1 (wording only; labels are Fable's blocker B1 and the nit numbers, since 39-46 are the checks below)
+- [x] B1. SPEC 4.A.6 "Server stop": after shutdown began no connection is accepted; one that arrives is left unaccepted and ends, without a `goodbye`, when the listener closes (`runtime/control.rs` stop_sequence calls `tick(false)`).
+- [x] n1. SPEC 2 tree: `server/mod.rs` comment says it declares the server modules.
+- [x] n2. SPEC 2 tree: `lanmixer-dsp/tests/` names `clock_sim_startup` and `render_continuity.rs`.
+- [x] n3. Changed prose rewrapped (SPEC 5.3.4, 5.5, 7 M1; PLAN 6 item 17 heading).
+- [x] n4. SPEC 7 burst-step bullet: "The `clock_sim` run also asserts".
+- [x] n5. SPEC 4.A.3 `version_mismatch` row: "received by the server as a connection's first frame".
+- [x] n6. SPEC 5.6.3 acquisition sentence names the skeleton test tones (997/440 Hz) and its locked runs.
+- [x] n7. SPEC 5.5 session cut: the four cases are with a device open; a device (re)open or loss during a release parks the slot inaudibly.
+- [x] n8. SPEC 5.3.4 "Both need a generation change": references the four instant cuts of 5.5.
+- [x] n9. SPEC 5.6.4: "at most about 4.0 ms" and "at most about 5.0 ms".
+- [x] n10. `asrc.rs` doc comment "64.25 KiB".
+- [x] n11. SPEC B.1 DLL rate bound row: "barely discriminates".
+- [x] n13. `session.rs` doc comment: the all-draws-fail `server_full` part moved to the "SPEC now states" list; only the draw count (16) stays under "silent".
+- Nit 12 skipped (human decision: only the three named M5 places).
+
 Not done here (record in the handoff): 30bf95 item 4 (already in B.1 and §6.1); 995537 item 5
 (Q2: no change); ba6bfb §5.6.2 wrap and the other rewraps (style); `recv_io_pending` in the
 1 Hz summary (behaviour; 0.2.0 if wanted).
@@ -246,3 +262,6 @@ Checks: config_examples + config_cli pass (--locked); cargo fmt --check clean; c
 
 ## [sonnet-spec] 2026-12-03 14:20 UTC
 Addendum (coordinator request): item 36b applied. The B.1 row 'DLL gain k2 after a long gap' no longer says open / not bounded yet; it now says aa635f decided no bound is needed (largest rate step 25.7 ppm, TH-15 within 0.03 s), matching 5.6.2 Long gaps. Column count unchanged.
+
+## [sonnet-spec] 2026-12-03 14:27 UTC
+PR #82 Gate 2 round 1: B1 and nits 1-11, 13 applied (wording and doc comments only); nit 12 skipped per human decision. B1 verified against runtime/control.rs (stop_sequence -> tick(false), accept only when accepting). Story items labelled B1, n1-n13 because 39-46 were already the checks. Re-ran: fmt, doc -D warnings, config_examples/config_cli pass; headings same as dev, 16 TH rows.

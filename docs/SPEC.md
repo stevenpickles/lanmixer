@@ -141,7 +141,8 @@ lanmixer/
     │       │                     # incremental decoder (§4.A)
     │       └── discovery.rs      # NIC-pinned mDNS (M5; placeholder)
     ├── lanmixer-dsp/             # pure, deterministic, no I/O; unsafe_code = "forbid"
-    │   ├── tests/                # clock_sim, pipeline_sim (§7, M1 item 5)
+    │   ├── tests/                # clock_sim, clock_sim_startup, pipeline_sim (§7, M1 item 5);
+    │   │                         # render_continuity.rs (TH-11 to TH-14)
     │   └── src/
     │       ├── lib.rs
     │       ├── ringbuf.rs        # SPSC stereo-frame ring + event queue wrapper (§5.3.2)
@@ -171,7 +172,7 @@ lanmixer/
     │   │   ├── lib.rs            # declares config, server, client
     │   │   ├── config.rs         # TOML schema + validation (§3)
     │   │   ├── server/
-    │   │   │   ├── mod.rs        # control listener, UDP receive thread, render loop
+    │   │   │   ├── mod.rs        # declares the server modules
     │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
     │   │   │   ├── runtime/
     │   │   │   │   ├── control.rs# control thread: TCP I/O, slot polls, 1 Hz summary
@@ -519,7 +520,7 @@ connection.
 
 | Reason code | Sent by | When |
 | :--- | :--- | :--- |
-| `version_mismatch` | either | The awaited handshake message carries a `protocol_version` that is a JSON integer in 0–2⁶⁴−1 other than 1 (§4.A.2): `client_hello` at the server in AwaitHello, `server_welcome` at the client in AwaitWelcome. Any other invalid `protocol_version`, and a bad version in any other message or state (a `server_welcome` as the server's first frame; a hello or welcome inside a session), is a `protocol_error` |
+| `version_mismatch` | either | The awaited handshake message carries a `protocol_version` that is a JSON integer in 0–2⁶⁴−1 other than 1 (§4.A.2): `client_hello` at the server in AwaitHello, `server_welcome` at the client in AwaitWelcome. Any other invalid `protocol_version`, and a bad version in any other message or state (a `server_welcome` received by the server as a connection's first frame; a hello or welcome inside a session), is a `protocol_error` |
 | `server_full` | server | No free slot (all slots are Active or Releasing), or every `session_id` draw collided (§4.A.4) |
 | `bad_format` | server | `sample_rate`, `channels` or `sample_format` is outside §4.C, or `capture_block_frames` is 0 |
 | `timeout` | either | Hello deadline, heartbeat loss, partial-frame deadline, or a 3 s data-plane stall (§5.3.4) |
@@ -618,7 +619,7 @@ Example frames (payloads):
 | Connections in AwaitHello at once | ≤ 4, counting only connections that have not yet sent a complete frame; a parked admission (§4.A.5) does not count. Further connections are accepted and closed at once, without a `goodbye`. |
 | Parked admissions | At most one per `client_uuid` and per slot, so ≤ `max_clients`; each for ≤ 200 ms. |
 | Closing connections (after a `goodbye`, until the peer closes or 1 s passes) | ≤ 64. One more drops the oldest closing connection at once. |
-| Server stop | `goodbye shutdown` to every connection, then at most 200 ms for the render acks and for the peers to close; a connection still open then is dropped. Once shutdown has begun, `accept` also refuses new connections (closed at once, without a `goodbye`). If the peer sends around the drop the close can become a reset, which on Windows can destroy a `goodbye` the peer has received but not yet read. `goodbye shutdown` is therefore best effort; a peer treats a connection that ends without one as an ordinary close. |
+| Server stop | `goodbye shutdown` to every connection, then at most 200 ms for the render acks and for the peers to close; a connection still open then is dropped. Once shutdown has begun, no new connection is accepted: one that arrives is left unaccepted and ends, without a `goodbye`, when the listener closes. If the peer sends around the drop the close can become a reset, which on Windows can destroy a `goodbye` the peer has received but not yet read. `goodbye shutdown` is therefore best effort; a peer treats a connection that ends without one as an ordinary close. |
 | Partial-frame deadline | Once the first byte of a frame (length prefix included) arrives, the whole frame MUST arrive within 2 s, otherwise `timeout`. |
 | Send timeout | 2 s without progress. If it expires, close without a `goodbye`. |
 | Heartbeat (client side) | If no `pong` arrives for 3 consecutive pings (3 × interval since the last pong), disconnect and back off. |
@@ -1195,12 +1196,12 @@ of one session may reach the next. The render thread therefore keeps an
 
 While parked or draining, the slot is silent, and in every block it is
 rendered in (gate not Off) and in every service pass the ring is skipped
-to the `W` snapshot. The skip
-never passes `Reset{g}.at`: ingest pushes the `Reset` before it
-publishes the `W` that covers its first frame (§5.3.3), so a snapshot
-taken before a drain that did not see the `Reset` is at or below its
-`at`. The frame at `Reset{g}.at` is therefore still in the ring when
-the `Reset` reaches the PLC, and nothing below it is ever played.
+to the `W` snapshot. The skip never passes `Reset{g}.at`: ingest pushes
+the `Reset` before it publishes the `W` that covers its first frame
+(§5.3.3), so a snapshot taken before a drain that did not see the
+`Reset` is at or below its `at`. The frame at `Reset{g}.at` is
+therefore still in the ring when the `Reset` reaches the PLC, and
+nothing below it is ever played.
 
 **Live-generation hold.** A popped `Reset{g′}` whose generation is not
 the expected one (also while parked, and also while synced) makes the
@@ -1215,10 +1216,11 @@ that block. Otherwise the `Reset` is stale and dropped. A park for any
 other reason (gate Off, a release, a `Bind` of another generation) drops
 a held `Reset`. A hold while synced, like a `Bind` while bound to an
 audible generation, drops the binding at once, an instant cut (§5.5,
-TH-14). Both need a generation change without a release seen, which
-happens only after the safety valve (below), and the valve needs the
-device closed. With a device open, a session always ends with a
-release.
+TH-14). Both, like the other two instant cuts of §5.5 (gate Off while
+bound, a `Release(g′)` while bound to another generation), need a
+generation change without a release seen, which happens only after the
+safety valve (below), and the valve needs the device closed. With a
+device open, a session always ends with a release.
 
 **After the safety valve.** The valve can free a slot whose generation
 the render thread had bound before it stopped running (no device). When
@@ -1444,9 +1446,9 @@ own PI output can only take effect in the next block.
 * After an `fs_in` rebind within a generation, the held `δ` (a fraction,
   independent of the rates) is combined with the new `ρ_nom`; after a
   reopen at another `fs_out`, `δ = 0` (above) and `ρ` is the new
-  `ρ_nom`. A `ρ` left over from the old rates is
-  never used: from 48 to 96 kHz it would play at half speed, which the
-  `ρ` guard (below) does not catch.
+  `ρ_nom`. A `ρ` left over from the old rates is never used: from 48 to
+  96 kHz it would play at half speed, which the `ρ` guard (below) does
+  not catch.
 * The start-of-Streaming rules (§5.6.3) set `δ` in step 7 of the block
   that takes the Priming exit, so they take effect from the next block.
 * The fill of §5.6.2 uses the `ρ` this block renders with, as defined
@@ -1505,7 +1507,8 @@ generation, a `Bind` while bound to an audible generation, and a
 live-generation hold while synced (§5.3.4). All are reachable only after
 the safety valve freed the slot, which needs the device closed
 (§5.3.4); with a device open every session ends with the release cap
-above.
+above. (A device (re)open or loss during a release also parks the slot,
+but that is inaudible: the device is gone.)
 
 #### 5.5.1 Low watermark
 
@@ -2165,12 +2168,12 @@ and makes the loop warble.
   ±3.5 cents (the clamp), concentrated in the first ~2 s. After that it
   stays at ≲ 0.3 cents (≈ 150 ppm rms) until lock (median ≈ 5.7 s). The
   same happens after each re-acquire. This is accepted and is
-  TH-9-compliant. Heard as noise rather than pitch, a steady tone
-  recorded while the loop was still in acquisition measured roughly −65
-  to −80 dB THD+N in the end-to-end tests (stories `9e8f77`, `9d54f9`;
-  a measurement, not a threshold), against −100 dB or better once
-  locked; the loop-driven TH-1/TH-2 limits apply only after lock
-  (§5.11).
+  TH-9-compliant. Heard as noise rather than pitch, the steady tones
+  (997 Hz and 440 Hz) of the end-to-end skeleton test, recorded while
+  the loop was still in acquisition, measured roughly −65 to −80 dB
+  THD+N (stories `9e8f77`, `9d54f9`; a measurement, not a threshold),
+  against −100 dB or better in that test's locked runs; the loop-driven
+  TH-1/TH-2 limits apply only after lock (§5.11).
 * **First lock.** The first lock is counted per bound generation. A new
   generation, or an output device (re)open (§5.6.2), starts the slot
   "not yet locked" again. §5.5.2 (re-buffer) and §5.6.4 (hysteresis)
@@ -2480,9 +2483,9 @@ order). It skips the update while the stream is Idle, so `target_frames`,
   `required_frames` falls instead, a gap of up to twice the head
   (`2 × max(held, fresh)`) stands indefinitely, because the fall timer
   does not run; a larger gap, as after a burst decrease, lasts until the
-  timer's 20 s expire. The standing gap is about 4.0 ms at arrival
+  timer's 20 s expire. The standing gap is at most about 4.0 ms at arrival
   jitter 0.6 ms p99 (twice the 2 ms head; S4, run with the former 1 ms
-  minimum, measured 3.9 ms) and about 5.0 ms at 1.0 ms p99
+  minimum, measured 3.9 ms) and at most about 5.0 ms at 1.0 ms p99
   (twice a 2.5 ms head, which the minimum does not change). The 2 ms
   minimum raised the mean target by about 0.48 ms over the 1 ms minimum
   in simulation, and start-up underruns roughly halved.
@@ -3055,8 +3058,8 @@ Exit gates are judged at Gate 3 (PLAN §3).
      `restart_request` leads to a `Reset` on the next accepted datagram.
   5. **Integration scenarios** (`crates/lanmixer-dsp/tests/`: `clock_sim`,
      the closed-loop simulation with a modelled ASRC, and `pipeline_sim`,
-     the real ingest and `Mixer` path; deterministic by seed, at the §5.11 jitter budget with the committed
-     seed set): +100 ppm, −100 ppm, a drift ramp of −30 ppm + 0.3 ppm/s
+     the real ingest and `Mixer` path; deterministic by seed, at the
+     §5.11 jitter budget with the committed seed set): +100 ppm, −100 ppm, a drift ramp of −30 ppm + 0.3 ppm/s
      (48 kHz → 48 kHz), 44.1 kHz → 48 kHz and 96 kHz → 48 kHz. Each runs
      with capture/render block I/O of 48, 128, 480 and 1024 frames.
      * **Loss-free runs** assert **TH-6 to TH-12**, `rebuffers == 0`,
@@ -3069,9 +3072,10 @@ Exit gates are judged at Gate 3 (PLAN §3).
        with the 15 s post-refill recovery window (§5.11). The `clock_sim`
        run models the ASRC and has no TH-14 check; TH-14 across a
        re-buffer is asserted at renderer level, in
-       `crates/lanmixer-dsp/tests/render_continuity.rs`. It also asserts (*provisional*, Appendix B.1) at most one underrun
-       (the first gap after the step, before any estimator can see the
-       new size) and tracking again within 15 s of the step.
+       `crates/lanmixer-dsp/tests/render_continuity.rs`. The `clock_sim`
+       run also asserts (*provisional*, Appendix B.1) at most one
+       underrun (the first gap after the step, before any estimator can
+       see the new size) and tracking again within 15 s of the step.
      * **Pause/resume run:** 48 kHz → 48 kHz at +100 ppm, capture and
        render blocks 480. After lock, the client ends the timeline with
        `END_OF_STREAM` at t = 25 s and resumes at t = 30 s; a second
@@ -3081,10 +3085,10 @@ Exit gates are judged at Gate 3 (PLAN §3).
        across the resume. TH-7 and TH-10 are asserted before the resume
        and from the end of the post-re-phase window (§5.11) to the end
        of the run; the §5.11 report-and-stop rule tests `δ` and `e_f` at
-       the window's end. It also bounds the *resume delay*, from the arrival time
-       `t_k` (§5.6.2) of the first datagram of the new timeline (the
-       first after the EOS, or the `RESET_STREAM` datagram itself) to
-       the output time of the first audible frame of the new timeline.
+       the window's end. It also bounds the *resume delay*, from the
+       arrival time `t_k` (§5.6.2) of the first datagram of the new
+       timeline (the first after the EOS, or the `RESET_STREAM` datagram
+       itself) to the output time of the first audible frame of the new timeline.
        That frame is the first output frame `k` of a block `j` whose
        canonical position is at or after the new `Reset.at` (§5.5.3)
        and whose gain is nonzero; its output time is `t_j + k/fs_out`,
@@ -3126,9 +3130,10 @@ Exit gates are judged at Gate 3 (PLAN §3).
        assert **TH-9 and TH-13 to TH-15** (for a burst, TH-15 when it caused
        an underrun), plus "no underruns other than those caused by the
        injected loss". Under random loss, TH-15 is judged from the first
-       accepted datagram after the last loss. Every entry into Concealing must be attributable to
-       an injected loss event: it starts no earlier than that event and no
-       later than `target_ms + T_block` after it. The impairments start
+       accepted datagram after the last loss. Every entry into
+       Concealing must be attributable to an injected loss event: it
+       starts no earlier than that event and no later than
+       `target_ms + T_block` after it. The impairments start
        after the §5.11 10 s warm-up, so the warm-up allows no entry, as in
        the loss-free runs (story `139eac`).
      * Durations follow **TH-16**.
@@ -3296,7 +3301,7 @@ update.
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (decided after story `aa635f`: no bound) | not bounded. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probed TH-15 with long outages, and none needs a bound on `Δt` in `k2` (largest rate step 25.7 ppm, TH-15 recovered within 0.03 s). **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
-| DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim_startup`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation (which does not discriminate: the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm, weak evidence for the smaller bound): twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
+| DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim_startup`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation (which barely discriminates: the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm, weak evidence for the smaller bound): twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
 
 ### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
 

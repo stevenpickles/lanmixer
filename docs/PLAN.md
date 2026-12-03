@@ -223,8 +223,8 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
 16. **Workspace.** Root `tests/` does not work with a virtual manifest.
     Integration tests live in `crates/lanmixer/tests/`. The SPEC §7 M1
     item 5 simulations live in `crates/lanmixer-dsp/tests/`.
-17. **[D] FTZ/DAZ is the first `unsafe` in a shipping crate.** `lanmixer_audio::denormals`
-    sets MXCSR FTZ/DAZ (x86-64) or FPCR.FZ (aarch64) with `asm!` at the
+17. **[D] FTZ/DAZ is the first `unsafe` in a shipping crate.**
+    `lanmixer_audio::denormals` sets MXCSR FTZ/DAZ (x86-64) or FPCR.FZ (aarch64) with `asm!` at the
     top of every render callback and leaves them set on that thread. Rust
     assumes the default floating-point environment, so this is a
     deliberate deviation (UB by Rust's rules). Accepted by the project

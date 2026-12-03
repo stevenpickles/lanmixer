@@ -274,7 +274,7 @@ pub struct AsrcKernel {
 
 impl AsrcKernel {
     /// Designs and tabulates the kernel for `fs_in → fs_out`. Allocates
-    /// `(L + 1) × 2H` `f32` coefficients (64 KiB for `fs_in ≤ fs_out`,
+    /// `(L + 1) × 2H` `f32` coefficients (64.25 KiB for `fs_in ≤ fs_out`,
     /// about 281 KiB for 192 → 44.1 kHz).
     ///
     /// # Errors
