@@ -22,17 +22,12 @@ use lanmixer_protocol::control::{
 };
 use lanmixer_protocol::packet::{Header, encode};
 
-const FS: u32 = 48_000;
+mod common;
+use common::{FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch, wait_for};
+
 const FRAMES: u16 = 48;
 const TONE_HZ: f64 = 997.0;
 const AMP: f32 = 0.25;
-
-fn scratch(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("server_runtime_{name}"));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn config(wav: &Path, max_clients: u8) -> Config {
     Config {
@@ -75,20 +70,6 @@ fn stop(h: ServerHandle) {
     h.shutdown().expect("clean shutdown");
     let took = t.elapsed();
     assert!(took < Duration::from_secs(1), "shutdown took {took:?}");
-}
-
-/// Polls `f` every 10 ms until it returns `Some` or `limit` passes.
-fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
-    let t = Instant::now();
-    loop {
-        if let Some(x) = f() {
-            return Some(x);
-        }
-        if t.elapsed() >= limit {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 // ------------------------------------------------------------ fake client
@@ -190,47 +171,6 @@ fn admitted(addr: SocketAddrV4, uuid: &str, name: &str) -> (Client, ServerWelcom
 }
 
 // ------------------------------------------------- tone and host stalls
-
-/// A sleep that ends this much late is a host stall, which allows one retry
-/// of a missed gate (the rule of 9e8f77).
-const STALL: Duration = Duration::from_millis(20);
-
-/// A sleep that ends this much late (one WAV block) may break the audio.
-const BREAKING_STALL: Duration = Duration::from_millis(10);
-
-/// Samples host scheduling until `stop` with 2 ms sleeps, at the priority of
-/// the WAV driver and of the sender; returns the worst overshoot and the
-/// number of overshoots of [`BREAKING_STALL`] or more, and prints those (the
-/// ms since the start at which each ended). It observes nothing of the
-/// server, so no server defect can make it report a stall (short of one that
-/// hogs the CPUs).
-fn monitor_stalls(stop: &AtomicBool) -> (Duration, usize) {
-    const NAP: Duration = Duration::from_millis(2);
-    let start = Instant::now();
-    let mut worst = Duration::ZERO;
-    let mut stalls = Vec::new();
-    while !stop.load(Ordering::Acquire) {
-        let t = Instant::now();
-        std::thread::sleep(NAP);
-        let over = t.elapsed().saturating_sub(NAP);
-        worst = worst.max(over);
-        if over >= BREAKING_STALL {
-            let (at, over) = (start.elapsed().as_millis(), over.as_millis());
-            stalls.push(format!("STALL at {at} over {over}"));
-        }
-    }
-    eprintln!("stalls: {}", stalls.join(", "));
-    (worst, stalls.len())
-}
-
-/// Sets the flag when dropped.
-struct SetOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for SetOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
 
 /// Sends the tone as 1 ms datagrams paced by the wall clock until `stop`;
 /// returns the ms sent.
@@ -375,47 +315,10 @@ fn gate(h: &ServerHandle, c: &mut Client, log: &mut Vec<TelemetrySample>) -> Opt
 
 // ------------------------------------------------------------ WAV reading
 
-struct Wav {
-    left: Vec<f32>,
-}
-
-/// Parses the sink's 58-byte header and checks that it was finalized.
-fn read_wav(path: &Path) -> Wav {
-    let b = std::fs::read(path).unwrap();
-    let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    assert_eq!(&b[0..4], b"RIFF");
-    assert_eq!(&b[50..54], b"data");
-    let len = b.len();
-    assert_eq!(u32_at(4) as usize, len - 8, "RIFF size finalized");
-    let data = u32_at(54) as usize;
-    assert_eq!(data, len - 58, "data size finalized");
-    assert_eq!(u32_at(46) as usize, data / 8, "fact frame count");
-    assert_eq!(u32_at(24), FS);
-    let left = b[58..]
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]]))
-        .collect();
-    Wav { left }
-}
-
-/// 10 ms analysis windows.
-const WIN: usize = (FS / 100) as usize;
-
-fn rms(x: &[f32]) -> f64 {
-    (x.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
-}
-
 /// Each 10 ms window has the tone (its RMS is 0.177).
 const LOUD: f64 = 0.1;
 /// Each 10 ms window has the tone throughout: no fade or silence of 1 ms.
 const FULL: f64 = 0.17;
-
-/// The RMS of each 10 ms window of `x`.
-fn levels(x: &[f32]) -> Vec<f64> {
-    x.as_chunks::<WIN>().0.iter().map(|w| rms(w)).collect()
-}
 
 /// The tone's phase in a window, in cycles (least-squares sine fit at
 /// [`TONE_HZ`], phase zero at the window's first frame).

@@ -5,7 +5,7 @@ rank: 670
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: ["0e1b25", "fcf759"]
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-02T21:03:08Z"
+updated_at: "2026-12-03T02:47:25Z"
 ---
 ## Requirements
 
@@ -25,3 +25,6 @@ Style-only rewraps are left out.
 
 - [ ] Items 1-7 applied; §4.D, step numbers and TH IDs unchanged; every changed sentence checked against the code
 - [ ] 30bf95 and 995537 moved to Done (995537's other items are in fcf759)
+
+## [claude] 2026-12-03 02:47 UTC · context
+From PR #78 Gate 2 round 1 (Fable, nit 7): SPEC 5.6.3 describes acquisition only as pitch wobble; as noise it measures -73 to -80 dB THD+N on a quiet host (lock-switch-disabled mutant: -77.6 to -82.3 dB on Linux). Add a line.

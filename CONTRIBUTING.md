@@ -143,8 +143,15 @@ pushes to `dev` and `main`:
   closed-loop clock simulation in release (`cargo test --release --locked
   -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`; story
   aa635f). `cargo test` in `check` runs its small default subset.
+* `skeleton`: on `windows-latest` and `ubuntu-latest`, the end-to-end tests
+  (real server and clients on localhost, mock captures, WAV sink) in release
+  (`cargo test --release --locked -p lanmixer --test skeleton --
+  --include-ignored --test-threads=1 --nocapture`; story 9e8f77). Run it on
+  an otherwise idle machine. A `RETRY` line or a `skeleton retry` warning
+  means that a host stall cost the first attempt of the two-client test.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
-* `ci-ok`: succeeds only if `check`, `clock-sim` and `deny` all succeeded.
+* `ci-ok`: succeeds only if `check`, `clock-sim`, `pipeline-sim`, `skeleton`
+  and `deny` all succeeded.
   **`ci-ok` is the single required check** for merging.
 
 `ci.yml` also has a `workflow_call` trigger so `release.yml` can run the same
@@ -154,8 +161,9 @@ and `ci-ok` are unchanged on pull requests and pushes.
 macOS is not part of the PR checks for now: GitHub's macOS runner queue added
 15 to 45 minutes and manual reruns to merges, and no macOS-specific code
 exists yet. Instead, `.github/workflows/macos-nightly.yml` (name `macOS
-nightly`) runs the same fmt, clippy, test and doc steps on `macos-latest`
-nightly and on demand (`workflow_dispatch`); it is not part of `ci-ok`.
+nightly`) runs the same fmt, clippy, test, doc and `skeleton` steps on
+`macos-latest` nightly and on demand (`workflow_dispatch`); it is not part of
+`ci-ok`.
 `macos-latest` becomes a required PR check again (in `ci.yml` and `ci-ok`)
 when the M4 epic (macOS backend, stories 7fcbfa and af9a82) starts.
 

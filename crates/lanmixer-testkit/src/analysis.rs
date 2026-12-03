@@ -321,6 +321,26 @@ pub fn thd_n_db(signal: &[f64], fs: f64, f0: f64, f_lo: f64, f_hi: f64) -> f64 {
     thd_n_with_notch(&s, f0, f_lo, f_hi, NOTCH_BINS)
 }
 
+/// [`thd_n_db`] of one tone in a multi-tone signal: power in `f_lo..=f_hi`
+/// outside the +/-12-bin notches around `f0` and around every tone in
+/// `others`, relative to the power inside the `f0` notch. With `others`
+/// empty it equals [`thd_n_db`]. The residual is shared: for two tones the
+/// two figures differ only by the tones' level difference.
+///
+/// Every tone needs the module's blind-zone distance (19 bins) from the
+/// others. Panics as [`thd_n_db`] does.
+pub fn thd_n_db_excluding(
+    signal: &[f64],
+    fs: f64,
+    f0: f64,
+    others: &[f64],
+    f_lo: f64,
+    f_hi: f64,
+) -> f64 {
+    let s = Spectrum::measure(signal, fs);
+    thd_n_with_notches(&s, f0, others, f_lo, f_hi, NOTCH_BINS)
+}
+
 /// THD+N with the notch widened to at least `+/-notch_hz` around the peak
 /// bin (never narrower than +/-12 bins): power in `f_lo..=f_hi` outside the
 /// notch relative to the power inside it. With `notch_hz` below 12 bins it
@@ -491,6 +511,26 @@ fn notch_half_bins(s: &Spectrum, hz: f64) -> usize {
 }
 
 fn thd_n_with_notch(s: &Spectrum, f0: f64, f_lo: f64, f_hi: f64, half: usize) -> f64 {
+    thd_n_with_notches(s, f0, &[], f_lo, f_hi, half)
+}
+
+/// `half` is the half-width of the `f0` notch; those of `others` are always
+/// [`NOTCH_BINS`].
+fn thd_n_with_notches(
+    s: &Spectrum,
+    f0: f64,
+    others: &[f64],
+    f_lo: f64,
+    f_hi: f64,
+    half: usize,
+) -> f64 {
+    let excluded: Vec<usize> = others.iter().map(|&f| s.peak_bin(f)).collect();
+    let residual = |lo: usize, hi: usize| -> f64 {
+        (lo..=hi)
+            .filter(|&k| excluded.iter().all(|&e| k.abs_diff(e) > NOTCH_BINS))
+            .map(|k| s.power[k])
+            .sum()
+    };
     let pk = s.peak_bin(f0);
     let n_lo = pk.saturating_sub(half);
     let n_hi = (pk + half).min(s.len() - 1);
@@ -504,8 +544,16 @@ fn thd_n_with_notch(s: &Spectrum, f0: f64, f_lo: f64, f_hi: f64, half: usize) ->
         has_below || has_above,
         "no bins left in {f_lo}..{f_hi} Hz outside the notch around {f0} Hz"
     );
-    let below = if has_below { s.sum(lo, below_hi) } else { 0.0 };
-    let above = if has_above { s.sum(above_lo, hi) } else { 0.0 };
+    let below = if has_below {
+        residual(lo, below_hi)
+    } else {
+        0.0
+    };
+    let above = if has_above {
+        residual(above_lo, hi)
+    } else {
+        0.0
+    };
     check_power(notch, "notch (signal)");
     check_power(below + above, "residual (THD+N)");
     let v = 10.0 * ((below + above) / notch).log10();
@@ -633,6 +681,43 @@ mod tests {
             println!("harmonic {dbc} dBc -> {v:.4} dB");
             assert!((v - dbc).abs() < 0.01, "{dbc}: {v}");
         }
+    }
+
+    #[test]
+    fn excluding_two_clean_tones_reads_the_floor() {
+        let x = multi_tone(FS, &[(997.0, 0.1), (440.0, 0.1)], N);
+        for (f0, other) in [(997.0, 440.0), (440.0, 997.0)] {
+            // Without the exclusion the other tone is the residual.
+            let plain = thd_n_db(&x, FS, f0, 20.0, 20_000.0);
+            assert!(plain.abs() < 0.01, "{plain}");
+            let v = thd_n_db_excluding(&x, FS, f0, &[other], 20.0, 20_000.0);
+            println!("two clean tones, f0 {f0}: {v:.2} dB");
+            assert!(v < -100.0, "{v}");
+        }
+    }
+
+    #[test]
+    fn excluding_counts_a_third_tone() {
+        let third = 0.1 * lin(-50.0);
+        let x = multi_tone(FS, &[(997.0, 0.1), (440.0, 0.1), (3000.0, third)], N);
+        for (f0, other) in [(997.0, 440.0), (440.0, 997.0)] {
+            let v = thd_n_db_excluding(&x, FS, f0, &[other], 20.0, 20_000.0);
+            assert!((v + 50.0).abs() < 0.5, "{v}");
+        }
+        // All three excluded: the floor again.
+        let v = thd_n_db_excluding(&x, FS, 997.0, &[440.0, 3000.0], 20.0, 20_000.0);
+        assert!(v < -100.0, "{v}");
+    }
+
+    #[test]
+    fn excluding_nothing_is_thd_n_db() {
+        let mut x = multi_tone(FS, &[(997.0, 0.1), (1994.0, 1e-4)], N);
+        for (s, n) in x.iter_mut().zip(white_noise(3, 1e-4, N)) {
+            *s += n;
+        }
+        let a = thd_n_db(&x, FS, 997.0, 20.0, 20_000.0);
+        let b = thd_n_db_excluding(&x, FS, 997.0, &[], 20.0, 20_000.0);
+        assert_eq!(a, b);
     }
 
     #[test]
