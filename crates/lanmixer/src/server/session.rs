@@ -64,7 +64,7 @@ use lanmixer_dsp::ingest::SlotState;
 use lanmixer_dsp::slot::{AdmitError, MAX_CLIENTS, validate_strip};
 use lanmixer_protocol::control::{
     ClientHello, ControlMessage, FormatUpdate, FrameDecoder, Goodbye, GoodbyeReason,
-    PROTOCOL_VERSION, Ping, Pong, ProtocolError, ServerWelcome, encode_frame,
+    PROTOCOL_VERSION, Ping, Pong, ProtocolError, ServerWelcome, Versioned, encode_frame,
 };
 use tracing::{debug, info, warn};
 
@@ -626,10 +626,16 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
                     }
                 }
                 Err(e) => {
+                    // Only a hello's version is a mismatch (SPEC §4.A.2);
+                    // any other first frame is a protocol_error (§4.A.5).
                     let reason = match (&c.phase, &e) {
-                        (Phase::AwaitHello, ProtocolError::VersionMismatch(_)) => {
-                            GoodbyeReason::VersionMismatch
-                        }
+                        (
+                            Phase::AwaitHello,
+                            ProtocolError::VersionMismatch {
+                                message: Versioned::ClientHello,
+                                ..
+                            },
+                        ) => GoodbyeReason::VersionMismatch,
                         _ => GoodbyeReason::ProtocolError,
                     };
                     let msg = (reason == GoodbyeReason::VersionMismatch).then_some(VERSION_MESSAGE);

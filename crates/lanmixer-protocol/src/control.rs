@@ -177,6 +177,24 @@ pub enum ControlMessage {
     Goodbye(Goodbye),
 }
 
+/// A message type that carries `protocol_version`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Versioned {
+    ClientHello,
+    ServerWelcome,
+}
+
+impl Versioned {
+    /// The wire name of the message type.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ClientHello => "client_hello",
+            Self::ServerWelcome => "server_welcome",
+        }
+    }
+}
+
 /// Why a frame or payload was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -195,8 +213,15 @@ pub enum ProtocolError {
     TrailingData,
     /// `type` is not a known message name.
     UnknownType,
-    /// `protocol_version` is a valid integer other than 1.
-    VersionMismatch(u64),
+    /// `protocol_version` is a valid integer other than 1. `message` names
+    /// the message that carried it: a receiver reports `version_mismatch`
+    /// only for the message it expects (SPEC §4.A.2), so the server checks
+    /// for [`Versioned::ClientHello`] and the client for
+    /// [`Versioned::ServerWelcome`].
+    VersionMismatch {
+        message: Versioned,
+        version: u64,
+    },
     MissingField(&'static str),
     /// Field has the wrong JSON type.
     WrongType(&'static str),
@@ -211,11 +236,14 @@ pub enum ProtocolError {
 }
 
 impl ProtocolError {
-    /// The `goodbye` reason to send for this error.
+    /// The `goodbye` reason to send for this error, without context. A
+    /// receiver sends `version_mismatch` only for the message type it
+    /// expects (see [`ProtocolError::VersionMismatch`]); for any other it
+    /// sends `protocol_error`.
     #[must_use]
     pub fn goodbye_reason(&self) -> GoodbyeReason {
         match self {
-            Self::VersionMismatch(_) => GoodbyeReason::VersionMismatch,
+            Self::VersionMismatch { .. } => GoodbyeReason::VersionMismatch,
             _ => GoodbyeReason::ProtocolError,
         }
     }
@@ -232,7 +260,13 @@ impl fmt::Display for ProtocolError {
             Self::NotAnObject => write!(f, "payload is not a JSON object"),
             Self::TrailingData => write!(f, "trailing data after JSON object"),
             Self::UnknownType => write!(f, "unknown message type"),
-            Self::VersionMismatch(v) => write!(f, "unsupported protocol_version {v}"),
+            Self::VersionMismatch { message, version } => {
+                write!(
+                    f,
+                    "unsupported protocol_version {version} in {}",
+                    message.as_str()
+                )
+            }
             Self::MissingField(n) => write!(f, "missing field `{n}`"),
             Self::WrongType(n) => write!(f, "field `{n}` has the wrong JSON type"),
             Self::NotInteger(n) => write!(f, "field `{n}` is not a JSON integer"),
@@ -857,7 +891,12 @@ pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
         "goodbye" => GOODBYE_MASK,
         _ => return Err(ProtocolError::UnknownType),
     };
-    if matches!(ty, "client_hello" | "server_welcome") {
+    let versioned = match ty {
+        "client_hello" => Some(Versioned::ClientHello),
+        "server_welcome" => Some(Versioned::ServerWelcome),
+        _ => None,
+    };
+    if let Some(message) = versioned {
         // Version-only pass (SPEC §4.A.2): nothing but `type` and
         // `protocol_version` is decoded before the version check, so a bad
         // value in any other field cannot mask a version mismatch.
@@ -874,7 +913,7 @@ pub fn decode_payload(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
         };
         match n.as_u64() {
             Some(v) if v == u64::from(PROTOCOL_VERSION) => {}
-            Some(other) => return Err(ProtocolError::VersionMismatch(other)),
+            Some(version) => return Err(ProtocolError::VersionMismatch { message, version }),
             None if n.is_i64() => {
                 return Err(ProtocolError::OutOfRange("protocol_version"));
             }

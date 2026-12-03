@@ -1107,6 +1107,27 @@ fn version_mismatch_in_welcome_gets_goodbye_and_cap_backoff() {
 }
 
 #[test]
+fn bad_version_in_a_hello_from_the_server_is_an_ordinary_failure() {
+    // Only a `server_welcome` version error is a mismatch (SPEC §4.A.2);
+    // any other first frame is a protocol_error (§4.A.5 client step 2).
+    let server = FakeServer::new();
+    let client = start_client(&server, 100);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.send_raw_payload(br#"{"type":"client_hello","protocol_version":2}"#);
+    let bye = match conn.msg(Duration::from_secs(2)) {
+        ControlMessage::Goodbye(g) => g,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(bye.reason, GoodbyeReason::ProtocolError);
+    drop(conn);
+    // A failed attempt: the next one follows the 100 ms backoff, not the
+    // 5000 ms version-mismatch cap.
+    assert!(server.accept(Duration::from_millis(1500)).is_some());
+    client.stop().expect("stop");
+}
+
+#[test]
 fn udp_send_errors_never_end_the_session() {
     let server = FakeServer::new();
     // A port with no listener that no other test can be given. (Windows

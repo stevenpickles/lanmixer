@@ -343,6 +343,23 @@ fn version_mismatch_wins_over_every_other_field() {
 }
 
 #[test]
+fn bad_version_in_a_first_frame_other_than_hello_is_a_protocol_error() {
+    // SPEC §4.A.5 step 1: the first frame must be a `client_hello`; only the
+    // receiver of a hello reports `version_mismatch` (§4.A.2).
+    let mut h = harness(1);
+    let c = h.accept();
+    h.mgr
+        .on_bytes(c, &raw(r#"{"type":"server_welcome","protocol_version":2}"#));
+    assert_eq!(
+        h.take(),
+        vec![
+            goodbye(c, GoodbyeReason::ProtocolError, None, None),
+            Out::Close(c)
+        ]
+    );
+}
+
+#[test]
 fn bad_format_cases() {
     let cases: [fn(&mut ClientHello); 5] = [
         |x| x.sample_rate = 22_050,
