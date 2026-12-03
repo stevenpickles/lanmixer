@@ -321,13 +321,25 @@ fn seqlock_two_threads_never_tear() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_never_used_slot_reports_no_parts() {
+    // Generation 0 is never a session: the all-zero cells are a valid
+    // generation-0 tag, but an absent part is never zero counts (§5.12).
+    let (mut c, _n, _r) = table(1);
+    let (_strip, reader) = ChannelStrip::new_metered(48_000);
+    c.set_meter_reader(0, reader).expect("slot");
+    let t = c.telemetry(0).expect("slot");
+    assert_eq!((t.slot_state, t.generation), (SlotState::Free, 0));
+    assert_eq!((t.ingest, t.render, t.meters), (None, None, None));
+}
+
+#[test]
 fn parts_tagged_with_another_generation_read_as_none() {
     let (mut c, mut n, mut r) = table(2);
-    // Never-used slot: generation 0, nothing published yet (all-zero cell,
-    // which is a valid generation-0 tag).
+    // Never-used slot: generation 0, no parts (the all-zero cells are a
+    // valid generation-0 tag, but generation 0 is never reported).
     let t = c.telemetry(1).expect("slot");
     assert_eq!((t.slot_state, t.generation), (SlotState::Free, 0));
-    assert_eq!(t.ingest, Some(IngestCounters::default()));
+    assert_eq!((t.ingest, t.render), (None, None));
     assert_eq!(c.telemetry(2), None, "out of range");
 
     let g = admit(&mut c, 1);
@@ -557,6 +569,7 @@ fn meters_follow_the_render_part() {
 fn publish_and_read_paths_do_not_allocate() {
     let (mut c, n, r) = table(2);
     let g = admit(&mut c, 1);
+    let g1 = admit(&mut c, 2);
     let (net, mut drops) = n.into_parts();
     let (render, dev) = r.into_parts();
     let mut net = net.into_vec();
@@ -586,8 +599,9 @@ fn publish_and_read_paths_do_not_allocate() {
     // Publishers taken out with into_parts work the same.
     let ns = net.pop().expect("slot");
     let (_, _, _, mut ip) = ns.into_parts();
-    assert_no_alloc(|| ip.publish(0, &counters(1)));
-    let rs = render.pop().expect("slot");
+    assert_no_alloc(|| ip.publish(g1, &counters(1)));
+    let mut rs = render.pop().expect("slot");
+    assert_eq!(rs.gate(), GateAction::Bind(g1));
     let (_, _, _, gate, mut rp) = rs.into_parts();
     assert_no_alloc(|| rp.publish(gate.bound(), true, &sample(1)));
     let t = c.telemetry(1).expect("slot");

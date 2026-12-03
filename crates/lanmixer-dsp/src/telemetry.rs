@@ -559,9 +559,10 @@ pub struct SlotTelemetrySnapshot {
     /// The slot's current generation (0 for a never-used slot).
     pub generation: u32,
     /// Ingest counters (`wrong_epoch`, `lost`, `late`, `duplicate`,
-    /// `timeline_reset`, `overrun`, `event_overflow`); `None` if the network
-    /// side has not published for this generation yet or the read
-    /// overlapped writes on every retry.
+    /// `timeline_reset`, `overrun`, `event_overflow`); `None` for a
+    /// never-used slot (generation 0), if the network side has not
+    /// published for this generation yet, or if the read overlapped writes
+    /// on every retry. An absent part is never zero counts (§5.12).
     pub ingest: Option<IngestCounters>,
     /// Render counters and gauges; `None` as for `ingest`.
     pub render: Option<RenderSample>,
@@ -579,8 +580,11 @@ impl SlotTelemetrySnapshot {
         generation: u32,
         meters: Option<&mut crate::channel::MeterReader>,
     ) -> Self {
-        let ingest = shared.ingest_telemetry().read(generation);
-        let render = shared.render_telemetry().read(generation);
+        // Generation 0 is never a session; its all-zero cells would read
+        // as zero counts (§5.12: an absent part is never zero counts).
+        let used = generation != 0;
+        let ingest = shared.ingest_telemetry().read(generation).filter(|_| used);
+        let render = shared.render_telemetry().read(generation).filter(|_| used);
         // Always read (it arms the next request), report only with a
         // render part of this generation.
         let reading = meters.and_then(crate::channel::MeterReader::read);

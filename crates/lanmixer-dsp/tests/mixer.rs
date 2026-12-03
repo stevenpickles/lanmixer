@@ -513,10 +513,12 @@ fn long_callbacks_split_and_short_ones_work() {
 #[test]
 fn telemetry_publishes_after_the_gate_and_starts_each_generation_at_zero() {
     let mut w = World::new(2, 48_000, 2, 480);
-    // Off slot 1: published with gate_off (no state).
+    // Off slot 1 publishes with gate_off, but at generation 0, which is
+    // never reported (§5.12: an absent part is never zero counts). The
+    // gate_off encoding is checked in `mixer.rs`'s unit tests.
     w.callback();
     let t1 = w.control.telemetry(1).unwrap();
-    assert_eq!(t1.render.map(|r| r.state), Some(None));
+    assert_eq!((t1.generation, t1.render), (0, None));
     let (i, g1) = w.admit(marker());
     w.run_ms(500.0);
     // Lose datagrams: underruns and pending events in g1.
