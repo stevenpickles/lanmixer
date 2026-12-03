@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 use lanmixer_audio::monotonic_ns;
 use lanmixer_protocol::control::{
     ClientHello, ControlMessage, FrameDecoder, Goodbye, GoodbyeReason, MAX_PAYLOAD, Ping,
-    ProtocolError, ServerWelcome, encode_frame,
+    ProtocolError, ServerWelcome, Versioned, encode_frame,
 };
 use lanmixer_protocol::packet::Packetizer;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
@@ -289,9 +289,14 @@ fn await_welcome(mut conn: Conn, stop: &AtomicBool) -> Result<(Conn, ServerWelco
                 );
                 return Err(AttemptEnd::Failed);
             }
-            Recv::Protocol(ProtocolError::VersionMismatch(v)) => {
+            // Only a welcome's version is a mismatch (SPEC §4.A.2); a bad
+            // version in any other message takes the protocol-error path.
+            Recv::Protocol(ProtocolError::VersionMismatch {
+                message: Versioned::ServerWelcome,
+                version,
+            }) => {
                 error!(
-                    protocol_version = v,
+                    protocol_version = version,
                     "server speaks an unsupported protocol_version"
                 );
                 conn.close_with(
@@ -452,7 +457,9 @@ fn run_session(
             Recv::Protocol(e) => {
                 warn!(error = %e, "control protocol violation by the server");
                 *ring = Some(sender.finish(SenderMode::Abort));
-                conn.close_with(e.goodbye_reason(), sid, None);
+                // No message is awaited in a session, so a bad version is
+                // a protocol_error too (SPEC §4.A.2), as on the server.
+                conn.close_with(GoodbyeReason::ProtocolError, sid, None);
                 return AttemptEnd::SessionEnded;
             }
             Recv::Eof => {

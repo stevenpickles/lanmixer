@@ -129,7 +129,8 @@ impl World {
             control.set_meter_reader(i, r).unwrap();
         }
         let net = net
-            .into_slots()
+            .into_parts()
+            .0
             .into_vec()
             .into_iter()
             .map(|s| {

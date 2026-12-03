@@ -439,6 +439,12 @@ impl MeterReader {
     /// `read` is the one that spans the whole pause (everything since that
     /// publish). The UI should discard the second reading after a pause and
     /// use the following ones.
+    ///
+    /// The same lag applies to a rebind: windows are not generation-tagged,
+    /// and both the first and the second reading after a slot's generation
+    /// changes start before the rebind, so they can hold the previous
+    /// session's audio. `ControlSlots::telemetry` discards those two
+    /// (SPEC §5.12).
     pub fn read(&mut self) -> Option<MeterReading> {
         let mut out = None;
         if self.outstanding && self.shared.ack.load(Ordering::Acquire) == self.requested {

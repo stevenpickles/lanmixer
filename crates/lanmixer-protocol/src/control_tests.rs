@@ -237,20 +237,33 @@ fn unknown_type_and_reason() {
 
 #[test]
 fn version_probe() {
-    let e = ProtocolError::VersionMismatch(2);
+    let e = ProtocolError::VersionMismatch {
+        message: Versioned::ClientHello,
+        version: 2,
+    };
     assert_eq!(
         dec(r#"{"type":"client_hello","protocol_version":2}"#),
         Err(e.clone())
     );
     assert_eq!(
         dec(r#"{"type":"server_welcome","protocol_version":2,"client_id":"x"}"#),
-        Err(e.clone())
+        Err(ProtocolError::VersionMismatch {
+            message: Versioned::ServerWelcome,
+            version: 2
+        })
     );
     assert_eq!(
         dec(r#"{"type":"client_hello","protocol_version":0}"#),
-        Err(ProtocolError::VersionMismatch(0))
+        Err(ProtocolError::VersionMismatch {
+            message: Versioned::ClientHello,
+            version: 0
+        })
     );
     assert_eq!(e.goodbye_reason(), GoodbyeReason::VersionMismatch);
+    assert_eq!(
+        e.to_string(),
+        "unsupported protocol_version 2 in client_hello"
+    );
     let ph = |v: &str| {
         dec(&format!(
             r#"{{"type":"client_hello","protocol_version":{v}}}"#
@@ -960,14 +973,24 @@ fn version_is_checked_before_other_fields() {
             r#"{{"type":"server_welcome","protocol_version":{version}{rest}}}"#
         ))
     };
-    let mismatch = Err(ProtocolError::VersionMismatch(2));
+    let mismatch = Err(ProtocolError::VersionMismatch {
+        message: Versioned::ClientHello,
+        version: 2,
+    });
+    let welcome_mismatch = Err(ProtocolError::VersionMismatch {
+        message: Versioned::ServerWelcome,
+        version: 2,
+    });
     // A value another field could not decode must not mask the mismatch.
     assert_eq!(hello("2", r#","os":1e999"#), mismatch);
     assert_eq!(hello("2", r#","client_name":"a b""#), mismatch);
     assert_eq!(hello("2", r#","client_name":7,"sample_rate":-1"#), mismatch);
-    assert_eq!(welcome("2", r#","udp_port":1e999"#), mismatch);
-    assert_eq!(welcome("2", r#","heartbeat_interval_ms":5"#), mismatch);
-    assert_eq!(welcome("2", r#","session_id":0"#), mismatch);
+    assert_eq!(welcome("2", r#","udp_port":1e999"#), welcome_mismatch);
+    assert_eq!(
+        welcome("2", r#","heartbeat_interval_ms":5"#),
+        welcome_mismatch
+    );
+    assert_eq!(welcome("2", r#","session_id":0"#), welcome_mismatch);
     // Also when the bad field precedes the version.
     assert_eq!(
         dec(r#"{"os":1e999,"type":"client_hello","protocol_version":2}"#),

@@ -174,6 +174,13 @@ use crate::telemetry::{
 /// Largest supported `max_clients` (SPEC §3.3: 1-16).
 pub const MAX_CLIENTS: usize = 16;
 
+/// Meter readings discarded after a slot's generation changes (SPEC
+/// §5.12). Meter windows are not generation-tagged, so the first window
+/// after a rebind can hold the previous session's audio. A reading lags its
+/// request by one read, so the second reading's window also starts before
+/// the rebind; the third is the first one wholly inside the new session.
+pub const METER_DISCARD_AFTER_REBIND: u8 = 2;
+
 /// Time after a release at which the safety valve may free a slot whose
 /// render thread has no device open (SPEC §5.3.4), in ms.
 pub const RELEASE_VALVE_MS: u32 = 100;
@@ -682,6 +689,10 @@ struct ControlSlot {
     strip: StripParams,
     released_at_ms: u32,
     meters: Option<MeterReader>,
+    /// The generation `meter_discard` was armed for.
+    meter_generation: u32,
+    /// Meter readings still to discard in `meter_generation`.
+    meter_discard: u8,
 }
 
 impl ControlSlot {
@@ -698,6 +709,8 @@ impl ControlSlot {
             strip: StripParams::default(),
             released_at_ms: 0,
             meters: None,
+            meter_generation: 0,
+            meter_discard: 0,
         }
     }
 
@@ -852,14 +865,28 @@ impl ControlSlots {
     /// generation tag differs from the slot's current generation or the
     /// read overlapped a write on every retry. Counters are per session.
     /// Also reads the slot's meters (arming the next request) if a reader
-    /// was attached. Never blocks; allocation-free.
+    /// was attached, and discards the first [`METER_DISCARD_AFTER_REBIND`]
+    /// readings after the slot's generation changes. Never blocks;
+    /// allocation-free.
     pub fn telemetry(&mut self, index: usize) -> Option<SlotTelemetrySnapshot> {
         let slot = self.slots.get_mut(index)?;
+        if slot.meter_generation != slot.generation {
+            slot.meter_generation = slot.generation;
+            slot.meter_discard = METER_DISCARD_AFTER_REBIND;
+        }
+        // Always read: it arms the next request.
+        let reading = match slot.meters.as_mut().and_then(MeterReader::read) {
+            Some(_) if slot.meter_discard > 0 => {
+                slot.meter_discard -= 1;
+                None
+            }
+            r => r,
+        };
         Some(SlotTelemetrySnapshot::read(
             &slot.shared,
             slot.state,
             slot.generation,
-            slot.meters.as_mut(),
+            reading,
         ))
     }
 
@@ -1070,14 +1097,6 @@ impl NetSlots {
     /// The writer of the global `malformed` and `unknown_session` counters.
     pub fn drop_counters_mut(&mut self) -> &mut DropCounters {
         &mut self.drops
-    }
-
-    /// The slots, for building per-slot ingest state at startup. Drops the
-    /// global [`DropCounters`]; use [`into_parts`](Self::into_parts) to keep
-    /// them.
-    #[must_use]
-    pub fn into_slots(self) -> Box<[NetSlot]> {
-        self.slots
     }
 
     /// The slots and the global [`DropCounters`].

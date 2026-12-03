@@ -724,7 +724,11 @@ fn positions_near_u64_max_saturate_without_panic() {
     let h = u64::from(k.lookahead());
     let input = vec![[0.5f32, -0.5]; 4096];
     let mut o = [[0.0f32; 2]; BLOCK];
-    let check = |a: &Asrc, what: &str| {
+    // `next_input` never decreases within one `Asrc`; `last` is the value
+    // at the previous check.
+    let check = |a: &Asrc, last: &mut u64, what: &str| {
+        assert!(a.next_input() >= *last, "{what}: next_input went back");
+        *last = a.next_input();
         let (r, phi) = a.position();
         assert!(a.next_input() <= r.saturating_add(h + 1), "{what}");
         assert!((0.0..1.0).contains(&phi), "{what}");
@@ -734,27 +738,31 @@ fn positions_near_u64_max_saturate_without_panic() {
             "{what}"
         );
     };
-    let mut run = |a: &mut Asrc, blocks: usize, what: &str| {
+    let mut run = |a: &mut Asrc, last: &mut u64, blocks: usize, what: &str| {
         for _ in 0..blocks {
             let need = a.input_needed(BLOCK, 2.0);
             a.process(&k, 2.0, &input[..need], None, &mut o).unwrap();
             assert!(o.iter().all(|f| f[0].is_finite()), "{what}");
-            check(a, what);
+            check(a, last, what);
         }
     };
     let mut a = Asrc::new(BLOCK);
+    let mut last = 0;
     a.reset(&k, 0, 0.0);
     a.seek(u64::MAX, 0.0).unwrap();
-    check(&a, "seek to MAX");
-    run(&mut a, 2, "blocks at MAX");
+    // The window starts at R - H + 1 even at R = u64::MAX.
+    assert_eq!(a.next_input(), u64::MAX - h + 1);
+    check(&a, &mut last, "seek to MAX");
+    run(&mut a, &mut last, 2, "blocks at MAX");
     for start in [u64::MAX - 10, u64::MAX - 600, u64::MAX - 2000] {
         let mut a = Asrc::new(BLOCK);
+        let mut last = 0;
         a.reset(&k, start, 0.0);
-        check(&a, "reset");
-        run(&mut a, 3, "blocks from near MAX");
+        check(&a, &mut last, "reset");
+        run(&mut a, &mut last, 3, "blocks from near MAX");
         assert_eq!(a.position().0, u64::MAX);
         a.seek(u64::MAX, 0.25).unwrap();
-        check(&a, "final seek");
+        check(&a, &mut last, "final seek");
     }
 }
 

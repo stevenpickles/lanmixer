@@ -528,10 +528,13 @@ impl Asrc {
             }
             _ => {
                 // Nothing buffered survives; the new window starts at
-                // to − H + 1, which is ≥ next_input here (saturating at
-                // u64::MAX, where `max` keeps next_input from going back).
+                // to − H + 1, written as to − (H − 1) so it is exact at
+                // u64::MAX. That is ≥ next_input except where positions
+                // saturate at u64::MAX, where `max` keeps next_input from
+                // going back.
                 self.fill = 0;
-                let start = to.saturating_add(1).saturating_sub(b.h as u64);
+                let h = b.h as u64;
+                let start = to.saturating_sub(h.saturating_sub(1));
                 self.next_input = self.next_input.max(start);
             }
         }

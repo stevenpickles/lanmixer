@@ -46,6 +46,18 @@
 //! its `Mixer`, when its rate is outside SPEC §4.C, it has no channels, or
 //! its nominal period exceeds `floor(0.040 · fs)` frames (c2fa21
 //! decision 9; the `Mixer` still splits a longer callback).
+//!
+//! # Panics
+//!
+//! The `Mixer` is not restored after a panic. A panic inside
+//! [`RenderHost::open`] (in [`Mixer::on_device_open`] or the stream's
+//! `start`), [`RenderHost::device_lost`] or [`RenderHost::shutdown`]
+//! leaves the host without its `Mixer` for good: a later `device_lost` or
+//! `shutdown` panics, `open` fails with [`OpenError::AlreadyOpen`],
+//! `service` does nothing and `mixer` returns `None`. This is reachable
+//! only under `catch_unwind` in a debug or test build: release builds abort
+//! on panic (`panic = "abort"`), and a panic on a runtime thread aborts the
+//! process (0a9415 decision 10).
 
 use std::fmt;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -136,7 +148,8 @@ enum State {
 
 /// The device runtime around the [`Mixer`]. See the module docs.
 pub struct RenderHost {
-    /// `None` only transiently inside a method.
+    /// `None` only transiently inside a method, or for good after a panic
+    /// while the `Mixer` was taken out (see "Panics" in the module docs).
     state: Option<State>,
     kernel_builds: u64,
 }
@@ -218,8 +231,9 @@ impl RenderHost {
     /// [`Mixer::on_device_open`] and the failed `start` it was briefly
     /// true, with no block rendered).
     pub fn open(&mut self, mut stream: Box<dyn AudioPlayback>) -> Result<(), OpenError> {
-        // Everything that can fail or allocate runs before the Mixer is
-        // taken out of `state`, so a panic there cannot lose it.
+        // Validation and the kernel build run before the Mixer is taken
+        // out of `state`, so a panic in them cannot lose it; a panic in
+        // `on_device_open` or `start` can (module docs, "Panics").
         let Some(current) = self.mixer() else {
             return Err(OpenError::AlreadyOpen);
         };
@@ -229,8 +243,9 @@ impl RenderHost {
         let kernels = match current.kernels() {
             Some(k) if k.fs_out() == fs => k.clone(),
             _ => {
+                let k = KernelSet::new(fs);
                 self.kernel_builds += 1;
-                KernelSet::new(fs)
+                k
             }
         };
         let Some(State::NoDevice(mut mixer)) = self.state.take() else {

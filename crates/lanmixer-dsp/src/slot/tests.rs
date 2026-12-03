@@ -90,7 +90,7 @@ fn table_allocates_full_size_slots_and_bundles_are_send() {
         assert!(ec.is_empty());
         assert_eq!(g, RenderGate::default());
     }
-    for s in n.into_slots().into_vec() {
+    for s in n.into_parts().0.into_vec() {
         let (fp, ep, shared, _tm) = s.into_parts();
         assert_eq!(fp.capacity(), SLOT_RING_FRAMES);
         assert_eq!(ep.free(), SLOT_EVENT_CAPACITY);

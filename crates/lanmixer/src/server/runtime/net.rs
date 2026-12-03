@@ -21,7 +21,9 @@
 //! one only delays an idle pass to the next. Stopping ([`stop_threads`]) is
 //! the flag plus one wake. If wakes cannot be delivered at all (the bound
 //! address went away, say), the loop runs on traffic only and the stop gives
-//! up on the thread after [`JOIN_LIMIT`].
+//! up on the thread after [`JOIN_LIMIT`]. The host thread's start-up wake
+//! check (see the parent module) warns once when no receive has returned
+//! about 100 ms after the host loop began ([`NetStats::passes`] below 2).
 //!
 //! # Real-time rules
 //!

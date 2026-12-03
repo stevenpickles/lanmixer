@@ -24,6 +24,19 @@
 //! threads start. Any failure is a [`StartError`] naming the config key
 //! (exit code 1 in the CLI).
 //!
+//! # Wake check
+//!
+//! Once, at the first host tick at least [`WAKE_CHECK_AFTER`] (100 ms)
+//! after [`Server::run`] began, the host checks that the network thread's
+//! receive has returned at least once ([`NetStats::passes`] at least 2: the
+//! first pass is entered before its first receive). If not, wakes are not
+//! arriving ([`net::Waker`]), so the thread runs only on traffic: stall
+//! checks and slot commands wait for datagrams. The host then warns once,
+//! with the wake send failures as a field, and latches
+//! [`RuntimeStats::wake_check_failed`]. Wake send failures alone do not
+//! warn (they are logged at shutdown). Nothing of this runs on the network
+//! thread.
+//!
 //! # Shutdown (decision 9)
 //!
 //! [`StopSignal::stop`] (Ctrl-C in the CLI, or [`ServerHandle::shutdown`])
@@ -63,6 +76,9 @@ use crate::config::{Config, OutputBackend, ServerConfig};
 pub const HOST_TICK: Duration = Duration::from_millis(10);
 /// Reopen period while no device is open (SPEC §6.1).
 pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
+/// When the start-up wake check runs: at the first host tick at least this
+/// long after [`Server::run`] began (module docs, "Wake check").
+pub const WAKE_CHECK_AFTER: Duration = Duration::from_millis(100);
 /// Requested UDP receive buffer (SPEC §4.D).
 pub const UDP_RCVBUF: usize = 1 << 20;
 /// TCP listen backlog.
@@ -186,6 +202,10 @@ pub struct RuntimeStats {
     pub service_passes: u64,
     /// Successful device opens (the first one included).
     pub device_opens: u64,
+    /// The start-up wake check failed: no receive of the network thread
+    /// had returned [`WAKE_CHECK_AFTER`] after [`Server::run`] began
+    /// (module docs, "Wake check"). Latched.
+    pub wake_check_failed: bool,
 }
 
 /// State shared by the runtime threads and the handles.
@@ -204,6 +224,7 @@ struct Shared {
     waker: Waker,
     service_passes: AtomicU64,
     device_opens: AtomicU64,
+    wake_check_failed: AtomicBool,
     telemetry: Arc<Mutex<Option<TelemetrySample>>>,
     control_addr: SocketAddrV4,
     audio_addr: SocketAddrV4,
@@ -218,8 +239,16 @@ impl Shared {
             wake_send_failures: self.waker.send_failures(),
             service_passes: self.service_passes.load(Ordering::Relaxed),
             device_opens: self.device_opens.load(Ordering::Relaxed),
+            wake_check_failed: self.wake_check_failed.load(Ordering::Relaxed),
         }
     }
+}
+
+/// Whether the network thread has been woken: `network_passes` counts loop
+/// passes, each entered before its blocking receive, so a second pass means
+/// a receive returned.
+fn wakes_arrived(network_passes: u64) -> bool {
+    network_passes >= 2
 }
 
 /// Opens a stopped output stream.
@@ -444,6 +473,7 @@ impl Server {
             waker,
             service_passes: AtomicU64::new(0),
             device_opens: AtomicU64::new(1),
+            wake_check_failed: AtomicBool::new(false),
             telemetry: Arc::new(Mutex::new(None)),
             control_addr,
             audio_addr,
@@ -573,8 +603,14 @@ impl Server {
         let Some(mut host) = self.host.take() else {
             return Ok(());
         };
-        let mut next_reopen = Instant::now() + REOPEN_PERIOD;
+        let started = Instant::now();
+        let mut wake_checked = false;
+        let mut next_reopen = started + REOPEN_PERIOD;
         while !self.shared.stop.is_stopped() {
+            if !wake_checked && started.elapsed() >= WAKE_CHECK_AFTER {
+                wake_checked = true;
+                self.check_wakes();
+            }
             if self.shared.lost.swap(false, Ordering::AcqRel) && host.is_open() {
                 self.shared.fs_out.store(0, Ordering::Release);
                 if let Err(e) = host.device_lost() {
@@ -622,6 +658,20 @@ impl Server {
         drop(host.shutdown());
         info!("server stopped");
         result
+    }
+
+    /// The start-up wake check (module docs): warns once, and latches
+    /// [`RuntimeStats::wake_check_failed`], if no receive of the network
+    /// thread has returned. Send failures alone do not warn.
+    fn check_wakes(&self) {
+        if wakes_arrived(self.shared.net.passes.load(Ordering::Relaxed)) {
+            return;
+        }
+        self.shared.wake_check_failed.store(true, Ordering::Relaxed);
+        warn!(
+            wake_send_failures = self.shared.waker.send_failures(),
+            "the network thread is not being woken; stall checks and slot commands wait for traffic"
+        );
     }
 
     fn reopen(&mut self, host: &mut RenderHost) {
@@ -973,6 +1023,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_wake_check_needs_a_returned_receive() {
+        // Pass 1 is blocked in its first receive; a second pass means a
+        // receive returned.
+        assert!(!wakes_arrived(0));
+        assert!(!wakes_arrived(1));
+        assert!(wakes_arrived(2));
+        assert!(wakes_arrived(u64::MAX));
+    }
+
     /// No wake can be sent (as when the bound address goes away): shutdown
     /// still returns, gives up on the network thread, and finalizes the WAV.
     #[test]
@@ -1005,6 +1065,7 @@ mod tests {
         );
         assert!(stats.wake_send_failures > 0);
         assert_eq!(stats.network_passes, 1, "no wake was delivered");
+        assert!(stats.wake_check_failed, "the start-up wake check warned");
         let wav = std::fs::read(&path).expect("wav");
         let _ = std::fs::remove_file(&path);
         let u32_at = |o: usize| {

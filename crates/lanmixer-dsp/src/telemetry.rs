@@ -61,6 +61,11 @@
 //! [`ChannelStrip`](crate::channel::ChannelStrip) created with `new_metered`
 //! and hands the [`MeterReader`](crate::channel::MeterReader) to the control
 //! side ([`ControlSlots::set_meter_reader`](crate::slot::ControlSlots::set_meter_reader)).
+//! Meter windows are not generation-tagged: a reading is reported only with
+//! a render part of the current generation, and the first two readings
+//! after the slot's generation changes are discarded, because a reading
+//! lags its request by one read and both can hold the previous session's
+//! audio (SPEC §5.12).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -559,31 +564,37 @@ pub struct SlotTelemetrySnapshot {
     /// The slot's current generation (0 for a never-used slot).
     pub generation: u32,
     /// Ingest counters (`wrong_epoch`, `lost`, `late`, `duplicate`,
-    /// `timeline_reset`, `overrun`, `event_overflow`); `None` if the network
-    /// side has not published for this generation yet or the read
-    /// overlapped writes on every retry.
+    /// `timeline_reset`, `overrun`, `event_overflow`); `None` for a
+    /// never-used slot (generation 0), if the network side has not
+    /// published for this generation yet, or if the read overlapped writes
+    /// on every retry. An absent part is never zero counts (§5.12).
     pub ingest: Option<IngestCounters>,
     /// Render counters and gauges; `None` as for `ingest`.
     pub render: Option<RenderSample>,
     /// Post-strip meters (§5.8) if a reader was attached, the render part
     /// is present and the render side has answered the previous request.
-    /// Meter windows are not generation-tagged.
+    /// Meter windows are not generation-tagged, so the first two readings
+    /// after the slot's generation changes are discarded (they can hold the
+    /// previous session's audio; see
+    /// [`METER_DISCARD_AFTER_REBIND`](crate::slot::METER_DISCARD_AFTER_REBIND)).
     pub meters: Option<MeterReading>,
 }
 
 impl SlotTelemetrySnapshot {
     /// Reads slot telemetry from the cells, tagged against `generation`.
+    /// `reading` is the meter reading the caller took (after its rebind
+    /// discard); it is reported only with a render part of this generation.
     pub(crate) fn read(
         shared: &SlotShared,
         slot_state: SlotState,
         generation: u32,
-        meters: Option<&mut crate::channel::MeterReader>,
+        reading: Option<MeterReading>,
     ) -> Self {
-        let ingest = shared.ingest_telemetry().read(generation);
-        let render = shared.render_telemetry().read(generation);
-        // Always read (it arms the next request), report only with a
-        // render part of this generation.
-        let reading = meters.and_then(crate::channel::MeterReader::read);
+        // Generation 0 is never a session; its all-zero cells would read
+        // as zero counts (§5.12: an absent part is never zero counts).
+        let used = generation != 0;
+        let ingest = shared.ingest_telemetry().read(generation).filter(|_| used);
+        let render = shared.render_telemetry().read(generation).filter(|_| used);
         Self {
             slot_state,
             generation,

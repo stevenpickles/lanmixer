@@ -343,6 +343,23 @@ fn version_mismatch_wins_over_every_other_field() {
 }
 
 #[test]
+fn bad_version_in_a_first_frame_other_than_hello_is_a_protocol_error() {
+    // SPEC §4.A.5 step 1: the first frame must be a `client_hello`; only the
+    // receiver of a hello reports `version_mismatch` (§4.A.2).
+    let mut h = harness(1);
+    let c = h.accept();
+    h.mgr
+        .on_bytes(c, &raw(r#"{"type":"server_welcome","protocol_version":2}"#));
+    assert_eq!(
+        h.take(),
+        vec![
+            goodbye(c, GoodbyeReason::ProtocolError, None, None),
+            Out::Close(c)
+        ]
+    );
+}
+
+#[test]
 fn bad_format_cases() {
     let cases: [fn(&mut ClientHello); 5] = [
         |x| x.sample_rate = 22_050,
@@ -682,6 +699,36 @@ fn heartbeat_loss_is_3_intervals_without_a_frame() {
         ]
     );
     assert_eq!(h.state(0), (SlotState::Releasing, 1));
+}
+
+#[test]
+fn heartbeat_interval_is_clamped_to_the_wire_range() {
+    // 0 would time every session out at once (SPEC §4.A.3: 100-10000).
+    let mut cfg = config(&[]);
+    cfg.heartbeat_interval_ms = 0;
+    let mut h = harness_with(1, cfg, |_| Arc::new(CaptureHints::new()));
+    let (c, w) = h.connect(hello(1, "a"));
+    assert_eq!(w.heartbeat_interval_ms, 100);
+    let t0 = h.now();
+    assert!(h.poll_at(t0 + 299).is_empty());
+    assert_eq!(
+        h.poll_at(t0 + 300),
+        vec![
+            goodbye(
+                c,
+                GoodbyeReason::Timeout,
+                Some(w.session_id),
+                Some("heartbeat loss")
+            ),
+            Out::Close(c)
+        ]
+    );
+
+    let mut cfg = config(&[]);
+    cfg.heartbeat_interval_ms = 20_000;
+    let mut h = harness_with(1, cfg, |_| Arc::new(CaptureHints::new()));
+    let (_, w) = h.connect(hello(1, "a"));
+    assert_eq!(w.heartbeat_interval_ms, 10_000);
 }
 
 #[test]

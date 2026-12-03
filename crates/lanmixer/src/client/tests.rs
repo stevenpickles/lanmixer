@@ -1107,6 +1107,27 @@ fn version_mismatch_in_welcome_gets_goodbye_and_cap_backoff() {
 }
 
 #[test]
+fn bad_version_in_a_hello_from_the_server_is_an_ordinary_failure() {
+    // Only a `server_welcome` version error is a mismatch (SPEC §4.A.2);
+    // any other first frame is a protocol_error (§4.A.5 client step 2).
+    let server = FakeServer::new();
+    let client = start_client(&server, 100);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.send_raw_payload(br#"{"type":"client_hello","protocol_version":2}"#);
+    let bye = match conn.msg(Duration::from_secs(2)) {
+        ControlMessage::Goodbye(g) => g,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(bye.reason, GoodbyeReason::ProtocolError);
+    drop(conn);
+    // A failed attempt: the next one follows the 100 ms backoff, not the
+    // 5000 ms version-mismatch cap.
+    assert!(server.accept(Duration::from_millis(1500)).is_some());
+    client.stop().expect("stop");
+}
+
+#[test]
 fn udp_send_errors_never_end_the_session() {
     let server = FakeServer::new();
     // A port with no listener that no other test can be given. (Windows
@@ -1126,6 +1147,31 @@ fn udp_send_errors_never_end_the_session() {
     client.stop().expect("stop");
     let end = server_side.join().expect("server side");
     assert_eq!(expect_goodbye(end).reason, GoodbyeReason::Shutdown);
+}
+
+#[test]
+fn bad_version_in_session_is_a_protocol_error() {
+    // Only the awaited welcome's version is a mismatch (SPEC §4.A.2); in a
+    // session either versioned message is a protocol_error, as on the
+    // server.
+    for payload in [
+        &br#"{"type":"server_welcome","protocol_version":2}"#[..],
+        &br#"{"type":"client_hello","protocol_version":2}"#[..],
+    ] {
+        let server = FakeServer::new();
+        let client = start_client(&server, 100);
+        let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+        let _ = conn.hello();
+        conn.welcome(server.udp_port(), 1000);
+        let (pings, other) = conn.serve_n_pings(1, Duration::from_secs(5));
+        assert!(other.is_none() && pings.len() == 1, "session not up");
+        conn.send_raw_payload(payload);
+        let (_, end) = conn.serve_pings(Duration::from_secs(2));
+        let bye = expect_goodbye(end);
+        assert_eq!(bye.reason, GoodbyeReason::ProtocolError);
+        drop(conn);
+        client.stop().expect("stop");
+    }
 }
 
 #[test]
