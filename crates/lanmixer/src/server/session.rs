@@ -81,6 +81,10 @@ pub const MAX_AWAIT_HELLO: usize = 4;
 pub const REPLACE_PARK_MS: u32 = 200;
 /// The `heartbeat_interval_ms` the server sends (§4.A.3).
 pub const HEARTBEAT_INTERVAL_MS: u32 = 1_000;
+/// Smallest valid `heartbeat_interval_ms` (§4.A.3).
+pub const HEARTBEAT_INTERVAL_MIN_MS: u32 = 100;
+/// Largest valid `heartbeat_interval_ms` (§4.A.3).
+pub const HEARTBEAT_INTERVAL_MAX_MS: u32 = 10_000;
 /// Heartbeat loss after this many intervals without a frame (§4.A.6).
 pub const HEARTBEAT_LOSS_INTERVALS: u32 = 3;
 /// `session_id` draws per admission before giving up.
@@ -162,7 +166,9 @@ pub struct SessionConfig {
     /// `server_welcome.udp_port` (`network.audio_port`).
     pub udp_port: u16,
     /// `server_welcome.heartbeat_interval_ms`; heartbeat loss is
-    /// [`HEARTBEAT_LOSS_INTERVALS`] times this.
+    /// [`HEARTBEAT_LOSS_INTERVALS`] times this. [`SessionManager::new`]
+    /// clamps it to [`HEARTBEAT_INTERVAL_MIN_MS`]..=[`HEARTBEAT_INTERVAL_MAX_MS`]
+    /// (§4.A.3); 0 would time every session out at once.
     pub heartbeat_interval_ms: u32,
     /// Saved strip defaults by `client_name` (`server.clients.<name>`).
     pub client_defaults: BTreeMap<String, StripParams>,
@@ -330,8 +336,12 @@ pub struct SessionManager<E, H = Arc<CaptureHints>> {
 
 impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
     /// A manager over `mixer` (which owns the control slot bundle).
+    /// `config.heartbeat_interval_ms` is clamped to the §4.A.3 range.
     #[must_use]
-    pub fn new(mixer: MixerState, config: SessionConfig, env: E, hints: H) -> Self {
+    pub fn new(mixer: MixerState, mut config: SessionConfig, env: E, hints: H) -> Self {
+        config.heartbeat_interval_ms = config
+            .heartbeat_interval_ms
+            .clamp(HEARTBEAT_INTERVAL_MIN_MS, HEARTBEAT_INTERVAL_MAX_MS);
         Self {
             mixer,
             config,

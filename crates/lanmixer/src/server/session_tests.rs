@@ -702,6 +702,36 @@ fn heartbeat_loss_is_3_intervals_without_a_frame() {
 }
 
 #[test]
+fn heartbeat_interval_is_clamped_to_the_wire_range() {
+    // 0 would time every session out at once (SPEC §4.A.3: 100-10000).
+    let mut cfg = config(&[]);
+    cfg.heartbeat_interval_ms = 0;
+    let mut h = harness_with(1, cfg, |_| Arc::new(CaptureHints::new()));
+    let (c, w) = h.connect(hello(1, "a"));
+    assert_eq!(w.heartbeat_interval_ms, 100);
+    let t0 = h.now();
+    assert!(h.poll_at(t0 + 299).is_empty());
+    assert_eq!(
+        h.poll_at(t0 + 300),
+        vec![
+            goodbye(
+                c,
+                GoodbyeReason::Timeout,
+                Some(w.session_id),
+                Some("heartbeat loss")
+            ),
+            Out::Close(c)
+        ]
+    );
+
+    let mut cfg = config(&[]);
+    cfg.heartbeat_interval_ms = 20_000;
+    let mut h = harness_with(1, cfg, |_| Arc::new(CaptureHints::new()));
+    let (_, w) = h.connect(hello(1, "a"));
+    assert_eq!(w.heartbeat_interval_ms, 10_000);
+}
+
+#[test]
 fn at_most_4_connections_await_hello() {
     let mut h = harness(2);
     let ids: Vec<_> = (0..4).map(|_| h.accept()).collect();
