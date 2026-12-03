@@ -115,7 +115,9 @@ milestone soak reports.
 
 * Rust stable, edition 2024. MSRV is pinned in `rust-toolchain.toml` and
   `workspace.package.rust-version`.
-* CI runs on `windows-latest`, `macos-latest` (arm64) and `ubuntu-latest`.
+* CI runs on `windows-latest` and `ubuntu-latest` for every PR.
+  `macos-latest` (arm64) runs nightly and on demand (`macos-nightly.yml`)
+  until M4; it returns to the PR checks before story `7fcbfa`.
   Each runner does `fmt --check`, `clippy -D warnings`, `test`,
   `doc -D warnings` and `cargo-deny` (licenses + advisories). The Linux
   runner installs `libpipewire-0.3-dev` and clang (bindgen).
@@ -219,9 +221,10 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
     checks Host and Origin and accepts only JSON (CSRF and DNS rebinding).
     PSK/HMAC is post-1.0.
 16. **Workspace.** Root `tests/` does not work with a virtual manifest.
-    Integration tests live in `crates/lanmixer/tests/`.
-17. **[D] FTZ/DAZ is the first `unsafe`.** `lanmixer_audio::denormals`
-    sets MXCSR FTZ/DAZ (x86-64) or FPCR.FZ (aarch64) with `asm!` at the
+    Integration tests live in `crates/lanmixer/tests/`. The SPEC §7 M1
+    item 5 simulations live in `crates/lanmixer-dsp/tests/`.
+17. **[D] FTZ/DAZ is the first `unsafe` in a shipping crate.**
+    `lanmixer_audio::denormals` sets MXCSR FTZ/DAZ (x86-64) or FPCR.FZ (aarch64) with `asm!` at the
     top of every render callback and leaves them set on that thread. Rust
     assumes the default floating-point environment, so this is a
     deliberate deviation (UB by Rust's rules). Accepted by the project
@@ -244,7 +247,8 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
 * **Loss recovery.** Output stays finite with |out| ≤ ceiling. Concealment
   edges are no steeper than a 2 ms ramp of the signal peak. Fill returns to
   within ±0.5 ms inside 5 s without the trim hitting the clamp.
-* **Test durations.** CI simulates 60 s per scenario. A nightly or
+* **Test durations.** CI simulates 60 s per scenario, except the
+  pause/resume run (at least 120 s, SPEC TH-16). A nightly or
   `#[ignore]` run simulates 1 h. On hardware, the M2 soak is 1 h and the M4
   soak is 4 h.
 

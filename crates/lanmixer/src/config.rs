@@ -247,7 +247,7 @@ pub struct WavConfig {
 /// Server endpoint a client connects to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerAddr {
-    /// mDNS discovery (M5).
+    /// mDNS discovery (planned for 1.0).
     Auto,
     /// Fixed control endpoint.
     Addr(SocketAddrV4),

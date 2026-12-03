@@ -1,0 +1,20 @@
+---
+title: "README status for 0.1.0"
+status: "ready"
+rank: 680
+tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
+blocked_by: ["29fca1"]
+created_at: "2026-12-03T14:12:36Z"
+updated_at: "2026-12-03T14:12:37Z"
+---
+## Requirements
+
+`README.md` still says "There is no code and there are no binaries yet" and that the SPEC "lands with story d28b0b". Update it to describe the 0.1.0 state: a foundation release (tag only, no binaries) with the full pipeline over the network to a WAV sink and mock test sources, no real audio devices yet (0.2.0 Windows, 0.3.0 Linux, 0.4.0 macOS, 1.0 discovery and UI). Keep the latency sentence consistent with what 29fca1 folds in from the S1 runs.
+
+Human decision (AskUserQuestion, 2026-12-03): a separate 0.1.0 story, not part of the 839bba SPEC sweep. Do it after 29fca1 so the latency sentence is right; the orchestrator drafts the claims for the human's review.
+
+## Acceptance
+
+- [ ] README status section matches the 0.1.0 feature set and roadmap; no claim beyond what is implemented and tested
+- [ ] The latency sentence matches SPEC after 29fca1
+- [ ] Human reviewed the wording

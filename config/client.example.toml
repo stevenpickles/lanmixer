@@ -2,7 +2,7 @@ role = "client"
 
 [network]
 bind_ip = "10.0.10.2"           # the 10 GbE NIC address
-server_addr = "10.0.10.1:55101" # "IPv4:port", or "auto" (mDNS, M5)
+server_addr = "10.0.10.1:55101" # "IPv4:port", or "auto" (mDNS, planned for 1.0)
 dscp_ef = true
 
 [client]

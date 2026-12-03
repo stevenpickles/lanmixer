@@ -72,7 +72,8 @@
 //!   "Sessions"). `render_ack = g` is stored only after the renderer parked,
 //!   which is in the block holding the release fade's zero frame.
 //! * Gains change by at most `1/F` per frame inside a session (TH-14). A
-//!   bind without a release, the only instant cut, happens only after the
+//!   park without the release cap, an instant cut (the four cases of SPEC
+//!   §5.5, "Session cut after the safety valve"), happens only after the
 //!   safety valve, which needs the device closed.
 //! * `|out| ≤ ceiling` for every sample, whatever the input (TH-13).
 //! * A sub-block never exceeds the renderers' `max_block`, so the mixer

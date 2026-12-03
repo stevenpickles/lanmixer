@@ -29,23 +29,28 @@
 //! *before* the slot is admitted, so the network thread, which loads it
 //! when its snapshot shows a new generation, sees the new session's value.
 //!
-//! Interpretations where SPEC is silent:
+//! Interpretations that the SPEC now states (§3.2, §4.A.4-§4.A.6):
 //!
 //! * The AwaitHello cap (4) counts only connections that have not yet sent
-//!   a frame. A parked admission (after `replaced`) does not count.
+//!   a frame. A parked admission (after `replaced`) does not count
+//!   (§4.A.6).
 //! * A `client_hello` whose `client_uuid` matches a *parked* connection
 //!   supersedes it: the parked connection gets `goodbye replaced` (without a
 //!   `session_id`, as it never had a welcome) and the newcomer parks on the
 //!   same slot with its own 200 ms deadline. At most one connection per UUID
-//!   is therefore parked.
+//!   is therefore parked (§4.A.5).
 //! * A complete frame from a parked connection (before its welcome) is a
-//!   `protocol_error`.
-//! * `session_id` generation draws at most [`SESSION_ID_ATTEMPTS`] values,
-//!   skipping 0 and ids of slots that are not Free; if all fail the hello is
-//!   refused with `server_full`.
+//!   `protocol_error` (§4.A.5).
 //! * If the saved strip defaults fail the admission backstop (which a loaded
 //!   config never does, §3.2), the session is admitted with the neutral
-//!   strip and a warning is logged.
+//!   strip and a warning is logged (§3.2).
+//! * `session_id` generation skips 0 and ids of slots that are not Free;
+//!   if every draw fails the hello is refused with `server_full` (§4.A.4).
+//!
+//! Interpretation where SPEC is silent:
+//!
+//! * `session_id` generation draws at most [`SESSION_ID_ATTEMPTS`] (16)
+//!   values (§4.A.4 says the draws are bounded, not how many).
 
 #![deny(
     clippy::unwrap_used,

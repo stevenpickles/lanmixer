@@ -1,11 +1,11 @@
 ---
 title: "Triage: PR #68 Gate 2 nits (unsafe wording, panic-after-take, nightly check)"
-status: "backlog"
-rank: 150
+status: "done"
+rank: 440
 tags: ["epic:m1-core", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: []
 created_at: "2026-12-02T11:45:17Z"
-updated_at: "2026-12-02T21:03:09Z"
+updated_at: "2026-12-03T14:33:41Z"
 ---
 ## Requirements
 
@@ -27,3 +27,6 @@ Human decision 2026-12-02 (made directly in the orchestrator session): only item
 
 ## [claude] 2026-12-02 21:03 UTC · decision
 Correction: every item moved to fcf759 (3, 4, 6) or 839bba (1, 2, 5); this story is closed by them, not left for 0.2.0.
+
+## [claude] 2026-12-03 14:33 UTC · decision
+Closed: per the human decision of 2026-12-02 (only correctness and SPEC-accuracy items stay in 0.1.0), its correctness items were done in fcf759 (PR #79) and its SPEC items in 839bba (PR #82); the rest were sorted into 0.2.0 triage stories (PR #77). The acceptance box is left unticked because the items were done elsewhere, not here.
