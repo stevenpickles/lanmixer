@@ -921,7 +921,8 @@ capture event loops on clients, and the client sender thread. On them:
   blocking call: the receive, whose wait the 5 ms wake (§4.D) bounds. If
   wakes stop arriving, the thread runs only when a datagram arrives, so
   stall checks wait for traffic, and shutdown waits at most 1 s for the
-  thread before it goes on without it.
+  thread before it goes on without it. The server warns once at start-up
+  when no wake arrives within about 100 ms.
 * Thread priority: Windows audio threads register with MMCSS
   `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
   Other platforms use the audio API's own real-time thread where it has
