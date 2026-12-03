@@ -234,11 +234,13 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
                     _ => m.unattributed += 1,
                 }
             }
-            // The §5.11 10 s warm-up applies (as TH-12): entries before
-            // 10 s, before any impairment, are reported, not asserted.
-            c.push(reported(
+            // Every impairment starts after the 10 s warm-up, so an entry
+            // in it is unattributed: none is allowed (start-up underruns,
+            // story 139eac; §7 M1 item 5).
+            c.push(Check::eq(
                 "unattributed underruns (warm-up)",
                 m.unattributed_warm_up as f64,
+                0.0,
             ));
             c.push(Check::eq(
                 "unattributed underruns (after warm-up)",
@@ -288,7 +290,11 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
         Impair::Inject => {
             c.push(Check::ge("injected samples", m.injected as f64, 1.0));
             c.push(Check::yes("limiter GR published > 0", m.gr_published > 0.0));
-            c.push(reported("underrun (warm-up)", m.underruns_warm_up as f64));
+            c.push(Check::eq(
+                "underrun (warm-up)",
+                m.underruns_warm_up as f64,
+                0.0,
+            ));
             c.push(Check::eq(
                 "underrun (after warm-up)",
                 (m.underruns - m.underruns_warm_up) as f64,

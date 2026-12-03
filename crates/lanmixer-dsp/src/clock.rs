@@ -85,6 +85,9 @@ pub const DLL_ZETA: f64 = 0.7;
 /// Arrival measurements closer than this to the previous one belong to
 /// the same burst (§5.6.2).
 pub const BURST_MERGE_NS: u64 = 500_000;
+/// Bound on each DLL's rate, relative to its nominal rate: after every loop
+/// step `r` is clamped to `nominal·(1 ± DLL_RATE_BOUND)` (§5.6.2, 139eac).
+pub const DLL_RATE_BOUND: f64 = 1000e-6;
 /// Min-delay window length in mean point spacings (§5.6.2).
 pub const WINDOW_SPACINGS: f64 = 16.0;
 /// Min-delay window cap, s (§5.6.2).
@@ -231,10 +234,10 @@ impl DllSnapshot {
 }
 
 /// Second-order DLL over `(time, cumulative frames)` points with a burst
-/// merge (arrival side), a min-delay window, least-squares start-up and the
-/// three timeline-start updates of §5.6.2. Ported from the S4 spike
-/// (`spikes/s4-clock-asrc/src/clock.rs`) without the blend, `ls_max_s`
-/// and the single-point re-seed.
+/// merge (arrival side), a min-delay window, least-squares start-up, a rate
+/// bound ([`DLL_RATE_BOUND`]) and the three timeline-start updates of
+/// §5.6.2. Ported from the S4 spike (`spikes/s4-clock-asrc/src/clock.rs`)
+/// without the blend, `ls_max_s` and the single-point re-seed.
 #[derive(Debug, Clone)]
 pub struct Dll {
     nominal: f64,
@@ -525,6 +528,13 @@ impl Dll {
         self.last_ls = use_ls;
         self.p = pred + k1 * e;
         self.r += k2 * e;
+        // Rate bound (§5.6.2, 139eac): the early least-squares steps
+        // (k2 = 1/T at n = 2) over a one-spacing baseline from the
+        // unfiltered seed can move r by tens of percent. `max`/`min`, not
+        // `clamp`: no panic path. A NaN `e` also makes `p` NaN, which the
+        // check below catches.
+        let lim = self.nominal * DLL_RATE_BOUND;
+        self.r = self.r.max(self.nominal - lim).min(self.nominal + lim);
         self.var += (dt / SIGMA_E_TAU_S).min(1.0) * (e * e - self.var);
         self.t_p = pt.t;
         if !(self.p.is_finite() && self.r.is_finite() && self.r > 0.0 && self.var.is_finite()) {

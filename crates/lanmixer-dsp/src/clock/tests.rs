@@ -49,6 +49,64 @@ fn seed_then_least_squares_start_up() {
 }
 
 #[test]
+fn late_seed_first_step_stays_within_the_rate_bound() {
+    // 139eac: the seed point arrives 0.6 ms late (the p99 of the jitter
+    // budget), the later points are on time, one spacing apart (all but the
+    // first 1 µs late, so the window's best point is the first one after
+    // the seed, as in the 139eac reference runs). The first loop step
+    // (n = 2: k1 = 1, k2 = 1/T) sees an error of 0.6 ms over one spacing.
+    // Unbounded, that moves the rate by 0.6 ms / spacing (6 % to 60 %).
+    let fs = 48_000.0;
+    let lim = fs * DLL_RATE_BOUND * (1.0 + 1e-12);
+    let mut bad = Vec::new();
+    for spacing in [MS, 2_667 * US, 10 * MS] {
+        let truth = |t: u64| fs * t as f64 / 1e9;
+        let burst = fs * spacing as f64 / 1e9;
+        let mut d = Dll::arrival(48_000);
+        // Seed: the frames the line had 0.6 ms before it arrived.
+        d.measure(0, truth(0) - fs * 0.0006);
+        let mut k = 1u64;
+        while d.points() < 3 {
+            assert!(k < 1000, "spacing {spacing} ns: no second loop step");
+            let t = k * spacing + if k > 1 { US } else { 0 };
+            d.measure(t, truth(k * spacing));
+            if d.points() >= 2 {
+                let dr = d.rate() - fs;
+                let err = d.eval(t).expect("point") - truth(t);
+                if dr.abs() > lim || err.abs() > burst {
+                    bad.push(format!(
+                        "spacing {spacing} ns, step {}: rate {:+.0} ppm, W-hat error {err:.2} frames (burst {burst})",
+                        d.points() - 1,
+                        dr / fs * 1e6
+                    ));
+                    break;
+                }
+            }
+            k += 1;
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn rate_bound_holds_for_any_error() {
+    // A wild point cannot push either DLL's rate past nominal ± bound.
+    for (mut d, nominal) in [
+        (Dll::arrival(44_100), 44_100.0),
+        (Dll::render(48_000), 48_000.0),
+    ] {
+        let lim = nominal * DLL_RATE_BOUND * (1.0 + 1e-12);
+        d.measure(0, 0.0);
+        for j in 1..40u64 {
+            let x = if j % 2 == 0 { 1e6 } else { -1e6 } * j as f64;
+            d.measure(j * 10 * MS, x);
+            assert!((d.rate() - nominal).abs() <= lim, "rate {}", d.rate());
+        }
+        assert!(d.points() >= 3);
+    }
+}
+
+#[test]
 fn least_squares_hands_over_near_18_6_s() {
     // Points every 10 ms; the first point of each 0.1 s window is the
     // earliest (the others are 1-9 µs late), so the loop steps every 0.1 s.

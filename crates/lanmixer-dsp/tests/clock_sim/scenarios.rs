@@ -5,7 +5,7 @@ use lanmixer_dsp::clock::{ACQ_CLAMP, TRK_CLAMP, TimelineAction};
 use lanmixer_dsp::plc::{Cause, StreamState};
 use lanmixer_dsp::ringbuf::SLOT_RING_FRAMES;
 
-use crate::sim::{self, Config, Event, FS_OUT, Mark, Trace, WARMUP_S};
+use crate::sim::{self, Config, Event, FS_OUT, Mark, RENDER_START_S, Trace, WARMUP_S};
 
 /// Capture and render block sizes of the matrix.
 pub const BLOCKS: [u32; 4] = [48, 128, 480, 1024];
@@ -107,6 +107,7 @@ pub fn matrix_config(d: Drift, capture: u32, render: u32, seed: u64) -> Config {
         ramp_ppm_s,
         duration_s: 60.0,
         event: Event::None,
+        render_start_s: RENDER_START_S,
     }
 }
 
@@ -161,6 +162,7 @@ pub fn event_config(e: EventRun, seed: u64) -> Config {
         ramp_ppm_s: 0.0,
         duration_s,
         event,
+        render_start_s: RENDER_START_S,
     }
 }
 
@@ -585,6 +587,14 @@ pub fn check_matrix(d: Drift, tr: &Trace) -> RunResult {
     c.push(Check::eq(
         "TH-12 underruns",
         f64::from(s.underruns_warm),
+        0.0,
+    ));
+    // Loss-free runs also allow no underrun inside the warm-up, from the
+    // first Primed block on (§7 M1 item 5; human decision 2026-12-03,
+    // story 139eac).
+    c.push(Check::eq(
+        "start-up underruns",
+        f64::from(s.underruns - s.underruns_warm),
         0.0,
     ));
     c.push(Check::eq("TH-12 overruns", f64::from(s.overruns_warm), 0.0));
@@ -1028,11 +1038,7 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
 /// Runs `cfgs` with `f`, in order. With `parallel`, runs are spread over
 /// threads (each run stays on one thread) and the results keep the input
 /// order.
-pub fn run_all<R: Send>(
-    cfgs: &[Config],
-    parallel: bool,
-    f: impl Fn(&Config) -> R + Sync,
-) -> Vec<R> {
+pub fn run_all<T: Sync, R: Send>(cfgs: &[T], parallel: bool, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     if !parallel {
         return cfgs.iter().map(&f).collect();
     }
