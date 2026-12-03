@@ -1,12 +1,12 @@
 ---
 title: "Walking skeleton over localhost: end-to-end acceptance"
-status: "review"
-rank: 10
+status: "done"
+rank: 400
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 assignee: "opus-skeleton"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-03T02:44:19Z"
+updated_at: "2026-12-03T02:47:40Z"
 ---
 ## Requirements
 
@@ -257,3 +257,6 @@ Correction (N2): my last handoff said the retry run (4 CPUs, run 7 of the first 
 N1: `GATE_DEADLINE` 90 -> 120 s; `LIMIT_TWO_CLIENTS` 240 -> 300 s (two attempts of 120 s plus at most about 15 s each of start, stop and analysis: 5 s Active wait, client stops, 2 s Free wait, 1 s shutdown). Worst case by the limits per job: 300 + 4 x 60 = 540 s, 9 minutes, inside the 10-minute step timeout. Acceptance text (gate deadline, watchdog limits, item 38) updated. No other code change.
 
 Evidence (release, Windows, nothing else building): quiet 5 of 5, 0 retries, gate 33-34 s, worst THD+N -105.64 dB (record 0) / -106.48 dB (record 1). fmt, clippy -D warnings, doc -D warnings, `cargo test -p lanmixer --release --locked` 164 passed, 0 failed (3 ignored), all `--locked`.
+
+## [claude] 2026-12-03 02:47 UTC · decision
+Gate 2 approved by Fable: round 2 APPROVE on c6f852a; follow-up on 2e203c6 (gate deadline 120 s, watchdog 300 s, per human decision on N1) APPROVE conditional on green CI. Deferred nits in triage 933e24; SPEC nit to 839bba.
