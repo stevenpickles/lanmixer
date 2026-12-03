@@ -52,10 +52,12 @@
 //! The `Mixer` is not restored after a panic. A panic inside
 //! [`RenderHost::open`] (in [`Mixer::on_device_open`] or the stream's
 //! `start`), [`RenderHost::device_lost`] or [`RenderHost::shutdown`]
-//! leaves the host without its `Mixer`, and every later call panics. This
-//! is reachable only under `catch_unwind` in a debug or test build: release
-//! builds abort on panic (`panic = "abort"`), and a panic on a runtime
-//! thread aborts the process (0a9415 decision 10).
+//! leaves the host without its `Mixer` for good: a later `device_lost` or
+//! `shutdown` panics, `open` fails with [`OpenError::AlreadyOpen`],
+//! `service` does nothing and `mixer` returns `None`. This is reachable
+//! only under `catch_unwind` in a debug or test build: release builds abort
+//! on panic (`panic = "abort"`), and a panic on a runtime thread aborts the
+//! process (0a9415 decision 10).
 
 use std::fmt;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -147,8 +149,7 @@ enum State {
 /// The device runtime around the [`Mixer`]. See the module docs.
 pub struct RenderHost {
     /// `None` only transiently inside a method, or for good after a panic
-    /// while the `Mixer` was taken out (see "Panics" in the module docs):
-    /// every later call then panics.
+    /// while the `Mixer` was taken out (see "Panics" in the module docs).
     state: Option<State>,
     kernel_builds: u64,
 }
