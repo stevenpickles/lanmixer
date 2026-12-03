@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 assignee: "opus-skeleton"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-03T02:29:56Z"
+updated_at: "2026-12-03T02:44:19Z"
 ---
 ## Requirements
 
@@ -38,7 +38,7 @@ Gate (replaces the fixed 10 s warm-up). Poll `ServerHandle::telemetry()` every 1
   - `|delta_ppm| <= 500`, the two `delta_ppm` values differ, and they differ by at most `8 ppm/s x dt + 0.2`;
   - b has a meter reading with both channels' RMS within 0.998 to 1.06 of `0.1 / sqrt(2)`;
   - the client's `sessions == 1`, and its `dropped_frames`, `gaps_skipped`, `stream_resets` and `send_errors` are equal in a and b.
-- [x] The gate passes at sample t when the last `GATE_PAIRS = 12` pairs are clean. Derivation, as in 0e1b25: counters hold over [t-12, t], meters (one sample late) over [t-13, t-1], both over [t-12, t-1]. Gate deadline 90 s per attempt. Settle (Gate 2 round 1, human decision 2026-12-02): a pair (a, b) is clean only if, for both slots, `a.at_ns` is at least `SETTLE` = 20 s (SPEC TH-6, lock within 15 s of Streaming, plus the SPEC 5.11 post-lock settle, 5 s) after the first sample of the current unbroken run in which the slot is Active and Streaming with the same generation, `rebuffers` and `reacquires`; otherwise "not settled".
+- [x] The gate passes at sample t when the last `GATE_PAIRS = 12` pairs are clean. Derivation, as in 0e1b25: counters hold over [t-12, t], meters (one sample late) over [t-13, t-1], both over [t-12, t-1]. Gate deadline 120 s per attempt (90 s before Gate 2 round 2, N1). Settle (Gate 2 round 1, human decision 2026-12-02): a pair (a, b) is clean only if, for both slots, `a.at_ns` is at least `SETTLE` = 20 s (SPEC TH-6, lock within 15 s of Streaming, plus the SPEC 5.11 post-lock settle, 5 s) after the first sample of the current unbroken run in which the slot is Active and Streaming with the same generation, `rebuffers` and `reacquires`; otherwise "not settled".
 - [x] Measured window: the 10 s of wall time [t - 11.5 s, t - 1.5 s]. Map it to WAV frames from the WAV start: take `monotonic_ns()` just before and just after `Server::start`, assert the two are under 100 ms apart, and after shutdown assert the WAV length is within 0.25 s of (shutdown - start). An equivalent anchor with an asserted error of at most 0.25 s is acceptable.
 - [x] Retry: a missed gate fails the test at once, unless the stall monitor saw an overshoot of 20 ms or more in that attempt; then one more attempt on a fresh server and fresh clients; a second miss fails. No other check is retried, and none is skipped after a miss. A retry prints a `RETRY` line to stderr, and `::warning title=skeleton retry::...` when `GITHUB_ACTIONS` is set.
 
@@ -78,14 +78,14 @@ Counters (item "zero deltas"):
 - [x] Unix: SIGINT to the client, then the server; both exit 0 within 5 s; the WAV is finalized and has the tone. Windows: both are still running, then killed (as the existing `*_runs_until_ctrl_c` tests do).
 
 ### 6. Bounds and CI
-- [x] Watchdog: every test in `skeleton.rs` starts a watchdog thread that prints the test name and exits the process with a failure when its limit passes (the smoke test's watchdog kills the children first). Limits: 240 s for `two_clients_mix_to_the_wav` (two attempts of 90 s plus start, stop and analysis), 60 s for each of the other four. Every wait inside a test has its own deadline; the watchdog is the backstop.
+- [x] Watchdog: every test in `skeleton.rs` starts a watchdog thread that prints the test name and exits the process with a failure when its limit passes (the smoke test's watchdog kills the children first). Limits: 300 s for `two_clients_mix_to_the_wav` (two attempts of 120 s plus start, stop and analysis), 60 s for each of the other four. Every wait inside a test has its own deadline; the watchdog is the backstop.
 - [x] No panics: a panic on a server runtime thread or the mock audio driver aborts the process; a panic on a client session or sender thread is re-raised by `Client::stop` and fails the test; release binaries abort by profile (`panic = "abort"`).
 - [x] `ci.yml`: new job `skeleton (${{ matrix.os }})` on windows-latest and ubuntu-latest, `timeout-minutes: 20`, with the same Linux dependency step as `check`, added to the `needs` of `ci-ok`. Two steps:
   1. build: `cargo test --release --locked -p lanmixer --test skeleton --no-run`;
   2. run, with a step `timeout-minutes: 10`: `cargo test --release --locked -p lanmixer --test skeleton -- --include-ignored --test-threads=1 --nocapture`, piped through `tee`, then `grep -q "test result: ok. 5 passed; 0 failed; 0 ignored"`.
 - [x] `macos-nightly.yml`: the same two steps as a second job. Not part of `ci-ok`.
 - [x] The four tests that are not ignored also run in `check` (debug) through `cargo test --workspace`. No GitHub settings change.
-- [x] Time budget per `skeleton` job: tests about 1 minute expected, 8 minutes worst case (240 + 4 x 60 = 480 s), inside the 10-minute step limit.
+- [x] Time budget per `skeleton` job: tests about 1 minute expected, 9 minutes worst case (300 + 4 x 60 = 540 s), inside the 10-minute step limit.
 
 ### 7. Evidence in the handoff
 - [x] Release, nothing else building; for each row give passes, failures, retries and gate times (min, max):
@@ -245,3 +245,15 @@ fmt, clippy -D warnings, doc -D warnings, `cargo deny check`; workspace tests 65
 
 ## Not run
 The CI jobs, macOS, the 30-70 ms stall pattern, the ignored test in debug, the Windows OS signal (the human Ctrl-C check from PR #74 stays open; item 23).
+
+## [claude] 2026-12-03 02:38 UTC · decision
+Human decision made directly in the orchestrator session (AskUserQuestion, 2026-12-02), on Fable Gate 2 round 2 N1 (one reacquire late in an attempt cannot recover inside the 90 s gate deadline under the 20 s settle rule): raise the gate deadline to about 120 s before merge, with the two-client watchdog raised to match; the 10-minute CI step must still hold.
+
+## [opus-skeleton] 2026-12-03 02:44 UTC · handoff
+Gate 2 round 2 (PR #78), N1 and N2.
+
+Correction (N2): my last handoff said the retry run (4 CPUs, run 7 of the first settle-gate round) had "a 30 ms host stall and an underrun at 32.5 s". The log shows underrun 0 and rebuffers 0 throughout. The cause was two reacquires on both slots: the target rose from 52.25 to 54.60 ms (reacquires 1) at 32.5 s, then came back to 52.00 ms (reacquires 2) about 30 s later. Each restarted the settle run, so the gate could not reopen before the 90 s deadline. The 30 ms host stall at 32.5 s is real and allowed the retry. My summary of that run's gate reasons also misread "render counters" (it was `reacquires`, which is part of that check) as an underrun.
+
+N1: `GATE_DEADLINE` 90 -> 120 s; `LIMIT_TWO_CLIENTS` 240 -> 300 s (two attempts of 120 s plus at most about 15 s each of start, stop and analysis: 5 s Active wait, client stops, 2 s Free wait, 1 s shutdown). Worst case by the limits per job: 300 + 4 x 60 = 540 s, 9 minutes, inside the 10-minute step timeout. Acceptance text (gate deadline, watchdog limits, item 38) updated. No other code change.
+
+Evidence (release, Windows, nothing else building): quiet 5 of 5, 0 retries, gate 33-34 s, worst THD+N -105.64 dB (record 0) / -106.48 dB (record 1). fmt, clippy -D warnings, doc -D warnings, `cargo test -p lanmixer --release --locked` 164 passed, 0 failed (3 ignored), all `--locked`.

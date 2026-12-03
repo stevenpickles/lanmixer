@@ -67,7 +67,7 @@ fn watchdog_with(
 
 const LIMIT: Duration = Duration::from_secs(60);
 /// Two attempts of [`GATE_DEADLINE`], plus start, stop and analysis.
-const LIMIT_TWO_CLIENTS: Duration = Duration::from_secs(240);
+const LIMIT_TWO_CLIENTS: Duration = Duration::from_secs(300);
 
 // ------------------------------------------------------ servers and clients
 
@@ -258,8 +258,10 @@ const FREE_WITHIN: Duration = Duration::from_secs(2);
 /// [t-N-1, t-1]; both hold only over [t-N, t-1]. The measured window is
 /// [t-11.5, t-1.5], so N is 12.
 const GATE_PAIRS: usize = 12;
-/// Deadline of the gate, per attempt.
-const GATE_DEADLINE: Duration = Duration::from_secs(90);
+/// Deadline of the gate, per attempt. A reacquire restarts the settle run,
+/// and a target raise and its decay are two of them, about 30 s apart: the
+/// gate can open about 62 s after the first (Gate 2 round 2, N1).
+const GATE_DEADLINE: Duration = Duration::from_secs(120);
 /// Start and end of the measured window, before the gate sample.
 const WINDOW_NS: (u64, u64) = (11_500_000_000, 1_500_000_000);
 /// Tracking clamp and slew limit of the clock loop (SPEC §5.6.3). The 0.2
