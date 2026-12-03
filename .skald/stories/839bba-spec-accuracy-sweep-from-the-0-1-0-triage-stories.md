@@ -1,12 +1,12 @@
 ---
 title: "SPEC accuracy sweep from the 0.1.0 triage stories"
-status: "review"
-rank: 10
+status: "done"
+rank: 450
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: ["0e1b25", "9d54f9", "fcf759"]
 assignee: "sonnet-spec"
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T14:27:47Z"
+updated_at: "2026-12-03T14:33:29Z"
 ---
 ## Requirements
 
@@ -226,7 +226,7 @@ Checks
   (item 29 changes a doc comment).
 - [x] Handoff note lists each item as applied / not applied with the reason; story moved to
   Review; nothing pushed.
-- [ ] (Orchestrator, at merge) 30bf95 and 995537 moved to Done (995537's other items are in fcf759).
+- [x] (Orchestrator, at merge) 30bf95 and 995537 moved to Done (995537's other items are in fcf759).
 
 ## [claude] 2026-12-03 02:47 UTC · context
 From PR #78 Gate 2 round 1 (Fable, nit 7): SPEC 5.6.3 describes acquisition only as pitch wobble; as noise it measures -73 to -80 dB THD+N on a quiet host (lock-switch-disabled mutant: -77.6 to -82.3 dB on Linux). Add a line.
@@ -265,3 +265,6 @@ Addendum (coordinator request): item 36b applied. The B.1 row 'DLL gain k2 after
 
 ## [sonnet-spec] 2026-12-03 14:27 UTC
 PR #82 Gate 2 round 1: B1 and nits 1-11, 13 applied (wording and doc comments only); nit 12 skipped per human decision. B1 verified against runtime/control.rs (stop_sequence -> tick(false), accept only when accepting). Story items labelled B1, n1-n13 because 39-46 were already the checks. Re-ran: fmt, doc -D warnings, config_examples/config_cli pass; headings same as dev, 16 TH rows.
+
+## [claude] 2026-12-03 14:33 UTC · decision
+Gate 2 approved by Fable (PR #82): round 1 REQUEST CHANGES (B1: the 4.A.6 server-stop accept sentence was false against runtime/control.rs; fixed in 4920c73 with 12 wording nits); round 2 APPROVE on 4920c73, CI green. The orchestrator applied Fable's two exact round 2 wording fixes in this Done commit (5.3.4: 'need the bound generation to end without a release seen'; 5.5: 'the device is gone or starts silent'). Remaining cosmetic nits in triage e81a87 (0.2.0). Story-checklist wording for n7 differs slightly from the SPEC edit (the SPEC is right). Orchestrator item: 30bf95 and 995537 moved to Done (their remaining items are covered by fcf759 and this story).

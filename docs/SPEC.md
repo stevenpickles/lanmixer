@@ -1217,9 +1217,9 @@ other reason (gate Off, a release, a `Bind` of another generation) drops
 a held `Reset`. A hold while synced, like a `Bind` while bound to an
 audible generation, drops the binding at once, an instant cut (§5.5,
 TH-14). Both, like the other two instant cuts of §5.5 (gate Off while
-bound, a `Release(g′)` while bound to another generation), need a
-generation change without a release seen, which happens only after the
-safety valve (below), and the valve needs the device closed. With a
+bound, a `Release(g′)` while bound to another generation), need the
+bound generation to end without a release seen, which happens only
+after the safety valve (below), and the valve needs the device closed. With a
 device open, a session always ends with a release.
 
 **After the safety valve.** The valve can free a slot whose generation
@@ -1508,7 +1508,7 @@ live-generation hold while synced (§5.3.4). All are reachable only after
 the safety valve freed the slot, which needs the device closed
 (§5.3.4); with a device open every session ends with the release cap
 above. (A device (re)open or loss during a release also parks the slot,
-but that is inaudible: the device is gone.)
+but that is inaudible: the device is gone or starts silent.)
 
 #### 5.5.1 Low watermark
 
