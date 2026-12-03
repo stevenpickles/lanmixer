@@ -28,7 +28,7 @@ use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::{IngestCounters, SlotState};
 use lanmixer_dsp::plc::StreamState;
 use lanmixer_dsp::telemetry::{RenderSample, SlotTelemetrySnapshot};
-use lanmixer_testkit::analysis::{Spectrum, thd_n_db_excluding, to_f64, tone_level_db};
+use lanmixer_testkit::analysis::{thd_n_db_excluding, to_f64, tone_frequency_hz, tone_level_db};
 
 mod common;
 use common::{
@@ -121,6 +121,16 @@ const TONE_A: f64 = 997.0;
 const TONE_B: f64 = 440.0;
 /// The amplitude of both tones (-20 dBFS).
 const AMP: f64 = 0.1;
+/// No clock drift (`two_clients_mix_to_the_wav`).
+const NO_DRIFT_PPM: [f64; 2] = [0.0, 0.0];
+/// Clock drift of client A's mock capture in `two_clients_track_opposing_drift`
+/// (positive: the capture clock is fast). SPEC §7 M1 item 5 runs its
+/// integration scenarios at +100 and at -100 ppm, one client each, in the
+/// pipeline simulation; this test runs both at once, in opposite directions,
+/// through real clients and UDP.
+const DRIFT_A_PPM: f64 = 100.0;
+/// Clock drift of client B's mock capture there (SPEC §7 M1 item 5).
+const DRIFT_B_PPM: f64 = -100.0;
 
 fn mock(
     sample_rate: u32,
@@ -268,6 +278,11 @@ const WINDOW_NS: (u64, u64) = (11_500_000_000, 1_500_000_000);
 /// ppm allow for the sample stamp, which is not the render block's.
 const TRACKING_CLAMP_PPM: f64 = 500.0;
 const TRACKING_SLEW_PPM_S: f64 = 8.0;
+/// The largest `|delta_ppm - drift|` in a clean pair, for both samples and
+/// each slot: the TH-7 peak bound inside the post-lock settle and the
+/// post-refill recovery windows (SPEC §5.11). A locked loop tracks the
+/// client's drift; one that does not track it never opens the gate.
+const TRIM_TOLERANCE_PPM: f64 = 16.0;
 
 /// How long each slot must have streamed, without a break, before the
 /// first sample of a clean pair: SPEC TH-6 (lock within 15 s of Streaming)
@@ -282,8 +297,9 @@ struct GateSample {
     clients: [ClientStatsSnapshot; 2],
 }
 
-/// Why the pair is not clean; `None` if it is.
-fn unclean(a: &GateSample, b: &GateSample) -> Option<&'static str> {
+/// Why the pair is not clean; `None` if it is. `drift` is each slot's client
+/// drift in ppm.
+fn unclean(a: &GateSample, b: &GateSample, drift: [f64; 2]) -> Option<&'static str> {
     let (x, y) = (&a.telemetry, &b.telemetry);
     let dt_ns = y.at_ns - x.at_ns;
     if dt_ns >= 2_000_000_000 {
@@ -301,7 +317,7 @@ fn unclean(a: &GateSample, b: &GateSample) -> Option<&'static str> {
             return Some("no slot");
         };
         let i = usize::from(id);
-        let reason = unclean_slot(p, q, dt_ns as f64 * 1e-9)
+        let reason = unclean_slot(p, q, dt_ns as f64 * 1e-9, drift[i])
             .or_else(|| unclean_client(&a.clients[i], &b.clients[i]));
         if reason.is_some() {
             return reason;
@@ -314,6 +330,7 @@ fn unclean_slot(
     p: &SlotTelemetrySnapshot,
     q: &SlotTelemetrySnapshot,
     dt: f64,
+    drift: f64,
 ) -> Option<&'static str> {
     let active = |t: &SlotTelemetrySnapshot| t.slot_state == SlotState::Active;
     if !active(p) || !active(q) || p.generation != q.generation {
@@ -356,6 +373,10 @@ fn unclean_slot(
     if (r.delta_ppm - s.delta_ppm).abs() > TRACKING_SLEW_PPM_S * dt + 0.2 {
         return Some("trim slew");
     }
+    let off = |r: &RenderSample| (r.delta_ppm - drift).abs() > TRIM_TOLERANCE_PPM;
+    if off(&r) || off(&s) {
+        return Some("trim off the drift");
+    }
     // This reading covers the second before `p` (it lags by one sample).
     let Some(m) = q.meters else {
         return Some("no meter reading");
@@ -396,7 +417,8 @@ fn run_key(t: &SlotTelemetrySnapshot) -> Option<RunKey> {
 /// Waits until the last [`GATE_PAIRS`] sample pairs are clean and each
 /// slot's run had lasted [`SETTLE`] at the first sample of each of them, and
 /// returns them ([`GATE_PAIRS`] + 1 samples); `None` at [`GATE_DEADLINE`].
-fn gate(samples: &mut Samples, clients: [&Client; 2]) -> Option<Vec<GateSample>> {
+/// `drift` is each slot's client drift in ppm.
+fn gate(samples: &mut Samples, clients: [&Client; 2], drift: [f64; 2]) -> Option<Vec<GateSample>> {
     let mut log: Vec<GateSample> = Vec::new();
     // Per slot: the key of the current run and the at_ns of its first sample.
     let mut runs: [Option<(RunKey, u64)>; 2] = [None; 2];
@@ -421,7 +443,7 @@ fn gate(samples: &mut Samples, clients: [&Client; 2]) -> Option<Vec<GateSample>>
             })
         };
         if let [.., a, b] = log.as_slice()
-            && let Some(reason) = unclean(a, b).or((!settled(a)).then_some("not settled"))
+            && let Some(reason) = unclean(a, b, drift).or((!settled(a)).then_some("not settled"))
         {
             eprintln!("gate: not clean: {reason}");
             // No later run of clean pairs can contain this one.
@@ -460,20 +482,45 @@ fn gate(samples: &mut Samples, clients: [&Client; 2]) -> Option<Vec<GateSample>>
 #[test]
 #[ignore = "timing-sensitive; run in release (CI job skeleton)"]
 fn two_clients_mix_to_the_wav() {
-    const NAME: &str = "two_clients_mix_to_the_wav";
-    let _watchdog = watchdog(NAME, LIMIT_TWO_CLIENTS);
-    if let Err((took, worst)) = mix("mix") {
+    two_clients(
+        "two_clients_mix_to_the_wav",
+        ["mix", "mix_retry"],
+        NO_DRIFT_PPM,
+    );
+}
+
+/// [`two_clients_mix_to_the_wav`] with the two clients' clocks drifting in
+/// opposite directions ([`DRIFT_A_PPM`], [`DRIFT_B_PPM`]); the WAV sink's
+/// clock does not drift. The gate needs each slot's trim within
+/// [`TRIM_TOLERANCE_PPM`] of its client's drift, and each tone must sit at
+/// its nominal frequency scaled by `1 + drift x 1e-6`: the server resamples
+/// each stream from its client's clock to its own.
+#[test]
+#[ignore = "timing-sensitive; run in release (CI job skeleton)"]
+fn two_clients_track_opposing_drift() {
+    two_clients(
+        "two_clients_track_opposing_drift",
+        ["drift", "drift_retry"],
+        [DRIFT_A_PPM, DRIFT_B_PPM],
+    );
+}
+
+/// The body of both two-client tests: one attempt in scratch directory
+/// `dirs[0]`, and the retry, if a host stall allows it, in `dirs[1]`.
+fn two_clients(name: &'static str, dirs: [&str; 2], drift: [f64; 2]) {
+    let _watchdog = watchdog(name, LIMIT_TWO_CLIENTS);
+    if let Err((took, worst)) = mix(dirs[0], drift) {
         assert!(
             worst >= STALL,
             "gate missed after {took:?}, and the worst host stall was {worst:?}"
         );
-        let why = format!("{NAME}: gate missed after {took:?}, worst host stall {worst:?}");
+        let why = format!("{name}: gate missed after {took:?}, worst host stall {worst:?}");
         // Not captured by libtest, so it shows in a passing run.
         let _ = writeln!(std::io::stderr(), "RETRY {why}");
         if std::env::var_os("GITHUB_ACTIONS").is_some() {
             let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
         }
-        if let Err((took, worst)) = mix("mix_retry") {
+        if let Err((took, worst)) = mix(dirs[1], drift) {
             panic!("gate missed twice: after {took:?}, worst host stall {worst:?}");
         }
     }
@@ -490,14 +537,14 @@ struct Mixed {
 
 /// One attempt with every check; `Err` with the duration of the gate and the
 /// worst host stall if the gate was missed and every other check passed.
-fn mix(name: &str) -> Result<(), (Duration, Duration)> {
+fn mix(name: &str, drift: [f64; 2]) -> Result<(), (Duration, Duration)> {
     let wav = scratch_in("skeleton", name).join("out.wav");
     let done = AtomicBool::new(false);
     let (m, worst) = std::thread::scope(|s| {
         let monitor = s.spawn(|| monitor_stalls(&done));
         // Set on a panic too, so the scope ends.
         let end = SetOnDrop(&done);
-        let m = run_mix(&wav);
+        let m = run_mix(&wav, drift);
         drop(end);
         (m, monitor.join().unwrap().0)
     });
@@ -570,6 +617,26 @@ fn mix(name: &str) -> Result<(), (Duration, Duration)> {
         "gate after {:.1} s, worst host stall {worst:?}",
         m.gate_took.as_secs_f64()
     );
+    for (id, d) in (0..2u16).zip(drift) {
+        let trims: Vec<f64> = gate
+            .iter()
+            .map(|g| {
+                g.telemetry
+                    .slot(id)
+                    .and_then(|t| t.render)
+                    .unwrap()
+                    .delta_ppm
+            })
+            .collect();
+        let lo = trims.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = trims.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let off = trims.iter().map(|t| (t - d).abs()).fold(0.0, f64::max);
+        eprintln!(
+            "slot {id}: gate trim {lo:+.2} to {hi:+.2} ppm over {} samples, drift {d:+.1} ppm, \
+             largest |trim - drift| {off:.2} ppm",
+            trims.len()
+        );
+    }
     let (first, last) = (&gate[0].telemetry, &gate[gate.len() - 1].telemetry);
     for id in 0..2u16 {
         let (a, b) = (first.slot(id).unwrap(), last.slot(id).unwrap());
@@ -595,13 +662,13 @@ fn mix(name: &str) -> Result<(), (Duration, Duration)> {
     assert!(frame(WINDOW_NS.1) - from >= 10 * FS as usize - 1);
     let window = from..from + 10 * FS as usize;
     assert!(window.end <= frames, "window {window:?} of {frames} frames");
-    check_window(&x.left[window.clone()], &x.right[window]);
+    check_window(&x.left[window.clone()], &x.right[window], drift);
     Ok(())
 }
 
-/// Runs the server and both clients until the gate passes or its deadline,
-/// and stops them.
-fn run_mix(wav: &Path) -> Mixed {
+/// Runs the server and both clients, with client A's and B's mock captures
+/// at `drift` ppm, until the gate passes or its deadline, and stops them.
+fn run_mix(wav: &Path, drift: [f64; 2]) -> Mixed {
     let cfg = server_config(wav, 2, (0, 0));
     let before = monotonic_ns();
     let h = Server::start(&cfg).expect("server starts");
@@ -612,13 +679,21 @@ fn run_mix(wav: &Path) -> Mixed {
         (after - before) / 1_000_000
     );
     let mut samples = Samples::of(&h);
-    let a = start_client(h.control_addr(), "a", &mock_a());
+    let mock_a = MockCaptureParams {
+        drift_ppm: drift[0],
+        ..mock_a()
+    };
+    let mock_b = MockCaptureParams {
+        drift_ppm: drift[1],
+        ..mock_b()
+    };
+    let a = start_client(h.control_addr(), "a", &mock_a);
     samples
         .active(0, ACTIVE_WITHIN)
         .expect("slot 0 Active before B starts");
-    let b = start_client(h.control_addr(), "b", &mock_b());
+    let b = start_client(h.control_addr(), "b", &mock_b);
     let t = Instant::now();
-    let gate = gate(&mut samples, [&a, &b]);
+    let gate = gate(&mut samples, [&a, &b], drift);
     let gate_took = t.elapsed();
 
     a.stop().expect("A stops");
@@ -637,15 +712,13 @@ fn run_mix(wav: &Path) -> Mixed {
     }
 }
 
-/// Frequency of the strongest bin within 5 Hz of `nominal`.
-fn strongest(s: &Spectrum, nominal: f64) -> f64 {
-    let df = s.bin_hz();
-    let bins = ((nominal - 5.0) / df).ceil() as usize..=((nominal + 5.0) / df).floor() as usize;
-    let k = bins
-        .max_by(|a, b| s.power(*a).total_cmp(&s.power(*b)))
-        .unwrap();
-    k as f64 * df
-}
+/// How far from `nominal x (1 + drift x 1e-6)` each tone's frequency may be:
+/// [`TRIM_TOLERANCE_PPM`], plus 4 ppm for the trim's slew between two 1 Hz
+/// samples.
+const FREQUENCY_TOLERANCE_PPM: f64 = 20.0;
+/// Half-width of the search for each tone's peak around its expected
+/// frequency.
+const FREQUENCY_SEARCH_HZ: f64 = 5.0;
 
 /// THD+N limit of each tone, the other excluded (Gate 2 round 1 rule: every
 /// required evidence row read -96 dB or lower with the settle gate).
@@ -654,28 +727,36 @@ const THD_N_LIMIT_DB: f64 = -90.0;
 /// The two FFT records: the first and the last 5.46 s of the window.
 const RECORD: usize = 1 << 18;
 
-fn check_window(left: &[f32], right: &[f32]) {
+/// `drift` is client A's and B's drift in ppm.
+fn check_window(left: &[f32], right: &[f32], drift: [f64; 2]) {
     let fs = f64::from(FS);
+    let expected = [
+        TONE_A * (1.0 + drift[0] * 1e-6),
+        TONE_B * (1.0 + drift[1] * 1e-6),
+    ];
     let records = |x: &[f32]| [to_f64(&x[..RECORD]), to_f64(&x[x.len() - RECORD..])];
     let mut freq = Vec::new();
     let mut level = Vec::new();
     let mut thd_n = Vec::new();
     for (i, (l, r)) in records(left).iter().zip(&records(right)).enumerate() {
-        let s = Spectrum::new(l, fs);
-        // The measurements look 3 bins (0.55 Hz) around the frequency given,
-        // so they get the measured one.
-        let f = [strongest(&s, TONE_A), strongest(&s, TONE_B)];
+        // The level and THD+N look 3 bins (0.55 Hz) around the frequency
+        // given, so they get the measured one.
+        let f = expected.map(|e| tone_frequency_hz(l, fs, e, FREQUENCY_SEARCH_HZ));
         for (tone, nominal) in [TONE_A, TONE_B].into_iter().enumerate() {
             let at = format!("record {i}, {nominal} Hz");
+            let ppm = |reference: f64| (f[tone] / reference - 1.0) * 1e6;
             let dl = tone_level_db(l, fs, f[tone]) + 20.0;
             let dr = tone_level_db(r, fs, f[tone]) + 20.0;
             let d = thd_n_db_excluding(l, fs, f[tone], &[f[1 - tone]], 20.0, 20_000.0);
             eprintln!(
-                "{at}: frequency error {:+.3} Hz, level error {dl:+.4} dB left, {dr:+.4} dB right, \
-                 THD+N {d:.2} dB",
-                f[tone] - nominal
+                "{at}: frequency {:.5} Hz, {:+.2} ppm from nominal, {:+.2} ppm from the expected \
+                 {:.5} Hz, level error {dl:+.4} dB left, {dr:+.4} dB right, THD+N {d:.2} dB",
+                f[tone],
+                ppm(nominal),
+                ppm(expected[tone]),
+                expected[tone]
             );
-            freq.push((at.clone(), f[tone] - nominal));
+            freq.push((at.clone(), ppm(expected[tone])));
             level.push((format!("{at}, left"), dl));
             level.push((format!("{at}, right"), dr));
             thd_n.push((at, d));
@@ -691,7 +772,10 @@ fn check_window(left: &[f32], right: &[f32]) {
     eprintln!("10 ms RMS: {lo:+.3} to {hi:+.3} dB");
 
     for (at, d) in freq {
-        assert!(d.abs() <= 1.0, "{at}: frequency off by {d:+.3} Hz");
+        assert!(
+            d.abs() <= FREQUENCY_TOLERANCE_PPM,
+            "{at}: frequency {d:+.2} ppm from the expected"
+        );
     }
     for (at, d) in level {
         assert!(d.abs() <= 0.5, "{at}: level off by {d:+.3} dB");

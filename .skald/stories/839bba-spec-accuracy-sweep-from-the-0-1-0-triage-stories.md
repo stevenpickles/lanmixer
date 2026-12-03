@@ -32,5 +32,8 @@ From PR #78 Gate 2 round 1 (Fable, nit 7): SPEC 5.6.3 describes acquisition only
 ## [claude] 2026-12-03 03:37 UTC · context
 From PR #79 Gate 2 (Fable, nit 2): docs/SPEC.md:501, the goodbye-reason table says version_mismatch applies to protocol_version in hello or welcome for either side; per 4.A.2 and fcf759 it applies only to the message being awaited (client_hello at the server in AwaitHello, server_welcome at the client while awaiting welcome); in a session it is protocol_error. Fix the table row.
 
+## [claude] 2026-12-03 03:52 UTC · context
+From 9d54f9 Gate 1 (Q2): SPEC lines ~250 and ~336 and config/client.example.toml say mDNS discovery arrives in 'M5'; use the public roadmap wording 'planned for 1.0' (mDNS story e3cfe2 is release:1.0). The client error text is changed in 9d54f9.
+
 ## [claude] 2026-12-03 13:12 UTC · context
 From PR #81 Gate 2 (Fable), SPEC accuracy, to apply after #81 merges (these touch PR #81 passages, which is allowed for these three only): (1) SPEC 5.6.2 'Rate bound': add that clock offsets beyond +-1000 ppm against the server clock are unsupported; the rate is pinned at the bound and the fill estimate carries a constant bias (measured 0.23-0.27 ms at +1050 ppm, 0.92-0.97 ms at +-1200, 4.7 ms at +2000; arrival DLL, 48 kHz, 10 ms points); also outside the 500 ppm tracking clamp (TH-9). (2) B.1 'DLL rate bound' row: the rationale 'the simulation does not discriminate' should mention that the sweep TH-11 minimum falls to 3.556 ms at X = 10,000 against 4.227 ms at 1000 (weak evidence for the smaller bound). (3) Same row: the 32,000- and 56,000-run figures come from the clock_sim_startup target, not clock_sim.
