@@ -1141,8 +1141,9 @@ impl SlotRenderer {
         {
             self.asrc_dirty = true;
         }
-        self.underrun += u64::from(plan.underrun);
-        self.rebuffers += u64::from(plan.rebuffered);
+        // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
+        self.underrun = self.underrun.wrapping_add(u64::from(plan.underrun));
+        self.rebuffers = self.rebuffers.wrapping_add(u64::from(plan.rebuffered));
         self.t = self.t.saturating_add(u64::from(b));
         // A release parks once its zero frame was rendered, or once the
         // block ended silent or left Streaming (nothing audible to fade).
