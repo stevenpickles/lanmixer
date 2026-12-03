@@ -3,9 +3,9 @@ title: "SPEC accuracy sweep from the 0.1.0 triage stories"
 status: "ready"
 rank: 670
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
-blocked_by: ["0e1b25", "fcf759"]
+blocked_by: ["0e1b25", "9d54f9", "fcf759"]
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T02:47:25Z"
+updated_at: "2026-12-03T03:03:45Z"
 ---
 ## Requirements
 
