@@ -1797,7 +1797,8 @@ and makes the loop warble.
     can be much longer than 3 s. That gives about 20 ppm for a 0.3 ms
     error and about 45 ppm for 0.6 ms. This
     document does not bound `Δt` in `k2` yet. A bound is decided after
-    story `aa635f` probes TH-15 with long outages.
+    story `aa635f` probes TH-15 with long outages. The rate bound (below)
+    caps the rate itself, not the step.
 * **Seed and start-up.** The first point seeds the DLL: `p = X`,
   `t_p = t`, `r` = the nominal rate (`fs_in` frames/s for the arrival DLL,
   `fs_out` for the render DLL), point count `n = 1`, age `T = 0`. Each
@@ -1809,6 +1810,25 @@ and makes the loop warble.
   loop. Otherwise it uses the steady-state gains. With `T = 0` (coincident
   timestamps), `T̄` would be 0 and `k2` undefined. The hand-over happens
   by itself at an age of about `4/K1` (18.6 s).
+* **Rate bound** (both DLLs; human decision 2026-12-03, story `139eac`;
+  *provisional*, Appendix B.1). After every loop step (the `r ← r + k2·e`
+  update, with either set of gains), `r` is clamped to
+  `nominal × (1 ± 1000 ppm)`, with the nominal rate of the seed bullet.
+  The seed is a single, unfiltered point (it is never a window
+  candidate), and the first window's best point can be the very next
+  point, one spacing later. The first loop step (`n = 2`: `k1 = 1`,
+  `k2 = 1/T`) then moves `r` by the seed's extra delay divided by that
+  spacing: a seed 0.6 ms late (the p99 of the jitter budget) followed by
+  an on-time point 2.67 ms later moves it by about 22 %. Without the
+  bound, `Ŵ(t)` (or `Ŷ(t)`) then runs milliseconds off the true
+  timeline until the next window closes; when `Ŵ` runs ahead, the
+  Priming exit (§5.3.4, the aligned skip of §5.6.3) skips real frames
+  and the slot underruns in its first seconds. With the bound, the rate
+  error is at most 1000 ppm plus the true offset, about 0.1 ms of `Ŵ`
+  over a 0.1 s window. 1000 ppm is twice the tracking clamp (TH-9) for
+  each DLL, so the ratio of the two still spans the ±2000 ppm
+  acquisition clamp. In the simulation at ±100 ppm the bound acts only
+  in the first 0.72 s of a run (Appendix B.1).
 * **Burst merge** (arrival only). Measurements less than 0.5 ms after the
   previous measurement belong to the same burst. Only the burst's last
   measurement (the write index after the burst) becomes a point. It is
@@ -2695,7 +2715,10 @@ works it off: every excursion was back within ±8 ppm after at most
 Loss-free runs nevertheless allow no re-acquire and no re-buffer at all
 (§7 M1). They contain no re-phase, so the window never applies to them.
 Their settle window is the one after the first lock.
-Warm-up is the first 10 s of a scenario.
+Warm-up is the first 10 s of a scenario. TH-12 does not count underruns
+in it, but the §7 M1 loss-free runs allow none there either: zero
+underruns from the first Primed block on (human decision 2026-12-03,
+story `139eac`).
 
 **Clock-loop thresholds are simulation thresholds.** In CI, TH-6 to TH-12,
 TH-15 and the loop-driven parts of TH-1 and TH-2 are judged in simulation,
@@ -2961,8 +2984,10 @@ Exit gates are judged at Gate 3 (PLAN §3).
      seed set): +100 ppm, −100 ppm, a drift ramp of −30 ppm + 0.3 ppm/s
      (48 kHz → 48 kHz), 44.1 kHz → 48 kHz and 96 kHz → 48 kHz. Each runs
      with capture/render block I/O of 48, 128, 480 and 1024 frames.
-     * **Loss-free runs** assert **TH-6 to TH-12**, `rebuffers == 0` and
-       `reacquires == 0` (§5.12).
+     * **Loss-free runs** assert **TH-6 to TH-12**, `rebuffers == 0`,
+       `reacquires == 0` (§5.12) and no underrun at all, the warm-up
+       included: zero Concealing entries from the first Primed block on
+       (§5.11, story `139eac`).
      * **Burst-step run:** 48 kHz → 48 kHz at +100 ppm, render block 480.
        The capture block steps from 480 to 1024 frames at t = 30 s. It
        asserts exactly one re-buffer (`rebuffers == 1`), TH-9 and TH-14.
@@ -3020,10 +3045,11 @@ Exit gates are judged at Gate 3 (PLAN §3).
        `W_low`, so underrun counts are reported, not asserted. These runs
        assert **TH-9 and TH-13 to TH-15** (for a burst, TH-15 when it caused
        an underrun), plus "no underruns other than those caused by the
-       injected loss" after the §5.11 10 s warm-up (as TH-12). Every entry
-       into Concealing after the warm-up must be attributable to an
-       injected loss event: it starts no earlier than that event and no
-       later than `target_ms + T_block` after it.
+       injected loss". Every entry into Concealing must be attributable to
+       an injected loss event: it starts no earlier than that event and no
+       later than `target_ms + T_block` after it. The impairments start
+       after the §5.11 10 s warm-up, so the warm-up allows no entry, as in
+       the loss-free runs (story `139eac`).
      * Durations follow **TH-16**.
   6. ASRC: TH-1 to TH-4, measured with `lanmixer-testkit::analysis` at
      the FFT lengths of §5.7. The loop-driven parts of TH-1/TH-2 apply the
@@ -3186,6 +3212,7 @@ update.
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (open, decided after story `aa635f`) | not bounded yet. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probes TH-15 with long outages; a bound on `Δt` in `k2`, if needed, is set from that probe. **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
+| DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation: twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
 
 ### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
 

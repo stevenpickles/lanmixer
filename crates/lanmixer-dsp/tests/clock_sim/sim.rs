@@ -14,8 +14,8 @@ use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 
 use lanmixer_dsp::clock::{
-    ArrivalClock, ArrivalHook, ClockShared, Mode, PostBlockInput, PreBlockInput, RenderDll,
-    SlotClock, TimelineAction,
+    ArrivalClock, ArrivalHook, ClockShared, DLL_RATE_BOUND, Mode, PostBlockInput, PreBlockInput,
+    RenderDll, SlotClock, TimelineAction,
 };
 use lanmixer_dsp::ingest::{
     Arrival, ArrivalPre, ArrivalSink, IngestCounters, IngestOutcome, SlotIngest, SlotSnapshot,
@@ -45,6 +45,11 @@ pub const MAX_DGRAM: u32 = 172;
 pub const POLL_NS: u64 = 5_000_000;
 /// Warm-up, s (§5.11).
 pub const WARMUP_S: f64 = 10.0;
+/// Default nominal render start, s: the first render block's device time
+/// is this plus a uniform draw over one render period (as in the spike).
+pub const RENDER_START_S: f64 = 0.05;
+/// A DLL rate this close to its bound counts as at the bound, ppm.
+const AT_BOUND_PPM: f64 = DLL_RATE_BOUND * 1e6 * (1.0 - 1e-9);
 
 /// The client's source address.
 pub const PEER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
@@ -97,6 +102,10 @@ pub struct Config {
     pub ramp_ppm_s: f64,
     pub duration_s: f64,
     pub event: Event,
+    /// Nominal render start, s ([`RENDER_START_S`] unless a sweep sets
+    /// it): the first render block is at this plus a uniform draw over one
+    /// render period. It changes no RNG draw.
+    pub render_start_s: f64,
 }
 
 impl Config {
@@ -332,7 +341,7 @@ impl Timing {
         let f0 = rng.uniform() * f64::from(cfg.capture);
         let client_rng = Rng::new(rng.next_u64());
         let ren_rng = Rng::new(rng.next_u64());
-        let t_r0 = 0.05 + rng.uniform() * tb;
+        let t_r0 = cfg.render_start_s + rng.uniform() * tb;
         let client = Client {
             fs: fs_in,
             c: cfg.capture,
@@ -472,6 +481,16 @@ pub struct Trace {
     pub finite: bool,
     /// Frames carried by the datagrams a dropout lost (the expected `fd`).
     pub lost_frames: u64,
+    /// Largest `|r_W/fs_in − 1|` after an arrival-DLL loop step, ppm (0
+    /// where not measured).
+    pub arr_rate_peak_ppm: f64,
+    /// Largest `|r_Y/fs_out − 1|` over the render blocks, ppm (0 where not
+    /// measured).
+    pub ren_rate_peak_ppm: f64,
+    /// Last arrival-DLL loop step and last render block with the rate at
+    /// its bound (`DLL_RATE_BOUND`), ns.
+    pub arr_at_bound_ns: Option<u64>,
+    pub ren_at_bound_ns: Option<u64>,
 }
 
 /// Records the classification of each accepted datagram, then forwards to
@@ -538,6 +557,10 @@ pub fn run(cfg: &Config) -> Trace {
         resume_bound_ms: None,
         finite: true,
         lost_frames: 0,
+        arr_rate_peak_ppm: 0.0,
+        ren_rate_peak_ppm: 0.0,
+        arr_at_bound_ns: None,
+        ren_at_bound_ns: None,
     };
 
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
@@ -618,6 +641,11 @@ pub fn run(cfg: &Config) -> Trace {
                     dt_s: dll.age_s() - age0,
                     dr_ppm: (dll.rate() - rate0) / fs_in * 1e6,
                 });
+                let off = (dll.rate() / fs_in - 1.0).abs() * 1e6;
+                tr.arr_rate_peak_ppm = tr.arr_rate_peak_ppm.max(off);
+                if off >= AT_BOUND_PPM {
+                    tr.arr_at_bound_ns = Some(d.t_ns);
+                }
             }
             tr.max_occupancy = tr.max_occupancy.max(fc.available_frames());
             // Keep the ring drained up to the read index.
@@ -634,6 +662,11 @@ pub fn run(cfg: &Config) -> Trace {
 
         // ---- render thread, as in clock_ingest.rs.
         render.on_block(t_w, y);
+        let off = (render.rate() / f64::from(FS_OUT) - 1.0).abs() * 1e6;
+        tr.ren_rate_peak_ppm = tr.ren_rate_peak_ppm.max(off);
+        if off >= AT_BOUND_PPM {
+            tr.ren_at_bound_ns = Some(t_w);
+        }
         let w = stream.load_write_index();
         while let Some(ev) = ec.pop() {
             let _ = plc.push_event(ev);

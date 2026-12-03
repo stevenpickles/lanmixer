@@ -11,6 +11,8 @@
 //!   `cargo test --release --locked -p lanmixer-dsp --test clock_sim --
 //!   --ignored --nocapture`: seeds 1 to 20 over everything, plus the
 //!   report-only long-outage probe.
+//! * Manual start-up sweeps (400 seeds; render start offsets): the
+//!   `clock_sim_startup` target (story 139eac), outside this CI job.
 //!
 //! Each run's seed is `seed ^ FNV-1a(scenario name)`. Results are printed
 //! as fixed-width tables under `--nocapture`.
@@ -145,6 +147,27 @@ fn dropout_200ms() {
 #[test]
 fn frame_index_jump() {
     event_test(EventRun::Jump);
+}
+
+/// 139eac: a late seed point used to make the arrival DLL's first loop
+/// step overshoot the rate (+53,787 ppm for seed 99, +83,185 ppm for seed
+/// 390), so the priming exit skipped real fill and the slot underran in
+/// the warm-up. Zero underruns from the first Primed block on.
+fn startup_reference(seed: u64) {
+    let cfg = scenarios::matrix_config(Drift::In44k1, 128, 1024, seed);
+    let r = check_matrix(Drift::In44k1, &sim::run(&cfg));
+    assert_eq!(r.stats.underruns, 0, "seed {seed}: Concealing entries");
+    assert_passed(&[&r]);
+}
+
+#[test]
+fn startup_44k1_c128_b1024_seed_99() {
+    startup_reference(99);
+}
+
+#[test]
+fn startup_44k1_c128_b1024_seed_390() {
+    startup_reference(390);
 }
 
 /// The one-block `δ` lag (SPEC §5.5): block `j + 1` renders with
