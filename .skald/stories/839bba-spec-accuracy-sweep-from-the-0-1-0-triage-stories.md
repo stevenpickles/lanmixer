@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: ["0e1b25", "9d54f9", "fcf759"]
 assignee: "sonnet-spec"
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T14:19:48Z"
+updated_at: "2026-12-03T14:20:23Z"
 ---
 ## Requirements
 
@@ -188,6 +188,7 @@ Added after Gate 1 (human decisions and PR #81 Gate 2)
 - [x] 34. `crates/lanmixer-dsp/src/mixer.rs:75-77` module doc: "the only instant cut" becomes a reference to the four park cases in SPEC §5.5 (item 11). Comment only.
 - [x] 35. `crates/lanmixer/src/config.rs:250` doc comment: "mDNS discovery (M5)" becomes "mDNS discovery (planned for 1.0)". Comment only.
 - [x] 36. §5.6.2 "Long gaps": the stale sentence "A bound is decided after story `aa635f` probes…" (aa635f is done): state what was decided, or remove it, keeping PR #81's "caps the rate itself, not the step" sentence.
+  - [x] 36b. B.1 row "DLL gain `k2 = K2·Δt` after a long gap": label and value reworded to match item 36 (no bound needed; aa635f probe figures).
 - [x] 37. §5.6.2 "Rate bound" (PR #81): add that clock offsets beyond ±1000 ppm against the server clock are unsupported: the DLL rate is pinned at the bound and the fill estimate carries a constant bias (measured on the arrival DLL at 48 kHz, 10 ms points: 0.23-0.27 ms at +1050 ppm, 0.92-0.97 ms at ±1200 ppm, 4.7 ms at +2000 ppm); such offsets are also outside the ±500 ppm tracking clamp (TH-9). Source: Fable's PR #81 Gate 2 note on 839bba.
 - [x] 38. B.1 "DLL rate bound" row (PR #81): (a) the 32,000- and 56,000-run figures come from the `clock_sim_startup` target, not `clock_sim`; (b) after "the simulation does not discriminate", add that the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm (weak evidence for the smaller bound).
 
@@ -242,3 +243,6 @@ Applied: 1-38, each located by its quoted text. Notes on the ones that deviated:
 
 Not applied (as listed): 30bf95 item 4, 995537 item 5, ba6bfb 5.6.2 wrap and other rewraps, recv_io_pending in the 1 Hz summary.
 Checks: config_examples + config_cli pass (--locked); cargo fmt --check clean; cargo doc -D warnings clean; heading list identical to dev; 16 "| TH-" rows as on dev; table column counts unchanged; no email addresses. The dev diff also lists .skald/stories/f31af5 (created in the claim commit 0399966, not by me).
+
+## [sonnet-spec] 2026-12-03 14:20 UTC
+Addendum (coordinator request): item 36b applied. The B.1 row 'DLL gain k2 after a long gap' no longer says open / not bounded yet; it now says aa635f decided no bound is needed (largest rate step 25.7 ppm, TH-15 within 0.03 s), matching 5.6.2 Long gaps. Column count unchanged.
