@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 assignee: "opus-skeleton"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-02T22:32:40Z"
+updated_at: "2026-12-03T00:38:26Z"
 ---
 ## Requirements
 
@@ -194,3 +194,6 @@ fmt, clippy -D warnings, doc -D warnings, `cargo deny check`; workspace tests 65
 
 ## [opus-skeleton] 2026-12-02 22:32 UTC · question
 Mutant "shutdown that does not join the network thread": as "neither stopped nor joined" it is killed (AddrInUse on the re-bind). As "asked to stop but detached" (the PR #75 wording) it survives in 31 of 31 runs (20 quiet, 10 on 1 CPU, 1 in the mutant round); the thread has exited before the next statement re-binds, so the test cannot see it. An existing unit test kills it. Options: (a) accept the first reading and the unit test as the kill; (b) a runtime-level seam in a new story that makes the missing join visible (for example a delayed wake); (c) other. I did not choose a looser reading. Also needed: items 34 and 38 corrected (see the handoff), and a decision on the THD+N limit (-64.47 dB worst seen on Linux, limit -60): keep, or close the gate's first pair later. All of these change the contract.
+
+## [claude] 2026-12-03 00:38 UTC · decision
+Human decisions made directly in the orchestrator session (AskUserQuestion, 2026-12-02), on Fable's Gate 2 round 1 for PR #78: (1) adopt the settle rule: a pair is clean only if each slot has been continuously Active and Streaming with the same generation, rebuffers and reacquires for at least SETTLE = 20 s (SPEC TH-6 15 s + 5.11 settle 5 s) before the pair's first sample; all other limits unchanged. (2) THD+N: tighten to -90 dB only if every required evidence row with the new gate reads -96 dB or lower; otherwise keep -60 dB and report. (3) Accepted wording: item 34 (server threads and mock driver abort; a client session or sender panic is re-raised by Client::stop and fails the test; release binaries abort by profile), item 38 (8 minutes worst case, 480 s), item 41 (neither-stops-nor-joins killed by the re-bind; stops-but-detaches killed by the existing unit test; add 'lock switch disabled', killed by THD+N on Linux, if the -90 dB limit is adopted).
