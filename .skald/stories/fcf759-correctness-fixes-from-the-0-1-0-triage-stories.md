@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0", "triage"]
 blocked_by: []
 assignee: "opus-correctness"
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T03:30:42Z"
+updated_at: "2026-12-03T03:31:02Z"
 ---
 ## Requirements
 
@@ -37,7 +37,7 @@ Worker: Opus, in the worktree; do not push. One commit per item or small group, 
 - [x] 8. `crates/lanmixer-dsp/src/render.rs:1144-1145`: `wrapping_add` for `underrun` and `rebuffers` (SPEC §5.12: counters wrap). No test (unreachable; no seam); say so in the handoff.
 - [x] 9a. `crates/lanmixer/src/server/render_host.rs`: do not restore; document. Add a "Panics" paragraph to the module docs and to the `state` field: a panic inside `open` (in `Mixer::on_device_open` or the stream's `start`), `device_lost` or `shutdown` leaves the host without its `Mixer`, and every later call panics; release builds abort on panic and runtime threads abort (0a9415 decision 10), so this is reachable only under `catch_unwind` in a debug build. Correct the comment at line 221-222, which claims more than it delivers. No test.
 - [x] 9b. `render_host.rs:232-233`: increment `kernel_builds` after `KernelSet::new(fs)` returns. Existing `kernel_builds` assertions in `tests/render_host.rs` stay green. No new test.
-- [ ] 9c. (Orchestrator, not the worker.) macOS nightly: red on dev (run 47020955871, `render_host.rs:277`, "allocation in no-alloc scope"). Human decision 2026-12-02: tracked in b1a48d (0.4.0), does not block 0.1.0. Satisfied by a Skald note linking b1a48d.
+- [x] 9c. (Orchestrator, not the worker.) macOS nightly: red on dev (run 47020955871, `render_host.rs:277`, "allocation in no-alloc scope"). Human decision 2026-12-02: tracked in b1a48d (0.4.0), does not block 0.1.0. Satisfied by a Skald note linking b1a48d.
 - [x] 10. Start-up wake check (`crates/lanmixer/src/server/runtime.rs`, the `Server::run` host loop; nothing on the network thread). Once, at the first host tick at least 100 ms after `run` began: if `NetStats.passes < 2` (no receive has returned), `warn!` once that the network thread is not being woken, so stall checks and slot commands wait for traffic, with `wake_send_failures` as a field, and latch a new `RuntimeStats::wake_check_failed: bool` (an `AtomicBool` in `Shared`). Send failures alone do not warn. Put the threshold in a pure function and unit-test both sides (1 fails, 2 passes). In `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives`, assert `stats.wake_check_failed`. Do not add a test that asserts the flag is false on real threads. Add one clause to `docs/SPEC.md:921-924` saying the server warns once at start-up when no wake arrives within about 100 ms, and update the module docs of `runtime.rs` and `runtime/net.rs`.
 - [x] Every new test was seen to fail before its fix (list the exemptions: 2, 5, 8, 9a, 9b).
 - [x] `cargo fmt --check`
@@ -78,3 +78,6 @@ Reported to the orchestrator, not filed: the client's in-session `Recv::Protocol
 
 ## [opus-correctness] 2026-12-03 03:30 UTC · handoff
 Addendum to item 1 (coordinator request): the client's in-session Recv::Protocol path now closes every protocol error, a version error included, with goodbye protocol_error (SPEC 4.A.2: no message is awaited in a session; matches the server). New test client::tests::bad_version_in_session_is_a_protocol_error (bad-version server_welcome and client_hello in an established session) failed before the fix for each payload separately (got VersionMismatch), passes after. Re-run: fmt --check, clippy -D warnings, cargo test -p lanmixer --locked debug and release, Linux docker rust:1.100 cargo test -p lanmixer --locked (lib 127 passed); all green; skeleton not re-run (not requested).
+
+## [claude] 2026-12-03 03:31 UTC · decision
+Item 9c (orchestrator): macOS nightly is red on dev, run https://github.com/stevenpickles/lanmixer/actions/runs/47020955871 (render_host.rs:277, allocation in no-alloc scope, tests loss_service_and_reopen_at_44k1_keeps_the_pitch and virtual_callback_sets_ftz_daz_and_does_not_allocate). Tracked in b1a48d (0.4.0) per the human decision of 2026-12-02. Also: the in-session version_mismatch fix (6402139) was added to item 1 by the orchestrator, as the same SPEC 4.A.2 rule.
