@@ -10,7 +10,12 @@ use std::time::{Duration, Instant};
 pub const FS: u32 = 48_000;
 
 pub fn scratch(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("server_runtime_{name}"));
+    scratch_in("server_runtime", name)
+}
+
+/// A fresh empty directory `<prefix>_<name>` under the cargo target tmp dir.
+pub fn scratch_in(prefix: &str, name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{prefix}_{name}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

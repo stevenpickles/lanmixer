@@ -1,12 +1,12 @@
 ---
 title: "Walking skeleton over localhost: end-to-end acceptance"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 assignee: "opus-skeleton"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-03T00:38:26Z"
+updated_at: "2026-12-03T02:29:56Z"
 ---
 ## Requirements
 
@@ -38,7 +38,7 @@ Gate (replaces the fixed 10 s warm-up). Poll `ServerHandle::telemetry()` every 1
   - `|delta_ppm| <= 500`, the two `delta_ppm` values differ, and they differ by at most `8 ppm/s x dt + 0.2`;
   - b has a meter reading with both channels' RMS within 0.998 to 1.06 of `0.1 / sqrt(2)`;
   - the client's `sessions == 1`, and its `dropped_frames`, `gaps_skipped`, `stream_resets` and `send_errors` are equal in a and b.
-- [x] The gate passes at sample t when the last `GATE_PAIRS = 12` pairs are clean. Derivation, as in 0e1b25: counters hold over [t-12, t], meters (one sample late) over [t-13, t-1], both over [t-12, t-1]. Gate deadline 90 s per attempt.
+- [x] The gate passes at sample t when the last `GATE_PAIRS = 12` pairs are clean. Derivation, as in 0e1b25: counters hold over [t-12, t], meters (one sample late) over [t-13, t-1], both over [t-12, t-1]. Gate deadline 90 s per attempt. Settle (Gate 2 round 1, human decision 2026-12-02): a pair (a, b) is clean only if, for both slots, `a.at_ns` is at least `SETTLE` = 20 s (SPEC TH-6, lock within 15 s of Streaming, plus the SPEC 5.11 post-lock settle, 5 s) after the first sample of the current unbroken run in which the slot is Active and Streaming with the same generation, `rebuffers` and `reacquires`; otherwise "not settled".
 - [x] Measured window: the 10 s of wall time [t - 11.5 s, t - 1.5 s]. Map it to WAV frames from the WAV start: take `monotonic_ns()` just before and just after `Server::start`, assert the two are under 100 ms apart, and after shutdown assert the WAV length is within 0.25 s of (shutdown - start). An equivalent anchor with an asserted error of at most 0.25 s is acceptable.
 - [x] Retry: a missed gate fails the test at once, unless the stall monitor saw an overshoot of 20 ms or more in that attempt; then one more attempt on a fresh server and fresh clients; a second miss fails. No other check is retried, and none is skipped after a miss. A retry prints a `RETRY` line to stderr, and `::warning title=skeleton retry::...` when `GITHUB_ACTIONS` is set.
 
@@ -46,7 +46,7 @@ Checks on the measured window (left channel unless stated; print every measured 
 - [x] Two FFT records of N = 2^18 (the first and the last 5.46 s of the window; they overlap), `lanmixer-testkit::analysis`, 7-term Blackman-Harris.
 - [x] Frequency: the strongest bin within +-5 Hz of each nominal (`Spectrum::power`, not `peak_bin`, which only searches +-3 bins) is within +-1 Hz of 997 and of 440. Resolution is 0.18 Hz.
 - [x] Level: `tone_level_db` of each tone is -20.0 +-0.5 dBFS, on the left and on the right channel, in both records. Expected -20.00: strips are at unity, centre pan is unity on both sides, mono is L = R at unity (SPEC 5.8), and the 0.2 peak sum (-14 dBFS) is below the limiter knee at -2.3 dBFS, so the limiter is at rest.
-- [x] THD+N: for each tone, `thd_n_db_excluding` with the other tone excluded, 20 Hz to 20 kHz, is at most -60 dB (provisional) in both records. Report the worst value per tone. The residual is shared: the two figures differ only by the tones' level difference.
+- [x] THD+N: for each tone, `thd_n_db_excluding` with the other tone excluded, 20 Hz to 20 kHz, is at most -90 dB in both records (Gate 2 round 1: -60 dB provisional before; tightened because every required row read -96 dB or lower with the settle gate). Report the worst value per tone. The residual is shared: the two figures differ only by the tones' level difference.
 - [x] No break: every 10 ms window of the measured window has RMS within +-1.0 dB of 0.1 (the two-tone ripple is +-0.4 dB by calculation; one tone missing for 5 ms reads -1.25 dB).
 
 Counters (item "zero deltas"):
@@ -79,13 +79,13 @@ Counters (item "zero deltas"):
 
 ### 6. Bounds and CI
 - [x] Watchdog: every test in `skeleton.rs` starts a watchdog thread that prints the test name and exits the process with a failure when its limit passes (the smoke test's watchdog kills the children first). Limits: 240 s for `two_clients_mix_to_the_wav` (two attempts of 90 s plus start, stop and analysis), 60 s for each of the other four. Every wait inside a test has its own deadline; the watchdog is the backstop.
-- [ ] No panics: a panic on any runtime thread aborts the process, which fails the run.
+- [x] No panics: a panic on a server runtime thread or the mock audio driver aborts the process; a panic on a client session or sender thread is re-raised by `Client::stop` and fails the test; release binaries abort by profile (`panic = "abort"`).
 - [x] `ci.yml`: new job `skeleton (${{ matrix.os }})` on windows-latest and ubuntu-latest, `timeout-minutes: 20`, with the same Linux dependency step as `check`, added to the `needs` of `ci-ok`. Two steps:
   1. build: `cargo test --release --locked -p lanmixer --test skeleton --no-run`;
   2. run, with a step `timeout-minutes: 10`: `cargo test --release --locked -p lanmixer --test skeleton -- --include-ignored --test-threads=1 --nocapture`, piped through `tee`, then `grep -q "test result: ok. 5 passed; 0 failed; 0 ignored"`.
 - [x] `macos-nightly.yml`: the same two steps as a second job. Not part of `ci-ok`.
 - [x] The four tests that are not ignored also run in `check` (debug) through `cargo test --workspace`. No GitHub settings change.
-- [ ] Time budget per `skeleton` job: tests about 1 to 2 minutes expected, 7 minutes worst case (240 + 4 x 60 s), inside the 10-minute step limit.
+- [x] Time budget per `skeleton` job: tests about 1 minute expected, 8 minutes worst case (240 + 4 x 60 = 480 s), inside the 10-minute step limit.
 
 ### 7. Evidence in the handoff
 - [x] Release, nothing else building; for each row give passes, failures, retries and gate times (min, max):
@@ -95,14 +95,15 @@ Counters (item "zero deltas"):
   - 5 runs in Linux Docker: 5 of 5;
   - 5 runs under 16 busy loops: reported, not required.
 - [x] Measured values from the quiet runs: THD+N per tone (worst), level error, frequency error, `target_ms`, whole-run underruns.
-- [ ] Mutants, each killed, naming the assertion that fired:
+- [x] Mutants, each killed, naming the assertion that fired:
   - slot 1 gain -0.9 dB;
   - mono written to the left channel only;
   - one frame dropped per second in slot 1;
   - one uncounted 16 ms silence in one slot inside the measured window;
   - the 44.1 kHz stream treated as 48 kHz;
   - a slot not freed on goodbye;
-  - shutdown that does not join the network thread.
+  - the clock loop's lock switch disabled (it never enters tracking): killed by THD+N on Linux;
+  - shutdown that does not join the network thread: neither stopping nor joining it is killed by the re-bind; stopping it but detaching is killed by the unit test `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives`.
 - [x] fmt, clippy -D warnings, doc -D warnings, `cargo deny check`, workspace tests in debug and release, all `--locked`.
 
 ## Gate 1 decisions (Fable, from the 9e8f77 split; shared by the session manager, server runtime, client runtime and 9e8f77)
@@ -197,3 +198,50 @@ Mutant "shutdown that does not join the network thread": as "neither stopped nor
 
 ## [claude] 2026-12-03 00:38 UTC · decision
 Human decisions made directly in the orchestrator session (AskUserQuestion, 2026-12-02), on Fable's Gate 2 round 1 for PR #78: (1) adopt the settle rule: a pair is clean only if each slot has been continuously Active and Streaming with the same generation, rebuffers and reacquires for at least SETTLE = 20 s (SPEC TH-6 15 s + 5.11 settle 5 s) before the pair's first sample; all other limits unchanged. (2) THD+N: tighten to -90 dB only if every required evidence row with the new gate reads -96 dB or lower; otherwise keep -60 dB and report. (3) Accepted wording: item 34 (server threads and mock driver abort; a client session or sender panic is re-raised by Client::stop and fails the test; release binaries abort by profile), item 38 (8 minutes worst case, 480 s), item 41 (neither-stops-nor-joins killed by the re-bind; stops-but-detaches killed by the existing unit test; add 'lock switch disabled', killed by THD+N on Linux, if the -90 dB limit is adopted).
+
+## [opus-skeleton] 2026-12-03 02:29 UTC · handoff
+Gate 2 round 1 (PR #78) applied: B1 (settle gate), the THD+N rule, the approved wording of items 34, 38 and 41, and nits 1 and 5. Test-only; no runtime, DSP, SPEC or dependency change. Not pushed.
+
+## Changes
+- B1: `SETTLE` = 20 s (SPEC TH-6 15 s + SPEC 5.11 post-lock settle 5 s). In `gate()`, per slot, the at_ns of the first sample of the current unbroken run (Active, Streaming, same generation, `rebuffers` and `reacquires`); a pair (a, b) is clean only if `a.at_ns` is at least `SETTLE` past it for both slots, otherwise "not settled". GATE_PAIRS, the 90 s deadline, the window, the other thresholds and the watchdogs are unchanged. The gate now opens at 33-34 s (was 14-24 s).
+- THD+N: every required row of the first settle-gate round (below) read -96 dB or lower in both records (worst -103.56 dB), so by the approved rule the limit is -90 dB (`THD_N_LIMIT_DB`). Chosen after that round, before the final round. Nothing else changed between the two rounds.
+- Nit 1: in the whole-run check, an Active slot whose render part goes missing after its session published one fails, and each slot must publish one. Releasing and Free slots are skipped (a released session's part is absent by SPEC 5.12).
+- Nit 5: `common::scratch_in(prefix, name)`; `scratch(name)` keeps the `server_runtime` prefix, so the tone test is unchanged; skeleton directories are `skeleton_*`.
+- Acceptance text: settle rule in the gate item, -90 dB in the THD+N item, items 34, 38 and 41 as approved, the lock-switch mutant added.
+
+## Evidence on the final source (release, nothing else building; Windows 11, 32 logical CPUs)
+| Row | Pass | Fail | Retries | Gate s | Worst THD+N record 0 / record 1 (dB) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Quiet (busy 4-12 %) | 20 of 20 | 0 | 0 | 33-34 | -104.50 / -106.51 |
+| 4 logical CPUs | 10 of 10 | 0 | 0 | 33-34 | -104.76 / -106.69 |
+| 2 logical CPUs | 10 of 10 | 0 | 0 | 33-34 | -107.72 / -104.02 |
+| Linux Docker rust:1.100 | 5 of 5 | 0 | 0 | 33-34 | -116.36 / -113.80 |
+| 16 busy loops (busy 54-55 %, 16/16 alive), reported | 5 of 5 | 0 | 0 | 33-34 | -104.78 / -106.42 |
+
+Quiet, measured: THD+N worst -104.50 dB for each tone (the two tones read the same, as expected); level error 0.0000 dB (as printed); frequency error at most 0.009 Hz; 10 ms RMS -0.387 to +0.282 dB; target_ms 52.00 to 54.25; whole-run underruns and rebuffers 0 (0 in every row); peak 0.20000; anchor error at most 0.021 s; worst host stall 3.0 ms (17.9 ms on 2 CPUs). Restart: streaming again 1.03-1.04 s after the second start; unknown_session 0 on the second server. A full run takes about 55 s.
+
+## Earlier rounds on this branch (not the final source)
+- First settle-gate round, limit still -60 dB (the decision round for the THD+N rule): quiet 20 of 20 (gate 33-34, worst -104.17 / -106.14), 4 CPUs 10 of 10 with 1 retry (run 7: a 30 ms host stall and an underrun at 32.5 s restarted the settle run, the attempt missed its gate at 90 s, the retry passed with gate 33 s), 2 CPUs 10 of 10 (-104.84 / -103.56), Docker 5 of 5 (-114.04 / -114.74), 16 loops 5 of 5 (-109.08 / -105.37).
+- Discarded: one batch never started the test binary (relative exe path in my wrapper; no results).
+- Before the settle gate (commit eae2a93): see the previous handoff, including the discarded Docker round.
+
+## The -82.72 dB on 2 CPUs (Windows, before the settle gate)
+It did not recur: with the settle gate the 2-CPU rows read -103.56 dB or lower in 20 runs. In its saved log the gate's first pair came 7 samples after the start of B's stream, with the trim still moving from -204 to -50 ppm in the samples before it. The window began in the end of acquisition, the same mechanism as the Linux readings. This is inferred from the telemetry; I did not recover the trim from the WAV.
+
+## Mutants (each killed; Windows unless stated; one run each)
+- Gain -0.9 dB in slot 1: before the meter, gate deadline (meter RMS); after the meter, "record 0, 440 Hz, left: level off by -0.900 dB".
+- One frame dropped per second in slot 1: THD+N -41.61 dB.
+- Uncounted 16 ms silence: before the meter every 5 s, gate deadline (meter RMS); after the meter every 4 s, THD+N -37.85 dB (slot 0), -37.90 dB (slot 1).
+- 44.1 kHz as 48 kHz: gate deadline (render counters, not Streaming).
+- Lock switch disabled (`clock.rs`, the lock test never passes): Linux Docker 3 of 3 killed by THD+N (-78.99, -78.97, -77.59 dB; gate 33-34 s); Windows killed at the gate deadline (trim slew).
+- Not re-run (no change to the code they exercise): mono to the left only (gate deadline, meter RMS), slot not freed on goodbye ("slot 0 Free within 2 s"), network thread neither stopped nor joined (re-bind AddrInUse), network thread stopped but detached (killed by the unit test `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives`; survives the skeleton, 31 of 31).
+
+## Items 34 and 38
+- 34, from reading the code: the server threads (`AbortOnPanic`) and the mock wall-clock driver abort; `Client::stop` re-raises a session-thread panic (`resume_unwind`), and the session thread re-raises the sender's; `[profile.release] panic = "abort"`.
+- 38: 480 s worst case by the limits; about 55 s measured.
+
+## Checks (final source, `--locked`, Windows)
+fmt, clippy -D warnings, doc -D warnings, `cargo deny check`; workspace tests 653 passed, 0 failed, in debug and in release.
+
+## Not run
+The CI jobs, macOS, the 30-70 ms stall pattern, the ignored test in debug, the Windows OS signal (the human Ctrl-C check from PR #74 stays open; item 23).

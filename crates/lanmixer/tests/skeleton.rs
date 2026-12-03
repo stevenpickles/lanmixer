@@ -31,7 +31,9 @@ use lanmixer_dsp::telemetry::{RenderSample, SlotTelemetrySnapshot};
 use lanmixer_testkit::analysis::{Spectrum, thd_n_db_excluding, to_f64, tone_level_db};
 
 mod common;
-use common::{FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch, wait_for};
+use common::{
+    FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch_in, wait_for,
+};
 
 // --------------------------------------------------------------- watchdog
 
@@ -265,6 +267,13 @@ const WINDOW_NS: (u64, u64) = (11_500_000_000, 1_500_000_000);
 const TRACKING_CLAMP_PPM: f64 = 500.0;
 const TRACKING_SLEW_PPM_S: f64 = 8.0;
 
+/// How long each slot must have streamed, without a break, before the
+/// first sample of a clean pair: SPEC TH-6 (lock within 15 s of Streaming)
+/// plus the post-lock settle window of SPEC §5.11 (5 s). The other
+/// conditions show a steady stream, not a locked loop: during a quiet
+/// acquisition the 1 Hz trim can stay inside the tracking slew limit.
+const SETTLE: Duration = Duration::from_secs(20);
+
 /// One telemetry sample and both clients' counters when it was first seen.
 struct GateSample {
     telemetry: TelemetrySample,
@@ -372,17 +381,45 @@ fn unclean_client(a: &ClientStatsSnapshot, b: &ClientStatsSnapshot) -> Option<&'
     (counters(a) != counters(b)).then_some("client counters")
 }
 
-/// Waits until the last [`GATE_PAIRS`] sample pairs are clean, and returns
-/// them ([`GATE_PAIRS`] + 1 samples); `None` at [`GATE_DEADLINE`].
+/// What identifies an unbroken run of a slot's stream: its generation,
+/// `rebuffers` and `reacquires`.
+type RunKey = (u32, u64, u64);
+
+/// The [`RunKey`]; `None` unless the slot is Active and Streaming.
+fn run_key(t: &SlotTelemetrySnapshot) -> Option<RunKey> {
+    let r = t.render.filter(|_| is_streaming(t))?;
+    Some((t.generation, r.rebuffers, r.reacquires))
+}
+
+/// Waits until the last [`GATE_PAIRS`] sample pairs are clean and each
+/// slot's run had lasted [`SETTLE`] at the first sample of each of them, and
+/// returns them ([`GATE_PAIRS`] + 1 samples); `None` at [`GATE_DEADLINE`].
 fn gate(samples: &mut Samples, clients: [&Client; 2]) -> Option<Vec<GateSample>> {
     let mut log: Vec<GateSample> = Vec::new();
+    // Per slot: the key of the current run and the at_ns of its first sample.
+    let mut runs: [Option<(RunKey, u64)>; 2] = [None; 2];
     let passed = samples.until(GATE_DEADLINE, |s| {
+        for (id, run) in (0..2u16).zip(&mut runs) {
+            let key = s.slot(id).and_then(run_key);
+            *run = match (key, *run) {
+                (Some(k), Some((old, start))) if k == old => Some((k, start)),
+                (Some(k), _) => Some((k, s.at_ns)),
+                (None, _) => None,
+            };
+        }
         log.push(GateSample {
             telemetry: s.clone(),
             clients: clients.map(Client::stats),
         });
+        let settled = |a: &GateSample| {
+            runs.iter().all(|r| {
+                r.is_some_and(|(_, start)| {
+                    a.telemetry.at_ns.saturating_sub(start) >= SETTLE.as_nanos() as u64
+                })
+            })
+        };
         if let [.., a, b] = log.as_slice()
-            && let Some(reason) = unclean(a, b)
+            && let Some(reason) = unclean(a, b).or((!settled(a)).then_some("not settled"))
         {
             eprintln!("gate: not clean: {reason}");
             // No later run of clean pairs can contain this one.
@@ -403,6 +440,11 @@ fn gate(samples: &mut Samples, clients: [&Client; 2]) -> Option<Vec<GateSample>>
 /// is counted nowhere (story 2161ad). The gate's meter condition on each
 /// slot, the 10 ms RMS check and THD+N are the checks that cover it.
 ///
+/// The gate needs [`GATE_PAIRS`] clean 1 Hz sample pairs, the first sample
+/// of each at least [`SETTLE`] (lock and post-lock settle) into an unbroken
+/// Streaming run of both slots: the steady-stream conditions alone can pass
+/// during a quiet acquisition, before the loop has locked.
+///
 /// The measured window is the 10 s of wall time from 11.5 s to 1.5 s before
 /// the gate sample. The WAV driver's deadlines are computed from the frame
 /// position, so its lateness never accumulates and frame n of the WAV is
@@ -418,7 +460,7 @@ fn gate(samples: &mut Samples, clients: [&Client; 2]) -> Option<Vec<GateSample>>
 fn two_clients_mix_to_the_wav() {
     const NAME: &str = "two_clients_mix_to_the_wav";
     let _watchdog = watchdog(NAME, LIMIT_TWO_CLIENTS);
-    if let Err((took, worst)) = mix("skeleton_mix") {
+    if let Err((took, worst)) = mix("mix") {
         assert!(
             worst >= STALL,
             "gate missed after {took:?}, and the worst host stall was {worst:?}"
@@ -429,7 +471,7 @@ fn two_clients_mix_to_the_wav() {
         if std::env::var_os("GITHUB_ACTIONS").is_some() {
             let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
         }
-        if let Err((took, worst)) = mix("skeleton_mix_retry") {
+        if let Err((took, worst)) = mix("mix_retry") {
             panic!("gate missed twice: after {took:?}, worst host stall {worst:?}");
         }
     }
@@ -447,7 +489,7 @@ struct Mixed {
 /// One attempt with every check; `Err` with the duration of the gate and the
 /// worst host stall if the gate was missed and every other check passed.
 fn mix(name: &str) -> Result<(), (Duration, Duration)> {
-    let wav = scratch(name).join("out.wav");
+    let wav = scratch_in("skeleton", name).join("out.wav");
     let done = AtomicBool::new(false);
     let (m, worst) = std::thread::scope(|s| {
         let monitor = s.spawn(|| monitor_stalls(&done));
@@ -459,16 +501,36 @@ fn mix(name: &str) -> Result<(), (Duration, Duration)> {
     });
 
     // ---- the whole run
+    // A render part missing once a session has published one is a failure
+    // (no data is never a pass); each slot must have published one.
+    let mut published: [Option<u32>; 2] = [None; 2];
     for s in &m.samples {
         let line = s.summary_line();
         assert_eq!(s.global.limiter_gr_db, 0.0, "{line}");
         assert_eq!(s.global.malformed, 0, "{line}");
         assert_eq!(s.global.unknown_session, 0, "{line}");
         for (id, t) in &s.slots {
-            let faults = t.render.map_or(0, |r| r.render_faults);
-            assert_eq!(faults, 0, "slot {id}: {line}");
+            if t.slot_state != SlotState::Active {
+                continue;
+            }
+            let seen = published.get_mut(usize::from(*id)).expect("two slots");
+            match t.render {
+                Some(r) => {
+                    assert_eq!(r.render_faults, 0, "slot {id}: {line}");
+                    *seen = Some(t.generation);
+                }
+                None => assert_ne!(
+                    *seen,
+                    Some(t.generation),
+                    "slot {id}: the render part is missing: {line}"
+                ),
+            }
         }
     }
+    assert!(
+        published.iter().all(Option::is_some),
+        "a slot never published a render part"
+    );
     let x = read_wav(&wav);
     let frames = x.left.len();
     let wav_s = frames as f64 / f64::from(FS);
@@ -583,6 +645,10 @@ fn strongest(s: &Spectrum, nominal: f64) -> f64 {
     k as f64 * df
 }
 
+/// THD+N limit of each tone, the other excluded (Gate 2 round 1 rule: every
+/// required evidence row read -96 dB or lower with the settle gate).
+const THD_N_LIMIT_DB: f64 = -90.0;
+
 /// The two FFT records: the first and the last 5.46 s of the window.
 const RECORD: usize = 1 << 18;
 
@@ -629,7 +695,7 @@ fn check_window(left: &[f32], right: &[f32]) {
         assert!(d.abs() <= 0.5, "{at}: level off by {d:+.3} dB");
     }
     for (at, d) in thd_n {
-        assert!(d <= -60.0, "{at}: THD+N {d:.2} dB");
+        assert!(d <= THD_N_LIMIT_DB, "{at}: THD+N {d:.2} dB");
     }
     assert!(
         lo >= -1.0 && hi <= 1.0,
@@ -642,7 +708,7 @@ fn check_window(left: &[f32], right: &[f32]) {
 #[test]
 fn stopped_clients_free_their_slots() {
     let _watchdog = watchdog("stopped_clients_free_their_slots", LIMIT);
-    let wav = scratch("skeleton_slots").join("out.wav");
+    let wav = scratch_in("skeleton", "slots").join("out.wav");
     let h = Server::start(&server_config(&wav, 2, (0, 0))).expect("server starts");
     let mut samples = Samples::of(&h);
     // A placeholder takes slot 0, so B gets slot 1 and stays there for all
@@ -710,7 +776,7 @@ fn stopped_clients_free_their_slots() {
 #[test]
 fn client_role_stops_on_request() {
     let _watchdog = watchdog("client_role_stops_on_request", LIMIT);
-    let wav = scratch("skeleton_role").join("out.wav");
+    let wav = scratch_in("skeleton", "role").join("out.wav");
     let h = Server::start(&server_config(&wav, 1, (0, 0))).expect("server starts");
     let cfg = Config {
         role: Role::Client,
@@ -782,7 +848,7 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
         "client_reconnects_after_a_server_restart_on_the_same_port",
         LIMIT,
     );
-    let dir = scratch("skeleton_restart");
+    let dir = scratch_in("skeleton", "restart");
     let (wav1, wav2) = (dir.join("first.wav"), dir.join("second.wav"));
     let mut ports = free_ports();
     let first = match Server::start(&server_config(&wav1, 1, ports)) {
@@ -989,7 +1055,7 @@ fn binaries_reach_a_streaming_summary() {
         to_kill.kill_all();
     });
     let _kill = KillOnDrop(all.clone());
-    let dir = scratch("skeleton_binaries");
+    let dir = scratch_in("skeleton", "binaries");
     let wav = dir.join("out.wav");
     let (server, addr) = spawn_server(&all, &dir, &wav);
     let config = dir.join("client.toml");
