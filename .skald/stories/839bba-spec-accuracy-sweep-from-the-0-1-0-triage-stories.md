@@ -5,7 +5,7 @@ rank: 670
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: ["0e1b25", "9d54f9", "fcf759"]
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T03:03:45Z"
+updated_at: "2026-12-03T03:37:47Z"
 ---
 ## Requirements
 
@@ -28,3 +28,6 @@ Style-only rewraps are left out.
 
 ## [claude] 2026-12-03 02:47 UTC · context
 From PR #78 Gate 2 round 1 (Fable, nit 7): SPEC 5.6.3 describes acquisition only as pitch wobble; as noise it measures -73 to -80 dB THD+N on a quiet host (lock-switch-disabled mutant: -77.6 to -82.3 dB on Linux). Add a line.
+
+## [claude] 2026-12-03 03:37 UTC · context
+From PR #79 Gate 2 (Fable, nit 2): docs/SPEC.md:501, the goodbye-reason table says version_mismatch applies to protocol_version in hello or welcome for either side; per 4.A.2 and fcf759 it applies only to the message being awaited (client_hello at the server in AwaitHello, server_welcome at the client while awaiting welcome); in a session it is protocol_error. Fix the table row.

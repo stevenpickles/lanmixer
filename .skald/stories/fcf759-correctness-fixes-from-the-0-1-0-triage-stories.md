@@ -1,12 +1,12 @@
 ---
 title: "Correctness fixes from the 0.1.0 triage stories"
-status: "review"
-rank: 10
+status: "done"
+rank: 410
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0", "triage"]
 blocked_by: []
 assignee: "opus-correctness"
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T03:31:02Z"
+updated_at: "2026-12-03T03:37:53Z"
 ---
 ## Requirements
 
@@ -81,3 +81,6 @@ Addendum to item 1 (coordinator request): the client's in-session Recv::Protocol
 
 ## [claude] 2026-12-03 03:31 UTC · decision
 Item 9c (orchestrator): macOS nightly is red on dev, run https://github.com/stevenpickles/lanmixer/actions/runs/47020955871 (render_host.rs:277, allocation in no-alloc scope, tests loss_service_and_reopen_at_44k1_keeps_the_pitch and virtual_callback_sets_ftz_daz_and_does_not_allocate). Tracked in b1a48d (0.4.0) per the human decision of 2026-12-02. Also: the in-session version_mismatch fix (6402139) was added to item 1 by the orchestrator, as the same SPEC 4.A.2 rule.
+
+## [claude] 2026-12-03 03:37 UTC · decision
+Gate 2 approved by Fable (PR #79, round 1, head c572efc): no blockers; 12 mutations each caught by a named test; CI green. Nits in triage b81df8 (0.2.0); SPEC goodbye-table nit to 839bba.
