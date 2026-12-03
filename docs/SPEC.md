@@ -1843,9 +1843,10 @@ and makes the loop warble.
     3 s stall release (§5.3.4) ends the session before a shifted outage
     can be much longer than 3 s. That gives about 20 ppm for a 0.3 ms
     error and about 45 ppm for 0.6 ms. This
-    document does not bound `Δt` in `k2` yet. A bound is decided after
-    story `aa635f` probes TH-15 with long outages. The rate bound (below)
-    caps the rate itself, not the step.
+    document does not bound `Δt` in `k2`: story `aa635f` probed TH-15
+    with outages of up to 30 s, and the largest rate step was 25.7 ppm,
+    with TH-15 recovered within 0.03 s (Appendix B.1). The rate bound
+    (below) caps the rate itself, not the step.
 * **Seed and start-up.** The first point seeds the DLL: `p = X`,
   `t_p = t`, `r` = the nominal rate (`fs_in` frames/s for the arrival DLL,
   `fs_out` for the render DLL), point count `n = 1`, age `T = 0`. Each
@@ -1875,7 +1876,12 @@ and makes the loop warble.
   over a 0.1 s window. 1000 ppm is twice the tracking clamp (TH-9) for
   each DLL, so the ratio of the two still spans the ±2000 ppm
   acquisition clamp. In the simulation at ±100 ppm the bound acts only
-  in the first 0.72 s of a run (Appendix B.1).
+  in the first 0.72 s of a run (Appendix B.1). Clock offsets beyond
+  ±1000 ppm against the server clock are unsupported: the DLL rate is
+  pinned at the bound and the fill estimate carries a constant bias
+  (measured on the arrival DLL at 48 kHz with 10 ms points: 0.23–0.27 ms
+  at +1050 ppm, 0.92–0.97 ms at ±1200 ppm, 4.7 ms at +2000 ppm). Such
+  offsets are also outside the ±500 ppm tracking clamp (TH-9).
 * **Burst merge** (arrival only). Measurements less than 0.5 ms after the
   previous measurement belong to the same burst. Only the burst's last
   measurement (the write index after the burst) becomes a point. It is
@@ -2500,14 +2506,21 @@ order). It skips the update while the stream is Idle, so `target_frames`,
     20–26.9 kHz.
   * 44.1 kHz reference: A 93.4 dB, β 9.339, fc 22 050 Hz, transition
     20–24.1 kHz.
-* **Phases:** **L = 256** tabulated phases: (L + 1) × N f32 coefficients,
-  64 KiB, shared read-only per conversion. The two phases around `φ·L` are
-  interpolated linearly.
+* **Phases:** **L = 256** tabulated phases: (L + 1) × 2H f32 coefficients
+  (`2H` taps per row, `H` below): 64.25 KiB for `fs_in ≤ fs_out`, up to
+  281 KiB for 192 → 44.1 kHz, shared read-only per conversion. The two
+  phases around `φ·L` are interpolated linearly.
 * **Cutoff scaling:** when `fs_out < fs_in` (downsampling), the kernel is
   stretched by `fs_in/fs_out`. Tap `j` of the output at read position `P`
   gets `(fs_out/fs_in)·h((j − P)·fs_out/fs_in)`. That scales the cutoff by
   `fs_out/fs_in`, so content above the output Nyquist is attenuated
   before decimation (TH-4), and uses `2·ceil(N·fs_in/(2·fs_out))` taps.
+  With `s = min(1, fs_out/fs_in)`, row `q` of the table holds
+  `s·h((j + 1 − H − q/L)·s)` for `j = 0 … 2H − 1`, the table
+  renormalised to unit mean DC gain over the `L` phases.
+* **Unsupported conversions:** a rate of 0, `min(fs_in, fs_out) ≤ 40 kHz`,
+  or `fs_in/fs_out > 192/44.1` gives no kernel (a render fault if
+  rendered, §5.5).
 * **Look-ahead:** an output frame at read position `P = R + φ` reads input
   frames `R − H + 1 … R + H`, with
   `H = ceil(N·max(1, fs_in/fs_out)/2)` (§5.5.1).
@@ -2515,7 +2528,9 @@ order). It skips the update while the stream is Idle, so `target_frames`,
   coefficients and accumulation, and an f64 read position and ratio.
   Within a block `P_k = P_0 + ρ·k`, so no rounding accumulates. `R` and
   `φ` are observable. `ρ` is constant within a block and changes only at
-  block boundaries. The processing call MUST NOT allocate: all buffers
+  block boundaries. `ρ` is guarded inside the processing call (§5.5, `ρ`
+  guard). A seek only moves forward, and the next expected input index
+  may jump forward. The processing call MUST NOT allocate: all buffers
   are sized at slot allocation for the largest ratio and block. It MUST
   NOT index without checks (§5.1).
 * The ASRC input is always sanitized (§5.2). Changes of `ρ` between
@@ -2552,7 +2567,7 @@ order). It skips the update while the stream is Idle, so `target_frames`,
   | TH-1, TH-2: 44.1 kHz → 48 kHz, fixed ratio | THD+N, ±12-bin notch | 2^16 (the phase pattern repeats every 160 output frames, so products are 300 Hz apart) |
   | TH-1, TH-2: `ρ` driven by the locked loop (§5.11) | THD+N with a ±2 Hz notch, plus the close-in level | 2^20 |
   | TH-3 | Gain of 1/3-octave tones by least-squares sine fit | no FFT |
-  | TH-4: 96 kHz → 48 kHz | Alias level per input tone, 20 Hz–20 kHz and 20–24 kHz reported separately | 2^16 (an exact 2:1 ratio has no phase products) |
+  | TH-4: 96 kHz → 48 kHz | Alias level per input tone, 20 Hz–20 kHz and 20–24 kHz reported separately. The test adds an in-band pilot (3 kHz, −20 dBFS) that is excluded from the alias search; a test tone's alias `fs_out − f_tone` must not coincide with the pilot | 2^16 (an exact 2:1 ratio has no phase products) |
 
   The **close-in level** is the power between the ±12-bin notch edge and
   the ±2 Hz notch edge, on both sides of `f0`, relative to the tone
@@ -2785,7 +2800,7 @@ render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
   enough.
 * **Validation scope.** S4 validated these values only for render blocks
   B ∈ {128, 480}, with no 96 kHz input, one seed per scenario, and drift
-  ramps at 1 ppm/s. The full §7 M1 matrix is wider. If story `a24577`
+  ramps at 1 ppm/s. The full §7 M1 matrix is wider. If story `aa635f`
   finds TH-6 or TH-7 failures on it, it reports the measured worst cases
   and stops for a human decision. It does not retune the loop or relax a
   threshold on its own.
@@ -2865,8 +2880,8 @@ A non-real-time thread logs a periodic summary.
   tagged with the gate's bound generation. So is the part of a
   `Release(g)` block for a generation the gate never bound (a release
   with no bind, §5.3.4): it carries the tag of the generation the gate
-  bound last, an older one, so a reader of `g` never sees it, and `g`'s
-  render part stays absent.
+  bound last, an older one (or 0, no generation), so a reader of `g`
+  never sees it, and `g`'s render part stays absent.
 * **Meters.** Meter windows (§5.8) are not generation-tagged. A meter
   reading is reported only together with a render part of the current
   generation. A reading lags its request by one read, so the first two
@@ -2877,6 +2892,11 @@ A non-real-time thread logs a periodic summary.
   read (§5.9). Reading resets it, so there MUST be a single reader (the
   control thread); any further consumers (the M5 API, the log summary)
   get the value from that reader.
+* **Receive error 997.** The server also counts `recv_io_pending`
+  (global, cumulative since server start): receives that failed with
+  Windows error 997 (`WSA_IO_PENDING`), each of which may have lost a
+  datagram; 0 in normal operation. It is not part of the 1 Hz summary;
+  the server warns once at shutdown if it is nonzero.
 * **History.** A telemetry snapshot holds current values only. Figures
   over time, such as the observed min–max fill and the trim range in
   `docs/hw-report-template.md`, are kept by whoever samples the
@@ -3033,8 +3053,9 @@ Exit gates are judged at Gate 3 (PLAN §3).
      dropped as duplicates; a slot reused after a session that ended
      without EOS is not released by stale stall state (§5.3.4); a render
      `restart_request` leads to a `Reset` on the next accepted datagram.
-  5. **Integration scenarios** (`crates/lanmixer/tests/`, mock backend,
-     deterministic by seed, at the §5.11 jitter budget with the committed
+  5. **Integration scenarios** (`crates/lanmixer-dsp/tests/`: `clock_sim`,
+     the closed-loop simulation with a modelled ASRC, and `pipeline_sim`,
+     the real ingest and `Mixer` path; deterministic by seed, at the §5.11 jitter budget with the committed
      seed set): +100 ppm, −100 ppm, a drift ramp of −30 ppm + 0.3 ppm/s
      (48 kHz → 48 kHz), 44.1 kHz → 48 kHz and 96 kHz → 48 kHz. Each runs
      with capture/render block I/O of 48, 128, 480 and 1024 frames.
@@ -3044,8 +3065,11 @@ Exit gates are judged at Gate 3 (PLAN §3).
        (§5.11, story `139eac`).
      * **Burst-step run:** 48 kHz → 48 kHz at +100 ppm, render block 480.
        The capture block steps from 480 to 1024 frames at t = 30 s. It
-       asserts exactly one re-buffer (`rebuffers == 1`), TH-9 and TH-14.
-       It also asserts (*provisional*, Appendix B.1) at most one underrun
+       asserts exactly one re-buffer (`rebuffers == 1`), TH-9 and TH-7
+       with the 15 s post-refill recovery window (§5.11). The `clock_sim`
+       run models the ASRC and has no TH-14 check; TH-14 across a
+       re-buffer is asserted at renderer level, in
+       `crates/lanmixer-dsp/tests/render_continuity.rs`. It also asserts (*provisional*, Appendix B.1) at most one underrun
        (the first gap after the step, before any estimator can see the
        new size) and tracking again within 15 s of the step.
      * **Pause/resume run:** 48 kHz → 48 kHz at +100 ppm, capture and
@@ -3056,8 +3080,8 @@ Exit gates are judged at Gate 3 (PLAN §3).
        `reacquires == 0`, `rebuffers == 0`, no underrun, and TH-8
        across the resume. TH-7 and TH-10 are asserted before the resume
        and from the end of the post-re-phase window (§5.11) to the end
-       of the run; inside the window the §5.11 report-and-stop rule
-       applies. It also bounds the *resume delay*, from the arrival time
+       of the run; the §5.11 report-and-stop rule tests `δ` and `e_f` at
+       the window's end. It also bounds the *resume delay*, from the arrival time
        `t_k` (§5.6.2) of the first datagram of the new timeline (the
        first after the EOS, or the `RESET_STREAM` datagram itself) to
        the output time of the first audible frame of the new timeline.
@@ -3090,7 +3114,9 @@ Exit gates are judged at Gate 3 (PLAN §3).
          `target_ms + 1.16·T`. For 480/480 it measured at most
          `target_ms + 0.56·T` at this run's expected targets of 1184 to
          1283 frames (measured with the former 1 ms minimum head,
-         §5.6.4; the 2 ms head puts them 48 frames higher), but `target_ms + 1.04·T` at a target of 1921
+         §5.6.4; with the 2 ms head the low end is 48 frames higher,
+         1232, and the top end, where the head already exceeded 1 ms,
+         moves by less), but `target_ms + 1.04·T` at a target of 1921
          frames, so the margin depends on the target.
      * **Loss and injection runs** repeat each scenario with 2 % random
        loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. The burst
@@ -3099,7 +3125,8 @@ Exit gates are judged at Gate 3 (PLAN §3).
        `W_low`, so underrun counts are reported, not asserted. These runs
        assert **TH-9 and TH-13 to TH-15** (for a burst, TH-15 when it caused
        an underrun), plus "no underruns other than those caused by the
-       injected loss". Every entry into Concealing must be attributable to
+       injected loss". Under random loss, TH-15 is judged from the first
+       accepted datagram after the last loss. Every entry into Concealing must be attributable to
        an injected loss event: it starts no earlier than that event and no
        later than `target_ms + T_block` after it. The impairments start
        after the §5.11 10 s warm-up, so the warm-up allows no entry, as in
@@ -3107,7 +3134,9 @@ Exit gates are judged at Gate 3 (PLAN §3).
      * Durations follow **TH-16**.
   6. ASRC: TH-1 to TH-4, measured with `lanmixer-testkit::analysis` at
      the FFT lengths of §5.7. The loop-driven parts of TH-1/TH-2 apply the
-     `ρ` sequence of a locked loop-driven scenario from item 5.
+     `ρ` sequence of a locked loop-driven scenario from item 5. They are
+     measured at the `Mixer` output of the pipeline simulation, with the
+     strip at −6 dB.
   7. No-alloc harness on every hot path in §5.1.
 * **Exit gate:** review of protocol, config, DSP math and real-time
   safety.
@@ -3255,19 +3284,19 @@ update.
 | `client_hello.capture_block_frames` (burst seed) | u32, ≥ 1 (the human ruled on 2026-12-01 that 0 is rejected with `bad_format`); the hint is capped at 50 ms in §5.6.4 | §4.A.3, §4.A.5, §5.6.4 |
 | `ping.last_rtt_us` | optional u64 | §4.A.3 |
 | macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
-| Re-buffer predicate (**PROVISIONAL**, validated by story `a24577`) | After the first lock, on a target rise, with no final segment pending: in Streaming, re-buffer if and only if `fill − burst_frames < W_low` (the new `observed_burst_ms`, head not in the test); in Concealing, every rise re-buffers; never in Priming, Stalled or Idle. The S4 simulation instead re-buffers on any rise of more than 2 ms including the head, in Streaming or Concealing. **`aa635f` (closed loop, 20 seeds):** validated. Loss-free matrix (1600 runs): 0 re-buffers and 0 re-acquires. Burst-step: exactly one re-buffer in 20 of 20 seeds, back in tracking 0.05–0.06 s after the step, 0 re-acquires. With the earlier 1 ms minimum head, 5 of 1600 loss-free runs had a post-lock rise that this predicate turned into a re-acquire (the S4 rule re-buffered on the same seeds); resolved by the 2 ms head (`64caf1`) | §5.5.2 |
-| Arrival DLL at a timeline start (validated by `a24577`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `a24577` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7). **`aa635f` (closed loop, 20 seeds):** validated. 200 ms dropout: `Shift(9600)` in 20 of 20, TH-15 recovery ≤ 0.03 s, 0 re-acquires. Implausible jump (`frame_index += fs_in`): re-initialised in 20 of 20, TH-15 recovery ≤ 2.82 s, `|δ|` ≤ 0.35 of the clamp. `RESET_STREAM` and the resume after EOS: re-phased in 40 of 40; largest overwrite step 0.658 ms (peak `δ − d` +87.5 ppm, back within ±8 ppm after 41.6 s) | §5.6.2 |
+| Re-buffer predicate (**PROVISIONAL**, validated by story `aa635f`) | After the first lock, on a target rise, with no final segment pending: in Streaming, re-buffer if and only if `fill − burst_frames < W_low` (the new `observed_burst_ms`, head not in the test); in Concealing, every rise re-buffers; never in Priming, Stalled or Idle. The S4 simulation instead re-buffers on any rise of more than 2 ms including the head, in Streaming or Concealing. **`aa635f` (closed loop, 20 seeds):** validated. Loss-free matrix (1600 runs): 0 re-buffers and 0 re-acquires. Burst-step: exactly one re-buffer in 20 of 20 seeds, back in tracking 0.05–0.06 s after the step, 0 re-acquires. With the earlier 1 ms minimum head, 5 of 1600 loss-free runs had a post-lock rise that this predicate turned into a re-acquire (the S4 rule re-buffered on the same seeds); resolved by the 2 ms head (`64caf1`) | §5.5.2 |
+| Arrival DLL at a timeline start (validated by `aa635f`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `aa635f` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7). **`aa635f` (closed loop, 20 seeds):** validated. 200 ms dropout: `Shift(9600)` in 20 of 20, TH-15 recovery ≤ 0.03 s, 0 re-acquires. Implausible jump (`frame_index += fs_in`): re-initialised in 20 of 20, TH-15 recovery ≤ 2.82 s, `|δ|` ≤ 0.35 of the clamp. `RESET_STREAM` and the resume after EOS: re-phased in 40 of 40; largest overwrite step 0.658 ms (peak `δ − d` +87.5 ppm, back within ±8 ppm after 41.6 s) | §5.6.2 |
 | Post-re-phase window for TH-7 and TH-10 (**PROVISIONAL**, validated by story `aa635f`) | from the datagram that re-phases the arrival DLL until 60 s of PI updates after the first block that reads the DLL published by the overwrite; ends early only on an arrival-DLL re-initialisation, replaced by a new re-phase. TH-8, TH-9, TH-11 to TH-14 and the `reacquires`/`rebuffers`/`underrun` counts are not exempt. Derived from a deterministic model of the tracking loop (0.6 ms step: 39 s; 0.9 ms: 55 s), not from S4. Accepted for 0.1.0 by the human on 2026-12-01 (transient +84/−52 ppm for about 40 s at p99, about 106 ppm for 55 s at p99.9); a post-M1 story will hide the phase correction from the loop. `aa635f` asserts TH-7/TH-10 after the window in the ≥ 120 s pause/resume run (TH-16) and reports and stops if any seed is still outside at the window's end. **`aa635f` (40 pause/resume runs, 20 seeds per variant):** validated. The window ends at 85.1 s (`RESET_STREAM`) and 90.1 s (EOS); at its end `|δ − d|` ≤ 0.93 ppm and `|e_f|` ≤ 0.0031 ms; no TH-7 or TH-10 miss before the cut or after the window. Largest step 0.658 ms: +87.5 ppm, back within ±8 ppm after 41.6 s, `e_f` within ±0.5 ms after 7.0 s | §5.11, §7 M1, TH-16 |
 | Post-lock settle window for TH-7 (human decision 2026-12-01, story `64caf1`; validated by `aa635f`) | TH-7 peak and rms are judged from 5 s of render time after each lock switch (first lock, re-lock after a re-acquire, lock after a re-initialisation that starts in acquisition, that is a new session; an in-session re-initialisation resumes in tracking and opens none; a re-buffer is covered by the post-refill recovery window instead); inside, the peak bound is ±16 ppm. Cause: at the switch `δ = I = d̂`, so the error is that of the DLL rate estimate (sd 1.6 ppm, tails to 9.8 ppm, observed worst 11.6 ppm), back within ±8 ppm after at most 2.1 s. Fable analysis with the 5 s window: 0 of 32,000 runs fail; worst peak 5.89 ppm, ramp worst 8.46 ppm. Steady-state limits unchanged. **`aa635f` (1600 loss-free runs, 2 ms head):** validated. Worst settle-window peak 8.25 ppm (48 kHz +100 ppm, 1024/1024, seed 17); steady-state worst peak 5.39 ppm (ramp 4.66 ppm) and rms 1.71 ppm | §5.11, §5.6.3 |
-| Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `a24577`) | the last locked trim is kept, as for any re-prime; not simulated by S4. **`aa635f`:** validated. Resumes in tracking in all 40 pause/resume runs and all 20 jump (re-initialisation) runs, with 0 re-acquires and TH-8 holding across the resume | §5.6.3 |
-| Pause freeze (validated by `a24577`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |
-| Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1`, TH-9 and TH-14 are normative. **`aa635f` (20 seeds):** validated. At most one underrun after the step (16 seeds one, 4 seeds none), back in tracking 0.05–0.06 s after the step (the re-buffer resumes in tracking). TH-7 is asserted with the post-refill recovery window: inside it `δ − d` peaks at 10.39–12.58 ppm (bound ±16 ppm) and is back within ±8 ppm 8.2–9.7 s after the step (8.1–9.7 s into the window; worst-case margin to the window's 15 s is 5.3 s); after it the steady peak is ≤ 3.18 ppm and the rms ≤ 1.49 ppm | §7 M1 |
+| Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `aa635f`) | the last locked trim is kept, as for any re-prime; not simulated by S4. **`aa635f`:** validated. Resumes in tracking in all 40 pause/resume runs and all 20 jump (re-initialisation) runs, with 0 re-acquires and TH-8 holding across the resume | §5.6.3 |
+| Pause freeze (validated by `aa635f`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |
+| Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1` and TH-9 are asserted in the `clock_sim` run, which models the ASRC and has no TH-14 check; TH-14 is normative, and is asserted across a re-buffer at renderer level (`crates/lanmixer-dsp/tests/render_continuity.rs`). **`aa635f` (20 seeds):** validated. At most one underrun after the step (16 seeds one, 4 seeds none), back in tracking 0.05–0.06 s after the step (the re-buffer resumes in tracking). TH-7 is asserted with the post-refill recovery window: inside it `δ − d` peaks at 10.39–12.58 ppm (bound ±16 ppm) and is back within ±8 ppm 8.2–9.7 s after the step (8.1–9.7 s into the window; worst-case margin to the window's 15 s is 5.3 s); after it the steady peak is ≤ 3.18 ppm and the rms ≤ 1.49 ppm | §7 M1 |
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
 | Loop-driven TH-2 (human decision 2026-12-02; story `2bacdb`) | With `ρ` driven by the locked clock loop, the 19 kHz THD+N limit (`thd_n_db_notch`, ±2 Hz) is −85 dB; the fixed-ratio ASRC limit stays −90 dB, and TH-1 and both close-in limits are unchanged. Measured (pipeline simulation, 20 seeds, 480/480): worst −89.12 dB at 44.1 kHz + 100 ppm → 48 kHz, seed 10. The run's `ρ` sequence equals `clock_sim`'s bit for bit; the ASRC driven alone with that `ρ` reproduces the analysis window bit for bit; the same ASRC at a fixed `ρ` gives −107.61 dB. The loss is the ASRC's response to the loop's δ wander (phase modulation) | §5.11 TH-2, §7 M1 |
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (open, decided after story `aa635f`) | not bounded yet. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probes TH-15 with long outages; a bound on `Δt` in `k2`, if needed, is set from that probe. **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
-| DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation: twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
+| DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim_startup`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation (which does not discriminate: the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm, weak evidence for the smaller bound): twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
 
 ### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
 

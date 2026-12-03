@@ -1,12 +1,12 @@
 ---
 title: "SPEC accuracy sweep from the 0.1.0 triage stories"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.1.0", "triage"]
 blocked_by: ["0e1b25", "9d54f9", "fcf759"]
 assignee: "sonnet-spec"
 created_at: "2026-12-02T20:49:15Z"
-updated_at: "2026-12-03T14:16:13Z"
+updated_at: "2026-12-03T14:19:48Z"
 ---
 ## Requirements
 
@@ -123,7 +123,7 @@ SPEC §5
   lasts until the timer's 20 s expire. The standing gap is about 4.0 ms at arrival jitter 0.6 ms
   p99 (twice the 2 ms head; S4, run with the former 1 ms minimum, measured 3.9 ms) and about
   5.0 ms at 1.0 ms p99 (unchanged parenthesis). Do not call it "the largest gap".
-- [ ] 17. §5.7. (a) Phases: "(L + 1) × 2H f32 coefficients (`2H` taps per row, `H` below):
+- [x] 17. §5.7. (a) Phases: "(L + 1) × 2H f32 coefficients (`2H` taps per row, `H` below):
   64.25 KiB for `fs_in ≤ fs_out`, up to 281 KiB for 192 → 44.1 kHz". (b) Cutoff scaling: add the
   row formula: with `s = min(1, fs_out/fs_in)`, row `q` holds `s·h((j + 1 − H − q/L)·s)` for
   `j = 0 … 2H − 1`, the table renormalised to unit mean DC gain over the `L` phases. (c) New
@@ -134,42 +134,42 @@ SPEC §5
   pilot (3 kHz, −20 dBFS) that is excluded from the alias search; a test tone's alias
   `fs_out − f_tone` must not coincide with the pilot. (Code: `asrc.rs:6-17`, `:94-103`,
   `:333-337`, `:502-511`, `:544-545`; `tests/asrc.rs:175-204`.)
-- [ ] 18. §5.11 "Validation scope" (L2711): `a24577` becomes `aa635f`. Appendix B.1 labels
+- [x] 18. §5.11 "Validation scope" (L2711): `a24577` becomes `aa635f`. Appendix B.1 labels
   "validated by story `a24577`" / "validated by `a24577`" on the rows "Re-buffer predicate",
   "Arrival DLL at a timeline start" (label and the inner "Validated by `a24577` with the §7 M1
   pause/resume run"), "Resume in tracking…" and "Pause freeze" become `aa635f`. Leave "review of
   (story) `a24577`" mentions (history).
-- [ ] 19. §5.12 "Gate Off and a release with no bind": "…the tag of the generation the gate bound
+- [x] 19. §5.12 "Gate Off and a release with no bind": "…the tag of the generation the gate bound
   last, an older one" becomes "…bound last, an older one (or 0, no generation)".
   (`slot.rs:1229-1233`.)
-- [ ] 20. §5.12: add a bullet: "**Receive error 997.** The server also counts `recv_io_pending`
+- [x] 20. §5.12: add a bullet: "**Receive error 997.** The server also counts `recv_io_pending`
   (global, cumulative since server start): receives that failed with Windows error 997
   (`WSA_IO_PENDING`), each of which may have lost a datagram; 0 in normal operation. It is not
   part of the 1 Hz summary; the server warns once at shutdown if it is nonzero." (Code:
   `runtime/net.rs:234-236`, `runtime.rs:195-197`, `:638-643`.)
 
 SPEC §7 M1 and PLAN
-- [ ] 21. §7 M1 item 5 heading: replace "(`crates/lanmixer/tests/`, mock backend, deterministic by
+- [x] 21. §7 M1 item 5 heading: replace "(`crates/lanmixer/tests/`, mock backend, deterministic by
   seed…" with "(`crates/lanmixer-dsp/tests/`: `clock_sim`, the closed-loop simulation with a
   modelled ASRC, and `pipeline_sim`, the real ingest and `Mixer` path; deterministic by seed…".
-- [ ] 22. §7 M1 burst-step bullet: after "TH-9 and TH-14" add "and TH-7 with the 15 s post-refill
+- [x] 22. §7 M1 burst-step bullet: after "TH-9 and TH-14" add "and TH-7 with the 15 s post-refill
   recovery window (§5.11)". (`tests/clock_sim/scenarios.rs:697-701`.)
-- [ ] 23. §7 M1 pause/resume bullet: "inside the window the §5.11 report-and-stop rule applies"
+- [x] 23. §7 M1 pause/resume bullet: "inside the window the §5.11 report-and-stop rule applies"
   becomes "the §5.11 report-and-stop rule tests `δ` and `e_f` at the window's end".
-- [ ] 24. §7 M1 pause/resume derivation: "(measured with the former 1 ms minimum head, §5.6.4; the
+- [x] 24. §7 M1 pause/resume derivation: "(measured with the former 1 ms minimum head, §5.6.4; the
   2 ms head puts them 48 frames higher)" becomes "(measured with the former 1 ms minimum head,
   §5.6.4; with the 2 ms head the low end is 48 frames higher, 1232, and the top end, where the
   head already exceeded 1 ms, moves by less)".
-- [ ] 25. §7 M1 "Loss and injection runs" (keep PR #81's wording): add "Under random loss, TH-15
+- [x] 25. §7 M1 "Loss and injection runs" (keep PR #81's wording): add "Under random loss, TH-15
   is judged from the first accepted datagram after the last loss." (`pipeline_sim/checks.rs:254-258`.)
   §7 M1 item 6: add "They are measured at the `Mixer` output of the pipeline simulation, with
   the strip at −6 dB." (`pipeline_sim/checks.rs:22-23`.)
-- [ ] 26. PLAN §4 (L118): "CI runs on `windows-latest` and `ubuntu-latest` for every PR.
+- [x] 26. PLAN §4 (L118): "CI runs on `windows-latest` and `ubuntu-latest` for every PR.
   `macos-latest` (arm64) runs nightly and on demand (`macos-nightly.yml`) until M4; it returns
   to the PR checks before story `7fcbfa`." (`.github/workflows/ci.yml:29`.)
-- [ ] 27. PLAN §6 item 17 heading: "FTZ/DAZ is the first `unsafe` in a shipping crate."
+- [x] 27. PLAN §6 item 17 heading: "FTZ/DAZ is the first `unsafe` in a shipping crate."
   (`lanmixer-testkit/src/no_alloc.rs:84` already has `unsafe`.)
-- [ ] 28. PLAN "Test durations" (L247): "CI simulates 60 s per scenario, except the pause/resume
+- [x] 28. PLAN "Test durations" (L247): "CI simulates 60 s per scenario, except the pause/resume
   run (at least 120 s, SPEC TH-16)."
 
 Doc comments
@@ -182,30 +182,30 @@ Doc comments
 
 
 Added after Gate 1 (human decisions and PR #81 Gate 2)
-- [ ] 31. §7 M1 burst-step bullet and the B.1 "Burst-step run extras" row: they say the burst-step run asserts TH-14. The `clock_sim` burst-step (`tests/clock_sim/scenarios.rs`, burst-step scenario) has a modelled ASRC and no TH-14 check; TH-14 across a re-buffer is asserted at renderer level in `crates/lanmixer-dsp/tests/render_continuity.rs` (~242-282). Reword both to say so. (Human decision: fix the wording, no new test.)
+- [x] 31. §7 M1 burst-step bullet and the B.1 "Burst-step run extras" row: they say the burst-step run asserts TH-14. The `clock_sim` burst-step (`tests/clock_sim/scenarios.rs`, burst-step scenario) has a modelled ASRC and no TH-14 check; TH-14 across a re-buffer is asserted at renderer level in `crates/lanmixer-dsp/tests/render_continuity.rs` (~242-282). Reword both to say so. (Human decision: fix the wording, no new test.)
 - [x] 32. §4.A.3/§4.A.4: when every `session_id` draw (`SESSION_ID_ATTEMPTS`) collides, the hello gets `server_full` (`server/session.rs` module docs and the draw site). Say so in §4.A.4 and in the `server_full` row's "When".
 - [x] 33. §4.A.6: after shutdown began, `accept` also refuses new connections (close, no `goodbye`) (`server/session.rs:441-444`). Add it to the "Server stop" row.
 - [x] 34. `crates/lanmixer-dsp/src/mixer.rs:75-77` module doc: "the only instant cut" becomes a reference to the four park cases in SPEC §5.5 (item 11). Comment only.
 - [x] 35. `crates/lanmixer/src/config.rs:250` doc comment: "mDNS discovery (M5)" becomes "mDNS discovery (planned for 1.0)". Comment only.
-- [ ] 36. §5.6.2 "Long gaps": the stale sentence "A bound is decided after story `aa635f` probes…" (aa635f is done): state what was decided, or remove it, keeping PR #81's "caps the rate itself, not the step" sentence.
-- [ ] 37. §5.6.2 "Rate bound" (PR #81): add that clock offsets beyond ±1000 ppm against the server clock are unsupported: the DLL rate is pinned at the bound and the fill estimate carries a constant bias (measured on the arrival DLL at 48 kHz, 10 ms points: 0.23-0.27 ms at +1050 ppm, 0.92-0.97 ms at ±1200 ppm, 4.7 ms at +2000 ppm); such offsets are also outside the ±500 ppm tracking clamp (TH-9). Source: Fable's PR #81 Gate 2 note on 839bba.
-- [ ] 38. B.1 "DLL rate bound" row (PR #81): (a) the 32,000- and 56,000-run figures come from the `clock_sim_startup` target, not `clock_sim`; (b) after "the simulation does not discriminate", add that the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm (weak evidence for the smaller bound).
+- [x] 36. §5.6.2 "Long gaps": the stale sentence "A bound is decided after story `aa635f` probes…" (aa635f is done): state what was decided, or remove it, keeping PR #81's "caps the rate itself, not the step" sentence.
+- [x] 37. §5.6.2 "Rate bound" (PR #81): add that clock offsets beyond ±1000 ppm against the server clock are unsupported: the DLL rate is pinned at the bound and the fill estimate carries a constant bias (measured on the arrival DLL at 48 kHz, 10 ms points: 0.23-0.27 ms at +1050 ppm, 0.92-0.97 ms at ±1200 ppm, 4.7 ms at +2000 ppm); such offsets are also outside the ±500 ppm tracking clamp (TH-9). Source: Fable's PR #81 Gate 2 note on 839bba.
+- [x] 38. B.1 "DLL rate bound" row (PR #81): (a) the 32,000- and 56,000-run figures come from the `clock_sim_startup` target, not `clock_sim`; (b) after "the simulation does not discriminate", add that the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm (weak evidence for the smaller bound).
 
 Not done here (record in the handoff): 30bf95 item 4 (already in B.1 and §6.1); 995537 item 5
 (Q2: no change); ba6bfb §5.6.2 wrap and the other rewraps (style); `recv_io_pending` in the
 1 Hz summary (behaviour; 0.2.0 if wanted).
 
 Checks
-- [ ] Every changed sentence re-read against the cited code; a mismatch is reported, not papered over.
-- [ ] `git diff --stat dev` lists only `docs/SPEC.md`, `docs/PLAN.md`, `config/client.example.toml`,
+- [x] Every changed sentence re-read against the cited code; a mismatch is reported, not papered over.
+- [x] `git diff --stat dev` lists only `docs/SPEC.md`, `docs/PLAN.md`, `config/client.example.toml`,
   `crates/lanmixer/src/server/session.rs`, `crates/lanmixer/src/config.rs` and `crates/lanmixer-dsp/src/mixer.rs` (comment lines only) and the story file.
-- [ ] `git diff dev -- docs/SPEC.md` shows no change in the fcf759 sentences, the PR #81 passages (except items 36-38),
+- [x] `git diff dev -- docs/SPEC.md` shows no change in the fcf759 sentences, the PR #81 passages (except items 36-38),
   §4.D or §6; `grep -c "^| TH-"` and the heading list (`grep -n "^#"`) are unchanged against dev.
-- [ ] Every new `§x.y` reference names an existing heading; table rows keep their column count;
+- [x] Every new `§x.y` reference names an existing heading; table rows keep their column count;
   no email addresses.
-- [ ] `cargo test -p lanmixer --locked --test config_examples --test config_cli` (the example
+- [x] `cargo test -p lanmixer --locked --test config_examples --test config_cli` (the example
   must equal §3.5).
-- [ ] `cargo fmt --check` and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] `cargo fmt --check` and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
   (item 29 changes a doc comment).
 - [ ] Handoff note lists each item as applied / not applied with the reason; story moved to
   Review; nothing pushed.
@@ -225,3 +225,20 @@ From PR #81 Gate 2 (Fable), SPEC accuracy, to apply after #81 merges (these touc
 
 ## [claude] 2026-12-03 14:12 UTC · decision
 Gate 1 (Fable): READY WITH CHANGES; acceptance replaced (start after PR #81 merged; it has). Human decisions made directly in the orchestrator session (AskUserQuestion, 2026-12-03): README goes to a separate story (f31af5); the SPEC 2 workspace tree is included (item 30); the burst-step TH-14 claim is fixed in the wording (item 31). Orchestrator defaults: 995537 item 5 no change (not an error); only the three named M5 places change; recv_io_pending documented as it is (adding it to the 1 Hz summary would be 0.2.0 behaviour). Items 32-35 are Gate 1 candidates C3-C6; items 36-38 come from PR #81 Gate 2. Gate 1 candidate C1 (for item 30), modules missing from the SPEC 2 tree: lanmixer-dsp mixer.rs, render.rs, telemetry.rs; lanmixer-audio denormals.rs; lanmixer server render_host.rs, runtime.rs with runtime/{control,net}.rs, session.rs, telemetry.rs; lanmixer client capture.rs, sender.rs, session.rs, uuid.rs; and line ~110 says integration tests live in crates/lanmixer/tests/ while the 7 item 5 simulations are in crates/lanmixer-dsp/tests/ (PLAN 6 item 16 has the same sentence). Verify the list against the tree at claim time. Already fixed or not an error: 30bf95 item 4 (in B.1 and 6.1).
+
+## [sonnet-spec] 2026-12-03 14:19 UTC
+Handoff (sonnet-spec). Items 1-38 all applied, wording only; nothing pushed.
+
+Applied: 1-38, each located by its quoted text. Notes on the ones that deviated:
+- 29: session.rs module doc now splits "Interpretations that the SPEC now states" (cap excludes parked, supersede, frame from parked, neutral strip, each with its section) from "Interpretation where SPEC is silent" (the session_id draw count). SPEC 4.A.4 says only that the draws are bounded, not 16, so the bullet stays honest.
+- 30: tree gains the missing modules (dsp telemetry/render/mixer and a tests/ line, audio denormals, server runtime/{control,net}, session, render_host, telemetry, client capture/sender/session/uuid); tests sentence added in SPEC 2 and, to match, in PLAN 6 item 16 (same sentence there).
+- 31: burst-step bullet in 7 M1 and the B.1 "Burst-step run extras" row now say clock_sim models the ASRC and has no TH-14 check (verified: no TH-14 in tests/clock_sim) and that TH-14 across a re-buffer is asserted in render_continuity.rs.
+- 32/33: server_full row and 4.A.4 (draws bounded, all collide -> server_full); "Server stop" row says accept refuses new connections after shutdown began (session.rs accept: shutting_down).
+- 36: the stale sentence was replaced by what aa635f measured (outages up to 30 s, largest rate step 25.7 ppm, TH-15 within 0.03 s, from the B.1 row), i.e. no bound on dt in k2 is needed. The B.1 row "DLL gain k2 after a long gap (open, decided after story aa635f)" still says "not bounded yet / open"; it is outside this acceptance, so left; worth a follow-up wording fix.
+- 38(b): the quoted phrase "the simulation does not discriminate" is not in the row; the row says "not by the simulation". I inserted the 3.556/4.227 ms sentence there as a parenthesis. The 3.556 figure comes from Fable's PR #81 note; I could not check it in code.
+- 37: figures taken from Fable's PR #81 note, not re-measured.
+- 15: figures checked against 9e8f77 (worst -64.47 dB, Docker round) and 9d54f9 (lock-switch mutant -78.88/-73.09 dB); locked runs -101 dB or better. Stated as roughly -65 to -80.
+- 18: also the "If story `a24577`" sentence in 5.11 Validation scope; "review of a24577" mentions left.
+
+Not applied (as listed): 30bf95 item 4, 995537 item 5, ba6bfb 5.6.2 wrap and other rewraps, recv_io_pending in the 1 Hz summary.
+Checks: config_examples + config_cli pass (--locked); cargo fmt --check clean; cargo doc -D warnings clean; heading list identical to dev; 16 "| TH-" rows as on dev; table column counts unchanged; no email addresses. The dev diff also lists .skald/stories/f31af5 (created in the claim commit 0399966, not by me).
