@@ -207,7 +207,7 @@ Checks
   must equal §3.5).
 - [x] `cargo fmt --check` and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
   (item 29 changes a doc comment).
-- [ ] Handoff note lists each item as applied / not applied with the reason; story moved to
+- [x] Handoff note lists each item as applied / not applied with the reason; story moved to
   Review; nothing pushed.
 - [ ] (Orchestrator, at merge) 30bf95 and 995537 moved to Done (995537's other items are in fcf759).
 
