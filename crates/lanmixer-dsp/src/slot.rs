@@ -1072,14 +1072,6 @@ impl NetSlots {
         &mut self.drops
     }
 
-    /// The slots, for building per-slot ingest state at startup. Drops the
-    /// global [`DropCounters`]; use [`into_parts`](Self::into_parts) to keep
-    /// them.
-    #[must_use]
-    pub fn into_slots(self) -> Box<[NetSlot]> {
-        self.slots
-    }
-
     /// The slots and the global [`DropCounters`].
     #[must_use]
     pub fn into_parts(self) -> (Box<[NetSlot]>, DropCounters) {

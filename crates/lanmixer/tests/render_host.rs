@@ -55,7 +55,7 @@ fn host() -> (RenderHost, ControlSlots, NetSlot) {
     for (i, r) in readers.into_iter().enumerate() {
         control.set_meter_reader(i, r).unwrap();
     }
-    let net = net.into_slots().into_vec().pop().unwrap();
+    let net = net.into_parts().0.into_vec().pop().unwrap();
     (host, control, net)
 }
 

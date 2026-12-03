@@ -249,7 +249,8 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         .expect("admit");
     assert_eq!(adm.index, 0);
     let (fp, ep, shared, _tel) = net
-        .into_slots()
+        .into_parts()
+        .0
         .into_vec()
         .into_iter()
         .next()
