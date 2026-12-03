@@ -219,7 +219,8 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
     checks Host and Origin and accepts only JSON (CSRF and DNS rebinding).
     PSK/HMAC is post-1.0.
 16. **Workspace.** Root `tests/` does not work with a virtual manifest.
-    Integration tests live in `crates/lanmixer/tests/`.
+    Integration tests live in `crates/lanmixer/tests/`. The SPEC §7 M1
+    item 5 simulations live in `crates/lanmixer-dsp/tests/`.
 17. **[D] FTZ/DAZ is the first `unsafe`.** `lanmixer_audio::denormals`
     sets MXCSR FTZ/DAZ (x86-64) or FPCR.FZ (aarch64) with `asm!` at the
     top of every render callback and leaves them set on that thread. Rust

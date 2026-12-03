@@ -81,8 +81,10 @@ accidents, stale sessions and resource exhaustion:
 * `session_id` is random (§4.A.4). `client_id` is bounds-checked. A UDP
   datagram's source IP MUST equal the IP of its session's TCP control peer.
   The port is not checked.
-* Control frames are capped at 4 KiB. Reads time out, and the number of
-  connections that have not yet sent `client_hello` is capped (§4.A.6).
+* Control frames are capped at 4 KiB. Reads time out. The number of
+  connections that have not yet sent `client_hello` is capped, at most one
+  admission per slot is parked after a `replaced`, and closing connections
+  are capped (§4.A.5, §4.A.6).
 * Sockets bind only to the configured `bind_ip` and never to the
   unspecified address (§3).
 * The M5 local HTTP API checks `Host` and `Origin` and accepts only JSON
@@ -108,7 +110,8 @@ section.
   edition 2024, `rust-version = "1.100"`, license MIT.
 * There is no workspace-level test directory, because a virtual manifest
   has no package to own one. Integration tests live in
-  `crates/lanmixer/tests/` (amendment 16).
+  `crates/lanmixer/tests/` (amendment 16). The §7 M1 item 5 simulations
+  (`clock_sim`, `pipeline_sim`) live in `crates/lanmixer-dsp/tests/`.
 
 ```text
 lanmixer/
@@ -138,12 +141,16 @@ lanmixer/
     │       │                     # incremental decoder (§4.A)
     │       └── discovery.rs      # NIC-pinned mDNS (M5; placeholder)
     ├── lanmixer-dsp/             # pure, deterministic, no I/O; unsafe_code = "forbid"
+    │   ├── tests/                # clock_sim, pipeline_sim (§7, M1 item 5)
     │   └── src/
     │       ├── lib.rs
     │       ├── ringbuf.rs        # SPSC stereo-frame ring + event queue wrapper (§5.3.2)
+    │       ├── telemetry.rs      # lock-free telemetry words and snapshots (§5.12)
     │       ├── ingest.rs         # network-thread stream ingest + sanitize (§5.4)
     │       ├── slot.rs           # slot state machine, generation counters (§5.3)
     │       ├── plc.rs            # consumer-side concealment and fades (§5.5)
+    │       ├── render.rs         # per-slot render path: ring, PLC, clock, ASRC (§5.5)
+    │       ├── mixer.rs          # server mixer: per-block loop over slots, bus (§5.5, §5.8, §5.9)
     │       ├── clock.rs          # timestamp DLLs + PI trim controller (§5.6)
     │       ├── asrc.rs           # polyphase windowed-sinc resampler (§5.7)
     │       ├── channel.rs        # per-client strip: gain, mute, pan, meters (§5.8)
@@ -151,6 +158,7 @@ lanmixer/
     ├── lanmixer-audio/           # platform traits, OS backends, mock
     │   └── src/
     │       ├── lib.rs            # AudioCapture / AudioPlayback / DeviceInfo traits
+    │       ├── denormals.rs      # FTZ/DAZ for the calling thread (§5.2)
     │       ├── mock.rs           # seeded oscillator, drift/jitter, virtual clock,
     │       │                     # WAV-file playback sink (§3.6)
     │       ├── win_playback.rs   # cfg(target_os = "windows"): WASAPI render (§6.1)
@@ -164,10 +172,21 @@ lanmixer/
     │   │   ├── config.rs         # TOML schema + validation (§3)
     │   │   ├── server/
     │   │   │   ├── mod.rs        # control listener, UDP receive thread, render loop
+    │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
+    │   │   │   ├── runtime/
+    │   │   │   │   ├── control.rs# control thread: TCP I/O, slot polls, 1 Hz summary
+    │   │   │   │   └── net.rs    # network receive thread (§4.D, §5.4)
+    │   │   │   ├── session.rs    # sans-I/O control-session manager (§4.A.5, §4.A.6)
+    │   │   │   ├── render_host.rs# device runtime around the mixer (§5.3.4, §6.1)
+    │   │   │   ├── telemetry.rs  # 1 Hz summary line (§5.12)
     │   │   │   ├── mixer_state.rs# lock-free commands/telemetry between threads
     │   │   │   └── control_api.rs# M5 local HTTP/WS API (placeholder)
     │   │   └── client/
-    │   │       └── mod.rs        # connect/reconnect, capture ring → sender thread
+    │   │       ├── mod.rs        # connect/reconnect, capture ring → sender thread
+    │   │       ├── capture.rs    # SPSC capture ring (§6.5)
+    │   │       ├── sender.rs     # packetize and send UDP (§4.B.6)
+    │   │       ├── session.rs    # control session: hello, welcome, ping, backoff (§4.A.5)
+    │   │       └── uuid.rs       # random v4 `client_uuid`
     │   └── tests/                # integration tests (§7, M1)
     └── lanmixer-testkit/         # dev-only (publish = false), used as a dev-dependency
         └── src/
@@ -177,9 +196,9 @@ lanmixer/
 ```
 
 Lint and safety rules for each crate are in PLAN §4. Setting FTZ/DAZ
-(§5.2) needs `unsafe` intrinsics. It therefore lives in `lanmixer-audio`,
-in the backend module that creates the render thread. `lanmixer-dsp`
-stays `forbid(unsafe_code)`.
+(§5.2) needs `unsafe` (`core::arch::asm!`). It lives in `lanmixer-audio`
+(`denormals`), called by the render host's callback wrapper at the top of
+every device callback (§5.2). `lanmixer-dsp` stays `forbid(unsafe_code)`.
 
 ---
 
@@ -221,7 +240,9 @@ uses 2 for usage errors); `1` runtime failure.
   out-of-range or non-finite value (TOML `nan`, `inf`) fails config load
   with the key path. Admission (§5.3.4) validates the defaults again
   before publishing them, as a backstop, but a config that loaded never
-  fails that check.
+  fails that check. If it did, the session is admitted with the neutral
+  strip (the one used when the client name has no saved entry) and a
+  warning is logged.
 * **Platform check.** Schema validation (parsing, types, ranges and
   cross-key rules) does not depend on the OS, so both examples in
   §3.4/§3.5 parse on every CI OS. A separate platform check rejects
@@ -247,7 +268,7 @@ required.
 | `network.audio_port` | int | `55100` | 1–65535 | opt | server | UDP audio port; sent to clients as `server_welcome.udp_port`. |
 | `network.mdns_enabled` | bool | `true` | — | opt | server | Advertise over mDNS (M5). Before M5 lands it is accepted and has no effect, apart from a one-time `warn` log. |
 | `network.dscp_ef` | bool | `true` | — | opt | both | Mark control and audio sockets DSCP EF (46, TOS byte `0xB8`). Best effort (§4.D). |
-| `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"`; the IP follows the `bind_ip` rule: unicast or loopback, not `0.0.0.0`, multicast or `255.255.255.255` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (M5). Until M5 lands, `"auto"` passes validation but fails at runtime with a clear error. |
+| `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"`; the IP follows the `bind_ip` rule: unicast or loopback, not `0.0.0.0`, multicast or `255.255.255.255` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (planned for 1.0). Until it lands, `"auto"` passes validation but fails at runtime with a clear error. |
 | `server.output_device` | string | `"default"` | 1–256 chars | opt | server | Output device. `"default"` is the default console render endpoint. Otherwise the match is a case-insensitive exact friendly-name match first, then a unique case-insensitive substring match. No match or an ambiguous match is a startup error that lists the devices. |
 | `server.output_backend` | string | `"wasapi"` | `"wasapi"`, `"wav"` | opt | server | `"wav"` is the test backend of §3.6. Schema validation accepts both values on every OS. Choosing `"wasapi"` on a non-Windows OS fails the platform check (§3.2), not the parse. *Ruled (Q2).* |
 | `server.target_latency_ms` | float | **none** | 2.0–50.0 | opt | server | **Floor** for the adaptive per-client buffer target: `max(target_latency_ms, observed_burst + render_period + 2 ms)`, further floored by the low-watermark margin (§5.6.4). If absent, the adaptive term alone applies. |
@@ -333,7 +354,7 @@ role = "client"
 
 [network]
 bind_ip = "10.0.10.2"           # the 10 GbE NIC address
-server_addr = "10.0.10.1:55101" # "IPv4:port", or "auto" (mDNS, M5)
+server_addr = "10.0.10.1:55101" # "IPv4:port", or "auto" (mDNS, planned for 1.0)
 dscp_ef = true
 
 [client]
@@ -498,13 +519,13 @@ connection.
 
 | Reason code | Sent by | When |
 | :--- | :--- | :--- |
-| `version_mismatch` | either | `protocol_version` in hello or welcome is a JSON integer in 0–2⁶⁴−1 other than 1 (§4.A.2); any other invalid `protocol_version` is a `protocol_error` |
-| `server_full` | server | No free slot (all slots are Active or Releasing) |
+| `version_mismatch` | either | The awaited handshake message carries a `protocol_version` that is a JSON integer in 0–2⁶⁴−1 other than 1 (§4.A.2): `client_hello` at the server in AwaitHello, `server_welcome` at the client in AwaitWelcome. Any other invalid `protocol_version`, and a bad version in any other message or state (a `server_welcome` as the server's first frame; a hello or welcome inside a session), is a `protocol_error` |
+| `server_full` | server | No free slot (all slots are Active or Releasing), or every `session_id` draw collided (§4.A.4) |
 | `bad_format` | server | `sample_rate`, `channels` or `sample_format` is outside §4.C, or `capture_block_frames` is 0 |
 | `timeout` | either | Hello deadline, heartbeat loss, partial-frame deadline, or a 3 s data-plane stall (§5.3.4) |
 | `protocol_error` | either | Framing violation, malformed JSON, unknown `type`, a message invalid in the current state, or a bad field |
 | `name_in_use` | server | `client_name` is held by a live session with a **different** `client_uuid` (*Ruled (Q3)*) |
-| `replaced` | server | Sent on the **old** session when a new `client_hello` arrives with the same `client_uuid` |
+| `replaced` | server | Sent on the **old** session when a new `client_hello` arrives with the same `client_uuid`; also sent, without `session_id`, to a parked admission that a newer `client_hello` with the same `client_uuid` supersedes (§4.A.5) |
 | `shutdown` | either | Normal shutdown |
 
 An unknown reason code is treated as `protocol_error` for logging. The
@@ -523,7 +544,9 @@ Example frames (payloads):
 
 * `session_id`: a random **nonzero** u32 from the OS CSPRNG, chosen per
   session and unique among all slots that are not Free. `0` is never
-  valid.
+  valid. The server makes a bounded number of draws, skipping 0 and the
+  ids of slots that are not Free. If every draw collides, the hello is
+  refused with `server_full`.
 * `client_id`: the index of the slot assigned to the session,
   `0 ≤ client_id < max_clients`. It is reused after the slot is freed;
   `session_id` tells sessions apart.
@@ -550,6 +573,12 @@ Example frames (payloads):
      admission with a deadline, **not a blocking wait**. While it is
      pending, the control thread keeps serving every other session, the
      ≤ 100 ms `stalled_since` poll (§5.3.4) and other connections.
+     A `client_hello` whose `client_uuid` matches a parked admission
+     supersedes it: the parked connection gets `goodbye replaced` without a
+     `session_id` (it never had a welcome), and the newcomer parks on the
+     same slot with a fresh 200 ms deadline. At most one admission per
+     `client_uuid`, and per slot, is therefore parked. A complete frame
+     from a connection whose admission is parked is a `protocol_error`.
    * A live session with the same `client_name` and a different UUID
      exists → `name_in_use`.
    * No Free slot → `server_full`.
@@ -566,7 +595,11 @@ Example frames (payloads):
 1. **Connect** with a **2 s** connect timeout. Send `client_hello`.
 2. **AwaitWelcome.** `server_welcome` MUST arrive within **2 s**. If its
    `protocol_version ≠ 1` (decoded first, §4.A.2), send
-   `goodbye version_mismatch` and close.
+   `goodbye version_mismatch` and close. Between `client_hello` and
+   `server_welcome` the client sends nothing of its own accord (no `ping`,
+   and no `goodbye` on shutdown or on the welcome timeout: it just
+   closes); it sends a `goodbye` only in answer to an invalid frame from
+   the server.
 3. **Session.** Start sending UDP (§4.B) to `<server control IP>:udp_port`
    from a socket bound to `bind_ip:0`. Send `ping` every
    `heartbeat_interval_ms`.
@@ -582,7 +615,10 @@ Example frames (payloads):
 | :--- | :--- |
 | Max control frame payload | 4096 B |
 | Hello deadline (server) | 2 s from accept |
-| Connections in AwaitHello at once | ≤ 4. Further connections are accepted and closed at once, without a `goodbye`. |
+| Connections in AwaitHello at once | ≤ 4, counting only connections that have not yet sent a complete frame; a parked admission (§4.A.5) does not count. Further connections are accepted and closed at once, without a `goodbye`. |
+| Parked admissions | At most one per `client_uuid` and per slot, so ≤ `max_clients`; each for ≤ 200 ms. |
+| Closing connections (after a `goodbye`, until the peer closes or 1 s passes) | ≤ 64. One more drops the oldest closing connection at once. |
+| Server stop | `goodbye shutdown` to every connection, then at most 200 ms for the render acks and for the peers to close; a connection still open then is dropped. Once shutdown has begun, `accept` also refuses new connections (closed at once, without a `goodbye`). If the peer sends around the drop the close can become a reset, which on Windows can destroy a `goodbye` the peer has received but not yet read. `goodbye shutdown` is therefore best effort; a peer treats a connection that ends without one as an ordinary close. |
 | Partial-frame deadline | Once the first byte of a frame (length prefix included) arrives, the whole frame MUST arrive within 2 s, otherwise `timeout`. |
 | Send timeout | 2 s without progress. If it expires, close without a `goodbye`. |
 | Heartbeat (client side) | If no `pong` arrives for 3 consecutive pings (3 × interval since the last pong), disconnect and back off. |
@@ -1061,7 +1097,7 @@ Slot states (control-plane view):
 
 | From | Trigger | To | Actions |
 | :--- | :--- | :--- | :--- |
-| Free | Valid `client_hello`, slot chosen (§4.A.5) | Active | In this order: (1) store `stalled_since = 0` and `restart_request = 0`; (2) write the `session` and `format` (epoch 0) words; (3) write the strip command words with the saved defaults for the client name, tagged with the new generation; (4) generation += 1 (skipping 0) and store `state_gen` = (Active, generation) with Release; (5) send `server_welcome`. Readers that see the new `state_gen` (Acquire) therefore see the cleared and new words. |
+| Free | Valid `client_hello`, slot chosen (§4.A.5) | Active | In this order: (1) store `stalled_since = 0` and `restart_request = 0`; (2) write the `session` and `format` (epoch 0) words; (3) write the strip command words with the saved defaults for the client name (the neutral strip, with a warning, if they fail the backstop, §3.2), tagged with the new generation; (4) generation += 1 (skipping 0) and store `state_gen` = (Active, generation) with Release; (5) send `server_welcome`. Readers that see the new `state_gen` (Acquire) therefore see the cleared and new words. |
 | Active | `format_update` accepted | Active | Store the new `format` word. The generation is unchanged. |
 | Active | `goodbye`, EOF, I/O error, heartbeat timeout, `replaced`, server shutdown | Releasing | Store `state_gen` (Releasing, same generation). The network thread drops all datagrams for the slot from then on. |
 | Active | The control thread's poll (every ≤ 100 ms) loads the `stalled_since` word first, then samples `now_ms`, and finds the word ≠ 0, with a generation tag equal to the slot's current generation and `(now_ms.wrapping_sub(tag_ms) as i32) ≥ 3000` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
@@ -1157,8 +1193,9 @@ of one session may reach the next. The render thread therefore keeps an
 * **Synced:** `Reset{g}` was popped and handed to the PLC (§5.5.3); the
   slot follows the per-block order of §5.5.
 
-While parked or draining, every block (and every service pass) is
-silent, and the ring is skipped to the block's `W` snapshot. The skip
+While parked or draining, the slot is silent, and in every block it is
+rendered in (gate not Off) and in every service pass the ring is skipped
+to the `W` snapshot. The skip
 never passes `Reset{g}.at`: ingest pushes the `Reset` before it
 publishes the `W` that covers its first frame (§5.3.3), so a snapshot
 taken before a drain that did not see the `Reset` is at or below its
@@ -1404,9 +1441,10 @@ own PI output can only take effect in the next block.
 * `δ = 0` before the slot's first step 7, after a new generation is
   bound, and after an output device (re)open (§5.6.2), so `ρ = ρ_nom`
   then.
-* After an `fs_in` rebind within a generation, or a reopen at another
-  `fs_out`, the held `δ` (a fraction, independent of the rates) is
-  combined with the new `ρ_nom`. A `ρ` left over from the old rates is
+* After an `fs_in` rebind within a generation, the held `δ` (a fraction,
+  independent of the rates) is combined with the new `ρ_nom`; after a
+  reopen at another `fs_out`, `δ = 0` (above) and `ρ` is the new
+  `ρ_nom`. A `ρ` left over from the old rates is
   never used: from 48 to 96 kHz it would play at half speed, which the
   `ρ` guard (below) does not catch.
 * The start-of-Streaming rules (§5.6.3) set `δ` in step 7 of the block
@@ -1437,7 +1475,9 @@ before it renders again (at `max(R, ring read index)`, since the ring
 cannot go back). The next rendered frames fade in over `F` frames. A
 missing kernel counts only in a block that would render ASRC output, not
 while the slot is silent or unbound. In normal operation `render_faults`
-stays 0; every test that asserts TH-14 also asserts `render_faults == 0`.
+stays 0; every test at renderer level or above (`SlotRenderer`, `Mixer`,
+the pipeline simulation) that asserts TH-14 also asserts
+`render_faults == 0`; PLC-level tests have no such counter.
 
 **Release cap.** A release (§5.3.4, gate `Release(g)` for the bound
 generation) is a cap at the renderer level, not a PLC state. If the slot
@@ -1457,12 +1497,15 @@ synced, or it is not in Streaming parks at once. The render thread
 stores `render_ack` once the slot is parked. A device (re)open or loss
 during a release parks the slot (the device starts silent).
 
-**Session cut after the safety valve.** A `Bind` while the slot is bound
-to an audible generation, and a live-generation hold while synced
-(§5.3.4), drop the binding at once: an instant cut, the second exception
-to TH-14. Both are reachable only after the safety valve freed the
-slot, which needs the device closed (§5.3.4); with a device open every
-session ends with the release cap above.
+**Session cut after the safety valve.** Any park of an audible slot
+without the release cap is an instant cut, the second exception to
+TH-14: gate Off while bound (the valve freed the slot and nothing was
+admitted), a `Release(g′)` while the renderer is bound to another
+generation, a `Bind` while bound to an audible generation, and a
+live-generation hold while synced (§5.3.4). All are reachable only after
+the safety valve freed the slot, which needs the device closed
+(§5.3.4); with a device open every session ends with the release cap
+above.
 
 #### 5.5.1 Low watermark
 
@@ -1641,7 +1684,8 @@ their `at`, otherwise the low watermark would already have triggered
   and are consumed as zeros. The same holds for an event processed
   while an earlier fade-out (low watermark or re-buffer) is latched:
   that fade keeps its timing, and the frames from the event's `at` on
-  are consumed as zeros.
+  are consumed as zeros (`R` can pass `at` by up to `F·ρ` frames, as
+  above).
 * **Combining envelopes.** Every fade (gap, concealment, end of
   timeline, fade-in) is an integer level `0…F`, with gain = level/F. The
   applied gain is the minimum of the active levels, divided by `F`. Gains
@@ -1662,8 +1706,11 @@ their `at`, otherwise the low watermark would already have triggered
     within the current block or the first 2 output frames of the next
     one. From then on a change of `ρ` does not re-time it. The guard covers
     a `ρ` change of up to 2500 ppm over the rest of the fade (`F + 2`
-    frames, for `F ≤ 398`), which exceeds anything the clock can apply
-    (§5.6.3).
+    frames, for `F ≤ 398`), which covers what the clock can apply
+    (§5.6.3): the slew limit allows at most 800 ppm per block (20000
+    ppm/s at a 40 ms block), and a lock switch can step `δ` by up to the
+    bound (from the ±2000 ppm acquisition clamp to a `d̂` clamped to
+    ±500 ppm).
   * **Late notice.** If the scheduled start has already passed when the
     gap is first processed, the fade-out starts from the current applied
     level and steps down by `1/F` per frame (no step above `1/F`, TH-14).
@@ -1740,7 +1787,7 @@ their `at`, otherwise the low watermark would already have triggered
   in the block that applies a `Reset` rebind (same or foreign
   generation). It is tested again from the next block. The Priming-exit
   inputs (`target_frames`, `H` and the `has_point` flags of both DLLs)
-  therefore belong to the new binding, and so does `ρ_nom` in that
+  therefore belong to the new binding, and so does `ρ_nom` in the exit
   block's `ρ = ρ_nom × (1 + δ)` (§5.5, one-block `δ` lag).
 * On a re-prime within the same session, the clock loop resumes as in
   §5.6.3.
@@ -2112,7 +2159,12 @@ and makes the loop warble.
   ±3.5 cents (the clamp), concentrated in the first ~2 s. After that it
   stays at ≲ 0.3 cents (≈ 150 ppm rms) until lock (median ≈ 5.7 s). The
   same happens after each re-acquire. This is accepted and is
-  TH-9-compliant.
+  TH-9-compliant. Heard as noise rather than pitch, a steady tone
+  recorded while the loop was still in acquisition measured roughly −65
+  to −80 dB THD+N in the end-to-end tests (stories `9e8f77`, `9d54f9`;
+  a measurement, not a threshold), against −100 dB or better once
+  locked; the loop-driven TH-1/TH-2 limits apply only after lock
+  (§5.11).
 * **First lock.** The first lock is counted per bound generation. A new
   generation, or an output device (re)open (§5.6.2), starts the slot
   "not yet locked" again. §5.5.2 (re-buffer) and §5.6.4 (hysteresis)
@@ -2418,11 +2470,13 @@ order). It skips the update while the stream is Idle, so `target_frames`,
   (every block before the first lock, a rise, a fall) it is at least
   2 ms above `required_frames`. After lock, `required_frames` can then
   creep up inside the head while the target stays put, so the gap can
-  shrink towards 0 (the case the 2 ms minimum is there for, above), or
-  `required_frames` can fall, so the gap can grow to up to twice the
-  head before the fall timer runs. The largest gap is therefore about
-  4.0 ms at arrival jitter 0.6 ms p99 (twice the 2 ms head; S4 measured
-  3.9 ms with the former 1 ms minimum) and about 5.0 ms at 1.0 ms p99
+  shrink towards 0 (the case the 2 ms minimum is there for, above). If
+  `required_frames` falls instead, a gap of up to twice the head
+  (`2 × max(held, fresh)`) stands indefinitely, because the fall timer
+  does not run; a larger gap, as after a burst decrease, lasts until the
+  timer's 20 s expire. The standing gap is about 4.0 ms at arrival
+  jitter 0.6 ms p99 (twice the 2 ms head; S4, run with the former 1 ms
+  minimum, measured 3.9 ms) and about 5.0 ms at 1.0 ms p99
   (twice a 2.5 ms head, which the minimum does not change). The 2 ms
   minimum raised the mean target by about 0.48 ms over the 1 ms minimum
   in simulation, and start-up underruns roughly halved.
@@ -2756,7 +2810,7 @@ render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
 | TH-11 | Raw fill never drops below one render block's worth of input frames and never reaches ring capacity. |
 | TH-12 | Zero underruns and zero overruns after the 10 s warm-up. |
 | TH-13 | Under loss and NaN/Inf/1e30 injection, the output stays finite and \|out\| ≤ the limiter ceiling. |
-| TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. Exceptions: a render fault (§5.5) cuts to silence at once, because there is no valid input to fade; the fade-in after it obeys TH-14. A session cut after the safety valve (§5.5: a `Bind` while bound to an audible generation, or a live-generation hold while synced, §5.3.4) drops the binding at once; it is reachable only after the valve freed the slot, which needs the device closed. Wherever TH-14 is asserted, `render_faults == 0` is asserted too. |
+| TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. Exceptions: a render fault (§5.5) cuts to silence at once, because there is no valid input to fade; the fade-in after it obeys TH-14. A session cut after the safety valve (§5.5: any park of an audible slot without the release cap: gate Off while bound, a `Release(g′)` while bound to another generation, a `Bind` while bound to an audible generation, or a live-generation hold while synced, §5.3.4) drops the binding at once; it is reachable only after the valve freed the slot, which needs the device closed. Every test at renderer level or above (`SlotRenderer`, `Mixer`, the pipeline simulation) that asserts TH-14 also asserts `render_faults == 0`; PLC-level tests have no such counter. |
 | TH-15 | After a loss event, the fill returns to within ±0.5 ms of target within 5 s, without `δ` reaching its clamp. |
 | TH-16 | Test durations: CI simulates 60 s per scenario, except the §7 M1 pause/resume run, which simulates at least 120 s so that its post-re-phase window (§5.11) ends inside the run. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
 
@@ -3191,6 +3245,7 @@ update.
 | :--- | :--- | :--- |
 | Adaptive target cap on `plan_ms` | 100 ms | §5.6.4 |
 | Connections in AwaitHello at once | 4 | §4.A.6 |
+| Closing connections kept at once | 64 | §4.A.6 |
 | Limiter knee width | 4 dB | §5.9 |
 | Limiter release snap threshold | 1e-6 dB | §5.9 |
 | Bus sample bound before master gain | ±32768 | §5.9 |
