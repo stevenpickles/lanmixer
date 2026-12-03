@@ -178,6 +178,8 @@ capture_mode = \"mock\"
     let o = run(&d, &["--config", f.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     assert!(err(&o).contains("network.server_addr"), "{}", err(&o));
+    assert!(err(&o).contains("planned for 1.0"), "{}", err(&o));
+    assert!(!err(&o).contains("M5"), "{}", err(&o));
 }
 
 /// A free localhost port for `kind` ("tcp" or "udp"), released at once.

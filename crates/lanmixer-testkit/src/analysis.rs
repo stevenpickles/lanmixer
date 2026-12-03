@@ -609,6 +609,50 @@ pub fn max_spur_db(signal: &[f64], fs: f64, f_lo: f64, f_hi: f64, exclude: &[f64
     s.to_db(sum)
 }
 
+/// Frequency in Hz of the strongest tone within `nominal +/- search_hz`: the
+/// bin of the largest power in that range, refined by a 3-point parabola
+/// through the log power of that bin and its two neighbours (7-term
+/// Blackman-Harris window, as everywhere in this module). Resolves a
+/// fraction of a bin: at fs 48 kHz and `N = 2^18` (0.18 Hz bins) the
+/// estimate of a clean tone is within 0.0005 Hz.
+///
+/// Tones must be at least 11 bins apart (the window main lobe). Panics as
+/// [`tone_level_db`] does on the record; also if `nominal` or `search_hz` is
+/// not finite, if `search_hz` is not positive, if the search range leaves
+/// 0..=fs/2 or holds no bin, and if the strongest bin is not a local
+/// maximum (the tone sits at or beyond the edge of the search range).
+pub fn tone_frequency_hz(signal: &[f64], fs: f64, nominal: f64, search_hz: f64) -> f64 {
+    assert!(
+        nominal.is_finite() && search_hz.is_finite() && search_hz > 0.0,
+        "nominal ({nominal}) and search_hz ({search_hz}) must be finite, search_hz > 0"
+    );
+    let s = Spectrum::measure(signal, fs);
+    let (lo, hi) = s.band_bins(nominal - search_hz, nominal + search_hz);
+    let k = (lo..=hi)
+        .max_by(|&a, &b| s.power[a].total_cmp(&s.power[b]))
+        .unwrap_or(lo);
+    assert!(
+        k >= 1 && k + 1 < s.len(),
+        "the strongest bin near {nominal} Hz has no neighbour on each side"
+    );
+    let [a, b, c] = [s.power[k - 1], s.power[k], s.power[k + 1]];
+    for p in [a, b, c] {
+        check_power(p, "peak");
+    }
+    assert!(
+        b > a && b > c,
+        "the strongest bin within {nominal} +/- {search_hz} Hz is not a local maximum \
+         (the tone is at or beyond the edge of the search range)"
+    );
+    let [a, b, c] = [a.ln(), b.ln(), c.ln()];
+    // The vertex of the parabola through (-1, a), (0, b), (1, c); within
+    // +/-0.5 bins because b is the largest.
+    let offset = 0.5 * (a - c) / (a - 2.0 * b + c);
+    let f = (k as f64 + offset) * s.bin_hz();
+    assert!(f.is_finite(), "frequency estimate is not finite ({f})");
+    f
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1097,6 +1141,39 @@ mod tests {
         sine_fit(&x, FS, 997.0);
     }
 
+    /// `(tone, other)` pairs of the skeleton drift test (story 9d54f9): the
+    /// expected tones at +100 and -100 ppm, and at 0 ppm.
+    const DRIFT_TONES: [(f64, f64); 2] = [(997.0997, 439.9560), (997.0, 440.0)];
+
+    #[test]
+    fn tone_frequency_resolves_a_fraction_of_a_bin() {
+        let n = 1 << 18;
+        for (a, b) in DRIFT_TONES {
+            let x = multi_tone(FS, &[(a, lin(-20.0)), (b, lin(-20.0))], n);
+            for f in [a, b] {
+                let nominal = f.round();
+                let got = tone_frequency_hz(&x, FS, nominal, 5.0);
+                assert!(
+                    (got - f).abs() <= 0.0005,
+                    "{f} Hz: estimate {got} Hz, off by {:+.6} Hz",
+                    got - f
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "not a local maximum")]
+    fn tone_frequency_outside_the_search_range_panics() {
+        let x = sine(FS, 1000.0, 0.1, N);
+        tone_frequency_hz(&x, FS, 990.0, 5.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "0 <= f_lo < f_hi")]
+    fn tone_frequency_search_below_dc_panics() {
+        tone_frequency_hz(&sine(FS, 997.0, 0.1, N), FS, 3.0, 5.0);
+    }
     #[test]
     #[should_panic(expected = "singular")]
     fn sine_fit_singular_panics() {

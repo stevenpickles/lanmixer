@@ -146,14 +146,14 @@ impl ClientParams {
     /// # Errors
     ///
     /// A runtime-only failure message naming the key path:
-    /// `network.server_addr = "auto"` (mDNS discovery arrives in M5).
+    /// `network.server_addr = "auto"` (mDNS discovery is planned for 1.0).
     pub fn from_config(network: &Network, client: &ClientConfig) -> Result<Self, String> {
         let server = match client.server_addr {
             ServerAddr::Addr(a) => a,
             ServerAddr::Auto => {
                 return Err(
-                    "network.server_addr: \"auto\" (mDNS discovery) is not available until M5; \
-                     set an explicit \"IPv4:port\""
+                    "network.server_addr: \"auto\" (mDNS discovery) is not available yet \
+                     (planned for 1.0); set an explicit \"IPv4:port\""
                         .to_owned(),
                 );
             }

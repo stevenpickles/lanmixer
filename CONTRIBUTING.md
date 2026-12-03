@@ -144,11 +144,16 @@ pushes to `dev` and `main`:
   -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`; story
   aa635f). `cargo test` in `check` runs its small default subset.
 * `skeleton`: on `windows-latest` and `ubuntu-latest`, the end-to-end tests
-  (real server and clients on localhost, mock captures, WAV sink) in release
+  (real server and clients on localhost, mock captures, WAV sink) in release,
+  in two steps of at most 10 minutes each: every test except the drift test
   (`cargo test --release --locked -p lanmixer --test skeleton --
-  --include-ignored --test-threads=1 --nocapture`; story 9e8f77). Run it on
-  an otherwise idle machine. A `RETRY` line or a `skeleton retry` warning
-  means that a host stall cost the first attempt of the two-client test.
+  --include-ignored --test-threads=1 --nocapture --skip
+  two_clients_track_opposing_drift`; story 9e8f77), then the drift test, two
+  clients at +100 and -100 ppm (`cargo test --release --locked -p lanmixer
+  --test skeleton -- --ignored --exact two_clients_track_opposing_drift
+  --test-threads=1 --nocapture`; story 9d54f9). Run them on an otherwise idle
+  machine. A `RETRY` line or a `skeleton retry` warning means that a host
+  stall cost the first attempt of a two-client test.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
 * `ci-ok`: succeeds only if `check`, `clock-sim`, `pipeline-sim`, `skeleton`
   and `deny` all succeeded.
