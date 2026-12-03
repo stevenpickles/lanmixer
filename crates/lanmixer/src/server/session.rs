@@ -741,11 +741,21 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
                 target = Some((slot, generation));
             }
             if let Some(oc) = self.conns.remove(&old) {
-                info!(
-                    conn = old.0,
-                    new_conn = id.0,
-                    "replaced by same client_uuid"
-                );
+                // A live session ending is news; superseding a parked
+                // reconnect is cheap to provoke, so debug only.
+                if live {
+                    info!(
+                        conn = old.0,
+                        new_conn = id.0,
+                        "replaced by same client_uuid"
+                    );
+                } else {
+                    debug!(
+                        conn = old.0,
+                        new_conn = id.0,
+                        "parked reconnect superseded by same client_uuid"
+                    );
+                }
                 self.end(old, &oc, Some(GoodbyeReason::Replaced), None, now);
             }
         }
