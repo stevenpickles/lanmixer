@@ -1,12 +1,12 @@
 ---
 title: "DLL start-up rate spike (arrival and render) caused start-up underruns (118/32,000 sim runs)"
-status: "review"
-rank: 10
+status: "done"
+rank: 420
 tags: ["epic:m1-core", "model:opus", "release:0.1.0"]
 blocked_by: []
 assignee: "opus-dll"
 created_at: "2026-12-02T20:49:41Z"
-updated_at: "2026-12-03T06:19:42Z"
+updated_at: "2026-12-03T13:12:21Z"
 ---
 ## Requirements
 
@@ -87,3 +87,6 @@ Reference runs after: seeds 99, 390, 384, 207 all 0 entries (first step +1000 pp
 **SPEC diff summary.** §5.6.2: new "Rate bound" bullet after "Seed and start-up" (±1000 ppm, both DLLs, after every loop step, mechanism, why 1000); Long gaps bullet notes the bound caps the rate, not the step. §5.11: warm-up note (loss-free runs allow no underrun from the first Primed block). §7 M1 item 5: loss-free runs assert no underrun including the warm-up; loss/injection runs: impairments start after the warm-up, so it allows no entry. B.1: new "DLL rate bound" row with the measured figures. No TH IDs or headings changed.
 
 Checks (all --locked): fmt --check, clippy --workspace --all-targets -D warnings, test --workspace debug (664 passed) and release (664 passed; lanmixer-dsp release re-run after the target move: 353 passed), doc --no-deps with -D warnings, deny check: pass. Linux: `docker run --rm -e CARGO_TARGET_DIR=/tmp/target -v <wt>:/work -w /work rust:1.100 cargo test -p lanmixer-dsp --locked`: pass, container removed.
+
+## [claude] 2026-12-03 13:12 UTC · decision
+Gate 2 approved by Fable (PR #81, round 1, head eb1f541): no blockers; the before and after sweeps (32,000 and 56,000 runs) and the reference seeds reproduced exactly; removing the clamp fails both unit tests, both seeded sim tests and the CI full set; CI green. Nits in triage 9ecba6 (0.2.0); three SPEC items to 839bba. The date in the acceptance (2026-12-02) vs the note (2026-12-03) is a time-zone difference (local vs UTC).
