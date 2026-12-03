@@ -1,12 +1,12 @@
 ---
 title: "End-to-end drift test over real UDP (opposing client drift)"
-status: "review"
-rank: 10
+status: "done"
+rank: 420
 tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["fcf759"]
 assignee: "opus-drift"
 created_at: "2026-12-03T03:03:36Z"
-updated_at: "2026-12-03T05:40:49Z"
+updated_at: "2026-12-03T05:48:49Z"
 ---
 ## Requirements
 
@@ -111,3 +111,9 @@ No mutant survived.
 Standard checks (all --locked, Windows): fmt --check ok; clippy --workspace --all-targets -D warnings ok; cargo test --workspace debug ok (skeleton: 4 passed, 2 ignored) and release ok; doc -D warnings ok; cargo deny check ok (advisories, bans, licenses, sources).
 
 Not run: the GitHub CI jobs (nothing pushed); macOS (nightly workflow edited, not run); Linux clippy/doc/deny (Linux was only the evidence row and the lock-switch mutant); the 0-ppm test under the mutants (the acceptance names only the drift test). The 2-CPU mask 0x3 is logical CPUs 0-1 (possibly SMT siblings of one core).
+
+## [claude] 2026-12-03 05:48 UTC · context
+Correction (Fable, Gate 2 nit 1): in quiet run 6 the single 'trim off the drift' line is the first pair at start-up (slot 1 at -433 ppm before lock), not during the recovery. The 89 s gate came from a rebuffer at about 27 s (43.5 ms stall) and a reacquire about 48 s later, each restarting the settle; every post-stall reason was an existing condition, so the new trim condition did not delay that gate. Nit 2: the code commit 9d46d90 did not carry the story file (it came in 1b21770); accepted without a history rewrite.
+
+## [claude] 2026-12-03 05:48 UTC · decision
+Gate 2 approved by Fable (PR #80, round 1, head 1b21770): no blockers; evidence and mutant logs match the handoff; estimator bias at most 0.41 ppm over a fractional-bin sweep; CI green (gate 33 s, no retries). Nits in triage 78419d (0.2.0).
