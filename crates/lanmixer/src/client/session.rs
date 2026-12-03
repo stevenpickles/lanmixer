@@ -457,7 +457,9 @@ fn run_session(
             Recv::Protocol(e) => {
                 warn!(error = %e, "control protocol violation by the server");
                 *ring = Some(sender.finish(SenderMode::Abort));
-                conn.close_with(e.goodbye_reason(), sid, None);
+                // No message is awaited in a session, so a bad version is
+                // a protocol_error too (SPEC §4.A.2), as on the server.
+                conn.close_with(GoodbyeReason::ProtocolError, sid, None);
                 return AttemptEnd::SessionEnded;
             }
             Recv::Eof => {

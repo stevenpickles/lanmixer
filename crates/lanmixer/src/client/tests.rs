@@ -1150,6 +1150,31 @@ fn udp_send_errors_never_end_the_session() {
 }
 
 #[test]
+fn bad_version_in_session_is_a_protocol_error() {
+    // Only the awaited welcome's version is a mismatch (SPEC §4.A.2); in a
+    // session either versioned message is a protocol_error, as on the
+    // server.
+    for payload in [
+        &br#"{"type":"server_welcome","protocol_version":2}"#[..],
+        &br#"{"type":"client_hello","protocol_version":2}"#[..],
+    ] {
+        let server = FakeServer::new();
+        let client = start_client(&server, 100);
+        let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+        let _ = conn.hello();
+        conn.welcome(server.udp_port(), 1000);
+        let (pings, other) = conn.serve_n_pings(1, Duration::from_secs(5));
+        assert!(other.is_none() && pings.len() == 1, "session not up");
+        conn.send_raw_payload(payload);
+        let (_, end) = conn.serve_pings(Duration::from_secs(2));
+        let bye = expect_goodbye(end);
+        assert_eq!(bye.reason, GoodbyeReason::ProtocolError);
+        drop(conn);
+        client.stop().expect("stop");
+    }
+}
+
+#[test]
 fn server_goodbye_in_session_triggers_reconnect() {
     let server = FakeServer::new();
     let client = start_client(&server, 100);
