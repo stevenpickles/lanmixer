@@ -45,7 +45,7 @@ Fable review; that review's findings are folded in below.
     `9e27ae`): WASAPI playback on A and loopback capture on C, checked by
     the human hearing C through A's DAC. `0.2.1` completes M2 and its
     SPEC §7 exit gates (invalidation recovery, `--list-devices`, format
-    changes, latency tool, 1 h soak).
+    changes, latency tool, network hardening, 1 h soak).
   * `model:opus` / `model:sonnet` / `model:fable` / `owner:human` — who
     picks it up (`skald next --tag model:opus`).
   * `hw:win-a`, `hw:win-c`, `hw:linux-d`, `hw:mac-b` — needs a run on that

@@ -11,16 +11,15 @@ updated_at: "2026-12-04T15:56:56Z"
 
 Fast-path 0.2.0 scope (human decision 2026-12-04): the smallest client change that sends C's system audio. Absorbs c2320d (client wiring).
 
-`client.capture_mode = "loopback"` captures the endpoint named by `client.capture_device` ("default" or a friendly-name substring) with event-driven WASAPI loopback, plus the mandatory silent IAudioClient3 render keepalive (SPEC §6.2: without it loopback stalls when nothing plays). Float mix format only; refuse others with a clear error. The callback pushes to the existing SPSC capture ring and wakes the sender, exactly like the mock source; hello carries the keepalive-on packet size as `capture_block_frames`. CLI `capture_mode = "loopback"` runs end to end against the existing client runtime (handshake, sender, reconnect with backoff).
+`client.capture_mode = "loopback"` captures the endpoint named by `client.capture_device` ("default" or a friendly-name substring) with event-driven WASAPI loopback, plus the mandatory silent IAudioClient3 render keepalive (SPEC §6.2: without it loopback stalls when nothing plays). Float mix format only, 1 or 2 channels at a rate the server accepts; refuse anything else with a clear error naming the format. The SPEC §4.C downmix of more than 2 channels and the 5 s retry on an unsupported rate are 0.2.1 (fc1f21). The callback pushes to the existing SPSC capture ring and wakes the sender, exactly like the mock source; hello carries the keepalive-on packet size as `capture_block_frames`. `capture_mode = "auto"` (the default, SPEC §3.3) resolves to loopback on Windows. CLI `capture_mode = "loopback"` runs end to end against the existing client runtime (handshake, sender, reconnect with backoff).
 
-Out of scope (0.2.1): default-device change and FormatUpdate, virtual-endpoint conveniences beyond name matching, `--list-devices`.
+Out of scope (0.2.1): default-device change, capture re-init and FormatUpdate (SPEC §6.2; fc1f21), virtual-endpoint conveniences beyond name matching, `--list-devices`.
 
 Inputs: SPEC §6.2 and the C report on 9ccfe2 (archived) and the context notes on this story from 29fca1. Computer C's pre-merge smoke is run by the human (as for S1).
 
 ## Acceptance
 
 - [ ] No stall when nothing plays on C
-- [ ] Default-device change handled
 - [ ] Pre-merge hw smoke report from C
 
 ## [opus-worker] 2026-12-04 14:28 UTC · context
