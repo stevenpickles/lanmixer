@@ -1,0 +1,311 @@
+# Contributing to lanmixer
+
+Thank you for your interest. lanmixer is pre-alpha and licensed under the
+MIT license; by contributing you agree that your contributions are
+licensed under the same terms (see [LICENSE](LICENSE)). Please read the
+[Code of Conduct](CODE_OF_CONDUCT.md) first.
+
+Project process is described in full in [docs/PLAN.md](docs/PLAN.md). This
+file summarizes what contributors need.
+
+## Reporting issues
+
+Use the GitHub issue templates for bugs and feature requests. Report
+security problems privately as described in [SECURITY.md](SECURITY.md).
+External contributors do not need to use Skald: maintainers triage issues
+into Skald stories that cite the issue URL.
+
+## Branching
+
+* `dev` is the integration branch and the default branch. **Pull requests
+  target `dev`.**
+* `main` holds released code only; only release branches merge into it.
+* Work happens on `feature/<story-id>/<slug>`, `fix/*` or `chore/*`
+  branches.
+* **Merge commits only.** No squash and no rebase-merge, so that
+  per-commit `Skald-Story:` trailers and cited SHAs stay intact.
+
+## Skald workflow
+
+The backlog is tracked with Skald; stories live in `.skald/stories/`.
+Maintainers and agents:
+
+1. Read [.skald/AGENTS.md](.skald/AGENTS.md).
+2. Claim a story, work it on its own branch, tick its acceptance items
+   only after verifying them, and move it to review with a handoff note.
+3. Put story file changes in the same commit as the code they describe,
+   and add the trailer: `git commit -m "..." --trailer "Skald-Story: <id>"`.
+
+## Review gates
+
+* **Gate 1:** feature review before work starts, at claim time.
+* **Gate 2:** adversarial review of every merge into `dev`.
+* **Gate 3:** review of the whole `release/*` to `main` diff.
+
+Details are in [docs/PLAN.md](docs/PLAN.md) section 3. Stories that need a
+physical machine (`hw:*` tags) also need a hardware report; use
+[docs/hw-report-template.md](docs/hw-report-template.md).
+
+## Real-time rules
+
+On audio threads: no allocation, no locks, no unbounded blocking. WASAPI
+event loops do make bounded waits. CoreAudio and PipeWire callbacks only
+push into an SPSC ring, and a separate sender thread does `sendto`. The
+network receive thread is in the latency path and gets elevated
+priority. See [docs/PLAN.md](docs/PLAN.md) section 6, item 11.
+
+Tests for DSP, ingest, mixer and codec hot paths must wrap the per-block
+call in `lanmixer_testkit::no_alloc::assert_no_alloc(|| ...)`, with
+`lanmixer-testkit` as a dev-dependency. It panics if the current thread
+allocates, reallocates or deallocates inside the closure; return values
+out of the closure so their drop happens outside it. `count_allocs`
+returns the counts instead. Limits: counting is per thread (threads
+spawned inside are not covered), `println!` and panic formatting
+allocate, and locks and syscalls are not detected, so review still
+checks them. Binaries linking the testkit cannot define their own global
+allocator.
+
+Every `unsafe` block needs a `// SAFETY:` comment explaining why it is
+sound.
+
+## Signal analysis
+
+Quality claims (THD+N, level, alias products) are measured with
+`lanmixer_testkit::analysis`, never with ad-hoc FFT code. Method: `f64`
+radix-2 FFT, 7-term Blackman-Harris window, fundamental taken as the peak
+bin near the nominal frequency, a notch of +/-12 bins around it, and
+THD+N = power in 20 Hz-20 kHz outside the notch divided by power inside it.
+Use a record of at least N = 2^16 samples (a power of two; shorter records
+raise the floor and widen the bins). Levels are dBFS with a full-scale
+sine at 0 dB; `tone_level_db` sums the window main lobe, so it is accurate
+to far better than 0.01 dB wherever the tone falls between bins.
+
+Blind zone: the notch hides everything within 12 bins (12 * fs / N Hz,
+8.8 Hz at fs 48 kHz and N = 2^16) of the fundamental, and the window main
+lobe is +/-7 bins wide, so a product closer than 19 bins to f0 is counted
+as signal and reads optimistic; `max_spur_db` cannot see it either. Rule:
+choose N so that expected products sit at least 19 bins from f0. A 48 kHz
++100 ppm to 48 kHz resampler makes images at f0 +/- k * 4.8 Hz, which needs
+N >= 2^18; use 2^20. (A linear resampler's 997 Hz reads 12 dB too good at
+2^16.) The self-tests pin this: a +5 Hz, -40 dBc spur measures -40 dB at
+2^20 and is hidden (about -133 dB) at 2^16. The measurement functions
+panic below N = 2^16, on a non-finite or non-positive fs, and on a band that
+is swapped, empty or above Nyquist. Band edges are inclusive and DC is
+excluded; a component exactly at a band edge reads about 3.6 dB low.
+An exactly all-zero record, a non-finite (NaN or infinite) sample, or a
+band left empty by the notch or exclusions panics. So does any measurement
+whose power underflows (zero on a non-zero record, or subnormal) or
+overflows, or whose result is not finite: the functions never return -inf.
+Tiny but normal signals do not panic (a 1e-30-amplitude record reads about
+-600 dB from `band_power_db`), so a caller asserting an absolute threshold
+must also assert `tone_level_db` of the fundamental. Underflow and overflow
+are unreachable from f32-derived data. If f0 is within 19 bins of
+DC, DC leakage lands in the notch and reads optimistic: remove DC before
+measuring low-frequency tones.
+`tone_level_db` needs tones at least 11 bins apart and at least 8 bins from
+DC and Nyquist; `band_power_db` halves DC and Nyquist bin power.
+`max_spur_db` returns absolute dBFS, so TH-4 callers subtract the tone
+level.
+
+Noise floors: an `f64` 997 Hz sine at -1 dBFS measures about -165 dB. The
+same sine rounded to `f32` measures about -153 dB (f32 input noise floor),
+so f32 storage alone is far below the -100 dB TH thresholds; anything
+worse than that comes from the processing under test.
+
+The analysis helpers allocate. Never call them inside `assert_no_alloc`;
+capture the output first, then analyse it after the closure returns.
+
+## Local checks
+
+Run these before opening a PR; they mirror CI exactly:
+
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo deny check
+```
+
+On Windows PowerShell, set the doc flag with
+`$env:RUSTDOCFLAGS = "-D warnings"` first. The toolchain version comes from
+`rust-toolchain.toml`. On Linux, building needs `libpipewire-0.3-dev` and
+`clang`.
+
+## CI checks
+
+Workflow `.github/workflows/ci.yml` (name `CI`) runs on pull requests and
+pushes to `dev` and `main`:
+
+* `check`: on `windows-latest` and `ubuntu-latest`, runs
+  `cargo fmt --check`, clippy, tests and `cargo doc` with warnings denied.
+* `clock-sim`: on `windows-latest` and `ubuntu-latest`, the full
+  closed-loop clock simulation in release (`cargo test --release --locked
+  -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`; story
+  aa635f). `cargo test` in `check` runs its small default subset.
+* `skeleton`: on `windows-latest` and `ubuntu-latest`, the end-to-end tests
+  (real server and clients on localhost, mock captures, WAV sink) in release,
+  in two steps of at most 10 minutes each: every test except the drift test
+  (`cargo test --release --locked -p lanmixer --test skeleton --
+  --include-ignored --test-threads=1 --nocapture --skip
+  two_clients_track_opposing_drift`; story 9e8f77), then the drift test, two
+  clients at +100 and -100 ppm (`cargo test --release --locked -p lanmixer
+  --test skeleton -- --ignored --exact two_clients_track_opposing_drift
+  --test-threads=1 --nocapture`; story 9d54f9). Run them on an otherwise idle
+  machine. A `RETRY` line or a `skeleton retry` warning means that a host
+  stall cost the first attempt of a two-client test.
+* `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
+* `ci-ok`: succeeds only if `check`, `clock-sim`, `pipeline-sim`, `skeleton`
+  and `deny` all succeeded.
+  **`ci-ok` is the single required check** for merging.
+
+`ci.yml` also has a `workflow_call` trigger so `release.yml` can run the same
+jobs on a tagged commit (`ci / check (...)` and so on in that run). Job names
+and `ci-ok` are unchanged on pull requests and pushes.
+
+macOS is not part of the PR checks for now: GitHub's macOS runner queue added
+15 to 45 minutes and manual reruns to merges, and no macOS-specific code
+exists yet. Instead, `.github/workflows/macos-nightly.yml` (name `macOS
+nightly`) runs the same fmt, clippy, test, doc and `skeleton` steps on
+`macos-latest` nightly and on demand (`workflow_dispatch`); it is not part of
+`ci-ok`.
+`macos-latest` becomes a required PR check again (in `ci.yml` and `ci-ok`)
+when the M4 epic (macOS backend, stories 7fcbfa and af9a82) starts.
+
+Typical run time with a warm `Swatinem/rust-cache` (PR #18, run 46694102020,
+2026-12-01): `check` took about 36 s on macos-latest, 52 s on windows-latest
+and 60 s on ubuntu-latest; `deny` about 33 s. Time spent waiting for a runner
+is not included: the macOS runner has queued for over 15 minutes before. A
+cold cache (first run for a new `Cargo.lock`) takes longer.
+
+## Fuzzing
+
+`fuzz/` is a standalone cargo-fuzz crate (own `[workspace]` and
+`Cargo.lock`, not a member of the root workspace) with three targets:
+`udp_decode` (`packet::decode` plus re-encode equality), `control_frames`
+(`FrameDecoder` gives the same result under any chunking, and poisons after
+an error) and `control_payload` (`decode_payload` then `encode_payload` round
+trip). Seeds live in `fuzz/seeds/<target>/`; `fuzz/corpus/` and
+`fuzz/artifacts/` are gitignored.
+
+Fuzzing needs a Linux nightly toolchain; do not try it with MSVC on Windows.
+Run it in Docker, with the target directory inside the container. The image
+is pinned by digest for reproducibility, but its default nightly is not the
+one CI uses: `nightly-2026-11-30` (`FUZZ_NIGHTLY` in
+`.github/workflows/fuzz.yml`) is installed explicitly and selected through
+`RUSTUP_TOOLCHAIN`, and cargo-fuzz is `0.13.2` as in CI. Bump the toolchain
+and cargo-fuzz versions here and in the workflow together.
+`rust-toolchain.toml` pins stable, which is why `RUSTUP_TOOLCHAIN` is needed.
+
+```
+docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work \
+  -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN=nightly-2026-11-30 \
+  rustlang/rust:nightly@sha256:270d50d82026a9c5254059823901e47b9afb9b96898c646718b103a69079da97 \
+  sleep infinity
+docker exec lanmixer-fuzz rustup toolchain install nightly-2026-11-30 --profile minimal
+docker exec lanmixer-fuzz cargo install cargo-fuzz --locked --version 0.13.2
+docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode &&
+  cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
+docker rm -f lanmixer-fuzz
+```
+
+On Windows, run these from PowerShell (use `${PWD}` for `$PWD`, and a
+backtick instead of the trailing `\` to continue lines), or from Git Bash with
+`MSYS_NO_PATHCONV=1` set so it does not rewrite `/work` and `/tmp/target`
+into Windows paths. Git Bash also needs the mount source as a Windows path
+when the repository is under a temp or symlinked directory (`$(pwd -W)`).
+
+Pass the corpus directory first (libFuzzer writes new inputs into the first
+directory, and it must exist) and the committed seeds second. Substitute
+`control_frames` or `control_payload` for the target. A crash is saved under
+`fuzz/artifacts/<target>/`; reproduce it with
+`cargo fuzz run <target> <artifact>`.
+
+Seeds are generated from the codec, not hand-made. After a codec change,
+regenerate them with
+`LANMIXER_REGEN_FUZZ_SEEDS=1 cargo test -p lanmixer-protocol --test fuzz_seeds`;
+with the variable unset (only the exact value `1` regenerates) the same test fails if a committed seed is stale.
+
+`.github/workflows/fuzz.yml` runs each target for 60 s on pull requests that
+touch `crates/lanmixer-protocol/**` or `fuzz/**`, on a pinned dated nightly.
+It also runs `cargo fmt --check` and `cargo clippy` for `fuzz/`. It is
+advisory and not part of `ci-ok`.
+
+`libfuzzer-sys` is licensed `(MIT OR Apache-2.0) AND NCSA`. NCSA is not in the
+`deny.toml` allow list and is not added: `fuzz/` is unshipped tooling, outside
+the `cargo deny` scope (cargo-deny only sees the root workspace).
+
+## Release process
+
+Releases are cut by `.github/workflows/release.yml` (name `Release`) when the
+human pushes a tag `vX.Y.Z`. The workflow never creates or moves tags and
+uses no secrets other than `GITHUB_TOKEN`.
+
+1. Cut `release/vX.Y.Z` from `dev`.
+2. Bump the crate versions to `X.Y.Z` (the `lanmixer` package version must
+   equal the tag) and commit the updated `Cargo.lock` with the bump.
+3. Run `skald release X.Y.Z`. It writes the `## X.Y.Z` section of
+   `CHANGELOG.md`, which becomes the GitHub Release body.
+4. Open a PR from `release/vX.Y.Z` to `main` (Gate 3, PLAN.md section 3);
+   Fable reviews it.
+5. **Only the human merges it** (merge commit).
+6. The human pushes an annotated tag on the merge commit:
+   `git tag -a vX.Y.Z -m vX.Y.Z <merge-commit> && git push origin vX.Y.Z`.
+7. Merge `main` back into `dev` through a PR (`dev` is protected: PR
+   required, merge commits only, strict `ci-ok`; no direct push). Cut
+   `chore/merge-back-vX.Y.Z` from `dev`, merge `main` into it, then open a
+   PR from that branch to `dev`. Do not open a PR from `main` to `dev`
+   directly: with strict `ci-ok` it only merges if `dev` has not moved, and
+   "Update branch" would merge `dev` into protected `main`. Do this before
+   the next release is cut.
+
+Do not pre-create a draft release for the tag; the workflow deletes any draft
+release for the tag before it creates its own.
+
+What the workflow does on a tag push: `plan` rejects anything but a strict
+`vMAJOR.MINOR.PATCH` tag, requires the tagged commit to be on the first-parent
+history of `origin/main`, the `lanmixer` package version to equal the tag, and
+a non-empty `## X.Y.Z` section in `CHANGELOG.md`. Then the full `ci.yml` job
+set runs on the tagged commit. For `v0.1.*` the release is notes only. From
+`v0.2.0` a Windows build (`cargo build --release --locked`) produces
+`lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README) and
+`SHA256SUMS`; the release is created as a draft, the assets are uploaded, then
+it is published. Nothing is signed.
+
+Verify a download (PowerShell), with the zip and `SHA256SUMS` in one folder:
+
+```powershell
+$want = (Select-String -Path SHA256SUMS -Pattern 'windows-msvc.zip').Line.Split(' ')[0]
+$got = (Get-FileHash lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash.ToLower()
+$want -eq $got
+```
+
+or `sha256sum -c SHA256SUMS` on Linux or Git Bash.
+
+Dry run (never publishes; the repository-state checks only warn because the
+ref is not a release commit; the `v0.2.0+` build runs and uploads the zip and
+`SHA256SUMS` as the `dist` workflow artifact):
+
+```sh
+gh workflow run release.yml --ref dev -f version=0.2.0
+```
+
+### Recovering from a failed release
+
+The release job creates a draft, uploads assets, then publishes. If a run
+fails part-way, a draft release may be left behind; nothing is public.
+
+- Fix the cause, then re-run the failed `Release` run (or the failed job).
+  Re-running depends on the `dist` workflow artifact, which is kept for 7
+  days; after that, re-push the tag instead.
+  Before creating the release the job deletes a leftover draft for the tag
+  (never the tag itself) and carries on.
+- If a published release for the tag already exists, the job fails on
+  purpose. Delete or edit that release by hand if it is wrong.
+- If the job fails with "tag moved", or with "tag does not resolve to a
+  commit", the tag no longer points at the commit
+  the run was triggered for. Do not move tags to force it through: delete the
+  bad tag and push a new one (a new patch version if the old one was ever
+  public), after fixing what moved it.
+- The tag is never deleted by the workflow. Removing a tag is a manual,
+  deliberate step.

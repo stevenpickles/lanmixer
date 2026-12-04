@@ -1,0 +1,7 @@
+* text=auto eol=lf
+
+*.wav binary
+*.png binary
+*.ico binary
+*.icns binary
+/fuzz/seeds/** binary

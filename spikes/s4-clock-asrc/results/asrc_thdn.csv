@@ -1,0 +1,9 @@
+Resampler,Conversion,997 Hz THD+N (dB),TH-1 (<= -100),19 kHz THD+N (dB),TH-2 (<= -90)
+custom N=64 L=256,48k+100ppm->48k,-141.5,pass,-112.0,pass
+custom N=64 L=256,44.1k->48k,-118.9,pass,-106.2,pass
+rubato len=64 os=256 BH2,48k+100ppm->48k,-139.7,pass,-133.7,pass
+rubato len=64 os=256 BH2,44.1k->48k,-140.0,pass,-117.4,pass
+rubato len=128 os=256 BH2,48k+100ppm->48k,-138.3,pass,-137.0,pass
+rubato len=128 os=256 BH2,44.1k->48k,-139.1,pass,-135.7,pass
+rubato len=256 os=128 BH2,48k+100ppm->48k,-135.5,pass,-135.9,pass
+rubato len=256 os=128 BH2,44.1k->48k,-136.2,pass,-136.3,pass

@@ -1,0 +1,21 @@
+[package]
+name = "s4-clock-asrc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Spike S4: clock recovery and ASRC simulation (not part of the lanmixer workspace)"
+
+# Standalone: own workspace and lockfile, excluded from the root workspace,
+# from CI and from `cargo test --workspace` (Gate 1 decisions 1 and 7).
+[workspace]
+
+[dependencies]
+rubato = "=5.1.0"
+realfft = "=3.5.1"
+# rubato 5 takes its buffers through these adapter types.
+audioadapter-buffers = "=5.2.0"
+
+[profile.release]
+debug = false

@@ -1,0 +1,14 @@
+role = "client"
+
+[network]
+bind_ip = "10.0.10.2"           # the 10 GbE NIC address
+server_addr = "10.0.10.1:55101" # "IPv4:port", or "auto" (mDNS, planned for 1.0)
+dscp_ef = true
+
+[client]
+name = "mac-b"                  # 1-32 chars of [A-Za-z0-9._-]
+packet_duration_ms = 1.0        # 1.0 or 2.0
+capture_mode = "auto"           # auto | process_tap | loopback | pipewire_sink | mock
+capture_device = "default"      # Windows loopback endpoint / Linux sink name
+mute_local_output = true        # macOS only
+reconnect_backoff_ms = 500      # initial backoff; doubles up to 5000 ms

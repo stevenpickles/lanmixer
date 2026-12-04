@@ -1,0 +1,202 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  # Reused by release.yml on the tagged commit (story 3aea44).
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+# macOS is not a required PR check until M4; see macos-nightly.yml.
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev clang
+
+      # Reads rust-toolchain.toml (channel and components); no version here.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - name: Show toolchain version
+        run: rustc -V
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Doc
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+  # Full closed-loop clock simulation (story aa635f): 20 seeds over the
+  # SPEC §7 M1 item 5 matrix and event runs, in release. The debug default
+  # subset runs in `check`. Results differ across OSes only through libm.
+  clock-sim:
+    name: clock-sim (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads rust-toolchain.toml (channel and components); no version here.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clock simulation (full set)
+        run: cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture
+
+  # End-to-end pipeline simulation (story 2bacdb): the clock_sim timing
+  # through the real ingest and Mixer, with loss and NaN/Inf injection,
+  # 20 seeds over six cells, plus the loop-driven TH-1/TH-2 tone runs, in
+  # release. The debug default subset runs in `check`.
+  pipeline-sim:
+    name: pipeline-sim (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads rust-toolchain.toml (channel and components); no version here.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The five release-set tests by exact name; the step fails unless all
+      # five ran and passed (a rename cannot silently match nothing).
+      - name: Pipeline simulation (release set)
+        shell: bash
+        run: |
+          cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- \
+            --ignored --nocapture --exact \
+            release_set_control release_set_random_loss release_set_burst_loss \
+            release_set_injection release_set_tones 2>&1 | tee pipeline-sim.log
+          grep -q "test result: ok. 5 passed" pipeline-sim.log
+
+  # End-to-end acceptance (story 9e8f77): real server and clients on
+  # localhost, mock captures, WAV sink, in release. The tests that are not
+  # timing-sensitive also run in `check`.
+  skeleton:
+    name: skeleton (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev clang
+
+      # Reads rust-toolchain.toml (channel and components); no version here.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the end-to-end tests
+        run: cargo test --release --locked -p lanmixer --test skeleton --no-run
+
+      # Two steps, so that each step's worst case (540 s and 300 s by the
+      # watchdogs) fits its 10 minutes (story 9d54f9). This one fails unless
+      # the five tests other than the drift test ran and passed.
+      - name: End-to-end tests (release)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          cargo test --release --locked -p lanmixer --test skeleton -- \
+            --include-ignored --test-threads=1 --nocapture \
+            --skip two_clients_track_opposing_drift 2>&1 | tee skeleton.log
+          grep -q "test result: ok. 5 passed; 0 failed; 0 ignored" skeleton.log
+
+      # Fails unless the drift test ran and passed.
+      - name: End-to-end drift test (release)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          cargo test --release --locked -p lanmixer --test skeleton -- \
+            --ignored --exact two_clients_track_opposing_drift \
+            --test-threads=1 --nocapture 2>&1 | tee skeleton-drift.log
+          grep -q "test result: ok. 1 passed; 0 failed; 0 ignored" skeleton-drift.log
+
+  deny:
+    name: deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [check, clock-sim, pipeline-sim, skeleton, deny]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all jobs to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then
+              echo "A required job did not succeed."
+              exit 1
+            fi
+          done

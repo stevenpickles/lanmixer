@@ -1,0 +1,20 @@
+Item,Value,Derivation
+PI design damping acq / trk,0.80 / 1.20,trk set above target: the error low-pass lowers it
+"kappa(zeta) = f3dB / fn, acq / trk",2.1840 / 2.8083,sqrt(1+2z^2+sqrt((1+2z^2)^2+1))
+Acquisition f3dB / fn / wn,1.000 Hz / 0.4579 Hz / 2.8770 rad/s,
+Acquisition Kp,4603.2 ppm per ms,2 zeta wn / 1000
+Acquisition Ki,8277.0 ppm per ms.s,wn^2 / 1000
+Tracking f3dB / fn / wn,0.065 Hz / 0.0231 Hz / 0.1454 rad/s,
+Tracking Kp,349.02 ppm per ms,2 zeta wn / 1000
+Tracking Ki,21.149 ppm per ms.s,wn^2 / 1000
+Clamp acq / trk,2000 / 500 ppm,SPEC 5.6.3
+Tracking error low-pass,1.00 s (starts from 0 at lock),keeps DLL noise out of Kp
+Slew acq / trk,20000 / 8 ppm/s,trk <= 10 (TH-8)
+Lock criterion,>= 0.5 s in acq; |e| (0.5 s avg) <= 0.010 ms; DLL rate s.e. <= 2.5 ppm; held 0.5 s,
+Lock switch,"delta := I := d_hat (DLL rate ratio), tracking gains and limits at once, error low-pass restarts from 0",no blend; lock = switch
+target_ms (proposed 5.6.4),"requirement + head, head = max(1.0 ms, 1.5 x (observed_burst - capture period)); rise at once; fall to requirement + head after the requirement is > 2 heads below for 20 s; free before first lock; any change after leaving acquisition re-acquires",
+DLL f3dB / zeta,0.050 Hz / 0.70,both DLLs
+DLL K1 / K2,0.21466 1/s / 0.023509 1/s^2,"per unit time, times dt"
+DLL start-up,"least-squares gains k1=2(2n-1)/(n(n+1)), k2=6/(n(n+1)Tavg) while above K1 dt (ends at age about 4/K1 = 18.6 s)",ramp lag bounded by a T/2
+Min-delay prefilter,"arrival and render: per window of min(16 bursts, 0.10 s), only the point with the largest w - r t (earliest) updates the DLL",assumes one-sided delay
+Arrival burst merge,0.50 ms,tracks W after each burst

@@ -1,0 +1,1799 @@
+//! Unit tests for clock recovery (a24577 acceptance items 1-7 and 9).
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use super::*;
+
+const MS: u64 = 1_000_000;
+const US: u64 = 1_000;
+
+#[track_caller]
+fn close(a: f64, b: f64, tol: f64) {
+    assert!((a - b).abs() <= tol, "{a} vs {b} (tol {tol})");
+}
+
+// ---- DLL ------------------------------------------------------------------
+
+#[test]
+fn dll_gain_constants() {
+    let (k1, k2) = dll_gains();
+    close(k1, 0.2147, 5e-5);
+    close(k2, 0.02351, 5e-6);
+    close(kappa(0.7), 2.048_95, 1e-5);
+}
+
+#[test]
+fn seed_then_least_squares_start_up() {
+    // True rate 48048 frames/s, nominal 48000: the n = 2 least-squares
+    // step (k1 = 1, k2 = 1/T) lands on the point and the true rate.
+    let mut d = Dll::render(48_000);
+    d.measure(0, 0.0);
+    assert!(d.has_point());
+    assert_eq!(d.points(), 1);
+    assert_eq!(d.rate(), 48_000.0);
+    assert_eq!(d.eval(0), Some(0.0));
+    assert!(d.sigma_r().is_infinite());
+    for j in 1..=10u64 {
+        d.measure(j * 10 * MS, 480.48 * j as f64);
+    }
+    // The window (min(16·10 ms, 0.1 s)) closed at j = 10 and stepped its
+    // best point (the latest: the true rate is above r).
+    assert_eq!(d.points(), 2);
+    assert!(d.last_step_least_squares());
+    assert_eq!(d.t_p, 90 * MS);
+    close(d.p, 480.48 * 9.0, 1e-9);
+    close(d.rate(), 48_048.0, 1e-6);
+    close(d.age_s(), 0.09, 1e-12);
+    assert!(d.sigma_r().is_infinite(), "n < 3");
+}
+
+#[test]
+fn late_seed_first_step_stays_within_the_rate_bound() {
+    // 139eac: the seed point arrives 0.6 ms late (the p99 of the jitter
+    // budget), the later points are on time, one spacing apart (all but the
+    // first 1 µs late, so the window's best point is the first one after
+    // the seed, as in the 139eac reference runs). The first loop step
+    // (n = 2: k1 = 1, k2 = 1/T) sees an error of 0.6 ms over one spacing.
+    // Unbounded, that moves the rate by 0.6 ms / spacing (6 % to 60 %).
+    let fs = 48_000.0;
+    let lim = fs * DLL_RATE_BOUND * (1.0 + 1e-12);
+    let mut bad = Vec::new();
+    for spacing in [MS, 2_667 * US, 10 * MS] {
+        let truth = |t: u64| fs * t as f64 / 1e9;
+        let burst = fs * spacing as f64 / 1e9;
+        let mut d = Dll::arrival(48_000);
+        // Seed: the frames the line had 0.6 ms before it arrived.
+        d.measure(0, truth(0) - fs * 0.0006);
+        let mut k = 1u64;
+        while d.points() < 3 {
+            assert!(k < 1000, "spacing {spacing} ns: no second loop step");
+            let t = k * spacing + if k > 1 { US } else { 0 };
+            d.measure(t, truth(k * spacing));
+            if d.points() >= 2 {
+                let dr = d.rate() - fs;
+                let err = d.eval(t).expect("point") - truth(t);
+                if dr.abs() > lim || err.abs() > burst {
+                    bad.push(format!(
+                        "spacing {spacing} ns, step {}: rate {:+.0} ppm, W-hat error {err:.2} frames (burst {burst})",
+                        d.points() - 1,
+                        dr / fs * 1e6
+                    ));
+                    break;
+                }
+            }
+            k += 1;
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn rate_bound_holds_for_any_error() {
+    // A wild point cannot push either DLL's rate past nominal ± bound.
+    for (mut d, nominal) in [
+        (Dll::arrival(44_100), 44_100.0),
+        (Dll::render(48_000), 48_000.0),
+    ] {
+        let lim = nominal * DLL_RATE_BOUND * (1.0 + 1e-12);
+        d.measure(0, 0.0);
+        for j in 1..40u64 {
+            let x = if j % 2 == 0 { 1e6 } else { -1e6 } * j as f64;
+            d.measure(j * 10 * MS, x);
+            assert!((d.rate() - nominal).abs() <= lim, "rate {}", d.rate());
+        }
+        assert!(d.points() >= 3);
+    }
+}
+
+#[test]
+fn least_squares_hands_over_near_18_6_s() {
+    // Points every 10 ms; the first point of each 0.1 s window is the
+    // earliest (the others are 1-9 µs late), so the loop steps every 0.1 s.
+    let mut d = Dll::render(48_000);
+    let mut handover = None;
+    for j in 0..3000u64 {
+        let n_before = d.points();
+        d.measure(j * 10 * MS + (j % 10) * US, 480.0 * j as f64);
+        if d.points() > n_before && d.points() >= 2 && !d.last_step_least_squares() {
+            handover = Some((d.points(), d.age_s()));
+            break;
+        }
+    }
+    let (n, age) = handover.expect("hand-over");
+    assert!(
+        (18.0..19.2).contains(&age),
+        "hand-over at {age} s (n = {n})"
+    );
+    assert!((180..=190).contains(&n), "n = {n}");
+    close(4.0 / dll_gains().0, 18.63, 0.01);
+}
+
+#[test]
+fn burst_merge_keeps_the_last_measurement() {
+    let mut d = Dll::arrival(48_000);
+    d.measure(0, 48.0);
+    d.measure(200 * US, 96.0);
+    d.measure(400 * US, 144.0);
+    assert!(!d.has_point(), "the burst is emitted when the next starts");
+    // 0.4999 ms after the previous: same burst.
+    d.measure(899_900, 192.0);
+    assert!(!d.has_point());
+    // 0.5 ms after the previous: a new burst; the last one is the point.
+    d.measure(1_399_900, 240.0);
+    assert!(d.has_point());
+    assert_eq!((d.t_p, d.p), (899_900, 192.0));
+    assert_eq!(d.last_measurement(), Some(1_399_900));
+}
+
+#[test]
+fn min_delay_window_steps_the_earliest_point() {
+    let mut d = Dll::render(48_000);
+    d.measure(0, 0.0);
+    // Points 1-9 with one-sided delays; point 4 is the earliest relative
+    // to the rate.
+    let delays_us = [0, 30, 10, 40, 2, 50, 20, 25, 35, 45];
+    for j in 1..10u64 {
+        d.measure(j * 10 * MS + delays_us[j as usize] * US, 480.0 * j as f64);
+    }
+    assert_eq!(d.points(), 1);
+    assert_eq!(d.best.map(|b| b.t), Some(40 * MS + 2 * US));
+    d.measure(100 * MS, 4800.0);
+    assert_eq!(d.points(), 2);
+    assert_eq!(d.t_p, 40 * MS + 2 * US);
+    // The closing point opened the next window and is its first candidate.
+    assert_eq!(d.win_start, 100 * MS);
+    assert_eq!(d.best.map(|b| b.t), Some(100 * MS));
+    // S: first interval sets it, later ones average with gain 0.05.
+    let s = d.spacing_s().expect("S");
+    assert!(s > 0.0095 && s < 0.0105, "S = {s}");
+}
+
+#[test]
+fn sigma_r_formula_and_infinite_until_three_points() {
+    // Points every 100 ms: the window is min(16·S, 0.1 s) = 0.1 s, so each
+    // point closes the window and steps the previous one.
+    //   seed (0, 0): n = 1, r = 48000.
+    //   step (0.1 s, 4801), stepped at 0.2 s: e = 4801 − 4800 = 1, n = 2,
+    //     T = 0.1, least squares k1 = 1, k2 = 6/(2·3·0.1) = 10, so
+    //     p = 4801, r = 48010, σ_e² = 0.05·1 = 0.05.
+    //   step (0.2 s, 9604), stepped at 0.3 s: e = 9604 − (4801 + 4801) = 2,
+    //     n = 3, T = 0.2, k2 = 6/(3·4·0.1) = 5, so r = 48020,
+    //     σ_e² = 0.05 + 0.05·(4 − 0.05) = 0.2475.
+    //   σ_r = √0.2475 · √(12/(3·0.2²)) / 48020 = √0.2475 · 10 / 48020
+    //       = 1.036013574663286e-4.
+    let mut d = Dll::render(48_000);
+    for (t, x) in [(0, 0.0), (100 * MS, 4801.0), (200 * MS, 9604.0)] {
+        d.measure(t, x);
+        assert!(d.sigma_r().is_infinite(), "n < 3");
+    }
+    assert_eq!(d.points(), 2);
+    close(d.rate(), 48_010.0, 1e-9);
+    d.measure(300 * MS, 14_406.0);
+    assert_eq!(d.points(), 3);
+    close(d.rate(), 48_020.0, 1e-9);
+    close(d.age_s(), 0.2, 1e-15);
+    close(d.var, 0.2475, 1e-15);
+    close(d.sigma_r(), 1.036_013_574_663_286e-4, 1e-18);
+    assert_eq!(d.snapshot().sigma_r, d.sigma_r());
+}
+
+#[test]
+fn reinit_never_yields_nan() {
+    let mut d = Dll::arrival(48_000);
+    for j in 0..50u64 {
+        d.measure(j * MS, 48.0 * j as f64);
+    }
+    d.reinit(44_100.0);
+    let s = d.snapshot();
+    assert!(!s.has_point && !s.p.is_nan() && !s.r.is_nan() && !s.sigma_r.is_nan());
+    assert_eq!(d.phase(), DllPhase::Empty);
+    assert_eq!(
+        (d.points(), d.spacing_s(), d.last_measurement()),
+        (0, None, None)
+    );
+    // Rate 0 (unbound) is not NaN either.
+    let z = Dll::arrival(0);
+    assert!(z.sigma_r().is_infinite());
+    assert_eq!(z.snapshot().eval(5), None);
+}
+
+// ---- Arrival clock: timeline starts ------------------------------------------
+
+/// One accepted datagram for the arrival clock.
+#[derive(Debug, Clone, Copy)]
+struct D {
+    t: u64,
+    start: bool,
+    idle: bool,
+    reset: bool,
+    baseline: bool,
+    fd: i32,
+    iv: bool,
+    writes: bool,
+}
+
+impl D {
+    fn at(t: u64) -> Self {
+        Self {
+            t,
+            start: false,
+            idle: false,
+            reset: false,
+            baseline: false,
+            fd: 0,
+            iv: true,
+            writes: true,
+        }
+    }
+
+    fn start(t: u64, fd: i32) -> Self {
+        Self {
+            start: true,
+            iv: false,
+            fd,
+            ..Self::at(t)
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Arr {
+    c: ArrivalClock,
+    sh: Arc<ClockShared>,
+    w: u64,
+    generation: u32,
+    epoch: u8,
+}
+
+impl Arr {
+    fn new() -> Self {
+        let mut c = ArrivalClock::new();
+        c.set_capture_block_frames(48);
+        Self {
+            c,
+            sh: Arc::new(ClockShared::new()),
+            w: 0,
+            generation: 1,
+            epoch: 0,
+        }
+    }
+
+    fn send(&mut self, d: D) {
+        let pre = ArrivalPre {
+            t_ns: d.t,
+            generation: self.generation,
+            epoch: self.epoch,
+            fs_in: 48_000,
+            reset_stream: d.reset,
+            idle: d.idle,
+            resync_baseline: d.baseline,
+            timeline_start: d.start && d.writes,
+            writes: d.writes,
+            fd: d.fd,
+            frame_count: 48,
+            interval_valid: d.iv,
+        };
+        let sh = Arc::clone(&self.sh);
+        let mut hook = self.c.hook(&sh);
+        hook.pre(&pre);
+        let written = if d.writes { 48 } else { 0 };
+        self.w += written;
+        hook.post(&Arrival {
+            t_ns: d.t,
+            w_after: self.w,
+            frames_written: written,
+            interval_valid: d.iv,
+        });
+    }
+
+    /// The first datagram of the binding.
+    fn first(&mut self, t: u64) {
+        self.send(D {
+            idle: true,
+            baseline: true,
+            ..D::start(t, 0)
+        });
+    }
+
+    /// `n` contiguous datagrams, 1 ms apart, from `t0`.
+    fn run(&mut self, t0: u64, n: u64) {
+        for k in 0..n {
+            self.send(D::at(t0 + k * MS));
+        }
+    }
+
+    fn dll(&self) -> &Dll {
+        self.c.dll()
+    }
+
+    fn published(&self) -> DllSnapshot {
+        self.sh.read_dll().expect("no writer running")
+    }
+
+    fn action(&self) -> Option<TimelineAction> {
+        self.c.last_timeline_action()
+    }
+}
+
+/// Seeded with two datagrams (t = 0 and 1 ms): `n = 1`, `r = 48000`,
+/// last measurement at 1 ms, observed burst 1 ms.
+fn seeded() -> Arr {
+    let mut a = Arr::new();
+    a.first(0);
+    a.send(D::at(MS));
+    assert!(a.dll().has_point());
+    assert_eq!(a.dll().rate(), 48_000.0);
+    assert_eq!(a.c.observed_burst_ns(), 1_000_000);
+    a
+}
+
+#[test]
+fn shift_when_the_jump_is_plausible() {
+    let mut a = seeded();
+    let before = a.published();
+    // 100 ms later, the sender kept capturing: fd_exp = 4800 - 48 = 4752.
+    a.send(D::start(101 * MS, 4752));
+    assert_eq!(a.action(), Some(TimelineAction::Shift(4752)));
+    let after = a.published();
+    assert!(after.has_point);
+    // The line still meets the new write index at the new arrival.
+    assert_eq!(after.r, before.r);
+    assert_eq!(a.dll().points(), 1);
+    close(a.dll().eval(101 * MS).unwrap(), a.w as f64, 1e-9);
+    // The pending burst point (1 ms, 96) was shifted too and was offered
+    // when the start datagram's burst began.
+    assert_eq!(a.dll().best.map(|b| (b.t, b.x)), Some((MS, 96.0 - 4752.0)));
+}
+
+#[test]
+fn shift_plausibility_bound_at_both_edges() {
+    let base = seeded();
+    // fd_exp = 4752, tolerance = 48000 · (1 ms + 10 ms) = 528 frames.
+    for (fd, shift) in [
+        (4224, true),
+        (5280, true),
+        (4223, false),
+        (5281, false),
+        (4752, true),
+    ] {
+        let mut a = base.clone();
+        a.send(D::start(101 * MS, fd));
+        let want = if shift {
+            TimelineAction::Shift(fd)
+        } else {
+            TimelineAction::Reinit
+        };
+        assert_eq!(a.action(), Some(want), "fd = {fd}");
+    }
+    // fd ≥ 0: at t_k = 2 ms the expected jump is 0.
+    for (fd, want) in [(0, TimelineAction::Shift(0)), (-1, TimelineAction::Reinit)] {
+        let mut a = base.clone();
+        a.send(D::start(2 * MS, fd));
+        assert_eq!(a.action(), Some(want), "fd = {fd}");
+    }
+}
+
+#[test]
+fn rephase_with_provisional_phase_then_overwrite_without_a_loop_step() {
+    let mut a = Arr::new();
+    a.first(0);
+    a.run(MS, 2000);
+    let d0 = a.dll().clone();
+    assert!(d0.points() > 3 && d0.spacing_s().is_some());
+    let t_end = 2000 * MS;
+
+    // RESET_STREAM, 0.3 ms late: re-phase.
+    let t_s = t_end + MS + 300 * US;
+    a.send(D {
+        reset: true,
+        ..D::start(t_s, -1_000_000)
+    });
+    assert_eq!(a.action(), Some(TimelineAction::Rephase));
+    assert_eq!(a.dll().phase(), DllPhase::Rephased);
+    let d1 = a.dll().clone();
+    assert!(!a.published().has_point, "has_point = false published");
+    assert_eq!(
+        (d1.r, d1.n, d1.age, d1.var, d1.spacing),
+        (d0.r, d0.n, d0.age, d0.var, d0.spacing)
+    );
+    let w_s = a.w;
+
+    // Next datagram (on time): the start's point becomes the provisional
+    // phase, with no loop step and no S update.
+    let mut offered = vec![(t_s, w_s as f64)];
+    a.send(D::at(t_end + 2 * MS));
+    offered.push((t_end + 2 * MS, a.w as f64));
+    let d2 = a.dll().clone();
+    assert!(d2.has_point() && d2.is_provisional());
+    assert_eq!((d2.t_p, d2.p), (t_s, w_s as f64));
+    assert_eq!((d2.n, d2.age, d2.spacing), (d0.n, d0.age, d0.spacing));
+    assert!(a.published().has_point);
+
+    // Run until the first window closes: its best point overwrites the
+    // phase, still without a loop step.
+    let mut k = 3;
+    while a.dll().is_provisional() {
+        let t = t_end + k * MS;
+        a.send(D::at(t));
+        offered.push((t, a.w as f64));
+        k += 1;
+        assert!(k < 100);
+    }
+    let d3 = a.dll().clone();
+    assert_eq!((d3.n, d3.age), (d0.n, d0.age));
+    assert_ne!(d3.t_p, t_s, "the late provisional point was not the best");
+    assert!(offered.contains(&(d3.t_p, d3.p)));
+    assert_eq!(d3.r, d0.r);
+    // The next window close steps the loop.
+    while a.dll().points() == d0.n {
+        a.send(D::at(t_end + k * MS));
+        k += 1;
+        assert!(k < 200);
+    }
+    assert_eq!(a.dll().points(), d0.n + 1);
+}
+
+#[test]
+fn idle_start_rephases_and_waiting_dll_is_rephased_again() {
+    let mut a = Arr::new();
+    a.first(0);
+    a.run(MS, 300);
+    let r0 = a.dll().rate();
+    // First timeline after a pause (Idle), frames unknown.
+    a.send(D {
+        idle: true,
+        ..D::start(5000 * MS, 7)
+    });
+    assert_eq!(a.action(), Some(TimelineAction::Rephase));
+    // A shift-type start (stall) while still waiting for the phase point:
+    // re-phased again, rate kept.
+    a.send(D::start(5100 * MS, 4752));
+    assert_eq!(a.action(), Some(TimelineAction::Rephase));
+    assert_eq!(a.dll().phase(), DllPhase::Rephased);
+    assert_eq!(a.dll().rate(), r0);
+}
+
+#[test]
+fn reinit_on_new_epoch_resync_or_generation() {
+    for case in 0..3 {
+        let mut a = Arr::new();
+        a.first(0);
+        a.run(MS, 300);
+        let mut d = D::start(400 * MS, 0);
+        match case {
+            0 => a.epoch = 1,
+            1 => d.baseline = true,
+            _ => a.generation = 2,
+        }
+        a.send(d);
+        assert_eq!(a.action(), Some(TimelineAction::Reinit), "case {case}");
+        let dll = a.dll();
+        assert_eq!(dll.phase(), DllPhase::Empty);
+        assert_eq!((dll.points(), dll.spacing_s()), (0, None));
+        assert!(!a.published().has_point);
+        // The next point seeds at the nominal rate.
+        a.send(D::at(401 * MS));
+        assert!(a.dll().has_point());
+        assert_eq!((a.dll().points(), a.dll().rate()), (1, 48_000.0));
+        assert_eq!(a.dll().t_p, 400 * MS);
+        // The burst window: cleared only by the new generation.
+        let cleared = a.c.burst().active_ns() == MS;
+        assert_eq!(cleared, case == 2, "case {case}");
+    }
+}
+
+#[test]
+fn rephase_of_an_unseeded_dll_stays_reinitialised() {
+    let mut a = Arr::new();
+    a.first(0);
+    a.run(MS, 300);
+    a.epoch = 1;
+    a.send(D::start(400 * MS, 0)); // re-initialised; its point is pending
+    a.send(D {
+        reset: true,
+        ..D::start(401 * MS, 0)
+    });
+    assert_eq!(a.action(), Some(TimelineAction::Rephase));
+    assert_eq!(a.dll().phase(), DllPhase::Empty);
+    a.send(D::at(402 * MS));
+    // Seeded (not a provisional phase) from the RESET datagram's point.
+    assert!(a.dll().has_point() && !a.dll().is_provisional());
+    assert_eq!((a.dll().points(), a.dll().t_p), (1, 401 * MS));
+    assert_eq!(a.dll().rate(), 48_000.0);
+}
+
+#[test]
+fn negative_or_unknown_jump_reinitialises() {
+    let mut a = seeded();
+    a.send(D::start(101 * MS, -48));
+    assert_eq!(a.action(), Some(TimelineAction::Reinit));
+    // No point (re-initialised, not seeded yet): a shift cannot be computed.
+    a.send(D::start(102 * MS, 0));
+    assert_eq!(a.action(), Some(TimelineAction::Reinit));
+}
+
+#[test]
+fn dropped_rephase_start_is_remembered() {
+    let mut a = seeded();
+    a.run(2 * MS, 100);
+    a.send(D {
+        reset: true,
+        writes: false,
+        ..D::start(200 * MS, 0)
+    });
+    assert_eq!(a.dll().phase(), DllPhase::Live, "nothing started");
+    // Ingest keeps the start pending; the next datagram has no flag and
+    // is not idle any more.
+    a.send(D::start(201 * MS, 48));
+    assert_eq!(a.action(), Some(TimelineAction::Rephase));
+}
+
+// ---- Burst estimator ------------------------------------------------------
+
+#[test]
+fn hint_is_rounded_and_capped_at_50_ms() {
+    assert_eq!(hint_ns(441, 44_100), 10_000_000);
+    assert_eq!(hint_ns(128, 48_000), 2_666_667);
+    assert_eq!(hint_ns(48_000, 48_000), 50_000_000);
+    assert_eq!(hint_ns(u32::MAX, 44_100), 50_000_000);
+    assert_eq!(hint_ns(1, 192_000), 5_208);
+    assert_eq!((hint_ns(0, 48_000), hint_ns(48, 0)), (0, 0));
+}
+
+#[test]
+fn burst_word_packs_two_u32_ns() {
+    let w = pack_burst(50_000_000, 2_666_667);
+    assert_eq!(unpack_burst(w), (50_000_000, 2_666_667));
+    assert_eq!(unpack_burst(pack_burst(u32::MAX, 0)), (u32::MAX, 0));
+    assert_eq!(unpack_burst(pack_burst(0, u32::MAX)), (0, u32::MAX));
+    let sh = ClockShared::new();
+    sh.publish_burst(10_000_000, 9_999_000);
+    assert_eq!(sh.load_burst(), (10_000_000, 9_999_000));
+}
+
+#[test]
+fn burst_window_is_10_s_of_active_time() {
+    let mut b = BurstEstimator::new();
+    let mut t = 0;
+    b.on_arrival(t, true, false);
+    // 10 ms intervals, one 20 ms interval ending at 1.02 s.
+    while t < 1_000 * MS {
+        t += 10 * MS;
+        b.on_arrival(t, false, true);
+    }
+    t += 20 * MS;
+    b.on_arrival(t, false, true);
+    assert_eq!(b.observed_ns(0), 20_000_000);
+    // Before 10 s of data the hint counts.
+    assert_eq!(b.observed_ns(30_000_000), 30_000_000);
+    while b.active_ns() < 10_900 * MS {
+        t += 10 * MS;
+        b.on_arrival(t, false, true);
+    }
+    assert_eq!(
+        b.observed_ns(30_000_000),
+        20_000_000,
+        "hint gone after 10 s"
+    );
+    while b.active_ns() < 11_000 * MS {
+        t += 10 * MS;
+        b.on_arrival(t, false, true);
+    }
+    assert_eq!(b.observed_ns(30_000_000), 10_000_000, "20 ms aged out");
+}
+
+#[test]
+fn burst_window_freezes_while_idle() {
+    let mut b = BurstEstimator::new();
+    b.on_arrival(0, true, false);
+    for k in 1..=100 {
+        b.on_arrival(k * 10 * MS, false, true);
+    }
+    assert_eq!(b.active_ns(), 1_000 * MS);
+    // A pause of 60 s: the first arrival after it was idle, its interval
+    // spans a Reset (invalid). Active time does not advance.
+    b.on_arrival(61_000 * MS, true, false);
+    assert_eq!(b.active_ns(), 1_000 * MS);
+    assert_eq!(b.observed_ns(0), 10_000_000);
+    b.on_arrival(61_010 * MS, false, true);
+    assert_eq!(b.active_ns(), 1_010 * MS);
+}
+
+#[test]
+fn period_is_a_median_with_hint_fallback() {
+    let mut b = BurstEstimator::new();
+    let hint = 3_000_000;
+    let mut t = 0;
+    b.on_arrival(t, true, false);
+    // Intervals below 0.5 ms do not count.
+    t += 400 * US;
+    b.on_arrival(t, false, true);
+    for ms in [8, 1, 7, 2, 6, 3, 5] {
+        t += ms * MS;
+        b.on_arrival(t, false, true);
+    }
+    assert_eq!(b.period_ns(hint), hint, "n = 7 < 8");
+    t += 4 * MS;
+    b.on_arrival(t, false, true);
+    // Sorted 1..=8 ms; element floor(8/2) = 4 is 5 ms.
+    assert_eq!(b.period_ns(hint), 5_000_000);
+    // Only the last 32 intervals count.
+    for _ in 0..32 {
+        t += 10 * MS;
+        b.on_arrival(t, false, true);
+    }
+    assert_eq!(b.period_ns(hint), 10_000_000);
+}
+
+#[test]
+fn arrival_clock_publishes_hint_until_eight_intervals() {
+    let mut a = Arr::new();
+    a.first(0);
+    assert_eq!(a.sh.load_burst(), (1_000_000, 1_000_000));
+    a.run(2 * MS, 7);
+    // 7 intervals (2 ms, then 1 ms): the period is still the hint.
+    assert_eq!(a.sh.load_burst(), (2_000_000, 1_000_000));
+    a.c.set_capture_block_frames(96);
+    a.run(20 * MS, 1);
+    // 8 intervals (2, 1 x 6, 12 ms): median 1 ms; observed is
+    // max(window 12 ms, hint 2 ms).
+    assert_eq!(a.sh.load_burst(), (12_000_000, 1_000_000));
+}
+
+// ---- PI loop --------------------------------------------------------------
+
+#[test]
+fn pi_gains_match_the_table() {
+    let a = pi_gains(Mode::Acquisition);
+    close(a.kp * 1e6, 4603.0, 0.5);
+    close(a.ki * 1e6, 8277.0, 0.5);
+    assert_eq!((a.clamp, a.slew, a.err_tau_s), (2000e-6, 20_000e-6, 0.0));
+    let t = pi_gains(Mode::Tracking);
+    close(t.kp * 1e6, 349.0, 0.05);
+    close(t.ki * 1e6, 21.15, 0.005);
+    assert_eq!((t.clamp, t.slew, t.err_tau_s), (500e-6, 8e-6, 1.0));
+}
+
+#[test]
+fn pi_update_order_and_anti_windup() {
+    let g = pi_gains(Mode::Acquisition);
+    // Unlimited: I' = I + Ki·e·T, δ = Kp·e + I'.
+    let mut l = PiLoop::new();
+    l.update(0.01, 0.01, 0.0, f64::INFINITY);
+    let i = g.ki * 0.01 * 0.01;
+    assert_eq!(l.integrator(), i);
+    assert_eq!(l.delta(), g.kp * 0.01 + i);
+    // Slew-limited (20000 ppm/s · 10 ms = 200 ppm): I does not accumulate.
+    let mut l = PiLoop::new();
+    l.update(0.1, 0.01, 0.0, f64::INFINITY);
+    assert_eq!(l.delta(), 200e-6);
+    assert_eq!(l.integrator(), 0.0);
+    // Clamped (2000 ppm): I does not accumulate.
+    let mut l = PiLoop::new();
+    l.start(Mode::Acquisition, 1990e-6);
+    l.update(10.0, 0.01, 0.0, f64::INFINITY);
+    assert_eq!(l.delta(), 2000e-6);
+    assert_eq!(l.integrator(), 1990e-6);
+    // Tracking: first-order error low-pass, τ = 1 s, from 0.
+    let mut l = PiLoop::new();
+    l.start(Mode::Tracking, 0.0);
+    l.update(1.0, 0.01, 0.0, f64::INFINITY);
+    assert_eq!(l.filtered_error(), 0.01 / 1.01);
+    // Non-finite error: nothing changes.
+    let before = l.clone();
+    assert!(!l.update(f64::NAN, 0.01, 0.0, 0.0));
+    assert_eq!(
+        (l.delta(), l.integrator()),
+        (before.delta(), before.integrator())
+    );
+}
+
+/// Runs `blocks` of zero error; returns the block index of the lock.
+fn run_to_lock(l: &mut PiLoop, d_hat: f64, sigma: f64, blocks: u32) -> Option<u32> {
+    (0..blocks).find(|_| l.update(0.0, 0.01, d_hat, sigma))
+}
+
+#[test]
+fn lock_criterion_hold_and_switch() {
+    let mut l = PiLoop::new();
+    l.start(Mode::Acquisition, 0.0);
+    let k = run_to_lock(&mut l, 100e-6, 0.0, 500).expect("locks");
+    // 0.5 s minimum, then a 0.5 s hold: the lock is at the 100th block.
+    assert!((98..=100).contains(&k), "lock at block {k}");
+    assert_eq!(l.mode(), Mode::Tracking);
+    assert_eq!((l.delta(), l.integrator()), (100e-6, 100e-6));
+    assert_eq!(l.filtered_error(), 0.0);
+
+    // d̂ is clamped to ±500 ppm at the switch.
+    let mut l = PiLoop::new();
+    run_to_lock(&mut l, -800e-6, 0.0, 500).expect("locks");
+    assert_eq!(l.delta(), -500e-6);
+
+    // The lock statistic must be ≤ 2.5 ppm.
+    let mut l = PiLoop::new();
+    assert_eq!(run_to_lock(&mut l, 0.0, 2.6e-6, 1000), None);
+    let mut l = PiLoop::new();
+    assert!(run_to_lock(&mut l, 0.0, 2.5e-6, 1000).is_some());
+
+    // An error average above 0.01 ms never locks.
+    let mut l = PiLoop::new();
+    assert!(!(0..1000).any(|_| l.update(0.02, 0.01, 0.0, 0.0)));
+}
+
+#[test]
+fn target_move_restarts_hold_and_average_but_not_the_minimum() {
+    let mut l = PiLoop::new();
+    for _ in 0..80 {
+        assert!(!l.update(0.0, 0.01, 0.0, 0.0));
+    }
+    let t_mode = l.time_in_mode_s();
+    assert!(l.hold_s() > 0.25);
+    l.target_moved();
+    assert_eq!((l.hold_s(), l.error_average()), (0.0, None));
+    assert_eq!(l.time_in_mode_s(), t_mode);
+    l.update(0.004, 0.01, 0.0, 0.0);
+    assert_eq!(l.error_average(), Some(0.004), "restarts from the next e");
+    let k = (0..200)
+        .find(|_| l.update(0.0, 0.01, 0.0, 0.0))
+        .expect("locks");
+    // The hold restarted at block 81; it needs 0.5 s more.
+    assert!((47..=50).contains(&k), "lock {k} blocks after the move");
+}
+
+#[test]
+fn reacquire_keeps_the_integrator() {
+    let mut l = PiLoop::new();
+    run_to_lock(&mut l, 50e-6, 0.0, 500).expect("locks");
+    l.update(0.5, 0.01, 50e-6, 0.0);
+    let (d, i) = (l.delta(), l.integrator());
+    l.reacquire();
+    assert_eq!(l.mode(), Mode::Acquisition);
+    assert_eq!((l.delta(), l.integrator()), (d, i));
+    assert_eq!((l.time_in_mode_s(), l.hold_s()), (0.0, 0.0));
+}
+
+// ---- Target ---------------------------------------------------------------
+
+#[test]
+fn required_frames_worked_examples() {
+    // 44.1 kHz in, 48 kHz out, 10 ms bursts, B = 480.
+    assert_eq!(
+        required_frames(10_000_000, 44_100, 48_000, 480, 32, None),
+        1050
+    );
+    // 48 kHz in and out, 10 ms bursts, B = 480.
+    assert_eq!(
+        required_frames(10_000_000, 48_000, 48_000, 480, 32, None),
+        1139
+    );
+    // 128-frame bursts (2.666 ms, as u32 ns), B = 128.
+    assert_eq!(
+        required_frames(2_666_666, 48_000, 48_000, 128, 32, None),
+        434
+    );
+    // Same, with target_latency_ms = 10.0.
+    assert_eq!(
+        required_frames(2_666_666, 48_000, 48_000, 128, 32, Some(10_000_000)),
+        480
+    );
+    // SPEC follow-up: a burst rounded *up* to whole ns (2_666_667) gives
+    // one frame more in burst_frames and plan_frames.
+    assert_eq!(
+        required_frames(2_666_667, 48_000, 48_000, 128, 32, None),
+        435
+    );
+    // A 200 ms latency floor is capped at 100 ms (4800 frames), which is
+    // above the floor (2400 + 611 + 48).
+    assert_eq!(
+        required_frames(50_000_000, 48_000, 48_000, 480, 32, Some(200_000_000)),
+        4800
+    );
+}
+
+#[test]
+fn fresh_head_examples_and_25_ms_bound() {
+    assert_eq!(fresh_head(10_000_000, 10_000_000, 48_000), (96, false));
+    assert_eq!(fresh_head(10_100_000, 10_000_000, 48_000), (96, false));
+    assert_eq!(fresh_head(12_000_000, 10_000_000, 48_000), (144, false));
+    // 1.5 × 1.1 ms excess = 1.65 ms is under the 2 ms floor;
+    // 1.5 × 1.4 = 2.1 → 2.25 ms.
+    assert_eq!(fresh_head(11_100_000, 10_000_000, 48_000), (96, false));
+    assert_eq!(fresh_head(11_400_000, 10_000_000, 48_000), (108, false));
+    // Size change: > 1.5 periods and > 5 ms over.
+    assert_eq!(fresh_head(25_000_000, 10_000_000, 48_000), (96, true));
+    assert!(!fresh_head(15_000_000, 10_000_000, 48_000).1);
+    // At 1 MHz, frames are µs: 2 ms ≤ head ≤ 25 ms for every pair ≤ 50 ms.
+    let (mut best, mut worst) = (u64::MAX, 0);
+    for o in (0..=50_000_000u32).step_by(125_000) {
+        for p in (0..=50_000_000u32).step_by(125_000) {
+            let h = fresh_head(o, p, 1_000_000).0;
+            best = best.min(h);
+            worst = worst.max(h);
+        }
+    }
+    assert_eq!((best, worst), (2_000, 25_000));
+}
+
+#[test]
+fn fresh_head_minimum_is_2_ms() {
+    // 64caf1: the minimum head is 2 ms (was 1 ms), at every rate.
+    assert_eq!(MIN_HEAD_NS, 2_000_000);
+    for (fs, frames) in [(44_100, 89), (48_000, 96), (96_000, 192), (192_000, 384)] {
+        assert_eq!(fresh_head(0, 0, fs), (frames, false), "{fs}");
+        assert_eq!(fresh_head(10_000_000, 10_000_000, fs).0, frames, "{fs}");
+    }
+    // The floor holds up to excess = 4/3 ms (1.5 × excess = 2 ms) and the
+    // next quarter starts one ns later.
+    assert_eq!(fresh_head(11_333_333, 10_000_000, 48_000).0, 96);
+    assert_eq!(fresh_head(11_333_334, 10_000_000, 48_000).0, 108);
+}
+
+#[test]
+fn worked_example_targets_with_the_2_ms_head() {
+    // §5.6.4 worked examples with a steady burst (observed = period, so
+    // excess = 0 and the head is the 2 ms minimum): the pre-lock target is
+    // required_frames + fresh.
+    let target = |burst: u32, fs_in: u32, b: u32, tl: Option<u64>| {
+        let req = required_frames(burst, fs_in, 48_000, b, 32, tl);
+        let (fresh, size_change) = fresh_head(burst, burst, fs_in);
+        let mut t = Target::default();
+        t.update(req, fresh, size_change, false, b, 48_000);
+        (fresh, t.frames())
+    };
+    assert_eq!(target(10_000_000, 44_100, 480, None), (89, 1050 + 89));
+    assert_eq!(target(10_000_000, 48_000, 480, None), (96, 1139 + 96));
+    assert_eq!(target(2_666_666, 48_000, 128, None), (96, 434 + 96));
+    assert_eq!(target(2_666_667, 48_000, 128, None), (96, 435 + 96));
+    assert_eq!(
+        target(2_666_666, 48_000, 128, Some(10_000_000)),
+        (96, 480 + 96)
+    );
+}
+
+#[test]
+fn target_before_lock_follows_required_and_only_grows_the_head() {
+    let mut t = Target::default();
+    let c = t.update(1000, 48, false, false, 480, 48_000);
+    assert_eq!(
+        (t.frames(), c),
+        (
+            1048,
+            TargetChange {
+                changed: true,
+                rose: false
+            }
+        )
+    );
+    t.update(1000, 96, false, false, 480, 48_000);
+    assert_eq!((t.frames(), t.held()), (1096, 96));
+    let c = t.update(1000, 48, false, false, 480, 48_000);
+    assert_eq!((t.frames(), c.changed), (1096, false));
+    t.update(900, 48, false, false, 480, 48_000);
+    assert_eq!((t.frames(), t.fall_frames()), (996, 0));
+}
+
+#[test]
+fn target_rise_after_lock() {
+    let mut t = Target::default();
+    t.update(1000, 96, false, false, 480, 48_000);
+    let mut u = t;
+    let c = t.update(1200, 48, false, true, 480, 48_000);
+    assert_eq!(
+        c,
+        TargetChange {
+            changed: true,
+            rose: true
+        }
+    );
+    assert_eq!((t.frames(), t.held()), (1296, 96));
+    // Across a burst-size change the head is the fresh one.
+    u.update(1200, 48, true, true, 480, 48_000);
+    assert_eq!((u.frames(), u.held()), (1248, 48));
+}
+
+#[test]
+fn target_falls_after_20_s() {
+    let mut t = Target::default();
+    t.update(1200, 96, false, false, 480, 48_000); // 1296, held 96
+    let mut blocks = 0;
+    loop {
+        blocks += 1;
+        let c = t.update(1000, 48, false, true, 480, 48_000);
+        if c.changed {
+            assert!(!c.rose);
+            break;
+        }
+        assert!(blocks < 5000);
+    }
+    assert_eq!(blocks, 2000, "20 s of 10 ms blocks");
+    assert_eq!((t.frames(), t.held(), t.fall_frames()), (1048, 48, 0));
+    // Inside the band (≤ 2 × max(held, fresh)) the timer restarts.
+    let mut t = Target::default();
+    t.update(1200, 96, false, false, 480, 48_000);
+    t.update(1000, 48, false, true, 480, 48_000);
+    assert_eq!(t.fall_frames(), 480);
+    t.update(1110, 48, false, true, 480, 48_000);
+    assert_eq!((t.fall_frames(), t.frames()), (0, 1296));
+}
+
+// ---- Slot clock -----------------------------------------------------------
+
+/// Render-side harness: 48 kHz in and out, B = 480 (10 ms), H = 32, burst
+/// word 10 ms / 10 ms. The arrival line is published each block so that
+/// `fill = target_frames (previous block) + off` at the block instant.
+/// `fs_in` and `b` may be changed; the arrival rate follows `fs_in`.
+struct Rig {
+    shared: ClockShared,
+    render: RenderDll,
+    clock: SlotClock,
+    r: u64,
+    phi: f64,
+    state: StreamState,
+    generation: Option<u32>,
+    fs_in: u32,
+    fs_out: u32,
+    b: u32,
+    /// Frames the consumer skipped after the block's step 4 (the
+    /// start-of-Streaming skip), reported to `post_block`.
+    skip: u64,
+    t_ns: u64,
+    y: u64,
+    drift: f64,
+    off: f64,
+    arrival_point: bool,
+    fade_latched: bool,
+    last_pre: Option<PreBlock>,
+}
+
+const B: u32 = 480;
+
+impl Rig {
+    fn new() -> Self {
+        let shared = ClockShared::new();
+        shared.publish_burst(10_000_000, 10_000_000);
+        Self {
+            shared,
+            render: RenderDll::new(48_000),
+            clock: SlotClock::new(48_000, None),
+            r: 100_000,
+            phi: 0.0,
+            state: StreamState::Priming,
+            generation: Some(1),
+            fs_in: 48_000,
+            fs_out: 48_000,
+            b: B,
+            skip: 0,
+            t_ns: 0,
+            y: 0,
+            drift: 0.0,
+            off: 0.0,
+            arrival_point: true,
+            fade_latched: false,
+            last_pre: None,
+        }
+    }
+
+    fn t(&self) -> u64 {
+        self.t_ns
+    }
+
+    fn input(&self) -> PreBlockInput {
+        PreBlockInput {
+            t_ns: self.t_ns,
+            y: self.y,
+            state: self.state,
+            generation: self.generation,
+            fs_in: self.fs_in,
+            b: self.b,
+            h: 32,
+            r: self.r,
+            phi: self.phi,
+        }
+    }
+
+    fn block(
+        &mut self,
+        after: StreamState,
+        cause: Option<Cause>,
+        rebuffered: bool,
+        final_pending: bool,
+    ) {
+        let (t, y) = (self.t_ns, self.y);
+        self.render.on_block(t, y);
+        let target = self.clock.target_frames() as f64;
+        self.shared.publish_dll(&DllSnapshot {
+            has_point: self.arrival_point,
+            p: self.r as f64 + target + self.off,
+            r: f64::from(self.fs_in) * (1.0 + self.drift),
+            t_p_ns: t,
+            sigma_r: 0.0,
+        });
+        let inp = self.input();
+        let pre = self.clock.pre_block(&self.shared, &self.render, &inp);
+        self.last_pre = Some(pre);
+        self.clock.post_block(&PostBlockInput {
+            after,
+            cause,
+            rebuffered,
+            r: self.r + self.skip,
+            phi: self.phi,
+            final_segment_pending: final_pending,
+            rebuffer_fade_latched: self.fade_latched,
+        });
+        self.state = after;
+        self.r += self.skip + u64::from(self.b);
+        self.skip = 0;
+        self.t_ns += u64::from(self.b) * 1_000_000_000 / u64::from(self.fs_out);
+        self.y += u64::from(self.b);
+    }
+
+    fn stream(&mut self, n: u32) {
+        for _ in 0..n {
+            self.block(StreamState::Streaming, None, false, false);
+        }
+    }
+
+    /// A Priming block (target computed), then the Priming exit.
+    fn prime(&mut self) {
+        self.state = StreamState::Priming;
+        self.block(StreamState::Priming, None, false, false);
+        self.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    }
+
+    fn lock(&mut self) {
+        self.prime();
+        for _ in 0..3000 {
+            if self.clock.locked_once() {
+                return;
+            }
+            self.stream(1);
+        }
+        panic!("no lock");
+    }
+
+    fn pre(&self) -> PreBlock {
+        self.last_pre.expect("a block ran")
+    }
+
+    /// Raises the burst estimate so the target rises (10 → 15 ms).
+    fn raise_burst(&self) {
+        self.shared.publish_burst(15_000_000, 10_000_000);
+    }
+}
+
+#[test]
+fn first_streaming_starts_in_acquisition_and_locks_to_d_hat() {
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.prime();
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert_eq!(g.clock.target_frames(), 1139 + 96);
+    assert!(g.pre().clocks_ready);
+    let mut blocks = 0;
+    while !g.clock.locked_once() {
+        g.stream(1);
+        blocks += 1;
+        assert!(blocks < 300);
+    }
+    assert!((95..=105).contains(&blocks), "lock after {blocks} blocks");
+    assert_eq!(g.clock.mode(), Mode::Tracking);
+    close(g.clock.delta_ppm(), 100.0, 1e-6);
+    // The lock block's δ is the next block's ratio (one-block δ lag).
+    let d = g.clock.delta();
+    g.stream(1);
+    assert_eq!(g.pre().rho, 1.0 + d);
+    assert_eq!(g.clock.rho(), g.pre().rho);
+    assert_eq!(g.clock.reacquires(), 0);
+    close(g.clock.fill_ms().unwrap(), g.clock.target_ms(), 1e-9);
+}
+
+#[test]
+fn lock_switch_clamps_to_500_ppm() {
+    let mut g = Rig::new();
+    g.drift = 800e-6;
+    g.lock();
+    close(g.clock.delta_ppm(), 500.0, 1e-9);
+}
+
+#[test]
+fn frozen_with_a_final_segment_or_without_a_point() {
+    let mut g = Rig::new();
+    g.off = 0.3;
+    g.prime();
+    g.stream(60);
+    let before = g.clock.pi().clone();
+    g.block(StreamState::Streaming, None, false, true);
+    let after = g.clock.pi();
+    assert_eq!(
+        (
+            after.delta(),
+            after.integrator(),
+            after.hold_s(),
+            after.time_in_mode_s()
+        ),
+        (
+            before.delta(),
+            before.integrator(),
+            before.hold_s(),
+            before.time_in_mode_s()
+        )
+    );
+    assert_eq!(
+        (after.error_average(), after.filtered_error(), after.mode()),
+        (
+            before.error_average(),
+            before.filtered_error(),
+            before.mode()
+        )
+    );
+    // No arrival point: frozen, no fill, not ready.
+    g.arrival_point = false;
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0 + before.delta(), "ρ from the held δ");
+    assert_eq!(g.clock.pi().delta(), before.delta());
+    assert_eq!(g.clock.pi().time_in_mode_s(), before.time_in_mode_s());
+    assert!(!g.pre().clocks_ready && g.pre().fill_frames.is_none());
+    // Concealing: frozen.
+    g.arrival_point = true;
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert_eq!(g.clock.pi().time_in_mode_s(), before.time_in_mode_s());
+    // Back in Streaming the loop updates again.
+    g.block(StreamState::Streaming, Some(Cause::Resumed), false, false);
+    assert!(g.clock.pi().time_in_mode_s() > before.time_in_mode_s());
+}
+
+#[test]
+fn clocks_ready_needs_both_points() {
+    let mut g = Rig::new();
+    g.arrival_point = false;
+    g.block(StreamState::Priming, None, false, false);
+    assert!(!g.pre().clocks_ready);
+    g.arrival_point = true;
+    g.block(StreamState::Priming, None, false, false);
+    assert!(g.pre().clocks_ready);
+    // Render DLL without a point (device reopened, no block yet).
+    let mut g = Rig::new();
+    let p = g.clock.pre_block(
+        &g.shared,
+        &g.render,
+        &PreBlockInput {
+            t_ns: 0,
+            y: 0,
+            state: StreamState::Priming,
+            generation: Some(1),
+            fs_in: 48_000,
+            b: B,
+            h: 32,
+            r: 0,
+            phi: 0.0,
+        },
+    );
+    assert!(!p.clocks_ready && p.fill_frames.is_none());
+    g.render.on_device_open(48_000);
+    assert!(!g.render.has_point());
+}
+
+#[test]
+fn reprime_after_lock_resumes_tracking_with_last_locked_trim() {
+    let mut g = Rig::new();
+    g.drift = 40e-6;
+    g.lock();
+    g.off = 2.0;
+    g.stream(50);
+    let i = g.clock.pi().integrator();
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.off = 0.0;
+    g.prime();
+    assert_eq!(g.clock.mode(), Mode::Tracking);
+    // δ = I = last locked trim, then this block's update ran.
+    let pi = g.clock.pi();
+    assert!((pi.integrator() - i).abs() < 1e-9);
+    assert_eq!(g.clock.reacquires(), 0);
+}
+
+#[test]
+fn reprime_before_lock_resumes_acquisition_with_last_trim() {
+    let mut g = Rig::new();
+    g.off = 3.0;
+    g.prime();
+    g.stream(20);
+    let d = g.clock.pi().delta();
+    assert!(d != 0.0);
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    // Zero error in the Primed block: its update leaves δ = I = last trim.
+    g.off = 0.0;
+    g.block(StreamState::Priming, None, false, false);
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    close(g.clock.pi().delta(), d, 1e-9);
+    close(g.clock.pi().integrator(), d, 1e-9);
+}
+
+#[test]
+fn target_rise_in_tracking_reacquires_with_i_kept() {
+    let mut g = Rig::new();
+    g.lock();
+    g.stream(10);
+    let i = g.clock.pi().integrator();
+    g.raise_burst();
+    g.off = 600.0; // fill - burst_frames ≥ W_low: no re-buffer
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(!g.pre().rebuffer);
+    assert_eq!(g.clock.reacquires(), 1);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert_eq!(g.clock.target_frames(), 1379 + 360);
+    // I was kept by the re-acquire; this block's update (a 12.5 ms error)
+    // is slew-limited, so anti-windup keeps it too.
+    assert_eq!(g.clock.pi().integrator(), i);
+    // Further changes while in acquisition only restart the hold.
+    g.off = 0.0;
+    g.shared.publish_burst(20_000_000, 10_000_000);
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.clock.reacquires(), 1);
+}
+
+#[test]
+fn rise_rebuffers_when_the_fill_is_short_and_never_before_lock() {
+    let mut g = Rig::new();
+    g.prime();
+    g.stream(5);
+    g.raise_burst();
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(!g.pre().rebuffer, "no re-buffer before the first lock");
+
+    let mut g = Rig::new();
+    g.lock();
+    g.raise_burst();
+    // fill ≈ 1235 < W_low + burst_frames = 611 + 720.
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    assert_eq!(g.clock.reacquires(), 0, "a re-buffer is not a re-acquire");
+    assert!(!g.clock.reacquire_pending());
+    // Resumes in tracking.
+    g.prime();
+    assert_eq!(g.clock.mode(), Mode::Tracking);
+
+    // Concealing: every rise re-buffers.
+    let mut g = Rig::new();
+    g.lock();
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.raise_burst();
+    g.off = 600.0;
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+}
+
+#[test]
+fn pending_reacquire_is_applied_at_the_next_streaming_update() {
+    // Streaming, frozen by a final segment.
+    let mut g = Rig::new();
+    g.lock();
+    g.raise_burst();
+    g.off = 600.0;
+    g.block(StreamState::Streaming, None, false, true);
+    assert!(g.clock.reacquire_pending());
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(!g.clock.reacquire_pending());
+    assert_eq!(
+        (g.clock.reacquires(), g.clock.mode()),
+        (1, Mode::Acquisition)
+    );
+
+    // Concealing, re-buffer blocked by a final segment: pending, applied
+    // when the stream resumes.
+    let mut g = Rig::new();
+    g.lock();
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.raise_burst();
+    g.block(StreamState::Concealing, None, false, true);
+    assert!(g.clock.reacquire_pending());
+    g.off = 600.0;
+    g.block(StreamState::Streaming, Some(Cause::Resumed), false, false);
+    assert_eq!(
+        (g.clock.reacquires(), g.clock.mode()),
+        (1, Mode::Acquisition)
+    );
+}
+
+#[test]
+fn pending_reacquire_is_cancelled_by_priming_or_idle() {
+    for after in [StreamState::Idle, StreamState::Priming] {
+        let mut g = Rig::new();
+        g.lock();
+        g.raise_burst();
+        g.off = 600.0;
+        g.block(StreamState::Streaming, None, false, true);
+        assert!(g.clock.reacquire_pending());
+        let cause = if after == StreamState::Idle {
+            Cause::EndOfStream
+        } else {
+            Cause::Reset
+        };
+        g.block(after, Some(cause), false, false);
+        assert!(!g.clock.reacquire_pending());
+        g.prime();
+        g.stream(5);
+        assert_eq!(g.clock.reacquires(), 0);
+        assert_eq!(g.clock.mode(), Mode::Tracking);
+    }
+}
+
+#[test]
+fn target_is_not_updated_while_idle() {
+    let mut g = Rig::new();
+    g.lock();
+    // Target falls only after 20 s; start the fall timer, then pause.
+    g.shared.publish_burst(3_000_000, 3_000_000);
+    g.stream(10);
+    let t = *g.clock.target();
+    assert!(t.fall_frames() > 0);
+    g.block(StreamState::Idle, Some(Cause::EndOfStream), false, false);
+    // The Idle block itself was still Streaming at step 3.
+    let t = *g.clock.target();
+    g.raise_burst();
+    for _ in 0..3000 {
+        g.block(StreamState::Idle, None, false, false);
+    }
+    assert_eq!(*g.clock.target(), t, "target, held and fall timer kept");
+}
+
+#[test]
+fn new_generation_clears_target_and_lock() {
+    let mut g = Rig::new();
+    g.drift = 60e-6;
+    g.lock();
+    g.raise_burst();
+    g.stream(1);
+    assert!(g.clock.locked_once());
+    assert!(g.clock.delta() != 0.0);
+    g.generation = Some(2);
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0, "δ = 0 for a new generation");
+    assert!(!g.clock.locked_once());
+    assert_eq!(g.clock.target().held(), 360, "held restarted from 0");
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert_eq!(g.clock.pi().integrator(), 0.0);
+}
+
+#[test]
+fn device_open_restarts_the_loop_as_first_streaming() {
+    // While Streaming: the loop restarts (acquisition, δ = I = 0, not
+    // locked), ρ = ρ_nom at once, and the next Start of Streaming is a
+    // first one even though the slot was streaming (§5.6.2).
+    let mut g = Rig::new();
+    g.drift = 60e-6;
+    g.lock();
+    g.stream(5);
+    let target = g.clock.target_frames();
+    g.clock.on_device_open(48_000);
+    g.render.on_device_open(48_000);
+    assert_eq!((g.clock.mode(), g.clock.delta()), (Mode::Acquisition, 0.0));
+    assert_eq!(g.clock.rho(), 1.0);
+    assert!(!g.clock.locked_once());
+    assert_eq!(g.clock.target_frames(), target, "target kept");
+    // A consumer that kept streaming (no re-prime) moves δ; the next
+    // Start of Streaming still starts from δ = I = 0.
+    g.off = 2.0;
+    g.stream(3);
+    assert!(g.clock.delta() != 0.0);
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.off = 0.0;
+    g.prime();
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert_eq!((g.clock.delta(), g.clock.pi().integrator()), (0.0, 0.0));
+
+    // While Priming: the next Start of Streaming is a first one.
+    let mut g = Rig::new();
+    g.drift = 60e-6;
+    g.lock();
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.clock.on_device_open(48_000);
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0, "δ = 0 after the reopen");
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert!(g.clock.pi().delta().abs() < 300e-6, "started from 0");
+    assert!(g.clock.pi().integrator().abs() < 1e-6);
+}
+
+#[test]
+fn device_open_at_a_new_fs_out() {
+    // 48 kHz in; the device reopens at 96 kHz out while Streaming. The
+    // consumer re-primes the slot (PlcCore::on_device_open).
+    let mut g = Rig::new();
+    g.drift = 60e-6;
+    g.lock();
+    g.stream(5);
+    assert!(g.clock.delta() != 0.0);
+    let held = g.clock.target().held();
+    g.fs_out = 96_000;
+    g.render.on_device_open(96_000);
+    g.clock.on_device_open(96_000);
+    assert_eq!(g.clock.rho(), 0.5, "ρ_nom of the new rates, δ = 0");
+    g.state = StreamState::Priming;
+    g.block(StreamState::Priming, None, false, false);
+    // ρ_nom, δ = 0; the pre-lock target uses the new fs_out (render
+    // period 5 ms, W_low at 96 kHz out).
+    assert_eq!(g.pre().rho, 0.5);
+    let (fresh, _) = fresh_head(10_000_000, 10_000_000, 48_000);
+    assert_eq!(
+        g.clock.target_frames(),
+        required_frames(10_000_000, 48_000, 96_000, B, 32, None) + held.max(fresh)
+    );
+    assert_ne!(
+        required_frames(10_000_000, 48_000, 96_000, B, 32, None),
+        required_frames(10_000_000, 48_000, 48_000, B, 32, None)
+    );
+    // The Primed block: first Start of Streaming, T_block = 480/96000.
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert_eq!(g.clock.pi().time_in_mode_s(), 0.005);
+    // ρ follows the new ρ_nom with the trim of the Primed block.
+    let d = g.clock.delta();
+    g.stream(1);
+    assert_eq!(g.pre().rho, 0.5 * (1.0 + d));
+}
+#[test]
+fn non_finite_inputs_leave_rho_nominal() {
+    let mut g = Rig::new();
+    g.phi = f64::NAN;
+    g.prime();
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.pre().rho, 1.0);
+    assert!(g.pre().fill_frames.is_none());
+    assert_eq!(g.clock.pi().delta(), 0.0);
+    // A non-finite published line counts as no point.
+    let mut g = Rig::new();
+    g.prime();
+    g.shared.publish_dll(&DllSnapshot {
+        has_point: true,
+        p: f64::NAN,
+        r: 48_000.0,
+        t_p_ns: 0,
+        sigma_r: 0.0,
+    });
+    let p = g.clock.pre_block(
+        &g.shared,
+        &g.render,
+        &PreBlockInput {
+            t_ns: g.t(),
+            y: g.y,
+            state: StreamState::Streaming,
+            generation: Some(1),
+            fs_in: 48_000,
+            b: B,
+            h: 32,
+            r: g.r,
+            phi: 0.0,
+        },
+    );
+    assert!(!p.clocks_ready);
+    // Unusable rates never give a NaN ratio.
+    assert_eq!(ratio(0, 48_000, 0.0), 1.0);
+    assert_eq!(ratio(48_000, 0, 0.0), 1.0);
+    assert_eq!(ratio(44_100, 48_000, f64::NAN), 44_100.0 / 48_000.0);
+    assert_eq!(ratio(48_000, 48_000, -2.0), 1.0);
+}
+
+#[test]
+fn idle_rephase_does_not_feed_the_pause_to_s() {
+    // 1 ms spacing, then a 5 s pause and an Idle start: the provisional
+    // phase point resets the spacing reference, so S never sees the pause.
+    let mut a = Arr::new();
+    a.first(0);
+    a.run(MS, 300);
+    let s0 = a.dll().spacing_s().expect("S");
+    close(s0, 0.001, 1e-4);
+    a.send(D {
+        idle: true,
+        ..D::start(5300 * MS, 7)
+    });
+    assert_eq!(a.action(), Some(TimelineAction::Rephase));
+    a.run(5301 * MS, 50);
+    assert!(a.dll().has_point());
+    let s = a.dll().spacing_s().expect("S");
+    close(s, 0.001, 1e-4);
+}
+
+#[test]
+fn slot_clock_rho_before_and_at_the_first_block() {
+    let c = SlotClock::new(48_000, None);
+    assert_eq!((c.rho(), c.delta()), (1.0, 0.0));
+    let mut g = Rig::new();
+    g.fs_in = 44_100;
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.pre().rho, 44_100.0 / 48_000.0);
+}
+
+#[test]
+fn primed_block_errs_at_the_post_skip_position() {
+    // Fill 500 frames above the target at step 4; the consumer skips them
+    // (prime_skip), so the Primed block's PI error is 0.
+    let mut g = Rig::new();
+    g.block(StreamState::Priming, None, false, false);
+    g.off = 500.0;
+    g.skip = 500;
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    close(
+        g.pre().fill_frames.unwrap(),
+        g.clock.target_frames() as f64 + 500.0,
+        0.0,
+    );
+    assert_eq!(g.clock.fill_ms(), Some(g.clock.target_ms()));
+    assert_eq!(g.clock.pi().error_average(), Some(0.0));
+    assert_eq!((g.clock.delta(), g.clock.pi().integrator()), (0.0, 0.0));
+}
+
+#[test]
+fn target_change_restarts_hold_and_reacquire_restarts_the_average() {
+    // Before lock: a change restarts the hold (the same block's update
+    // then adds one T_block).
+    let mut g = Rig::new();
+    g.prime();
+    g.stream(80);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    assert!(g.clock.pi().hold_s() > 0.25);
+    g.raise_burst();
+    // Fill on the new target (1379 + 360), so the criterion still holds.
+    g.off = (1379 + 360 - 1235) as f64;
+    g.stream(1);
+    assert_eq!(g.clock.target_frames(), 1379 + 360);
+    assert_eq!(g.clock.pi().hold_s(), 0.01);
+
+    // After lock: a re-acquire restarts the hold and ē, which restarts
+    // from this block's e.
+    let mut g = Rig::new();
+    g.lock();
+    g.stream(10);
+    g.raise_burst();
+    g.off = 600.0;
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.clock.reacquires(), 1);
+    let e = g.clock.fill_ms().unwrap() - g.clock.target_ms();
+    // fill = 1235 + 600, target 1379 + 360: e = 96 frames.
+    close(e, 2.0, 1e-9);
+    assert_eq!(g.clock.pi().error_average(), Some(e));
+    assert_eq!(g.clock.pi().hold_s(), 0.0);
+}
+
+#[test]
+fn latched_rebuffer_fade_has_no_reacquire_effect() {
+    // B = 48 at 48 kHz: the re-buffer fade (F = 96) spans blocks that are
+    // still Streaming, with `rebuffered` false.
+    let mut g = Rig::new();
+    g.b = 48;
+    g.lock();
+    g.stream(10);
+    g.raise_burst();
+    // The rise block: PlcCore latches the re-buffer fade.
+    g.fade_latched = true;
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(g.pre().rebuffer);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+    assert!(!g.clock.reacquire_pending());
+    // Another change while the fade is still latched.
+    let t = g.clock.target_frames();
+    g.shared.publish_burst(30_000_000, 10_000_000);
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(g.pre().target_frames > t);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+    assert!(!g.clock.reacquire_pending());
+    // The fade ends: Priming, then the re-prime resumes in tracking.
+    g.fade_latched = false;
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    g.prime();
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+}
+
+#[test]
+fn pending_reacquire_is_not_applied_in_a_latched_rebuffer_fade() {
+    // B = 48: a re-acquire left pending by a frozen block (no arrival
+    // point) must not be applied or counted while a re-buffer fade is
+    // latched; the fade ends in Priming, which cancels it.
+    let mut g = Rig::new();
+    g.b = 48;
+    g.lock();
+    g.stream(10);
+    g.arrival_point = false;
+    g.raise_burst();
+    g.block(StreamState::Streaming, None, false, false);
+    assert!(g.clock.reacquire_pending());
+    g.arrival_point = true;
+    g.shared.publish_burst(30_000_000, 10_000_000);
+    g.fade_latched = true;
+    for _ in 0..2 {
+        g.block(StreamState::Streaming, None, false, false);
+        assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+        assert!(g.clock.reacquire_pending());
+    }
+    g.fade_latched = false;
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(!g.clock.reacquire_pending());
+    g.prime();
+    g.stream(5);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+}
+
+#[test]
+fn fs_in_rebind_exit_block_uses_the_new_rho_nom() {
+    // Locked at 48 kHz in and out; a Reset rebinds to 96 kHz while
+    // Streaming (fade, then Priming in that block). The Priming exit is
+    // the next block, which renders at 2·(1 + δ).
+    let mut g = Rig::new();
+    g.drift = 60e-6;
+    g.lock();
+    g.stream(5);
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    let d = g.clock.delta();
+    assert!(d != 0.0);
+    g.fs_in = 96_000;
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert_eq!(g.pre().rho, 2.0 * (1.0 + d));
+    assert_eq!(g.clock.rho(), 2.0 * (1.0 + d));
+    assert!(g.clock.locked_once(), "lock kept");
+}
+
+#[test]
+fn fs_in_change_clears_the_target_at_the_first_update_at_the_new_rate() {
+    // Locked at 48 kHz with 12/10 ms bursts (held 144). EndOfStream, then
+    // in Idle a Reset at 96 kHz and another EndOfStream: Idle blocks at
+    // 96 kHz skip the update. The next Reset primes at 96 kHz; that
+    // block's update clears the target state and rebuilds it with the
+    // after-lock rise rule, with no loop effect.
+    let mut g = Rig::new();
+    g.shared.publish_burst(12_000_000, 10_000_000);
+    g.lock();
+    g.stream(5);
+    assert_eq!(g.clock.target().held(), 144);
+    g.block(StreamState::Idle, Some(Cause::EndOfStream), false, false);
+    g.block(StreamState::Idle, Some(Cause::EndOfStream), false, false);
+    g.fs_in = 96_000;
+    g.shared.publish_burst(10_000_000, 10_000_000);
+    for _ in 0..5 {
+        g.block(StreamState::Idle, None, false, false);
+    }
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    let before = *g.clock.target();
+    assert_eq!(before.held(), 144, "not updated while Idle");
+    g.block(StreamState::Priming, None, false, false);
+    let (fresh, _) = fresh_head(10_000_000, 10_000_000, 96_000);
+    assert_eq!(fresh, 192);
+    let t = *g.clock.target();
+    assert_eq!(t.held(), fresh);
+    assert_eq!(
+        t.frames(),
+        required_frames(10_000_000, 96_000, 48_000, B, 32, None) + fresh
+    );
+    assert_eq!(t.fall_frames(), 0);
+    assert!(g.clock.locked_once(), "lock kept");
+    assert!(!g.pre().rebuffer);
+    assert_eq!((g.clock.reacquires(), g.clock.mode()), (0, Mode::Tracking));
+    // Later updates at the same fs_in do not clear it again.
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(*g.clock.target(), t);
+}
+
+// ---- Publication ------------------------------------------------------------
+
+#[test]
+fn seqlock_two_threads_never_tear() {
+    let sh = Arc::new(ClockShared::new());
+    let done = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let sh = Arc::clone(&sh);
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            for k in 1..=300_000u64 {
+                let x = k as f64;
+                sh.publish_dll(&DllSnapshot {
+                    has_point: k % 2 == 1,
+                    p: x,
+                    r: x + 0.5,
+                    t_p_ns: k,
+                    sigma_r: -x,
+                });
+            }
+            done.store(true, Ordering::Release);
+        })
+    };
+    let (mut ok, mut misses, mut last) = (0u64, 0u64, 0u64);
+    loop {
+        let finished = done.load(Ordering::Acquire);
+        match sh.read_dll() {
+            Some(s) => {
+                let k = s.t_p_ns;
+                if k != 0 {
+                    let x = k as f64;
+                    assert_eq!((s.p, s.r, s.sigma_r), (x, x + 0.5, -x), "torn at {k}");
+                    assert_eq!(s.has_point, k % 2 == 1, "torn at {k}");
+                }
+                assert!(k >= last, "went backwards");
+                last = k;
+                ok += 1;
+            }
+            None => misses += 1,
+        }
+        if finished {
+            break;
+        }
+    }
+    writer.join().unwrap();
+    assert_eq!(sh.read_dll().map(|s| s.t_p_ns), Some(300_000));
+    assert!(ok > 0, "reads: {ok}, misses: {misses}");
+}
+
+#[test]
+fn seqlock_reader_is_bounded_and_keeps_the_previous_snapshot() {
+    let mut g = Rig::new();
+    g.prime();
+    assert!(g.pre().clocks_ready);
+    let snap = g.clock.arrival_snapshot();
+    // A writer stuck mid-write (odd sequence): the reader gives up after
+    // 1 + SEQLOCK_RETRIES attempts.
+    g.shared.seq.store(101, Ordering::Relaxed);
+    assert_eq!(g.shared.read_dll(), None);
+    let p = g.clock.pre_block(
+        &g.shared,
+        &g.render,
+        &PreBlockInput {
+            t_ns: g.t(),
+            y: g.y,
+            state: StreamState::Streaming,
+            generation: Some(1),
+            fs_in: 48_000,
+            b: B,
+            h: 32,
+            r: g.r,
+            phi: 0.0,
+        },
+    );
+    assert!(p.clocks_ready);
+    assert_eq!(g.clock.arrival_snapshot(), snap);
+}
+
+#[test]
+fn w_low_delta_margin_uses_the_acquisition_clamp() {
+    // SPEC §5.5.1: the W_low margin is sized for the largest trim, the
+    // acquisition clamp (tracking's 500 ppm is smaller).
+    let ppm = (ACQ_CLAMP.max(TRK_CLAMP) * 1e6).round() as u32;
+    assert_eq!(ppm, crate::plc::W_LOW_DELTA_MAX_PPM);
+}

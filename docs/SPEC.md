@@ -1,0 +1,3408 @@
+# lanmixer — Technical Specification
+
+Status: **v1** (Skald story `d28b0b`). This document supersedes the
+preliminary spec in story `d10f08`. It folds in every amendment in
+`docs/PLAN.md` §6, the PLAN §6 numeric thresholds, and the Gate 1 decisions
+recorded on `d28b0b`. Appendix A maps each amendment to the section that
+implements it. Appendix B lists the values that depend on spikes and are
+not yet decided.
+
+Section numbers 1–9 match the preliminary spec. PLAN cites SPEC §5, §7 and
+§8 by number, so these numbers are stable.
+
+### Conventions
+
+* **MUST**, **MUST NOT**, **SHOULD**, **MAY** are used as in RFC 2119.
+* `TBD (spike Sx)` marks a value that spike Sx (PLAN §7) decides. Code MUST
+  NOT hard-code a guess for such a value without a `TODO(Sx)` comment, and
+  SPEC.md is updated when the spike reports.
+* *Provisional* marks a choice this document makes to close a gap that
+  PLAN and the Gate 1 decisions do not settle. Every provisional choice is
+  listed in Appendix B. Implement it as written; it can change only by a
+  SPEC update. Choices that were raised as questions Q1–Q4 on `d28b0b` and
+  answered are recorded as *Ruled (Qn)* and are normative.
+* Rates are in Hz and durations in ms unless a unit is stated. "Frame"
+  means one sample per channel. `round(x)` rounds half away from zero.
+  `ceil` and `floor` are the usual integer functions.
+* Multi-byte fields on the UDP wire are **little-endian**. The TCP length
+  prefix is **big-endian**.
+* `fs_in` is a client stream's sample rate. `fs_out` is the server output
+  device's sample rate.
+
+---
+
+## 1. System Overview
+
+`lanmixer` is a **single Rust executable** whose role (`server` or `client`)
+is set by a TOML configuration file (`lanmixer.toml`, §3). It streams
+uncompressed audio over a **10 GbE Ethernet LAN** from several machines into
+one central Windows host connected to a USB DAC.
+
+### 1.1 Target Topology
+
+| Node | OS | Role | Audio subsystem |
+| :--- | :--- | :--- | :--- |
+| **Computer A** | Windows | **Server** (always-on hub and mixer) | WASAPI shared mode (`IAudioClient3`) → USB DAC → speakers |
+| **Computer B** | macOS 14.2+ | Client | CoreAudio Process Tap (`AudioHardwareCreateProcessTap`) |
+| **Computer C** | Windows | Client | WASAPI loopback capture plus a silent render keepalive |
+| **Computer D** | Linux | Client | PipeWire virtual sink (`libpipewire`) |
+
+### 1.2 Core Engineering Goals
+
+1. **Lossless uncompressed transport.** Clients send raw interleaved
+   32-bit float PCM (`f32` LE) over UDP. There is no codec and no lossy
+   compression. Samples are exact **on the wire only**. On the server,
+   sanitization (§5.2), ASRC (§5.7), gain (§5.8) and the limiter (§5.9)
+   change them before output.
+2. **Latency headline: lanmixer adds ≤ N ms over local playback**, where
+   **N = 40 ms**. N is a computed design bound for the reference setup
+   (48 kHz, capture and render engine periods ≤ 10 ms, wired LAN), derived
+   below. The M2 latency tool (story `1a0079`) and the C → A soak
+   (`7793e1`) confirm, tighten or revise it. "Added latency" is measured
+   as in §7 (M2): the end-to-end latency from a client's capture point to
+   the DAC output, minus the latency of playing the same signal locally
+   on Computer A through the same device. The per-client buffer target is
+   adaptive (§5.6.4).
+3. **Glitch-free multi-clock operation.** Computer A's output device is the
+   only master clock. Each client stream has its own jitter buffer and a
+   continuous asynchronous sample-rate converter (ASRC). A timestamp-based
+   clock-recovery loop (§5.6) drives each ASRC. Together they absorb crystal
+   drift (±10–100 ppm typical) and sample-rate mismatch without clicks or
+   audible pitch artifacts.
+4. **Real-time safety.** Audio threads do **no allocation, no locks and no
+   unbounded blocking** (§5.1).
+5. **Single binary.** One `lanmixer` binary per OS, configured by
+   `lanmixer.toml`, with CLI helpers (§3.1). On macOS, whether the binary
+   must ship inside a `.app` bundle is `TBD (spike S2)` (§6.4).
+
+**Derivation of N (OI-1).** N is computed from the S1 measurements
+(`f69926` on hw:win-a, `9ccfe2` on hw:win-c) and the §5.5.1 and §5.6.4
+formulas, not measured end to end. Added latency is taken as capture
+delivery + jitter-buffer residency + network:
+
+* capture delivery ≤ one loopback period: 10 ms on C (480 frames, §6.2);
+* residency = `target_frames` (§5.6.4) with `H = 32`, the `δ` margin `M`
+  of `W_low` (§5.5.1) and the 2 ms minimum head (`period_ms` = 10 ms, so
+  the head is 2 ms in every row below);
+* network: a 1 ms allowance;
+* render path: 0, because lanmixer and local playback on A go through the
+  same engine and device.
+
+At 48 kHz in and out, computed exactly:
+
+| Render period `B` | `observed_burst_ms` | `W_low` | `required_frames` | `target_frames` | Added latency |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 336 (7 ms, A's minimum) | 10 (C's packet period) | 432 + 2 + 32 = 466 | max(912, 480 + 466 + 48) = 994 | 994 + 96 = 1090 (22.71 ms) | 10 + 22.71 + 1 = **33.71 ms** |
+| 336 | 10.816 (C's largest host-side inter-packet interval) | 466 | max(952, 520 + 466 + 48) = 1034 | 1034 + 96 = 1130 (23.54 ms) | 10 + 23.54 + 1 = **34.54 ms** |
+| 480 (10 ms, fallback and C-like engines) | 10 | 576 + 3 + 32 = 611 | max(1056, 480 + 611 + 48) = 1139 | 1139 + 96 = 1235 (25.73 ms) | 10 + 25.73 + 1 = **36.73 ms** |
+| 480 | 10.816 | 611 | max(1096, 520 + 611 + 48) = 1179 | 1179 + 96 = 1275 (26.56 ms) | 10 + 26.56 + 1 = **37.56 ms** |
+
+With these assumptions the bound holds while the server-side
+`observed_burst_ms` stays at or below 12.0 ms at `B` = 480, or 13.2 ms at
+`B` = 336 (above 11.33 ms the head grows with the excess, §5.6.4).
+A's dry-run loopback showed host-side maxima of 12.9 and 13.1 ms
+(`f69926`), above the `B` = 480 limit.
+Unmeasured assumptions: the render path is 0; the network adds at most
+1 ms; the server-side `observed_burst_ms` for C → A was not measured (S1
+measured host-side packet intervals on C only); the S1 runs were made
+without CPU or network load. The M2 latency tool (`1a0079`) and the soak
+(`7793e1`) confirm, tighten or revise N.
+
+### 1.3 Trust Model (amendment 15)
+
+lanmixer v1 assumes a **trusted LAN**. Every host that can reach the
+server's `bind_ip` is assumed to be non-malicious. v1 has no authentication
+and no encryption. Within that model, the server still defends against
+accidents, stale sessions and resource exhaustion:
+
+* `session_id` is random (§4.A.4). `client_id` is bounds-checked. A UDP
+  datagram's source IP MUST equal the IP of its session's TCP control peer.
+  The port is not checked.
+* Control frames are capped at 4 KiB. Reads time out. The number of
+  connections that have not yet sent `client_hello` is capped, at most one
+  admission per slot is parked after a `replaced`, and closing connections
+  are capped (§4.A.5, §4.A.6).
+* Sockets bind only to the configured `bind_ip` and never to the
+  unspecified address (§3).
+* The M5 local HTTP API checks `Host` and `Origin` and accepts only JSON
+  bodies, which defends against CSRF and DNS rebinding (§7, M5).
+* PSK/HMAC authentication of control and audio is post-1.0 (story
+  `fe8f85`). *Placeholder:* not specified in v1.
+
+### 1.4 Non-goals for v1
+
+No compression; no authentication or encryption; IPv6 (§3.3); WASAPI exclusive mode; more than 2 channels per client stream;
+a timer-clocked silence or heartbeat fallback on the audio path (§6.2).
+
+---
+
+## 2. Cargo Workspace Architecture
+
+The layout below is normative. It matches the workspace skeleton (story
+`2c441c`). Later stories MAY add private submodules under these modules.
+They MUST NOT add crates or top-level modules without updating this
+section.
+
+* Virtual workspace: root `Cargo.toml` has `members = ["crates/*"]`,
+  edition 2024, `rust-version = "1.100"`, license MIT.
+* There is no workspace-level test directory, because a virtual manifest
+  has no package to own one. Integration tests live in
+  `crates/lanmixer/tests/` (amendment 16). The §7 M1 item 5 simulations
+  (`clock_sim`, `pipeline_sim`) live in `crates/lanmixer-dsp/tests/`.
+
+```text
+lanmixer/
+├── Cargo.toml                    # virtual manifest: members = ["crates/*"],
+│                                 # [workspace.dependencies], [workspace.lints]
+├── rust-toolchain.toml           # channel = workspace rust-version (1.100)
+├── rustfmt.toml, deny.toml
+├── LICENSE                       # MIT
+├── config/
+│   ├── server.example.toml       # created by story f504a9; MUST equal §3.4
+│   └── client.example.toml       # created by story f504a9; MUST equal §3.5
+├── docs/
+│   ├── PLAN.md
+│   ├── SPEC.md                   # this document
+│   └── design/clock-asrc.md      # spike S4 design note
+├── fuzz/                         # cargo-fuzz; not a workspace member
+│   ├── fuzz_targets/             # UDP header decode, control-frame decoder
+│   └── seeds/                    # committed seeds (fuzz/corpus/ is gitignored)
+├── spikes/                       # throwaway spike crates; not workspace members
+└── crates/
+    ├── lanmixer-protocol/        # wire protocol; unsafe_code = "forbid"
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── packet.rs         # 24-byte UDP header codec, wrapping deltas,
+    │       │                     # packetizer (§4.B.6)
+    │       ├── control.rs        # length-prefixed JSON control messages,
+    │       │                     # incremental decoder (§4.A)
+    │       └── discovery.rs      # NIC-pinned mDNS (M5; placeholder)
+    ├── lanmixer-dsp/             # pure, deterministic, no I/O; unsafe_code = "forbid"
+    │   ├── tests/                # clock_sim, clock_sim_startup, pipeline_sim (§7, M1 item 5);
+    │   │                         # render_continuity.rs (TH-11 to TH-14)
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── ringbuf.rs        # SPSC stereo-frame ring + event queue wrapper (§5.3.2)
+    │       ├── telemetry.rs      # lock-free telemetry words and snapshots (§5.12)
+    │       ├── ingest.rs         # network-thread stream ingest + sanitize (§5.4)
+    │       ├── slot.rs           # slot state machine, generation counters (§5.3)
+    │       ├── plc.rs            # consumer-side concealment and fades (§5.5)
+    │       ├── render.rs         # per-slot render path: ring, PLC, clock, ASRC (§5.5)
+    │       ├── mixer.rs          # server mixer: per-block loop over slots, bus (§5.5, §5.8, §5.9)
+    │       ├── clock.rs          # timestamp DLLs + PI trim controller (§5.6)
+    │       ├── asrc.rs           # polyphase windowed-sinc resampler (§5.7)
+    │       ├── channel.rs        # per-client strip: gain, mute, pan, meters (§5.8)
+    │       └── limiter.rs        # bus sum, master gain, sample-peak limiter (§5.9)
+    ├── lanmixer-audio/           # platform traits, OS backends, mock
+    │   └── src/
+    │       ├── lib.rs            # AudioCapture / AudioPlayback / DeviceInfo traits
+    │       ├── denormals.rs      # FTZ/DAZ for the calling thread (§5.2)
+    │       ├── mock.rs           # seeded oscillator, drift/jitter, virtual clock,
+    │       │                     # WAV-file playback sink (§3.6)
+    │       ├── win_playback.rs   # cfg(target_os = "windows"): WASAPI render (§6.1)
+    │       ├── win_capture.rs    # cfg(target_os = "windows"): loopback (§6.2)
+    │       ├── macos_capture.rs  # cfg(target_os = "macos"): Process Tap (§6.4)
+    │       └── linux_capture.rs  # cfg(target_os = "linux"): PipeWire sink (§6.3)
+    ├── lanmixer/                 # lib + bin
+    │   ├── src/
+    │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
+    │   │   ├── lib.rs            # declares config, server, client
+    │   │   ├── config.rs         # TOML schema + validation (§3)
+    │   │   ├── server/
+    │   │   │   ├── mod.rs        # declares the server modules
+    │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
+    │   │   │   ├── runtime/
+    │   │   │   │   ├── control.rs# control thread: TCP I/O, slot polls, 1 Hz summary
+    │   │   │   │   └── net.rs    # network receive thread (§4.D, §5.4)
+    │   │   │   ├── session.rs    # sans-I/O control-session manager (§4.A.5, §4.A.6)
+    │   │   │   ├── render_host.rs# device runtime around the mixer (§5.3.4, §6.1)
+    │   │   │   ├── telemetry.rs  # 1 Hz summary line (§5.12)
+    │   │   │   ├── mixer_state.rs# lock-free commands/telemetry between threads
+    │   │   │   └── control_api.rs# M5 local HTTP/WS API (placeholder)
+    │   │   └── client/
+    │   │       ├── mod.rs        # connect/reconnect, capture ring → sender thread
+    │   │       ├── capture.rs    # SPSC capture ring (§6.5)
+    │   │       ├── sender.rs     # packetize and send UDP (§4.B.6)
+    │   │       ├── session.rs    # control session: hello, welcome, ping, backoff (§4.A.5)
+    │   │       └── uuid.rs       # random v4 `client_uuid`
+    │   └── tests/                # integration tests (§7, M1)
+    └── lanmixer-testkit/         # dev-only (publish = false), used as a dev-dependency
+        └── src/
+            ├── lib.rs            # declares no_alloc, analysis
+            ├── no_alloc.rs       # allocation-detecting test harness
+            └── analysis.rs       # windowed FFT, THD+N, tone generators, alias measurement
+```
+
+Lint and safety rules for each crate are in PLAN §4. Setting FTZ/DAZ
+(§5.2) needs `unsafe` (`core::arch::asm!`). It lives in `lanmixer-audio`
+(`denormals`), called by the render host's callback wrapper at the top of
+every device callback (§5.2). `lanmixer-dsp` stays `forbid(unsafe_code)`.
+
+---
+
+## 3. Unified Configuration Schema (`lanmixer.toml`)
+
+### 3.1 CLI and file lookup
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--config <path>` | Use this file. If it is missing or unreadable, the program exits with an error. |
+| `--validate-config` | Load and validate the config, print `ok` or the errors, then exit. |
+| `--list-devices` | List the audio devices relevant to the role, then exit. M1 ships a stub that prints "not supported on this platform/backend". |
+| `--version`, `--help` | Standard `clap` behaviour. |
+
+Lookup when `--config` is absent: `./lanmixer.toml`, then the OS config
+directory: `%APPDATA%\lanmixer\lanmixer.toml` on Windows,
+`~/Library/Application Support/lanmixer/lanmixer.toml` on macOS, and
+`$XDG_CONFIG_HOME/lanmixer/lanmixer.toml` on Linux (falling back to
+`~/.config/...`). The first file that exists is used. If none exists, the
+program exits with an error that lists the paths it tried.
+
+Exit codes: `0` success; `2` invalid config or CLI usage (`clap` already
+uses 2 for usage errors); `1` runtime failure.
+
+### 3.2 Validation rules
+
+* Every table uses `deny_unknown_fields`. An unknown key is an error.
+* `role = "server"` requires `[server]` and forbids `[client]`.
+  `role = "client"` requires `[client]` and forbids `[server]`. Role-only
+  keys in `[network]` follow the "Role" column below. A key that belongs to
+  the other role is an error.
+* Every error message names the full key path (for example
+  `server.max_clients: 40 is out of range 1..=16`). Validation reports all
+  errors it finds, not just the first.
+* Config parsing and validation MUST NOT `unwrap()` or `expect()` on input.
+* **Values are rejected, never clamped.** A value outside its range is a
+  validation error; it is not clamped into range. This includes the saved
+  strip defaults `server.clients.<name>.gain_db` and `.pan`: an
+  out-of-range or non-finite value (TOML `nan`, `inf`) fails config load
+  with the key path. Admission (§5.3.4) validates the defaults again
+  before publishing them, as a backstop, but a config that loaded never
+  fails that check. If it did, the session is admitted with the neutral
+  strip (the one used when the client name has no saved entry) and a
+  warning is logged.
+* **Platform check.** Schema validation (parsing, types, ranges and
+  cross-key rules) does not depend on the OS, so both examples in
+  §3.4/§3.5 parse on every CI OS. A separate platform check rejects
+  `output_backend = "wasapi"` off Windows, and any `capture_mode` the
+  running OS does not support. It runs after schema validation, at
+  startup and in `--validate-config` (exit code 2). *Ruled (Q2).*
+* Validation is complete at startup. Runtime-only failures (an address
+  that is not assigned to a local interface, a missing device) are reported
+  when they happen, with the key path.
+
+### 3.3 Schema
+
+Types: `string`, `bool`, `int` (TOML integer), `float` (TOML float or
+integer, read as f64). "IPv4" means a dotted-quad IPv4 literal. *Ruled (Q2):*
+v1 accepts IPv4 only; IPv6 is post-1.0. Ranges are inclusive. **Req** means
+required.
+
+| Key | Type | Default | Range / allowed values | Req | Role | Purpose |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `role` | string | — | `"server"`, `"client"` | Req | both | Selects the runtime role. |
+| `network.bind_ip` | string (IPv4) | — | Unicast or loopback; not `0.0.0.0`, multicast or broadcast | Req | both | All sockets (TCP, UDP, mDNS) bind only here, pinning traffic to the 10 GbE NIC. |
+| `network.control_port` | int | `55101` | 1–65535 | opt | server | TCP control listener port. |
+| `network.audio_port` | int | `55100` | 1–65535 | opt | server | UDP audio port; sent to clients as `server_welcome.udp_port`. |
+| `network.mdns_enabled` | bool | `true` | — | opt | server | Advertise over mDNS (M5). Before M5 lands it is accepted and has no effect, apart from a one-time `warn` log. |
+| `network.dscp_ef` | bool | `true` | — | opt | both | Mark control and audio sockets DSCP EF (46, TOS byte `0xB8`). Best effort (§4.D). |
+| `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"`; the IP follows the `bind_ip` rule: unicast or loopback, not `0.0.0.0`, multicast or `255.255.255.255` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (planned for 1.0). Until it lands, `"auto"` passes validation but fails at runtime with a clear error. |
+| `server.output_device` | string | `"default"` | 1–256 chars | opt | server | Output device. `"default"` is the default console render endpoint. Otherwise the match is a case-insensitive exact friendly-name match first, then a unique case-insensitive substring match. No match or an ambiguous match is a startup error that lists the devices. |
+| `server.output_backend` | string | `"wasapi"` | `"wasapi"`, `"wav"` | opt | server | `"wav"` is the test backend of §3.6. Schema validation accepts both values on every OS. Choosing `"wasapi"` on a non-Windows OS fails the platform check (§3.2), not the parse. *Ruled (Q2).* |
+| `server.target_latency_ms` | float | **none** | 2.0–50.0 | opt | server | **Floor** for the adaptive per-client buffer target: `max(target_latency_ms, observed_burst + render_period + 2 ms)`, further floored by the low-watermark margin (§5.6.4). If absent, the adaptive term alone applies. |
+| `server.max_clients` | int | `8` | 1–16 | opt | server | Number of pre-allocated slots (§5.3). Valid `client_id` values are `0..max_clients`. |
+| `server.master_gain_db` | float | `0.0` | −60.0–+6.0 | opt | server | Master bus gain applied before the limiter (§5.9). *Ruled (Q2).* |
+| `server.limiter_ceiling_db` | float | `-0.3` | −20.0–0.0 | opt | server | Limiter ceiling in dBFS (§5.9). |
+| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (M5). Accepted but unused before M5. |
+| `server.clients.<name>` | table | — | `<name>` follows the client-name rule below | opt | server | Saved defaults for the client with that `client_name`. |
+| `server.clients.<name>.gain_db` | float | `0.0` | −60.0–+12.0 | opt | server | Initial strip gain (§5.8). |
+| `server.clients.<name>.muted` | bool | `false` | — | opt | server | Initial mute state. |
+| `server.clients.<name>.pan` | float | `0.0` | −1.0–+1.0 | opt | server | Initial pan/balance (§5.8). *Ruled (Q2).* |
+| `server.wav.path` | string | — | Non-empty file path | Req if `output_backend = "wav"`; forbidden otherwise | server | WAV file the test sink writes (§3.6). |
+| `server.wav.sample_rate` | int | `48000` | §4.C rate set | opt | server | Test sink's `fs_out`. |
+| `server.wav.block_frames` | int | `480` | 16–4096, and `block_frames / sample_rate ≤ 40 ms` (≤ 1764 at 44.1 kHz, ≤ 1920 at 48 kHz) | opt | server | Test sink render block size. |
+| `client.name` | string | — | Client-name rule | Req | client | Stable human-readable identity; sent as `client_hello.client_name`. |
+| `client.packet_duration_ms` | float | `1.0` | Exactly `1.0` or `2.0` | opt | client | Nominal packet duration, which sets the packetizer's maximum packet size (§4.B.6). |
+| `client.capture_mode` | string | `"auto"` | `"auto"`, `"process_tap"`, `"loopback"`, `"pipewire_sink"`, `"mock"` | opt | client | Capture backend. `"auto"` picks `loopback` on Windows, `process_tap` on macOS and `pipewire_sink` on Linux. A mode not supported on the running OS fails the platform check (§3.2), not the parse. `"mock"` is the test source of §3.6. |
+| `client.capture_device` | string | `"default"` | 1–256 chars | opt | client | Windows: the render endpoint to loopback (`"default"` follows the default console endpoint; other values match like `output_device`). Linux: the virtual sink's `node.name` (`"default"` means `"lanmixer"`). macOS: ignored, with a `warn` log if it is not `"default"`. |
+| `client.mute_local_output` | bool | `false` | — | opt | client | macOS only: tap with `CATapMuteBehavior.mutedWhenTapped`. Ignored on other OSes, with a `warn` log if it is `true`. |
+| `client.reconnect_backoff_ms` | int | `500` | 100–5000 | opt | client | Initial reconnect delay. It doubles after each failure, up to a fixed cap of 5000 ms (§4.A.6). |
+| `client.mock.frequency_hz` | float | `997.0` | 1.0–20000.0 | opt | client | Mock tone frequency (`capture_mode = "mock"` only; the table is forbidden otherwise). |
+| `client.mock.level_dbfs` | float | `-20.0` | −120.0–0.0 | opt | client | Mock tone peak level. |
+| `client.mock.sample_rate` | int | `48000` | §4.C rate set | opt | client | Mock stream rate. |
+| `client.mock.channels` | int | `2` | 1, 2 | opt | client | Mock channel count. |
+| `client.mock.block_frames` | int | `480` | 16–4096, and `block_frames / sample_rate ≤ 40 ms` (≤ 1764 at 44.1 kHz, ≤ 1920 at 48 kHz) | opt | client | Mock capture block size. |
+| `client.mock.drift_ppm` | float | `0.0` | −1000.0–+1000.0 | opt | client | Mock clock error relative to the wall clock. |
+
+When `capture_mode = "mock"`, an omitted `[client.mock]` table means all
+defaults.
+
+**Client-name rule:** 1–32 characters from `[A-Za-z0-9._-]`. Names are
+case-sensitive.
+
+There is **no** `silence_gate_db` key. v1 has no silence gate
+(amendment 5). The key is rejected as unknown.
+
+### 3.4 Server example (Computer A)
+
+This file is reproduced verbatim as `config/server.example.toml`.
+
+```toml
+role = "server"
+
+[network]
+bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
+control_port = 55101            # TCP control channel
+audio_port = 55100              # UDP audio
+mdns_enabled = true             # takes effect in M5
+dscp_ef = true                  # best effort; Windows needs a QoS policy
+
+[server]
+output_device = "USB DAC"       # "default", or exact/substring friendly name
+output_backend = "wasapi"
+# target_latency_ms = 10.0      # optional floor (2.0-50.0); no default, adaptive if absent
+max_clients = 8                 # 1-16 pre-allocated slots
+master_gain_db = 0.0
+limiter_ceiling_db = -0.3       # dBFS
+api_bind = "127.0.0.1:55102"    # local API (M5), loopback only
+
+# Optional per-client saved defaults, matched by client_name
+[server.clients."mac-b"]
+gain_db = 0.0
+muted = false
+pan = 0.0
+
+[server.clients."win-c"]
+gain_db = 0.0
+muted = false
+pan = 0.0
+
+[server.clients."linux-d"]
+gain_db = -3.0
+muted = false
+pan = 0.0
+```
+
+### 3.5 Client example (Computers B, C, D)
+
+This file is reproduced verbatim as `config/client.example.toml`.
+
+```toml
+role = "client"
+
+[network]
+bind_ip = "10.0.10.2"           # the 10 GbE NIC address
+server_addr = "10.0.10.1:55101" # "IPv4:port", or "auto" (mDNS, planned for 1.0)
+dscp_ef = true
+
+[client]
+name = "mac-b"                  # 1-32 chars of [A-Za-z0-9._-]
+packet_duration_ms = 1.0        # 1.0 or 2.0
+capture_mode = "auto"           # auto | process_tap | loopback | pipewire_sink | mock
+capture_device = "default"      # Windows loopback endpoint / Linux sink name
+mute_local_output = true        # macOS only
+reconnect_backoff_ms = 500      # initial backoff; doubles up to 5000 ms
+```
+
+### 3.6 Test backends (*Ruled (Q2)*)
+
+The walking skeleton (story `9e8f77`) and the integration tests run the
+real server and client runtimes on all three CI OSes without audio
+hardware:
+
+* **Client `capture_mode = "mock"`** generates a sine wave
+  (`client.mock.*`) in blocks of `block_frames`. Blocks are paced by the
+  wall clock scaled by `(1 + drift_ppm·10⁻⁶)`. Each block goes through the
+  normal capture ring → sender path.
+* **Server `output_backend = "wav"`** uses the `[server.wav]` render sink.
+  It pulls `block_frames` frames every `block_frames / sample_rate`
+  seconds of wall clock and writes 2-channel 32-bit float WAV to
+  `server.wav.path`. It reports a render period of `block_frames`. The
+  sink writes the RIFF header with placeholder sizes when it opens the
+  file and **finalizes the RIFF and `data` chunk sizes on clean
+  shutdown**. A file left by a crash may have unfinalized sizes.
+* In unit tests, the same mock types run on the virtual clock from
+  `lanmixer-audio::mock` instead of the wall clock.
+
+---
+
+## 4. Network & Wire Protocol Specification
+
+### 4.A Control Plane (TCP)
+
+#### 4.A.1 Connection and framing
+
+* The server listens on `bind_ip:control_port`. The client binds its
+  socket to `bind_ip:0` before it connects to `server_addr`.
+* Each frame is `[u32 big-endian length N][N bytes of UTF-8 JSON]`.
+  **1 ≤ N ≤ 4096** (the 4 KiB cap). A receiver that reads `N = 0` or
+  `N > 4096` MUST reject the frame before allocating anything. It treats
+  this as a `protocol_error` (§4.A.5).
+* The payload MUST be valid UTF-8 and exactly one JSON object.
+* The decoder is incremental. It MUST handle frames that arrive one byte at
+  a time and several frames that arrive in one read.
+
+Example: the payload `{"type":"ping","seq":7,"client_monotonic_us":1234567}`
+is 53 bytes, so the frame on the wire is `00 00 00 35` followed by those 53
+bytes.
+
+#### 4.A.2 JSON encoding rules
+
+* Messages are **internally tagged**: each object has a `"type"` string
+  whose value is the snake_case message name. Field names are snake_case.
+* **Unknown fields are ignored.** This allows forward-compatible
+  additions. A field is *unknown* when it is not in the field table of
+  the message's `type` (§4.A.3). An unknown field's value MUST be
+  syntactically valid JSON; receivers need not validate it further.
+  Whether an out-of-range number (`1e999`) or a lone surrogate escape
+  inside an unknown field is accepted is implementation-defined; senders
+  MUST NOT send either. There is no nesting-depth limit beyond the
+  4096 B cap (§4.A.1); decoders MUST skip unknown values without
+  unbounded recursion.
+* A known message with a missing required field, a field of the wrong JSON
+  type, an integer out of range for its declared type, or a duplicate of
+  a field declared for that message type is a `protocol_error`. Duplicate
+  unknown keys are accepted and ignored. An integer field MUST be a JSON
+  integer with no fraction or exponent.
+* `null` is not "absent". An optional field (`ping.last_rtt_us`,
+  `goodbye.session_id`, `goodbye.message`) present with `null` is a
+  wrong-type `protocol_error`.
+* An **unknown `type`** is a `protocol_error`.
+* **Version first.** The receiver of `client_hello` (the server) or of
+  `server_welcome` (the client) first decodes only `type` and
+  `protocol_version`. The result is `version_mismatch` only when
+  `protocol_version` is a JSON integer in 0–2⁶⁴−1 other than 1, including
+  values above the `u32` range (an explicit exception to the integer-range
+  rule above, in the bullet on out-of-range integer fields), and even
+  when other fields are missing or malformed, because a future version
+  may change them. A `protocol_version` that is missing,
+  duplicated, not a number, negative, written with a fraction or
+  exponent, or ≥ 2⁶⁴ is a `protocol_error`. The full decode, and any
+  other `protocol_error`, happens only for version 1.
+* Integer types: `u8` 0–255, `u16` 0–65535, `u32` 0–4294967295, and `u64`
+  0–2⁶⁴−1. Field tables may narrow these ranges.
+
+#### 4.A.3 Messages
+
+`C→S` is client to server; `S→C` is server to client.
+
+**`client_hello`** (C→S, first frame on the connection)
+
+| Field | Type | Range / rule |
+| :--- | :--- | :--- |
+| `protocol_version` | u32 | MUST be `1` (§4.A.5) |
+| `client_uuid` | string | RFC 4122 UUID, 36-char lowercase hyphenated form. Generated once per client process (random v4) and reused on every reconnect from that process. |
+| `client_name` | string | Client-name rule (§3.3) |
+| `os` | string | `"windows"`, `"macos"`, `"linux"` |
+| `sample_rate` | u32 | §4.C rate set |
+| `channels` | u8 | 1 or 2 |
+| `sample_format` | string | `"f32le"` |
+| `packet_duration_ms` | u8 | 1 or 2 (informational) |
+| `capture_block_frames` | u32 | ≥ 1, otherwise `bad_format`. The capture block size in stream frames; a client that cannot know it exactly sends its expected capture period in frames. Seeds the burst estimate (§5.6.4). |
+
+The stream epoch at `client_hello` is implicitly **0**.
+
+**`server_welcome`** (S→C, reply to a valid `client_hello`)
+
+| Field | Type | Range / rule |
+| :--- | :--- | :--- |
+| `protocol_version` | u32 | `1` |
+| `client_id` | u16 | Slot index, `< max_clients` |
+| `session_id` | u32 | Random, nonzero, unique among live slots (§4.A.4) |
+| `udp_port` | u16 | The server's `audio_port` |
+| `server_sample_rate` | u32 | Current `fs_out`, or `0` if no output device is open |
+| `heartbeat_interval_ms` | u32 | 100–10000; the server sends `1000` |
+
+**`format_update`** (C→S, during a session)
+
+| Field | Type | Range / rule |
+| :--- | :--- | :--- |
+| `session_id` | u32 | MUST equal the session's `session_id`, otherwise `protocol_error` |
+| `stream_epoch` | u8 | The new epoch: previous epoch + 1, wrapping 255 → 0. It MUST differ from the current epoch, otherwise `protocol_error`. |
+| `sample_rate` | u32 | §4.C rate set, otherwise `bad_format` |
+| `channels` | u8 | 1 or 2, otherwise `bad_format` |
+
+There is no acknowledgement. The server adopts the new epoch and format
+(§4.B.5). An unsupported format closes the session with `goodbye`
+reason `bad_format`.
+
+**`ping`** (C→S)
+
+| Field | Type | Range / rule |
+| :--- | :--- | :--- |
+| `seq` | u32 | Increments by 1 (wrapping) per ping; starts at 0 for each session |
+| `client_monotonic_us` | u64 | Client monotonic clock in µs at send time |
+| `last_rtt_us` | u64 | Optional. The client's most recent measured RTT, for server telemetry. |
+
+**`pong`** (S→C, sent immediately on each `ping`)
+
+| Field | Type | Range / rule |
+| :--- | :--- | :--- |
+| `seq` | u32 | Echoed from the ping |
+| `client_monotonic_us` | u64 | Echoed from the ping |
+
+The client computes RTT = now − `client_monotonic_us`.
+
+**`goodbye`** (either direction)
+
+| Field | Type | Range / rule |
+| :--- | :--- | :--- |
+| `reason` | string | A reason code from the table below |
+| `session_id` | u32 | Optional. Absent before `server_welcome`. |
+| `message` | string | Optional human-readable detail, ≤ 256 chars |
+
+After sending `goodbye`, the sender flushes, shuts down its write half and
+closes the socket within 1 s. A receiver of `goodbye` closes the
+connection.
+
+| Reason code | Sent by | When |
+| :--- | :--- | :--- |
+| `version_mismatch` | either | The awaited handshake message carries a `protocol_version` that is a JSON integer in 0–2⁶⁴−1 other than 1 (§4.A.2): `client_hello` at the server in AwaitHello, `server_welcome` at the client in AwaitWelcome. Any other invalid `protocol_version`, and a bad version in any other message or state (a `server_welcome` received by the server as a connection's first frame; a hello or welcome inside a session), is a `protocol_error` |
+| `server_full` | server | No free slot (all slots are Active or Releasing), or every `session_id` draw collided (§4.A.4) |
+| `bad_format` | server | `sample_rate`, `channels` or `sample_format` is outside §4.C, or `capture_block_frames` is 0 |
+| `timeout` | either | Hello deadline, heartbeat loss, partial-frame deadline, or a 3 s data-plane stall (§5.3.4) |
+| `protocol_error` | either | Framing violation, malformed JSON, unknown `type`, a message invalid in the current state, or a bad field |
+| `name_in_use` | server | `client_name` is held by a live session with a **different** `client_uuid` (*Ruled (Q3)*) |
+| `replaced` | server | Sent on the **old** session when a new `client_hello` arrives with the same `client_uuid`; also sent, without `session_id`, to a parked admission that a newer `client_hello` with the same `client_uuid` supersedes (§4.A.5) |
+| `shutdown` | either | Normal shutdown |
+
+An unknown reason code is treated as `protocol_error` for logging. The
+connection is closed either way.
+
+Example frames (payloads):
+
+```json
+{"type":"client_hello","protocol_version":1,"client_uuid":"6f1c2a9e-3b7d-4c55-9a0e-2f4b8d1e7c33","client_name":"win-c","os":"windows","sample_rate":48000,"channels":2,"sample_format":"f32le","packet_duration_ms":1,"capture_block_frames":480}
+{"type":"server_welcome","protocol_version":1,"client_id":2,"session_id":2914052317,"udp_port":55100,"server_sample_rate":48000,"heartbeat_interval_ms":1000}
+{"type":"format_update","session_id":2914052317,"stream_epoch":1,"sample_rate":44100,"channels":2}
+{"type":"goodbye","reason":"server_full","message":"8 of 8 slots in use"}
+```
+
+#### 4.A.4 Identifiers
+
+* `session_id`: a random **nonzero** u32 from the OS CSPRNG, chosen per
+  session and unique among all slots that are not Free. `0` is never
+  valid. The server makes a bounded number of draws, skipping 0 and the
+  ids of slots that are not Free. If every draw collides, the hello is
+  refused with `server_full`.
+* `client_id`: the index of the slot assigned to the session,
+  `0 ≤ client_id < max_clients`. It is reused after the slot is freed;
+  `session_id` tells sessions apart.
+* `client_uuid`: identifies a client process across reconnects (see
+  `replaced`).
+
+#### 4.A.5 Session state machines
+
+**Server, per accepted connection:**
+
+1. **AwaitHello.** The first frame MUST be a `client_hello` and MUST arrive
+   within **2 s** of accept. Otherwise the server sends `goodbye`
+   (`timeout` or `protocol_error`) and closes.
+2. **Validate the hello**, in this order:
+   * `protocol_version ≠ 1` (decoded first, §4.A.2) → `version_mismatch`
+     with a `message` stating "server supports protocol_version 1".
+   * Format outside §4.C, or `capture_block_frames = 0` → `bad_format`.
+   * A live session with the same `client_uuid` exists → that old session
+     gets `goodbye replaced` and is released (§5.3). The new connection's
+     admission is then **deferred** for up to **200 ms**, until that slot's
+     render ack (Releasing → Free) arrives. A reconnect therefore normally
+     gets the freed slot, not `server_full`. If no ack arrives within
+     200 ms, the checks below run anyway. The deferral is a parked
+     admission with a deadline, **not a blocking wait**. While it is
+     pending, the control thread keeps serving every other session, the
+     ≤ 100 ms `stalled_since` poll (§5.3.4) and other connections.
+     A `client_hello` whose `client_uuid` matches a parked admission
+     supersedes it: the parked connection gets `goodbye replaced` without a
+     `session_id` (it never had a welcome), and the newcomer parks on the
+     same slot with a fresh 200 ms deadline. At most one admission per
+     `client_uuid`, and per slot, is therefore parked. A complete frame
+     from a connection whose admission is parked is a `protocol_error`.
+   * A live session with the same `client_name` and a different UUID
+     exists → `name_in_use`.
+   * No Free slot → `server_full`.
+3. **Activate.** Take the lowest-index Free slot, generate `session_id`,
+   activate the slot (§5.3), and send `server_welcome`.
+4. **Session.** Valid frames are `ping` (answered with `pong`),
+   `format_update` and `goodbye`. Any other type, including a second
+   `client_hello`, is a `protocol_error`.
+5. **Release.** On `goodbye`, EOF, an error, a timeout, or a server-side
+   release, the slot is released (§5.3) and the socket is closed.
+
+**Client:**
+
+1. **Connect** with a **2 s** connect timeout. Send `client_hello`.
+2. **AwaitWelcome.** `server_welcome` MUST arrive within **2 s**. If its
+   `protocol_version ≠ 1` (decoded first, §4.A.2), send
+   `goodbye version_mismatch` and close. Between `client_hello` and
+   `server_welcome` the client sends nothing of its own accord (no `ping`,
+   and no `goodbye` on shutdown or on the welcome timeout: it just
+   closes); it sends a `goodbye` only in answer to an invalid frame from
+   the server.
+3. **Session.** Start sending UDP (§4.B) to `<server control IP>:udp_port`
+   from a socket bound to `bind_ip:0`. Send `ping` every
+   `heartbeat_interval_ms`.
+4. **Backoff.** After any failure or close, wait the backoff delay, then go
+   to step 1. The delay starts at `reconnect_backoff_ms`, doubles after
+   each failed attempt, is capped at **5000 ms**, and resets to the initial
+   value after a `server_welcome` is received. After `version_mismatch`,
+   the client logs an error and waits at the 5000 ms cap on every attempt.
+
+#### 4.A.6 Timeouts and resource caps
+
+| Rule | Value |
+| :--- | :--- |
+| Max control frame payload | 4096 B |
+| Hello deadline (server) | 2 s from accept |
+| Connections in AwaitHello at once | ≤ 4, counting only connections that have not yet sent a complete frame; a parked admission (§4.A.5) does not count. Further connections are accepted and closed at once, without a `goodbye`. |
+| Parked admissions | At most one per `client_uuid` and per slot, so ≤ `max_clients`; each for ≤ 200 ms. |
+| Closing connections (after a `goodbye`, until the peer closes or 1 s passes) | ≤ 64. One more drops the oldest closing connection at once. |
+| Server stop | `goodbye shutdown` to every connection, then at most 200 ms for the render acks and for the peers to close; a connection still open then is dropped. Once shutdown has begun, no new connection is accepted: one that arrives is left unaccepted and ends, without a `goodbye`, when the listener closes. If the peer sends around the drop the close can become a reset, which on Windows can destroy a `goodbye` the peer has received but not yet read. `goodbye shutdown` is therefore best effort; a peer treats a connection that ends without one as an ordinary close. |
+| Partial-frame deadline | Once the first byte of a frame (length prefix included) arrives, the whole frame MUST arrive within 2 s, otherwise `timeout`. |
+| Send timeout | 2 s without progress. If it expires, close without a `goodbye`. |
+| Heartbeat (client side) | If no `pong` arrives for 3 consecutive pings (3 × interval since the last pong), disconnect and back off. |
+| Heartbeat (server side) | If no frame arrives for 3 × `heartbeat_interval_ms`, send `goodbye timeout` and release the slot. |
+| Connect / welcome timeout (client) | 2 s each |
+| Reconnect backoff | `reconnect_backoff_ms` doubling, capped at 5000 ms |
+
+### 4.B Audio Data Plane (UDP)
+
+#### 4.B.1 Header (24 bytes, little-endian)
+
+| Offset | Size | Type | Field | Rule |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | 2 | `[u8; 2]` | `magic` | ASCII `"LM"` = `0x4C 0x4D` |
+| 2 | 1 | `u8` | `version` | `1` |
+| 3 | 1 | `u8` | `flags` | §4.B.2 |
+| 4 | 2 | `u16` | `client_id` | `< max_clients` |
+| 6 | 1 | `u8` | `channels` | `1` or `2` |
+| 7 | 1 | `u8` | `sample_format` | `0` = f32 LE; anything else is rejected |
+| 8 | 4 | `u32` | `session_id` | Nonzero; equal to the session's `session_id` |
+| 12 | 4 | `u32` | `seq` | Wrapping datagram sequence number (§4.B.4) |
+| 16 | 4 | `u32` | `frame_index` | Wrapping stream-rate index of the payload's first frame (§4.B.4) |
+| 20 | 2 | `u16` | `frame_count` | Frames in the payload, **≥ 1** |
+| 22 | 1 | `u8` | `stream_epoch` | Format epoch (§4.B.5) |
+| 23 | 1 | `u8` | `reserved` | MUST be `0` |
+
+Field sizes: 2+1+1+2+1+1+4+4+4+2+1+1 = **24 bytes**.
+
+**Payload:** `frame_count × channels × 4` bytes of interleaved IEEE-754
+binary32 little-endian samples: frame 0 channel 0, frame 0 channel 1,
+frame 1 channel 0, and so on. There is no padding and no trailer.
+
+**Datagram size:** `24 + frame_count × channels × 4` MUST NOT exceed
+**1400 bytes**, so IP fragmentation never occurs on a 1500-byte MTU. The
+payload is therefore at most 1376 bytes. The largest `frame_count` is
+**344** for mono and **172** for stereo.
+
+Encoding example: `client_id` 3, stereo, `session_id 0x1A2B3C4D`, `seq` 5,
+`frame_index` 240, `frame_count` 48, epoch 0, no flags. The datagram is
+24 + 48×2×4 = 408 bytes, and its header is:
+
+```text
+4C 4D 01 00 03 00 02 00 4D 3C 2B 1A 05 00 00 00 F0 00 00 00 30 00 00 00
+```
+
+#### 4.B.2 Flags
+
+| Bit | Mask | Name | Meaning |
+| :--- | :--- | :--- | :--- |
+| 0 | `0x01` | `RESET_STREAM` | This datagram starts a new timeline (§4.B.4). |
+| 1 | `0x02` | `END_OF_STREAM` | This datagram carries the last frames of the current timeline. |
+| 2–7 | `0xFC` | — | MUST be 0. A datagram with any of these bits set is rejected. |
+
+There is no silence flag. v1 never gates silence (amendment 5). Both bits
+may be set on one datagram: a one-datagram timeline.
+
+#### 4.B.3 Receiver validation (decode)
+
+The decoder MUST NOT panic on any input. It rejects (drops and counts as
+`malformed`) any datagram where:
+
+1. the length is < 24 or > 1400;
+2. `magic ≠ "LM"`, `version ≠ 1`, `flags & 0xFC ≠ 0`,
+   `sample_format ≠ 0`, `channels ∉ {1, 2}`, `reserved ≠ 0`,
+   `frame_count = 0`, or `session_id = 0`;
+3. the length ≠ `24 + frame_count × channels × 4`.
+
+The checks run in this order and the first failure is reported: length
+< 24, length > 1400, `magic`, `version`, `flags`, `sample_format`,
+`channels`, `reserved`, `frame_count`, `session_id`, length mismatch. The
+order matters only for diagnostics; every failure counts as `malformed`.
+
+The receive buffer MUST be at least 1500 bytes. A datagram truncated by
+the OS fails check 3. Session-level checks (slot, session, source IP,
+epoch, channels) follow in §5.4.
+
+#### 4.B.4 `seq`, `frame_index` and timelines
+
+**Wrapping comparison.** Every comparison of `seq` or `frame_index` uses
+the wrapping signed delta:
+
+```rust
+fn delta(a: u32, b: u32) -> i32 { a.wrapping_sub(b) as i32 }
+```
+
+A positive delta means `a` is after `b`. A delta of exactly −2³¹ (bit
+pattern `0x8000_0000`) counts as "before". Raw `<` and `>` on these fields
+are forbidden.
+
+**`seq` (sender rules).** The first datagram of a session has `seq = 0`.
+Each later datagram increments `seq` by 1 (wrapping), across epochs and
+resets, for the whole session. A retransmitted or duplicated datagram
+keeps its `seq`; v1 senders never retransmit. The receiver uses `seq` only
+to detect loss, duplicates and late arrivals.
+
+**`frame_index` (sender rules).** `frame_index` is the stream-rate index of
+the datagram's first frame, wrapping at 2³². A **timeline** is a run of
+datagrams whose frame indices are contiguous. Within a timeline the next
+datagram has `frame_index = prev.frame_index + prev.frame_count`
+(wrapping). A new timeline starts with the first datagram of a session,
+the first datagram of a new epoch, and every datagram with
+`RESET_STREAM`. The sender SHOULD start a new timeline at `frame_index = 0`.
+The receiver MUST accept any starting value.
+
+**Sender discontinuities.** If the client's capture path loses frames
+(capture-ring overrun, a device glitch reported by the OS):
+
+* If the sender knows the exact number L of lost frames and
+  L ≤ `round(fs_in × 0.050)`, it MAY skip ahead:
+  `frame_index = expected + L`. The receiver zero-fills that gap.
+* Otherwise it MUST set `RESET_STREAM` on its next datagram.
+
+**`RESET_STREAM`.** The datagram is the first of a new timeline. The
+receiver ends the current timeline (§5.5) and re-primes. `seq` is still
+continuous, so a late `RESET_STREAM` datagram (seq delta < 0) is dropped
+like any other late datagram.
+
+**`END_OF_STREAM`.** The datagram's frames are the last of the current
+timeline. The receiver plays out what is buffered, fades out at the end
+(§5.5.3), and puts the stream in **Idle**. Idle is not a stall: the 50 ms
+and 3 s stall timers (§5.3.4) are disarmed. The next accepted datagram
+starts a new timeline, whether or not it has `RESET_STREAM`, and re-arms
+the timers. A client sends `END_OF_STREAM`:
+
+1. on the last datagram before `goodbye shutdown`;
+2. on the last datagram before a `format_update`;
+3. when its capture source stops delivering frames for a reason the client
+   can observe. The case ends with the *EOS marker*: a single-frame
+   datagram of 0.0 samples with `END_OF_STREAM` set (see below).
+
+In case 3, the client first sends any remaining captured frames as
+ordinary datagrams, with `END_OF_STREAM` set on the last of them. It then
+**always** sends the EOS marker, **3 times, back to back, with identical
+bytes (the same `seq`)**. This is the one exception to "each datagram
+increments `seq`". The marker's `frame_index` continues the timeline
+(`prev.frame_index + prev.frame_count`). Losing any single datagram,
+including the frame-carrying EOS datagram, therefore still leaves the
+slot Idle rather than armed for the 3 s stall release:
+
+* If the frame-carrying EOS datagram arrived, the stream is already Idle.
+  The first marker copy starts a one-frame timeline: `Reset`, then 1 zero
+  frame, then `EndOfStream`. The render thread handles this from Priming
+  (§5.5.3), so it is never audible.
+* If it was lost, the first marker copy continues the timeline (or fills
+  the gap), and its `END_OF_STREAM` puts the stream in Idle.
+
+The receiver drops copies 2 and 3 as duplicates (§5.4 step 4).
+
+A new session starts Idle-equivalent (§5.3.4). A client with no capture at
+session start sends nothing until it has captured frames, and it does
+**not** send an EOS marker. Clients MUST NOT send anything on a timer to
+replace missing capture data. *Ruled (Q3).*
+
+#### 4.B.5 `stream_epoch` and the FormatUpdate-vs-UDP race
+
+The format of a stream (sample rate and channel count) is set on the
+control plane: in `client_hello` for epoch 0 and in `format_update` for
+each later epoch. Datagrams do not carry the rate. `stream_epoch` binds
+each datagram to the format that applies to it.
+
+* The epoch is `0` from `client_hello`. Each `format_update` increments it
+  by 1, wrapping 255 → 0.
+* **Sender order for a format change:**
+  1. Send the last old-epoch datagram with `END_OF_STREAM`.
+  2. Send `format_update` with the new epoch and format on TCP.
+  3. Send new-epoch datagrams. The first one starts a new timeline.
+* **Receiver:** the control thread validates the `format_update` and
+  publishes `(epoch, rate, channels)` to the slot as one atomic word
+  (§5.3.2). The network thread compares each datagram's `stream_epoch` to
+  the slot's current epoch **for equality only**:
+  * equal → continue with §5.4;
+  * different → drop the datagram and count it in `wrong_epoch`.
+* **The race.** TCP and UDP are not ordered relative to each other, so:
+  * old-epoch datagrams that arrive *after* the server applies the update
+    are dropped as `wrong_epoch`. The old timeline was already ended by
+    `END_OF_STREAM`, or it is ended by the epoch switch;
+  * new-epoch datagrams that arrive *before* the server applies the update
+    are dropped as `wrong_epoch`. The new timeline starts with the first
+    new-epoch datagram accepted after the switch. The loss of those first
+    few milliseconds is accepted, because the stream re-primes anyway.
+* Equality comparison of a u8 can in theory accept a datagram that is 256
+  epochs stale. That needs 256 format changes within one datagram's
+  flight time, which is not considered.
+
+#### 4.B.6 Packetizer
+
+The client sender thread drains its capture ring (§6.5). Each drain yields
+a **block** of `n ≥ 1` frames. The sender splits the block into datagrams
+with this rule:
+
+```text
+m          = packet_duration_ms            (integer: 1 or 2)
+nominal    = round(fs_in × m / 1000)       = (fs_in × m + 500) / 1000  in integer arithmetic
+max_dgram  = floor(1376 / (channels × 4))  = 344 (mono), 172 (stereo)
+P          = min(nominal, max_dgram)       largest frame_count the sender uses
+k          = ceil(n / P)                   datagrams for this block
+q          = floor(n / k),  r = n mod k
+sizes      = the first r datagrams carry q + 1 frames, the other k − r carry q frames
+```
+
+All `k` datagrams differ in size by at most one frame, and every size is
+≤ `P` ≤ `max_dgram`, so every datagram is ≤ 1400 bytes. The proof: if
+`r > 0` then `q < n/k ≤ P`, so `q + 1 ≤ P`.
+
+When `n = nominal`, this reduces to the Gate 1 rule: "if nominal > max,
+split into `ceil(nominal / max)` packets differing by ≤ 1 frame". The
+general form also covers capture blocks that are not a multiple of
+`nominal`, such as a 1024-frame PipeWire quantum. *Ruled (Q1):* the
+sender does not hold frames back to fill a nominal packet.
+Each drained block is sent at once, which adds no latency.
+
+**Worked examples, one nominal block (`n = nominal`):**
+
+| fs_in | m | nominal | Mono: frame_count per datagram → datagram size | Stereo: frame_count per datagram → datagram size |
+| ---: | ---: | ---: | :--- | :--- |
+| 44100 | 1 | 44 | 44 → 200 B | 44 → 376 B |
+| 48000 | 1 | 48 | 48 → 216 B | 48 → 408 B |
+| 88200 | 1 | 88 | 88 → 376 B | 88 → 728 B |
+| 96000 | 1 | 96 | 96 → 408 B | 96 → 792 B |
+| 176400 | 1 | 176 | 176 → 728 B | 176 > 172: 2 × 88 → 728 B each |
+| 192000 | 1 | 192 | 192 → 792 B | 192 > 172: **2 × 96** → 792 B each |
+| 44100 | 2 | 88 | 88 → 376 B | 88 → 728 B |
+| 48000 | 2 | 96 | 96 → 408 B | 96 → 792 B |
+| 88200 | 2 | 176 | 176 → 728 B | 2 × 88 → 728 B each |
+| 96000 | 2 | 192 | 192 → 792 B | 2 × 96 → 792 B each |
+| 176400 | 2 | 353 | 353 > 344: 177 + 176 → 732 B, 728 B | 3 datagrams: 118 + 118 + 117 → 968 B, 968 B, 960 B |
+| 192000 | 2 | 384 | 384 > 344: 2 × 192 → 792 B each | 3 × 128 → 1048 B each |
+
+Datagram size = 24 + frames × channels × 4. For example, 192 kHz stereo at
+1 ms: nominal 192, max_dgram 172, P 172, k = ceil(192/172) = 2,
+q = 96, r = 0. That gives two datagrams of 96 frames, each
+24 + 96×8 = 792 B.
+
+**Worked examples, capture blocks (stereo, m = 1):**
+
+| fs_in | Block n | P | k | Sizes | Datagram bytes |
+| ---: | ---: | ---: | ---: | :--- | :--- |
+| 48000 | 480 (10 ms WASAPI) | 48 | 10 | 10 × 48 | 408 |
+| 48000 | 1024 (PipeWire quantum) | 48 | 22 | 12 × 47 + 10 × 46 (564 + 460 = 1024) | 400 / 392 |
+| 48000 | 128 | 48 | 3 | 43 + 43 + 42 | 368 / 368 / 360 |
+| 44100 | 441 (10 ms) | 44 | 11 | 1 × 41 + 10 × 40 (41 + 400 = 441) | 352 / 344 |
+| 192000 | 1920 (10 ms) | 172 | 12 | 12 × 160 | 1304 |
+
+The datagrams of one block are sent back to back, in order, with
+consecutive `seq` and contiguous `frame_index`.
+
+### 4.C Supported stream formats (normative)
+
+| Property | Supported values |
+| :--- | :--- |
+| Client stream sample rate `fs_in` | 44100, 48000, 88200, 96000, 176400, 192000 |
+| Client stream channels | 1 (mono), 2 (stereo; channel 0 = left, 1 = right) |
+| Sample format | f32 LE (`sample_format = 0`, `"f32le"`) |
+| Server output rate `fs_out` | The same rate set. A device mix format at any other rate fails startup or reopen with an error. |
+| Server output channels | 1–32 in the device mix format, mapped as in §5.10 |
+
+**Slot pre-allocation is normative:** every slot is sized for the maximum
+stream rate × channels, **192000 Hz × 2 channels**, so a format change
+never allocates (§5.3.2).
+
+A client whose capture source delivers a format outside this table MUST
+convert it before sending (*Ruled (Q4)*). More than 2 channels are
+downmixed to stereo:
+
+```text
+L = FL + 0.7071·FC + 0.7071·SL + 0.7071·BL
+R = FR + 0.7071·FC + 0.7071·SR + 0.7071·BR
+```
+
+A term whose channel is absent from the source is omitted. For example,
+5.1 with side channels has no BL/BR terms, and 7.1 uses all of them. LFE
+is discarded. There is **no normalization**: the server's ±4.0 ingest
+clamp (§5.2) and the limiter (§5.9) cover the headroom. A client that
+cannot get a supported rate logs an error and retries the capture init
+every 5 s without connecting.
+
+### 4.D Socket options and threads
+
+* DSCP EF (`IP_TOS = 0xB8`) on control and audio sockets when
+  `dscp_ef = true`. This is best effort. **Windows ignores `IP_TOS`
+  without a QoS policy** (Group Policy "Policy-based QoS"), which the
+  user documentation states. A failure to set the option is logged once
+  at `warn` and is never fatal.
+* Server UDP socket: bound to `bind_ip:audio_port`. It SHOULD request
+  `SO_RCVBUF` ≥ 1 MiB. One **network receive thread** serves all slots.
+  It is in the latency path and runs at elevated priority (Windows: MMCSS
+  task "Pro Audio"; failure is logged and not fatal). It uses a blocking
+  receive without a timeout (on Windows a receive timeout can lose data).
+  The server sends a wake datagram to the socket every **5 ms**, so the
+  thread services stall timers and slot commands even when no traffic
+  arrives. A wake is recognised by its exact source address and payload
+  and is never counted. It timestamps each datagram
+  with the monotonic clock right after the receive returns. The idle
+  network-loop period, and so the stall-poll period, is at most 20 ms on
+  average, on Windows too.
+* **Time base.** For real backends and the wall-clock mock, the monotonic
+  clock is `lanmixer_audio::monotonic_ns()`: process-wide,
+  `Instant`-based, with its base captured at the first call. The process
+  primes it once at startup. Render and capture block timestamps
+  (`BlockInfo::timestamp_ns`) use the same base. The virtual mock backend
+  instead uses its own `mock::VirtualClock`, which is not tied to this
+  base. Render block timestamps are the wake-up time (§5.6.2, OI-3).
+  OS-reported device positions and timestamps are not mixed in.
+* Client: see §6.5.
+* mDNS record format (M5, story `e3cfe2`). *Placeholder:* not specified in
+  v1. mDNS MUST bind only to `bind_ip`'s interface.
+
+---
+
+## 5. Real-Time Audio & DSP Invariants
+
+These are **hard requirements**, enforced in review (§8). Requirements
+numbered `TH-n` (§5.11) are the testable numeric thresholds from PLAN §6.
+
+### 5.1 Thread model and real-time rules (amendment 11)
+
+**Audio threads** are the server render thread, OS capture callbacks or
+capture event loops on clients, and the client sender thread. On them:
+
+* **No allocation** (`Vec` growth, `String`, `Box`, `format!`, `clone` of
+  heap data), **no locks** (`Mutex`, `RwLock`, `Condvar`), and **no
+  unbounded blocking**. Logging macros and file I/O are forbidden.
+  Indexing that can panic is forbidden; use checked access or proven
+  bounds.
+* **Allowed:** pre-allocated buffers, lock-free SPSC rings, atomics, bounded
+  math, and **bounded waits** that are part of the audio API contract (a
+  WASAPI event loop waiting on its event handle with a timeout). A
+  non-blocking wake of another thread (`Thread::unpark`, `SetEvent`,
+  eventfd write) is allowed.
+* **CoreAudio IOProcs and PipeWire process callbacks** only copy frames
+  into an SPSC ring, update atomics, and issue a non-blocking wake of the
+  sender (§6.5). A separate **sender thread** performs `sendto`.
+* The **server network receive thread** is in the latency path. It runs at
+  elevated priority (§4.D). Its per-datagram path (§5.4) also follows the
+  no-allocation and no-lock rules, and it makes exactly one
+  blocking call: the receive, whose wait the 5 ms wake (§4.D) bounds. If
+  wakes stop arriving, the thread runs only when a datagram arrives, so
+  stall checks wait for traffic, and shutdown waits at most 1 s for the
+  thread before it goes on without it. The server warns once at start-up
+  when no wake arrives within about 100 ms.
+* Thread priority: Windows audio threads register with MMCSS
+  `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
+  Other platforms use the audio API's own real-time thread where it has
+  one.
+* The no-alloc harness (`lanmixer-testkit::no_alloc`) MUST cover the codec,
+  ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
+  paths. Review still checks for locks and syscalls, which the harness
+  cannot detect.
+* A panic in any OS callback MUST abort the process (PLAN §4).
+
+### 5.2 Numerics (amendment 9)
+
+* **Sanitize at ingest**, on the network thread, while copying the payload
+  into the slot ring and before any sample reaches the ASRC history:
+  `s' = if !s.is_finite() { 0.0 } else { s.clamp(-4.0, 4.0) }`.
+  For example, `NaN → 0.0`, `+Inf → 0.0`, `1e30 → 4.0` and
+  `-7.5 → -4.0`.
+* **FTZ and DAZ** are set before any audio is processed (x86-64: MXCSR
+  bits 15 and 6; aarch64: FPCR.FZ). The render host's callback wrapper
+  sets them at the top of every device callback, before it calls the
+  mixer (story `5380bb`; `lanmixer_audio::denormals`, the `unsafe` code
+  of §2), so they hold whichever thread the backend runs the callback
+  on. The mixer in `lanmixer-dsp` does not set them.
+* All DSP runs in `f32`, except clock-recovery and phase accumulators,
+  which use `f64` (cumulative frame counters are `u64`). One more
+  exception: the meter sum of squares Σx² (§5.8) accumulates in `f64`.
+
+### 5.3 Slots and slot lifecycle (amendment 8)
+
+#### 5.3.1 Allocation
+
+At startup the server pre-allocates `max_clients` slots. Nothing is
+allocated after that for connect, disconnect, reset or format change. Each
+slot owns:
+
+* a **frame ring**: SPSC, element type `[f32; 2]` (one stereo frame),
+  capacity **57,600 frames**. That is 300 ms at 192 kHz, about 461 KB per
+  slot (57,600 × 8 bytes). The size is chosen so that the Priming occupancy
+  bound of §5.6.4 fits at every rate for a render period up to 40 ms. The capacity is the same for every stream rate. Mono streams are
+  written with `L = R = sample` at ingest, which implements the mono → L+R
+  mapping of §5.10.
+* an **event queue**: SPSC, capacity 256, carrying `IngestEvent` (§5.3.3)
+  from the network thread to the render thread;
+* ASRC state sized for the largest filter (§5.7), clock-recovery state,
+  channel-strip state and meters;
+* the atomic control words of §5.3.2.
+
+#### 5.3.2 Shared state and generations
+
+Fields that a reader must see together are packed into one atomic word, so
+they can never tear. A suggested packing:
+
+| Word | Contents | Writer | Readers |
+| :--- | :--- | :--- | :--- |
+| `state_gen: AtomicU64` | state (u8: Free=0, Active=1, Releasing=2) and generation (u32) | control thread | network, render |
+| `session: AtomicU64` | `session_id` (u32) and peer IPv4 (u32) | control thread | network |
+| `format: AtomicU64` | `fs_in` (u32), channels (u8), epoch (u8) | control thread | network |
+| `stalled_since: AtomicU64` | `0` = not stalled. Otherwise it is **generation-tagged**: bits 63–32 hold the generation and bits 31–0 hold the time of the last accepted datagram, as monotonic ms since server start, wrapping u32 (§5.3.4) | network thread; zeroed by the control thread on Free → Active | control thread |
+| `restart_request: AtomicU32` | `0` = none. Otherwise it holds the generation for which the render thread entered Stalled and asks the network thread to start a new timeline (§5.5.2) | render thread (set); network thread (take with `swap(0)`) | network thread |
+| `render_ack: AtomicU32` | the last generation for which the render thread finished a release | render thread | control thread |
+| strip command words | gain, mute and pan targets, each tagged with the generation (layout below) | control thread / API | render thread |
+| telemetry words | §5.12 | network / render | telemetry reader |
+
+A suggested packing for the strip row is one `AtomicU64`:
+
+| Bits | Field |
+| :--- | :--- |
+| 63–32 | generation (u32) |
+| 31–16 | pan, Q15 `i16`: `round(pan × 32767)` |
+| 15–1 | gain, centi-dB, 15-bit two's complement |
+| 0 | mute |
+
+Gain is quantised to 0.01 dB and pan to 1/32767. Callers validate the
+range before publishing. As a safety net the cell clamps, and encodes a
+non-finite value as 0 dB (gain) or centre (pan).
+
+The control thread increments the **generation** on every transition into
+Active. Generations start at 0 for a never-used slot, so every Active
+generation is ≥ 1 (wrapping u32 skips 0). That keeps a tagged
+`stalled_since` word nonzero. Every command or telemetry value is tagged
+with a generation, except the meter windows, whose rule is in §5.12.
+Readers ignore any value whose generation differs from the one they have
+bound (this handles stale packets and commands). Orderings: writers
+publish with `Release` and readers load with `Acquire`.
+
+**Releasing → Free keeps the generation.** The control thread stores
+`state_gen = (Free, g)` with the generation `g` of the released session,
+so readers that see Free still see the last generation. The next
+activation increments from it.
+
+**Network snapshot.** The network thread reads a slot's words in this
+order, each with Acquire: `state_gen`, `session`, `format`, then
+`state_gen` again. The re-read is load-bearing. One activation stores
+`session` and `format` before `state_gen` (§5.3.4), but a release and a
+new activation between the network thread's loads could otherwise pair
+generation `g` with the next session's `session` or `format` word. If
+the first read is not Active, the snapshot is that state. If the two
+`state_gen` reads differ, the snapshot is **torn**: it is treated as not
+Active, and the datagram is dropped and counted as `unknown_session`
+(§5.4 step 1), like any datagram for a slot that is not Active. There is
+no retry loop and no separate counter.
+
+The implementation (`lanmixer_dsp::slot`) packs the words as follows
+(informative; any packing that keeps each row in one word is
+conforming):
+
+| Word | Bits |
+| :--- | :--- |
+| `state_gen` | 39–32 state (Free 0, Active 1, Releasing 2); 31–0 generation |
+| `session` | 63–32 `session_id`; 31–0 peer IPv4 |
+| `format` | 63–32 `fs_in`; 15–8 channels; 7–0 epoch |
+
+#### 5.3.3 Ingest events
+
+The network thread keeps a cumulative **write index** `W: u64` (frames ever
+pushed into the ring). The render thread keeps a cumulative **read index**
+`R: u64`. Events carry `at = W` at the moment they are pushed, before any
+frames they describe:
+
+| Event | Fields | Meaning |
+| :--- | :--- | :--- |
+| `Reset` | `at`, `generation`, `fs_in`, `channels`, `epoch` | A new timeline starts at `at`. Every session start, epoch change, `RESET_STREAM`, over-limit gap and stall restart produces one. |
+| `Gap` | `at`, `len` | Frames `[at, at+len)` are zero fill for lost datagrams. |
+| `EndOfStream` | `at` | The current timeline ends at `at`. |
+
+If the event queue has fewer free slots than a datagram needs (up to 2,
+§5.4 step 5), the network thread drops the whole datagram and counts
+`event_overflow` (§5.4 step 6). A contiguous datagram without
+`END_OF_STREAM` needs no slot and is written even when the queue is full.
+How the next datagram is handled is set in §5.4 step 6: normally it shows
+a gap, but a dropped timeline-start datagram leaves the start pending.
+
+#### 5.3.4 States and transitions
+
+Slot states (control-plane view):
+
+| From | Trigger | To | Actions |
+| :--- | :--- | :--- | :--- |
+| Free | Valid `client_hello`, slot chosen (§4.A.5) | Active | In this order: (1) store `stalled_since = 0` and `restart_request = 0`; (2) write the `session` and `format` (epoch 0) words; (3) write the strip command words with the saved defaults for the client name (the neutral strip, with a warning, if they fail the backstop, §3.2), tagged with the new generation; (4) generation += 1 (skipping 0) and store `state_gen` = (Active, generation) with Release; (5) send `server_welcome`. Readers that see the new `state_gen` (Acquire) therefore see the cleared and new words. |
+| Active | `format_update` accepted | Active | Store the new `format` word. The generation is unchanged. |
+| Active | `goodbye`, EOF, I/O error, heartbeat timeout, `replaced`, server shutdown | Releasing | Store `state_gen` (Releasing, same generation). The network thread drops all datagrams for the slot from then on. |
+| Active | The control thread's poll (every ≤ 100 ms) loads the `stalled_since` word first, then samples `now_ms`, and finds the word ≠ 0, with a generation tag equal to the slot's current generation and `(now_ms.wrapping_sub(tag_ms) as i32) ≥ 3000` (data-plane stall, see below) | Releasing | Send `goodbye timeout`, close the TCP connection. |
+| Releasing | `render_ack == generation` | Free | Store `state_gen` (Free, same generation) (§5.3.2). The slot can be reused. |
+| Releasing | No render ack within 100 ms **and** the render thread reports no device open | Free | Safety valve for when the render loop is not running at all. The 100 ms run on the control thread's monotonic ms clock from the release time: the time at which the control thread stored Releasing (for a stall release, the `now_ms` its poll sampled). Store `state_gen` (Free, same generation), as above. |
+
+Stream states (render-side view of an Active slot):
+
+| State | Output | Read index `R` | Exit |
+| :--- | :--- | :--- | :--- |
+| **Priming** | silence | Does not advance. Frames before the latest `Reset.at` are discarded. | The exit is not taken in the block that applies a `Reset` rebind (§5.5.3). Otherwise, when available frames ≥ target frames (§5.6.4) and both DLLs have a point (§5.6.2, `has_point`): Streaming, with a 2 ms fade-in, after discarding the excess above target (§5.6.3); clock loop as in §5.6.3. `EndOfStream` → discard frames before `at`, Idle; `Reset` → discard frames before `at`, rebind the format, Priming (§5.5.3). Exception, in a Priming entered by a re-buffer (§5.5.2): an `EndOfStream{at}` or same-generation `Reset{at}` with `at > R + φ` → Streaming with a 2 ms fade-in once `W ≥ at`, which plays out to `at` (§5.5.3, final segment after a re-buffer). |
+| **Streaming** | ASRC output | Advances by consumption | Re-buffer → Priming (§5.5.2; tested first). Low watermark → Concealing (§5.5.1). Gap → fade around the gap and stay. `Reset`/`EndOfStream` → play out to `at`, then Priming / Idle. Output device (re)open → Priming, `R` kept (an ordinary Priming, §5.6.2). |
+| **Concealing** | silence after the 2 ms fade-out | Advances virtually ("debt") | Re-buffer → Priming (§5.5.2; tested first). Then checked in this order each block (§5.5.2): debt covered → Streaming with a 2 ms fade-in; `EndOfStream` → Idle; `Reset` → Priming; debt > 50 ms of `fs_in` frames → **Stalled**. Output device (re)open → Priming, `R` kept, debt dropped (an ordinary Priming, §5.6.2). |
+| **Stalled** | silence | Discards everything available | `EndOfStream` → Idle; `Reset` → Priming. On entry the render thread sets `restart_request` (§5.5.2), so a `Reset` always follows the next accepted datagram. |
+| **Idle** | silence | Discards up to `EndOfStream.at` | Next `Reset` → Priming. |
+
+A new session starts **Idle-equivalent**. Until the first `Reset` of the
+session reaches the render thread, the slot renders silence and consumes
+nothing.
+
+**Data-plane stall rules.** The network thread owns stall detection. The
+control thread owns the release.
+
+* **Arming.** The ingest tracking record has an `idle` flag (§5.4). It is
+  `true` for a new session, set to `false` when a datagram is accepted, and
+  set to `true` again by `END_OF_STREAM`. The stall timers run only while
+  `idle = false`. A fresh session therefore never stalls before its first
+  datagram, and the timers re-arm when the stream leaves Idle.
+* **50 ms.** On every loop pass (after each datagram, or on the 5 ms
+  wake, §4.D), the network thread checks each slot. It loads `state_gen`
+  (Acquire) and skips slots that are not Active. If `tracking.gen ≠` the
+  slot generation, it **rebinds the tracking record first** (the full §5.4
+  step 2 reset: `seq_synced = false`, `new_timeline = true` and
+  `idle = true`), so a reused slot is never judged by the previous
+  session's record. Then, if `idle = false` and
+  `now − last_accept_time ≥ 50 ms`, it sets `new_timeline = true` (§5.4),
+  so the next accepted datagram starts a new timeline with a `Reset`. It
+  also stores `stalled_since = (tracking.gen << 32) | tag_ms`, where
+  `tag_ms` is `last_accept_time` as monotonic ms since server start,
+  truncated to u32. Accepting a datagram, or entering Idle, stores
+  `stalled_since = 0`.
+* **Stale writes are harmless.** A store that races with a release and
+  reactivation carries the old generation. The control thread ignores any
+  `stalled_since` whose tag differs from the slot's current generation,
+  and the Free → Active actions zero the word before the new generation is
+  published.
+* **Output.** On the render side, the output fades through the low
+  watermark (§5.5.1) once the buffered audio drains. Let `buffered_ms` be
+  the fill when the last datagram was accepted. Output is silent no later
+  than `buffered_ms + 2 ms` after that datagram. This is within
+  **50 ms + 2 ms** whenever `buffered_ms ≤ 50 ms`. The target can be above
+  50 ms (§5.6.4), and in that case the buffered audio plays out first. When
+  the concealment debt passes 50 ms, the render thread moves to Stalled,
+  abandons the timeline, and sets `restart_request` (§5.5.2).
+* **3 s.** The control thread polls `stalled_since` for every Active slot
+  at least every 100 ms. It loads the `stalled_since` word first, then
+  samples `now_ms`, so a control thread delayed between the two steps
+  cannot compare a stale `now_ms` against a newer tag. When the word is
+  nonzero, its generation tag equals the slot's current generation, and
+  `(now_ms.wrapping_sub(tag_ms) as i32) ≥ 3000` (u32 wrapping arithmetic
+  compared as signed, valid because the interval is far below 2³¹ ms), it
+  releases the slot (Active → Releasing → Free) and sends
+  `goodbye timeout`.
+
+**Render-side release:** when the render thread sees `Releasing` with
+generation `g` and the slot is bound to `g`, it fades the slot out from
+its current level if it was audible (the release cap, §5.5: at most
+`F + 1` frames, 2 ms plus the zero frame), then **parks** the slot
+(below), which stops reading the ring, and stores `render_ack = g` in
+the block in which the slot parked. A silent slot parks, and is acked,
+in the first block that sees `Releasing`. A `Releasing` for a generation
+the render thread never bound (it saw no `Active(g)`, as after the
+safety valve) also parks the slot and acks in that block: nothing of `g`
+was rendered. Frames and events the old session left in the ring and
+the event queue are never played: the next session's `Bind` starts the
+drain filter (below), which drops them before that session's `Reset`.
+
+**Expected generation and the drain filter.** No audio, event or fade
+of one session may reach the next. The render thread therefore keeps an
+*expected generation* per slot, and the slot is in one of three modes:
+
+* **Parked** (no expected generation): the mode of a slot that was never
+  bound, and the mode after gate Off, after a release and during a hold
+  (below). A park sets the slot's PLC state to Idle with nothing bound,
+  clears the pending list, the gap fades, a release and a held `Reset`,
+  and resets the ASRC before it renders again. `R`, the ring position and
+  the counters are kept. A parked slot renders silence, and every event
+  it pops is dropped except a `Reset` of the live generation (the hold,
+  below).
+* **Draining:** `Bind(g)` parks the slot unconditionally, then expects
+  `g`. Until a `Reset{g}` is popped, `Gap` and `EndOfStream` events and
+  `Reset`s of other generations are dropped.
+* **Synced:** `Reset{g}` was popped and handed to the PLC (§5.5.3); the
+  slot follows the per-block order of §5.5.
+
+While parked or draining, the slot is silent, and in every block it is
+rendered in (gate not Off) and in every service pass the ring is skipped
+to the `W` snapshot. The skip never passes `Reset{g}.at`: ingest pushes
+the `Reset` before it publishes the `W` that covers its first frame
+(§5.3.3), so a snapshot taken before a drain that did not see the
+`Reset` is at or below its `at`. The frame at `Reset{g}.at` is
+therefore still in the ring when the `Reset` reaches the PLC, and
+nothing below it is ever played.
+
+**Live-generation hold.** A popped `Reset{g′}` whose generation is not
+the expected one (also while parked, and also while synced) makes the
+render thread load the slot's live `state_gen` generation once, after
+the pop. If it equals `g′`, the control thread has activated `g′` but
+the gate, which polls `state_gen` once per block before the drain, has
+not reported `Bind(g′)` yet. The `Reset` is then **held**: the slot
+parks, the drain stops and pops nothing more while the event is held,
+and the ring is never skipped past the held event's `at`. The next
+`Bind(g′)` delivers the held `Reset` first, so the slot is synced in
+that block. Otherwise the `Reset` is stale and dropped. A park for any
+other reason (gate Off, a release, a `Bind` of another generation) drops
+a held `Reset`. A hold while synced, like a `Bind` while bound to an
+audible generation, drops the binding at once, an instant cut (§5.5,
+TH-14). Both, like the other two instant cuts of §5.5 (gate Off while
+bound, a `Release(g′)` while bound to another generation), need the
+bound generation to end without a release seen, which happens only
+after the safety valve (below), and the valve needs the device closed. With a
+device open, a session always ends with a release.
+
+**After the safety valve.** The valve can free a slot whose generation
+the render thread had bound before it stopped running (no device). When
+the render thread next looks at the slot, it may therefore find Free, or
+Active with a newer generation, without ever having seen Releasing. On
+Free (gate Off) it renders nothing, reads nothing and parks; on Active
+with another generation it binds that generation as new (`Bind`: park,
+then drain; strip reset to the new defaults, Idle-equivalent until the
+first `Reset`). In either case it never runs the release sequence (fade,
+ack) for the old generation; it drops the binding at once (the
+renderer's park, an instant silent cut).
+
+**Output device loss:** while the render thread has no device (§6.1), it
+runs a 10 ms service loop. In each pass it processes acks and events,
+discards all available frames in every slot, and keeps every Active slot
+in Priming. When a device is (re)opened, any slot still in Streaming or
+Concealing re-primes (§5.6.2, device (re)open).
+
+### 5.4 Stream ingest (amendment 7)
+
+Ingest runs on the network thread. It keeps one tracking record per slot:
+
+| Field | Meaning |
+| :--- | :--- |
+| `gen` | The slot generation this record is bound to |
+| `epoch` | The stream epoch last seen |
+| `seq_synced: bool` | `false` = the next datagram skips the seq check and sets the baseline |
+| `new_timeline: bool` | `true` = the next accepted datagram starts a timeline (`Reset`) |
+| `idle: bool` | `true` = stall timers disarmed (§5.3.4) |
+| `expected_seq`, `next_frame` | Sequence and timeline expectations |
+| `late_run` | Consecutive datagrams dropped as late or duplicate |
+| bitmap | Receive bitmap of the 64 seqs before `expected_seq` |
+| `last_accept_time` | Monotonic time of the last accepted datagram |
+
+A datagram is **accepted** when it passes steps 1–4 below. An accepted
+datagram counts as an arrival (steps 5 and 8) even if step 6 then drops it
+for overrun or event overflow, because the stream is alive. An
+**arrival-only drop** (overrun or event overflow) sets `idle = false` and
+`stalled_since = 0`, updates `last_accept_time` and the burst estimator,
+and publishes `W`, but pushes no event, writes no frame and adds no
+`lost` or `timeline_reset` count (see step 5).
+
+For each datagram that passes §4.B.3:
+
+1. **Slot and session.** Read the slot through the network snapshot of
+   §5.3.2. If `client_id ≥ max_clients`, or the snapshot is not Active
+   (including a torn snapshot), or `session_id` differs, or the source
+   IP ≠ the session peer IP: drop, and count `unknown_session` (a global
+   counter).
+2. **Generation.** If the slot generation ≠ `tracking.gen`, reset the
+   tracking record for the new generation with `seq_synced = false`,
+   `new_timeline = true` and `idle = true`.
+3. **Epoch and channels.** Load the `format` word. If
+   `stream_epoch ≠ format.epoch`: drop, count `wrong_epoch`. If header
+   `channels ≠ format.channels`: drop, count `malformed`. If
+   `tracking.epoch ≠ format.epoch`: set `tracking.epoch`, and set
+   `new_timeline = true`.
+4. **Sequence.** The seq check is skipped **only** when
+   `seq_synced = false`, which happens on a new generation or after a
+   `late_run` recovery. It is **not** skipped merely because a new timeline
+   is pending (after an epoch change, `END_OF_STREAM` or a stall), because
+   `seq` is continuous for the whole session. If `seq_synced`, compute
+   `ds = delta(seq, expected_seq)`:
+   * `ds < 0`: **drop** (an SPSC ring cannot reorder). If the bitmap shows
+     `seq` as already received, count `duplicate`, otherwise count `late`.
+     `late_run += 1`. If `late_run ≥ 64`, set `seq_synced = false` and
+     `new_timeline = true`, which recovers from a sender whose `seq` went
+     backwards. Stop here.
+   * Otherwise `late_run = 0`. This applies to every datagram that passes
+     this step, including the first one after a resync (so a single late
+     datagram right after a resync does not resync again).
+
+   **Resync replays one duplicate.** Because the seq check is skipped when
+   `seq_synced = false`, after 64 consecutive duplicate drops
+   (`late_run ≥ 64`) the next copy of the duplicated `seq` is accepted as
+   the new baseline: it starts a timeline (`Reset` plus its frames), so one
+   duplicate is replayed into the ring. Producing 64 consecutive
+   duplicates needs an on-path replayer; this is accepted behaviour.
+
+   The bitmap covers exactly the 64 seqs before `expected_seq`. A datagram
+   with `ds = −2³¹`, or any `ds < −64`, is counted `late`. When `expected_seq`
+   advances by 64 or more, the bitmap is cleared (so replays of older seqs
+   are `late`).
+
+   If not `seq_synced`, treat this datagram as the baseline: `ds = 0`.
+   `seq_synced = true` is set together with `expected_seq`, on commit only
+   (step 5, last paragraph). If the datagram is then dropped for overrun
+   or event overflow (step 6), `seq_synced` stays `false` and the next
+   datagram becomes the baseline. On a baseline datagram the bitmap
+   restarts as just this `seq`.
+
+   **Render restart request.** Every datagram that passes this step
+   performs `restart_request.swap(0)`. If it returns `tracking.gen`, set
+   `new_timeline = true` (§5.5.2). A value for another generation is
+   discarded. The swap is also performed when the datagram already starts
+   a timeline for another reason (`new_timeline` already set, or
+   `RESET_STREAM`); the result is then discarded, because that timeline's
+   `Reset` serves the request. One benign duplicate `Reset` remains
+   possible: if the render thread sets the request after such a `Reset`
+   was pushed, the next accepted datagram starts one more timeline. The
+   render thread handles it like any other `Reset` (§5.5.3), normally
+   while still in Priming. If the datagram that took the request is then
+   dropped for overrun or event overflow (step 6), the request is kept as
+   `new_timeline = true`, because the swap is destructive.
+5. **Timeline.** Set `idle = false` and `stalled_since = 0`. If
+   `new_timeline`, or `RESET_STREAM` is set: **start a timeline**. Push
+   `Reset{at: W, gen, fs_in, channels, epoch}`, write the payload, set
+   `new_timeline = false`, and add `ds` to `lost`. Otherwise compute
+   `fd = delta(frame_index, next_frame)` and `G = round(fs_in × 0.050)`:
+
+   | `ds` | `fd` | Action |
+   | :--- | :--- | :--- |
+   | 0 | 0 | Write the payload. |
+   | ≥ 0 | > 0 | **Gap** of `fd` frames. If `fd > G`, or `fd + frame_count > free space`: start a timeline (a reset, not a zero fill; count `timeline_reset`). Otherwise push `Gap{at: W, len: fd}`, write exactly `fd` zero frames, then write the payload. Count `lost += ds`. |
+   | > 0 | ≤ 0 | Inconsistent (seq advanced but frames did not): start a timeline, count `timeline_reset`. |
+   | 0 | < 0 | Overlap: start a timeline, count `timeline_reset`. |
+
+   In every case except an overrun or event overflow (step 6), set
+   `seq_synced = true`, `expected_seq = seq + 1` and
+   `next_frame = frame_index + frame_count` (wrapping), and mark `seq` in
+   the bitmap.
+
+   **Timeline starts and atomicity.** Before any mutation, ingest checks
+   that the event queue has the free slots the action needs (up to 2: a
+   `Reset` or `Gap`, plus an `EndOfStream`) and that the ring has room, so
+   a datagram is written whole or not at all. The `lost` and
+   `timeline_reset` counts are added only when the action is carried out,
+   not when the datagram is dropped for overrun or event overflow.
+   An overrun or event overflow on a **timeline-start datagram** (one
+   started by a pending `new_timeline`, a `restart_request` taken in
+   step 4, or `RESET_STREAM`) pushes **no** `Reset` and keeps
+   `new_timeline = true`; the start stays pending, so the next accepted
+   datagram yields the `Reset`, and is never spliced onto the old timeline
+   as a `Gap`. When the start was forced by the table above
+   (`new_timeline` was false), seq and timeline tracking are left unchanged and the next
+   datagram is classified again.
+6. **Write** means: sanitize each sample (§5.2), up-mix mono to `[s, s]`,
+   push to the ring, and `W += frames`. If the free space is
+   < `frame_count`, drop the datagram, count `overrun`, and do not update
+   `expected_seq`/`next_frame`. The next datagram then shows a gap. If the
+   event queue lacks the free slots the datagram needs, drop it the same
+   way and count `event_overflow` (if both the queue and the ring are
+   short, count `event_overflow`). `event_overflow` is an arrival like
+   `overrun`, and apart from the pending start in step 5 it leaves seq
+   and timeline tracking unchanged. Neither case writes a partial
+   datagram.
+7. **`END_OF_STREAM`:** after writing, push `EndOfStream{at: W}` and set
+   `new_timeline = true`, `idle = true` and `stalled_since = 0`. A repeated
+   copy of the EOS datagram has the same `seq`, so step 4 drops it as a
+   `duplicate` (§4.B.4).
+8. Update `last_accept_time` and the burst estimator (§5.6.4); this
+   happens for an overrun- or overflow-dropped datagram too. Update the
+   arrival DLL (§5.6.2) only if frames were written (`W` advanced; gap
+   fill counts as written). Then publish `W`
+   (Release).
+
+Worked gap limits `G = round(fs_in × 0.050)`: 44100 → 2205; 48000 → 2400;
+88200 → 4410; 96000 → 4800; 176400 → 8820; 192000 → 9600 frames.
+
+Example: at 48 kHz stereo with m = 1, datagrams with seq 10, 11 and 12
+are lost. The next datagram has `seq = 13` and `frame_index = 624 + 48×3`
+where `next_frame = 624`. So `ds = 3`, `fd = 144` ≤ 2400: push
+`Gap{len: 144}`, write 144 zero frames, write the 48 payload frames, and
+add 3 to `lost`. The timeline is preserved exactly.
+
+### 5.5 Concealment and fades (consumer side)
+
+All fades are linear in amplitude, applied **after** the ASRC at `fs_out`,
+and last `F = round(fs_out × 0.002)` output frames (96 at 48 kHz). The
+gain step per output frame is therefore at most `1/F`. This meets TH-14.
+
+**Per-block order.** At the start of each render block, the render thread
+first adds this block's point to the render DLL (§5.6.2). Then, for each
+Active slot, in this order:
+
+1. **Snapshot:** load `W` (Acquire). This block uses the snapshot,
+   loaded before the events are drained.
+2. **Drain** the slot's event queue into its pending list (§5.5.3),
+   through the drain filter (§5.3.4). A parked or draining slot stops
+   here: the block is silent.
+3. **Target:** update `target_frames` (§5.6.4). This is skipped while the
+   stream is Idle.
+4. **Fill:** compute `fill` at this block's instant (§5.6.2), if the
+   arrival DLL has a point.
+5. **Re-buffer test** (§5.5.2), in Streaming or Concealing.
+6. **State checks** for the current state. These are per state, not one
+   ordered list; each state runs only its own checks:
+   * any state: events that are due (§5.5.3);
+   * Priming: the Priming exit (§5.3.4, §5.6.3), or after a re-buffer
+     the final-segment exit (§5.5.3);
+   * Streaming: the low watermark (§5.5.1);
+   * Concealing: checks 1–4, in their order (§5.5.2);
+   * Stalled: the discard.
+7. **PI update** (§5.6.3), in Streaming unless the loop is frozen. The
+   PI error uses the fill recomputed at the read position this block
+   renders from: after the discards of step 6 (events that are due, the
+   start-of-Streaming skip, and the debt discarded on a Concealing
+   resume). The recomputed fill uses the same instant, DLL values and
+   `ρ` as step 4. Step 4's fill, at the block-start read position, is
+   the one used by the re-buffer test and the start-of-Streaming skip.
+   The update gives the `δ` for the **next** block, also when the loop is
+   frozen (then the held `δ`).
+8. **Render:** run the ASRC and apply the fades for the block.
+
+**One-block `δ` lag.** The lag is defined on the trim `δ`, not on `ρ`.
+A block renders, and Concealing advances its read index virtually,
+with
+
+```text
+ρ = ρ_nom × (1 + δ)       ρ_nom = fs_in / fs_out
+```
+
+where `δ` is the trim from the previous block's step 7, and `ρ_nom`
+uses the rates in force when this block renders: the `fs_in` bound at
+the start of the block (step 3; a rebind in step 6 applies from the
+next block, §5.5.3) and the `fs_out` of the current device. The stream
+logic needs `ρ` from step 6 on (event timing, §5.5.3), so this block's
+own PI output can only take effect in the next block.
+
+* `δ = 0` before the slot's first step 7, after a new generation is
+  bound, and after an output device (re)open (§5.6.2), so `ρ = ρ_nom`
+  then.
+* After an `fs_in` rebind within a generation, the held `δ` (a fraction,
+  independent of the rates) is combined with the new `ρ_nom`; after a
+  reopen at another `fs_out`, `δ = 0` (above) and `ρ` is the new
+  `ρ_nom`. A `ρ` left over from the old rates is never used: from 48 to
+  96 kHz it would play at half speed, which the `ρ` guard (below) does
+  not catch.
+* The start-of-Streaming rules (§5.6.3) set `δ` in step 7 of the block
+  that takes the Priming exit, so they take effect from the next block.
+* The fill of §5.6.2 uses the `ρ` this block renders with, as defined
+  here.
+* Simulations of the loop (§5.11) MUST model this lag. TH-8 and TH-9 are
+  judged on `δ` and the mode as step 7 leaves them in each block, not on
+  the lagged `δ` that the next block applies.
+
+**`ρ` guard.** Before it uses `ρ` (for the ASRC, or for the virtual
+advance in Concealing), the consumer clamps it to `ρ_nom × [0.5, 2]`,
+with `ρ_nom = fs_in / fs_out`. A non-finite or non-positive `ρ` is
+replaced by `ρ_nom`. With the §5.6.3 clamps the guard never engages; it
+bounds the consumer against a corrupt trim.
+
+**Render faults.** A render fault is a block that the consumer cannot
+render from valid input: no ASRC kernel for the bound conversion, an ASRC
+error (a seek backwards, input shorter than the window needs), a ring
+that does not hold the frames below the `W` snapshot, or a block longer
+than the consumer was sized for. A fault never panics. The block's
+rendered frames are output as silence at once: this is an **instant
+cut**, because there is no valid input to fade from, and it is an
+exception to TH-14 (§5.11; the other is the session cut after the
+safety valve, below). The consumer counts `render_faults` (§5.12),
+moves `(R, φ)` to where the block would have ended, and resets the ASRC
+before it renders again (at `max(R, ring read index)`, since the ring
+cannot go back). The next rendered frames fade in over `F` frames. A
+missing kernel counts only in a block that would render ASRC output, not
+while the slot is silent or unbound. In normal operation `render_faults`
+stays 0; every test at renderer level or above (`SlotRenderer`, `Mixer`,
+the pipeline simulation) that asserts TH-14 also asserts
+`render_faults == 0`; PLC-level tests have no such counter.
+
+**Release cap.** A release (§5.3.4, gate `Release(g)` for the bound
+generation) is a cap at the renderer level, not a PLC state. If the slot
+is synced, in Streaming, and the last frame it rendered had level
+`L > 0` (`1 ≤ L ≤ F`), the release latches a zero frame `L` output frames
+after the first frame of the block that sees it. The cap at output frame
+`k` frames after that first frame is `max(L − k, 0)`, so the release
+applies `L, L − 1, …, 1, 0`: a fade of `L + 1` frames including the zero
+frame (at most `F + 1`). The cap is combined by minimum with the plan's
+level, the gap levels and the fade-in after a render fault (§5.5.3,
+combining envelopes), so the release fades from the current level by
+`1/F` per frame whatever the other envelopes do (TH-14). The slot parks
+(§5.3.4) at the end of the block that holds the zero frame, or earlier,
+at the end of the first block whose plan leaves Streaming or whose last
+frame is silent. A release when the last level is 0, the slot is not
+synced, or it is not in Streaming parks at once. The render thread
+stores `render_ack` once the slot is parked. A device (re)open or loss
+during a release parks the slot (the device starts silent).
+
+**Session cut after the safety valve.** Any park of an audible slot
+without the release cap is an instant cut, the second exception to
+TH-14: gate Off while bound (the valve freed the slot and nothing was
+admitted), a `Release(g′)` while the renderer is bound to another
+generation, a `Bind` while bound to an audible generation, and a
+live-generation hold while synced (§5.3.4). All are reachable only after
+the safety valve freed the slot, which needs the device closed
+(§5.3.4); with a device open every session ends with the release cap
+above. (A device (re)open or loss during a release also parks the slot,
+but that is inaudible: the device is gone or starts silent.)
+
+#### 5.5.1 Low watermark
+
+```text
+D     = (2 ms + T_block) × fs_in / 1000
+      = (2·fs_out + 1000·B) × fs_in / (1000·fs_out)       (integer form)
+M     = ceil(D × δ_max) + 1                               (δ margin; δ_max = 2000 ppm)
+W_low = ceil(D) + M + H
+```
+
+`T_block = B / fs_out × 1000` is the render period in ms, where `B` is the
+render period in output frames. `D` is 2 ms plus one render period, in
+input frames at `ρ_nom`. `H` is the ASRC look-ahead in input frames
+(§5.7): `H = ceil(N × max(1, fs_in / fs_out) / 2)` with `N = 64`, that is
+32 for every `fs_in ≤ fs_out`, 35 for 48 kHz → 44.1 kHz, 64 for
+96 kHz → 48 kHz and 128 for 192 kHz → 48 kHz. Compute `ceil(D)` and `M`
+with the integer form (`M = ceil(num × 2000 / (den × 10⁶)) + 1` for
+`D = num / den`), so that exact products do not round up by a frame.
+
+**Why the `δ` margin `M`** (story `13ce22`; before it, `W_low` was
+`ceil(D) + H`). A block renders at `ρ = ρ_nom × (1 + δ)` with
+`|δ| ≤ δ_max`, the acquisition clamp (§5.6.3), from a phase `φ < 1`.
+Suppose a block starts in Streaming with exactly `W − R = W_low`, renders
+its `B` frames, and no frame arrives before the next block, which then
+starts below `W_low` and fades out over `F` frames. The two blocks read
+input up to `R + floor(φ + ρ·(B + F − 1)) + H`, with `R` and `φ` taken at
+the start of the first. Since `F − 1 < 2 ms` of output frames, that is
+below `W` whenever `W − R ≥ W_low` with the margin. So every fade-out
+that starts at the low watermark (or at a re-buffer, which is tested
+first in the same block, §5.5.2) is a full `F`-frame fade from frames
+below `W`, at any trim the clock can apply. Without `M`, with `δ > 0`,
+the last frames of such a fade could need a frame or two past `W`. The
+margin is tight: at some rate pairs and block sizes the bound holds with
+no frame to spare. A consumer MAY, as a defence only, read zeros from
+`W` on for a shortfall of at most `H` frames instead of faulting
+(§5.5, render faults); under this margin that never happens in normal
+operation. Examples:
+
+* 48 kHz input, 10 ms render period (B = 480 at 48 kHz):
+  `D = 576`, `M = ceil(1.152) + 1 = 3`, `W_low = 576 + 3 + 32 = 611`
+  frames.
+* 48 kHz input, B = 128 at 48 kHz: `D = 96 + 128 = 224`, `M = 2`,
+  `W_low = 224 + 2 + 32 = 258`.
+* 44.1 kHz input, 10 ms render period: `ceil(529.2) = 530`,
+  `M = ceil(1.0584) + 1 = 3`, `+ 32` gives `565`.
+* 96 kHz input, B = 480 at 48 kHz: `1152 + 4 + 64 = 1220`.
+* 192 kHz input, B = 480 at 48 kHz: `2304 + 6 + 128 = 2438`.
+* 48 kHz input, 44.1 kHz output, B = 441: `D = 576` exactly (not 577),
+  `M = 3`, `W_low = 576 + 3 + 35 = 614`.
+
+At the start of each render block in Streaming, after the re-buffer test
+(§5.5.2), if the available frames `W − R` are below `W_low`, the render
+thread starts a fade-out of `F` frames and then enters **Concealing**.
+
+**Exemption for a known end of timeline.** If an `EndOfStream{at}` or a
+same-generation `Reset{at}` is at the front of the pending list and
+`R < at`, the frames up to
+`at` are a known final segment, and the low watermark does not apply to
+them. The render thread does not enter Concealing. It plays through to
+`at` with the fade-out scheduled to reach 0 at `at` (§5.5.3). Where the
+ASRC look-ahead window extends past `at`, it reads zeros instead of
+waiting for frames.
+
+#### 5.5.2 Concealing
+
+* The output is silence. For every output frame, the read index advances
+  virtually by the current ratio ρ (§5.6.3). The shortfall accumulates as
+  `debt` (a fractional f64).
+* At each block, after the re-buffer test (below), the render thread runs
+  these checks **in order**, so the tail of a late burst is never
+  discarded by an end-of-timeline event:
+  1. **Debt covered.** Resume if `available − debt ≥ W_low`, or if an
+     `EndOfStream{at}` or same-generation `Reset{at}` at the front of the
+     pending list has `at > R + φ + debt`. That is a known final segment,
+     exempt from the watermark as in §5.5.1; `φ` is the ASRC fractional
+     read phase. To resume: discard `debt` frames from the ring, refill the
+     ASRC history from the `H` frames before the resume point (or zeros if
+     they are gone), fade in over `F` frames, and return to Streaming. In
+     the final-segment case, Streaming then plays through to `at`
+     (§5.5.3). The timeline is preserved, so the fill is back near target
+     at once.
+  2. **`EndOfStream{at}`** (with `at ≤ R + φ + debt`): discard the frames
+     before `at` and go Idle.
+  3. **`Reset{at}`**: handled as in §5.5.3 (discard before `at`, go to
+     Priming).
+  4. **Debt > `round(fs_in × 0.050)`:** go to **Stalled**. Discard
+     everything available, and set `restart_request = generation`
+     (Release). The network thread takes the request on its next accepted
+     datagram and starts a new timeline (§5.4 step 4), so the Stalled
+     slot always receives a `Reset` once data flows. This covers a debt
+     that grows past 50 ms while datagrams keep arriving, which the
+     network thread's 50 ms inter-arrival timer would never detect.
+* The clock loop is frozen (not reset) while concealing.
+* **Re-buffer.** A re-buffer returns the stream to Priming when the buffer
+  target rises further than the trim can fill without concealing. The
+  render thread runs the test at the start of each block in Streaming or
+  Concealing, before the low-watermark check (§5.5.1) and before
+  Concealing check 1. It also runs during a low-watermark fade-out,
+  because the stream is still in Streaming until the fade ends. It never
+  runs in Priming, Stalled or Idle. The test applies only when all of
+  these hold:
+  * the clock loop has locked at least once for the bound generation
+    (§5.6.3), so there is never a re-buffer before the first lock;
+  * `target_frames` rose in this block (the rise case of §5.6.4);
+  * no known final segment is pending: no `EndOfStream{at}` or
+    same-generation `Reset{at}` is at the front of the pending list
+    (§5.5.3). This
+    applies in both Streaming and Concealing. A foreign-generation
+    `Reset` at the front of the pending list does **not** block the test;
+    it is handled by the state checks (§5.5.3);
+  * in Streaming, the arrival DLL has a point (§5.6.2), so `fill` is
+    defined. Without one the loop is frozen, and the rise is handled as in
+    §5.6.3 (target changes after the first lock).
+
+  The predicate (*provisional*, Appendix B.1):
+  * **Streaming:** re-buffer if and only if `fill − burst_frames < W_low`.
+    `fill` is the fill of §5.6.2 in input frames at this block's instant.
+    `burst_frames` is computed from the new `observed_burst_ms` (§5.6.4).
+    The head (§5.6.4) is not part of the test. Without a re-buffer, the
+    trim follows the rise (§5.6.3, target changes after the first lock).
+  * **Concealing:** every such rise re-buffers.
+
+  To re-buffer, the render thread fades out over `F` output frames in
+  Streaming, as on entry to Concealing (§5.5.1). In Concealing the output
+  is already silent, and the debt is dropped without discarding frames.
+  In both cases `R` is kept and no frames are discarded. The stream enters
+  Priming and leaves it as in §5.3.4, through the aligned start of
+  Streaming (§5.6.3), or, if the timeline ends first, by playing out
+  its final segment (§5.5.3). The render thread counts `rebuffers` (§5.12), not
+  `underrun`. The clock loop resumes as a same-session re-prime, in
+  tracking with `δ = I` = the last locked trim (§5.6.3). It does not
+  re-acquire.
+
+  Why: a burst-size increase from 480 to 1024 frames raises the target by
+  about 11 ms. Concealing discards the debt at every resume, so the fill
+  cannot grow faster than the trim allows (2 ms/s at 2000 ppm). In the S4
+  simulation that gave 1229 underruns in the 60 s after the step. With a
+  re-buffer it gave one underrun, and the loop was back in tracking 3.5 s
+  after the step.
+* When a fade-in and a fade-out overlap (a final segment shorter than
+  2 F output frames), the gain applied is the minimum of the two ramps, so
+  the per-frame step stays ≤ `1/F` (TH-14).
+
+#### 5.5.3 Gap, Reset and EndOfStream handling in Streaming
+
+At each block the render thread drains the event queue into a pending
+list. Events become visible at least `2 ms + T_block` before `R` reaches
+their `at`, otherwise the low watermark would already have triggered
+(§5.5.1). This ordering, together with the `δ` margin of `W_low`
+(§5.5.1), is what guarantees a full 2 ms fade from frames below `W`.
+
+* **Pending-list overflow.** The pending list has a fixed capacity of
+  256 entries (`SLOT_EVENT_CAPACITY`, the event-queue capacity of
+  §5.3.1), allocated with the slot. If an event arrives while it is
+  full:
+  * an `EndOfStream` is dropped;
+  * a `Reset` is kept: it replaces the newest entry, so the newest
+    `Reset` always survives;
+  * a `Gap` is dropped. Its zero frames still play, without the fades
+    around them.
+
+  Each drop or replacement counts `pending_overflow` (§5.12).
+* **Canonical position and fade latching.** Output frame `k` of a block
+  has the canonical position `P_k = R + φ + ρ·k` (§5.7). "The fade-out
+  reaches 0 at `at`" means that the gain is 0 at every output frame
+  whose canonical position is ≥ `at`. The fade is scheduled once, when
+  the event is first processed, and is then latched in output frames,
+  predicted from the position and `ρ` of the block that processed it.
+  Because `φ + ρ·k` is evaluated in f64 from that block's base, and a
+  later block computes its `P_k` from its own base, the first zero-gain
+  frame may come **one frame before** the first frame with `P_k ≥ at`.
+  It is never later. `R` may therefore
+  end slightly before or after `at`. After a foreign-generation `Reset`,
+  or an event that leaves less notice than a full fade, `R` can pass
+  `at` by up to `F·ρ` frames. Those frames belong to the next timeline
+  and are consumed as zeros. The same holds for an event processed
+  while an earlier fade-out (low watermark or re-buffer) is latched:
+  that fade keeps its timing, and the frames from the event's `at` on
+  are consumed as zeros (`R` can pass `at` by up to `F·ρ` frames, as
+  above).
+* **Combining envelopes.** Every fade (gap, concealment, end of
+  timeline, fade-in) is an integer level `0…F`, with gain = level/F. The
+  applied gain is the minimum of the active levels, divided by `F`. Gains
+  are never multiplied, so the per-frame step stays ≤ `1/F` (TH-14).
+
+* **`Gap{at, len}`:** fade out so that the gain reaches 0 by the first
+  output frame whose interpolation window contains frame `at`. Output
+  silence across the gap (the zeros still go through the ASRC, which keeps
+  the timeline exact). Fade in from the first output frame whose window
+  lies wholly at or after `at + len`. The gap envelope combines with the
+  concealment and end-of-timeline envelopes by minimum (above). Output
+  frame `k` at `P_k` reads input frames `floor(P_k) − H + 1 ..=
+  floor(P_k) + H` (§5.7). The gap envelope is computed as follows:
+  * **Fade-out latch.** Each block predicts, from its own `(R, φ, ρ)`,
+    the first output frame whose window contains `at`, and schedules the
+    fade-out to reach 0 **one frame before** it (a one-frame guard). The
+    fade-out is latched in output frames once its scheduled start falls
+    within the current block or the first 2 output frames of the next
+    one. From then on a change of `ρ` does not re-time it. The guard covers
+    a `ρ` change of up to 2500 ppm over the rest of the fade (`F + 2`
+    frames, for `F ≤ 398`), which covers what the clock can apply
+    (§5.6.3): the slew limit allows at most 800 ppm per block (20000
+    ppm/s at a 40 ms block), and a lock switch can step `δ` by up to the
+    bound (from the ±2000 ppm acquisition clamp to a `d̂` clamped to
+    ±500 ppm).
+  * **Late notice.** If the scheduled start has already passed when the
+    gap is first processed, the fade-out starts from the current applied
+    level and steps down by `1/F` per frame (no step above `1/F`, TH-14).
+  * **Fade-in** is positional and is not latched. In each block it starts
+    at the first frame whose window lies wholly at or after `at + len`,
+    computed from that block's position.
+  * Latches are dropped on every entry into Streaming and on every block
+    that renders no ASRC frame, because Priming and Concealing keep or
+    move `R` while output time runs on. The entry fade-in covers that
+    block, and the gap is latched again from the new trajectory. A gap is
+    pruned once its fade-in is done or, while not latched, once no window
+    at or after `R` can reach it.
+* **`EndOfStream{at}`:** play through to `at`, with the fade-out reaching
+  0 at `at`. Then go Idle. If the event is processed while in Priming,
+  Concealing (after the debt-covered check, §5.5.2) or Stalled, discard
+  the frames before `at` and go Idle, except in a Priming entered by a
+  re-buffer (final segment after a re-buffer, below). The Priming case is the normal path
+  for a one-frame EOS-marker timeline after a stall or an earlier EOS
+  (`Reset`, 1 frame, `EndOfStream`, §4.B.4).
+* **`Reset{at, generation, …}`:**
+  * if `generation ≠` the bound generation (a new session): if the
+    output is audible, first fade out from the current level over `F`
+    frames (no instant cut). Then discard all frames before `at`, bind
+    the generation, load the format, reset clock and ASRC state, and go
+    to Priming. In the server's render path a new generation's `Reset`
+    reaches the PLC only through the drain filter, after `Bind` parked
+    the slot (§5.3.4), so the output is never audible then and this
+    fade is not reached;
+  * if in Streaming: play through to `at` with the fade-out ending at
+    `at`, then rebind the format and go to Priming;
+  * if in Priming, Concealing, Stalled or Idle: discard frames before
+    `at`, rebind the format, and go to Priming. A Priming entered by a
+    re-buffer is the exception below.
+* **Final segment after a re-buffer.** A re-buffer (§5.5.2) keeps `R`
+  inside a timeline that has not ended, so the frames from `R` on are
+  audio that Streaming would have played. Discarding them on an end of
+  timeline would cut the end of the sound by up to the whole buffer
+  (`target_frames` plus a burst; about 70 ms in the PR #45 review
+  probe). Therefore, while the stream is in a Priming entered by a
+  re-buffer, and an `EndOfStream{at}` or same-generation `Reset{at}` is
+  at the front of the pending list with `at > R + φ`:
+  * the event is not applied in Priming. In the first block in which
+    `W ≥ at` (the snapshot of step 1, §5.5), the stream enters
+    Streaming from `R` with a fade-in over `F` frames. There is no
+    Start-of-Streaming skip (§5.6.3), and neither `target_frames` nor
+    `has_point` is required. It then plays through to `at` with the
+    fade-out reaching 0 at `at`, and goes Idle or rebinds and goes to
+    Priming, exactly as in Streaming (above). A fade-in and the
+    fade-out that overlap combine by minimum (§5.5.2). When the
+    segment ends inside this first block, the block reports the
+    event's cause (`EndOfStream` or `Reset`), the last change in the
+    block, rather than the final-segment entry;
+  * the clock loop stays frozen throughout, because a known final
+    segment is pending (§5.6.3). `ρ` comes from the held `δ`;
+  * until `W ≥ at`, the stream stays in Priming, and the ordinary
+    Priming exit may still be taken first. Streaming then plays through
+    to `at` as usual. This wait lasts at most one block: ingest sets
+    `at = W` when it pushes the event (§5.3.3), so only a snapshot taken
+    before that write can show `W < at`;
+  * the exception ends when the stream leaves Priming or applies a
+    `Reset`, or on an output device (re)open (§5.6.2). A foreign-generation `Reset`, and an event with
+    `at ≤ R + φ`, are handled as in any Priming.
+
+  This applies whether the event arrives while the re-buffer fade-out
+  is still running (latched, §5.5.2) or after it has completed. A
+  latched re-buffer fade still ends in Priming, so the played-out tail
+  follows a dip: the 2 ms fade-out, silence to the end of that block,
+  then the 2 ms fade-in at the start of a later block.
+* **Late events.** An event with `at ≤ R` processed while the output is
+  audible is handled the same way: fade out from the current level over
+  `F` frames, then discard and move to Priming (or Idle for an
+  `EndOfStream`). There is no instant cut.
+* **No Priming exit in a rebind block.** The Priming exit is not taken
+  in the block that applies a `Reset` rebind (same or foreign
+  generation). It is tested again from the next block. The Priming-exit
+  inputs (`target_frames`, `H` and the `has_point` flags of both DLLs)
+  therefore belong to the new binding, and so does `ρ_nom` in the exit
+  block's `ρ = ρ_nom × (1 + δ)` (§5.5, one-block `δ` lag).
+* On a re-prime within the same session, the clock loop resumes as in
+  §5.6.3.
+
+#### 5.5.4 Gain ramps
+
+The strip ramps the total per-channel gain (`lin(gain_db) × pan gain`, 0
+when muted), so gain, mute and pan changes all ramp linearly over
+`round(fs_out × 0.005)` output frames (5 ms; 240 at 48 kHz). If a new
+target arrives mid-ramp, a new 5 ms ramp starts from the current value.
+Mute is a ramp to 0.
+
+### 5.6 Clock recovery (amendment 3)
+
+#### 5.6.1 Principle
+
+Each slot's ASRC consumes input at the ratio
+
+```text
+ρ = (fs_in / fs_out) × (1 + δ)       input frames per output frame
+```
+
+`δ` is the **trim**. Sign convention: **fill above target ⇒ δ > 0 ⇒
+consume faster.** Clock recovery is **timestamp-based**. Using a smoothed
+fill level directly as the error signal is forbidden, because it beats
+against block I/O (a 480-frame loopback, a 1024-frame PipeWire quantum)
+and makes the loop warble.
+
+#### 5.6.2 Two DLLs and fill at a common instant
+
+* **Time base.** Both DLLs take their timestamps from the clock that
+  produces `BlockInfo::timestamp_ns` (§4.D), converted to seconds in f64.
+  For real backends and the wall-clock mock that clock is
+  `lanmixer_audio::monotonic_ns()`. For the virtual mock it is
+  `mock::VirtualClock`. Arrival times and render-block timestamps MUST
+  come from this one clock, so that they are directly comparable.
+* **DLL form** (both DLLs). A second-order DLL tracks a line
+  `X̂(t) = p + r·(t − t_p)` through (time, cumulative frames) points. For a
+  point `(t, X)` that reaches the loop, with `Δt = max(0, t − t_p)`:
+  `e = X − X̂(t)`, `p ← X̂(t) + k1·e`, `r ← r + k2·e`, `t_p ← t`.
+  Steady-state gains are per unit time: `k1 = min(K1·Δt, 1)`,
+  `k2 = K2·Δt`, with `K1 = 2ζω`, `K2 = ω²`, `ω = 2π·f3dB/κ(ζ)` and
+  `κ(ζ) = √(1 + 2ζ² + √((1 + 2ζ²)² + 1))`. Values: **f3dB = 0.05 Hz,
+  ζ = 0.7** (K1 = 0.2147 s⁻¹, K2 = 0.02351 s⁻²). All state is f64.
+  * **Long gaps** (*provisional*, Appendix B.1). `k1` is capped at 1,
+    but `k2 = K2·Δt` is not bounded. For the first point after a long gap
+    between loop points, the rate moves by `Δr/r = K2·Δt·(e/r)`, where
+    `e/r` is that point's error in seconds: about 7 ppm per second of gap
+    for a 0.3 ms error, and 14 ppm per second for 0.6 ms (the p99 of the
+    jitter budget). On the arrival side such a gap follows a shift
+    across an outage (below). The review of story `a24577` estimated
+    about 70–200 ppm after a 10–30 s outage. In a running server, the
+    3 s stall release (§5.3.4) ends the session before a shifted outage
+    can be much longer than 3 s. That gives about 20 ppm for a 0.3 ms
+    error and about 45 ppm for 0.6 ms. This
+    document does not bound `Δt` in `k2`: story `aa635f` probed TH-15
+    with outages of up to 30 s, and the largest rate step was 25.7 ppm,
+    with TH-15 recovered within 0.03 s (Appendix B.1). The rate bound
+    (below) caps the rate itself, not the step.
+* **Seed and start-up.** The first point seeds the DLL: `p = X`,
+  `t_p = t`, `r` = the nominal rate (`fs_in` frames/s for the arrival DLL,
+  `fs_out` for the render DLL), point count `n = 1`, age `T = 0`. Each
+  later point that reaches the loop increments `n` and adds `Δt` to `T`.
+  For it, if the least-squares gain `k1 = 2(2n − 1)/(n(n + 1))` exceeds
+  `K1·Δt` and `T > 0` (after adding this point's `Δt`), the DLL uses the
+  least-squares gains `k1` and `k2 = 6/(n(n + 1)·T̄)`, where
+  `T̄ = T/(n − 1)` is the mean spacing of the points that reached the
+  loop. Otherwise it uses the steady-state gains. With `T = 0` (coincident
+  timestamps), `T̄` would be 0 and `k2` undefined. The hand-over happens
+  by itself at an age of about `4/K1` (18.6 s).
+* **Rate bound** (both DLLs; human decision 2026-12-03, story `139eac`;
+  *provisional*, Appendix B.1). After every loop step (the `r ← r + k2·e`
+  update, with either set of gains), `r` is clamped to
+  `nominal × (1 ± 1000 ppm)`, with the nominal rate of the seed bullet.
+  The seed is a single, unfiltered point (it is never a window
+  candidate), and the first window's best point can be the very next
+  point, one spacing later. The first loop step (`n = 2`: `k1 = 1`,
+  `k2 = 1/T`) then moves `r` by the seed's extra delay divided by that
+  spacing: a seed 0.6 ms late (the p99 of the jitter budget) followed by
+  an on-time point 2.67 ms later moves it by about 22 %. Without the
+  bound, `Ŵ(t)` (or `Ŷ(t)`) then runs milliseconds off the true
+  timeline until the next window closes; when `Ŵ` runs ahead, the
+  Priming exit (§5.3.4, the aligned skip of §5.6.3) skips real frames
+  and the slot underruns in its first seconds. With the bound, the rate
+  error is at most 1000 ppm plus the true offset, about 0.1 ms of `Ŵ`
+  over a 0.1 s window. 1000 ppm is twice the tracking clamp (TH-9) for
+  each DLL, so the ratio of the two still spans the ±2000 ppm
+  acquisition clamp. In the simulation at ±100 ppm the bound acts only
+  in the first 0.72 s of a run (Appendix B.1). Clock offsets beyond
+  ±1000 ppm against the server clock are unsupported: the DLL rate is
+  pinned at the bound and the fill estimate carries a constant bias
+  (measured on the arrival DLL at 48 kHz with 10 ms points: 0.23–0.27 ms
+  at +1050 ppm, 0.92–0.97 ms at ±1200 ppm, 4.7 ms at +2000 ppm). Such
+  offsets are also outside the ±500 ppm tracking clamp (TH-9).
+* **Burst merge** (arrival only). Measurements less than 0.5 ms after the
+  previous measurement belong to the same burst. Only the burst's last
+  measurement (the write index after the burst) becomes a point. It is
+  emitted when the next burst starts.
+* **Min-delay prefilter** (both DLLs). Points are offered in time order:
+  burst points on the arrival side, one point per render block on the
+  render side.
+  * The *mean point spacing* `S` is an exponential average of the
+    intervals between offered points. The first interval sets `S`, and
+    each later interval `d` updates it as `S ← S + 0.05·(d − S)`.
+  * The first offered point seeds the DLL (above) and opens the first
+    window at its time (`win_start = t`). It is not a window candidate.
+  * For each later point, after updating `S`, let
+    `win = min(16·S, 0.1 s)`. If `t − win_start ≥ win`, the window
+    closes: its best point, if it has one, reaches the loop, and the
+    closing point opens the next window (`win_start = t`). The point then
+    becomes the current window's best if the window has none, or if its
+    `X − r·t` (with the current `r`) is larger than the best's. That is
+    the earliest arrival or wake relative to the current rate.
+
+  The window is 16 ms for 1 ms bursts and 0.1 s for bursts of 6.25 ms or
+  more. The filter relies on the delays being one-sided above a stable
+  floor: they can make a point late, never early. If the floor itself
+  steps, the DLL follows it as a phase step within its bandwidth
+  (§6.5 gives the size of the resulting trim transient). If the delays
+  are in fact symmetric, the filter gains nothing but adds no rate bias.
+* **Rate and lock statistic.** Each DLL publishes `r` and
+  `σ_r = σ_e·√(12/(n·T²)) / r`, which is infinite while `n < 3` or
+  `T = 0`. `σ_e²` is an exponential average of `e²` over the points that
+  reach the loop: `σ_e² ← σ_e² + min(Δt/2 s, 1)·(e² − σ_e²)`, starting
+  from 0 at the seed. `d̂ = (r_W / fs_in) / (r_Y / fs_out) − 1` estimates
+  the drift. `√(σ_r,W² + σ_r,Y²)` is the lock statistic of §5.6.3. With
+  min-delay points this is a calibrated statistic, not a strict standard
+  error.
+* **Has a point.** A DLL *has a point* from its seed (or, after a
+  re-phase, from its provisional phase, below) until it is re-initialised
+  or re-phased. Until then `Ŵ(t)` or `Ŷ(t)` is undefined, and so is `fill`.
+* **Arrival DLL** (network thread), over `(t_k, W_k)`. `t_k` is the
+  datagram arrival time, taken right after the receive returns (§4.D).
+  `W_k` is the write index after the write. A measurement is made only
+  when frames were written (§5.4 step 8).
+  * **Timeline starts.** When an accepted datagram starts a new timeline,
+    the DLL is updated in one of three ways (*provisional*, Appendix B.1).
+    "Idle" here means that the ingest tracking record had `idle = true`
+    when the datagram arrived (§5.4). A new session, epoch or format, and
+    a resync baseline, always re-initialise, whatever else holds.
+  * **Causes are remembered until applied.** The update happens at a
+    timeline start that is carried out, that is, at an accepted datagram
+    whose `Reset` is pushed (§5.4 step 5). A cause seen earlier is kept
+    until then:
+    * a new session, epoch or `fs_in`, seen on any accepted datagram,
+      makes the next carried-out start a re-initialisation;
+    * a `RESET_STREAM` datagram, or a datagram that arrived while Idle,
+      that starts a timeline but is dropped (overrun or event overflow,
+      §5.4) makes the next carried-out start a re-phase (unless it
+      re-initialises). Ingest keeps such a start pending but clears
+      `idle`, and the next datagram may not carry `RESET_STREAM`.
+      Without this memory the resume would be judged as a shift and
+      would usually re-initialise.
+  * **Shift**, when the frame-index jump is known and plausible:
+    * the datagram has no `RESET_STREAM`;
+    * the session and epoch are the same;
+    * the stream was not Idle;
+    * the datagram is not a resync baseline (§5.4 step 4,
+      `seq_synced = false` after `late_run ≥ 64`);
+    * the DLL has a point.
+
+    Compute `fd = delta(frame_index, next_frame)` with `next_frame` from
+    the tracking record (§5.4 step 5). It is computed even when the
+    timeline start was already pending. Let `t_last` be the time of the
+    DLL's last measurement and `fd_exp = r·(t_k − t_last) − frame_count`:
+    the jump expected if the sender kept capturing in real time. The jump
+    is plausible if `fd ≥ 0` and
+    `|fd − fd_exp| ≤ r·(observed_burst_ms + 10 ms)/1000` (§5.6.4), with
+    `observed_burst_ms` as it was before this datagram's own interval is
+    recorded (the timeline start is handled before the burst estimator
+    sees the datagram). The DLL is then shifted by `−fd` (`p`, the pending
+    burst point and the window's best point), and it keeps its rate,
+    gains, age, `S`, `σ_e²` and window state. This is what the S4
+    simulation does for a network loss, and it passes TH-15.
+  * **Re-phase with a provisional phase** (human decision 2026-12-01;
+    *provisional*, Appendix B.1). This applies to a `RESET_STREAM`
+    datagram or a timeline start while Idle (the first timeline after a
+    pause), where the jump is unknown but the clock pair is the same.
+    * The DLL keeps `r`, `n`, `T`, `σ_e²` and `S`. It drops the pending
+      burst point and the window's best point, and it has no point until
+      the next offered point.
+    * That first offered point sets a *provisional phase*: `p = X` and
+      `t_p = t`, with no loop step and no change to `n` or `T`. The DLL
+      has a point from then on. The point also opens a window
+      (`win_start = t`) and is its first candidate. The interval to it
+      does not update `S`.
+    * When that first window closes, its best point overwrites the phase
+      (`p = X`, `t_p = t`, again with no loop step) instead of stepping
+      the loop. Later windows step the loop as usual.
+
+    Cost: the provisional phase comes from a single point, so it is late
+    by that point's delay. The overwrite at the first window close is a
+    one-off phase correction of about that size. At the jitter budget
+    (§5.11) the delay is below 0.6 ms with probability 0.99; 0.6 ms is
+    the p99 of the budget, not a hard maximum. The median is about
+    0.09 ms, and about one point in 1000 is later than 0.9 ms. The
+    correction enters the loop, which resumes in tracking (§5.6.3), as a
+    step in the fill. The tracking PI answers it at the 8 ppm/s slew
+    limit, in both directions, so the transient is a slewed overshoot,
+    not a fast step response. A deterministic model of the §5.6.3
+    tracking loop (no jitter, the same for every `T_block` from 2.7 to
+    21.3 ms) gives:
+
+    | Fill step | Peak `δ − d` | Undershoot | Within ±8 ppm of `d` from | Filtered error `e_f` within ±0.5 ms from (TH-10) | Raw fill trough |
+    | :--- | :--- | :--- | :--- | :--- | :--- |
+    | 0.09 ms (median) | +23 ppm at 2.9 s | −0.6 ppm | 6.3 s | at once | −0.01 ms |
+    | 0.45 ms | +70 ppm at 8.8 s | −38 ppm at 22 s | 26 s | at once | −0.17 ms |
+    | 0.6 ms (p99) | +84 ppm at 10.4 s | −52 ppm at 27 s | 39 s | 5.8 s | −0.27 ms |
+    | 0.9 ms (p99.9) | +106 ppm at 13.2 s | −74 ppm at 36 s | 55 s | 10.9 s | −0.49 ms |
+
+    Just above 0.9 ms, the `e_f` trough crosses −0.5 ms, and TH-10
+    recovery jumps to about 28 s.
+
+    The model starts locked (`I = δ = d`, zero error), steps the fill
+    and runs the §5.6.3 update with the plant `d(fill_ms)/dt =
+    1000·(d − δ)`; story `68b97d` records it.
+
+    The review's estimate of "about 70 ppm for 15–20 s" matches a
+    0.45 ms step in peak, but the slewed overshoot makes the transient
+    longer: about 40 s at the p99 step. `δ` never changes faster than
+    8 ppm/s (TH-8) and stays far inside the ±500 ppm clamp (TH-9). It
+    breaks TH-7 (±8 ppm) and, for steps above 0.5 ms, TH-10, so both
+    exclude a post-re-phase window (§5.11, *provisional*). Because the
+    DLL has a point one burst after the timeline starts, the Priming
+    exit is not delayed, and no audio is clipped at the onset. The
+    simulation's "re-seeded instead of shifted" variant
+    kept its single-point phase and failed TH-15 (never back within
+    ±0.5 ms, 303 ppm). Here the single-point phase lasts only until the
+    first window closes.
+  * **Re-initialise** for a new session, epoch or format and for a resync
+    baseline. Otherwise, re-initialise when a jump that should shift is
+    negative or implausible, or when it cannot be computed because the
+    DLL has no point. A DLL that is still waiting for its first point
+    after a re-phase is re-phased again instead, keeping its rate.
+    Conversely, a re-phase of a DLL that has been re-initialised but not
+    yet seeded leaves it re-initialised: the next point seeds it. That
+    re-phase also drops the DLL's pending burst point, which belongs to
+    the old timeline, so the seed comes from the new timeline.
+
+    Re-initialising clears all DLL state: the point, `r`, `n`, `T`,
+    `σ_e²`, the pending burst point, the window and its best point, and
+    `S` (the next interval sets it again). The next point seeds the DLL.
+  * The DLL is published to the render thread lock-free, as a seqlock or
+    a triple buffer of atomics. The published tuple is `has_point`, `p`,
+    `r`, `t_p` and `σ_r`, written together. The burst word (§5.6.4) is a
+    separate atomic outside the tuple; it is consistent on its own. The
+    network thread publishes only while it processes an accepted
+    datagram (at a timeline start, below, and before `W`, §5.4 step 8).
+  * **Reader bound.** The render thread reads the tuple once per block,
+    after the `W` snapshot and the drain (§5.5), and never waits. A
+    seqlock reader makes at most 5 attempts (one plus four retries). If
+    every attempt overlaps a write, it keeps the tuple it read in the
+    previous block. A tuple whose `p` or `r` is not finite, or whose `r`
+    is not positive, counts as "no point".
+  * **Publish order at a timeline start.** The DLL's new state is
+    published (Release) before that datagram's `Reset` is pushed (§5.4
+    step 5). That state is the shifted `p`, or `has_point = false` after
+    a re-phase or re-initialisation. A render thread that sees the
+    `Reset` therefore sees the shifted or cleared DLL, never the old
+    phase.
+* **Render DLL** (render thread), over `(t_j, Y_j)`. `t_j` is the
+  render-block timestamp (`BlockInfo::timestamp_ns`, §4.D). `Y_j` is the
+  cumulative count of output frames before block `j`. It uses the same
+  parameters, with no burst merge. It has a point from the first block
+  after it is (re)initialised. It depends only on the output device,
+  so one instance MAY serve every slot.
+  * **Device (re)open** (*provisional*, Appendix B.1). When the output
+    device is (re)opened, `fs_out` may differ from before (§6.1). The
+    render DLL is re-initialised with the new `fs_out` as its nominal
+    rate. Every slot's `ρ_nom`, `T_block`, `render_period_ms` and `W_low`
+    use the new `fs_out` from the first block on the new device, and
+    `δ = 0` (§5.5, one-block `δ` lag), so that block renders at the new
+    `ρ_nom`.
+  * **Streaming slots re-prime.** A slot in Streaming or Concealing at
+    the (re)open enters Priming, with `R` kept and any debt dropped, but
+    without counting `rebuffers`. This is an ordinary Priming, not one
+    entered by a re-buffer: the final-segment exit of §5.3.4 and §5.5.3
+    does not apply, so a pending `EndOfStream` or `Reset` discards as in
+    Priming, and the stale tail before it is dropped. A slot already in a
+    Priming entered by a re-buffer also becomes an ordinary Priming: its
+    held tail is stale after the reopen. A fade-out latched at the reopen
+    (low watermark, re-buffer or end of timeline) is abandoned, without a
+    `rebuffers` or `underrun` count: the device discontinuity has already
+    cut the output, and the new device starts silent. The slot does not
+    restart its loop in place. Frames that arrived while no device ran
+    are a stale backlog above target. The restarted loop is in
+    acquisition, so it could burn the backlog off only at the 2000 ppm
+    clamp, about 25 s per 50 ms, with an audible pitch offset all that
+    time, no lock within TH-6, and the backlog pressing on the ring. The
+    aligned priming exit (§5.3.4, §5.6.3) skips that backlog instead. Slots in
+    Priming, Stalled or Idle keep their state; the no-device service
+    loop (§5.3.4) has normally put every slot in Priming already.
+  * **Loop restart.** Every slot's loop restarts: acquisition,
+    `I = δ = 0`, and the slot counts as not yet locked (§5.6.3). Its
+    next Start of Streaming is a first one, whatever state the slot was
+    in. `target_frames` is not cleared. Because the slot is not yet
+    locked, the target follows the pre-lock rule (§5.6.4) and so tracks
+    the new `fs_out` from the next block.
+  * **Timestamp source (OI-3).** `t_j` is the wake-up time: the
+    monotonic clock (`monotonic_ns()`, §4.D) read when the render thread wakes
+    for the block, as before S1. OS-reported device positions are not
+    mixed in. S1 closed OI-3 with this source (`f69926` on hw:win-a,
+    `9ccfe2` on hw:win-c, no load): the wake-up residual against a
+    linear fit was 115.3 µs rms (`B` = 336) and 124.5 µs (`B` = 480) on
+    A, and 48.6 µs on C (`B` = 480), with p99 0.35–0.40 ms on A and
+    0.16–0.18 ms on C, within S4's ≤ 1 ms p99 (below).
+    `IAudioClock::GetPosition` with its QPC stamp had lower residuals
+    (41.0 and 82.3 µs on A, 22.3 µs on C) and is an option story `9e27ae`
+    may evaluate, but feeding it into the fill removes the first-order
+    cancellation of render-wake jitter (fill, below), so it would need a
+    separate design.
+  * S4 found that a wake-up timestamp is acceptable while its jitter stays
+    well below the render period: ≤ 1 ms p99 is recommended. Jitter above
+    the render period makes the render DLL lose the device timeline. In
+    the simulation, 5 ms p99 with a 2.67 ms period gave 1113 underruns.
+* **Fill** at the render block's instant `t = t_j`, before the block is
+  processed, defined only while both DLLs have a point: `fill(t) = Ŵ(t) − (R + φ + ρ·(Ŷ(t) − Y_j))`, in input frames.
+  `φ` is the ASRC fractional read phase (§5.7) and `ρ` the ratio this
+  block renders with: `ρ_nom × (1 + δ)` with the current rates and the `δ`
+  from the previous block's PI update (§5.5, one-block `δ` lag). `R` and
+  `φ` are those at the start of the block; the PI error recomputes the
+  fill at the position the block renders from (§5.5 step 7). Both DLLs are
+  evaluated at the **same instant `t`**, so render-wake jitter cancels to
+  first order. Fill is converted to ms with
+  `/ fs_in × 1000`.
+
+#### 5.6.3 PI controller
+
+* **Plant and gains.** For a client clock drift `d`,
+  `d(fill_ms)/dt = 1000·(d − δ)`. The error is `e = fill_ms − target_ms`
+  (§5.6.4), and `e_f` is `e` passed through the mode's error low-pass:
+  `e_f ← e_f + (e − e_f)·T_block/(τ + T_block)`, or `e_f = e` when the
+  mode has none. Each block, with `T_block` in s:
+
+  ```text
+  I'    = I + Ki·e_f·T_block
+  δ_raw = Kp·e_f + I'
+  δ     = clamp(clamp(δ_raw, −δ_max, +δ_max), δ_prev − slew·T_block, δ_prev + slew·T_block)
+  I     = I'   only if δ = δ_raw       (anti-windup)
+  ```
+
+  `Kp = 2ζω/1000` (per ms of error), `Ki = ω²/1000` and
+  `ω = 2π·f3dB/κ(ζ)` (§5.6.2).
+
+  | Mode | f3dB | ζ (design) | Kp (ppm/ms) | Ki (ppm/(ms·s)) | Error low-pass | Clamp δ_max | Slew |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | Acquisition | 1.0 Hz | 0.8 | 4603 | 8277 | none | 2000 ppm | 20000 ppm/s |
+  | Tracking | 0.065 Hz | 1.2 | 349.0 | 21.15 | first order, τ = 1.0 s | 500 ppm | 8 ppm/s |
+
+  With the low-pass, the tracking loop measures f3dB = 0.085 Hz with a
+  15 % step overshoot, which is that of a pure PI loop with ζ = 0.91. This
+  meets TH-5.
+* **Anti-windup:** `I` does not accumulate in a block where `δ` is at the
+  clamp or at the slew limit (the last line above).
+* **Lock criterion** (acquisition → tracking). All of these must hold
+  continuously for 0.5 s (the *hold*):
+  * at least 0.5 s in acquisition since the loop last entered it;
+  * the error averaged over 0.5 s within ±0.01 ms, where the average is
+    of `e` (not `e_f`) and is updated by
+    `ē ← ē + min(T_block/0.5 s, 1)·(e − ē)`;
+  * the DLL lock statistic (§5.6.2) ≤ 2.5 ppm, and `d̂` is finite.
+
+  A change of `target_frames` (§5.6.4) restarts the hold, and the error
+  average restarts from the `e` of the first loop update after the
+  change: the same block's `e` when the loop updates in that block
+  (the restart is applied before the update). It does not restart the
+  0.5 s minimum while the loop is already in acquisition. Only an entry
+  into acquisition restarts that minimum. A re-acquire (below) is caused
+  by a target change, so it restarts the hold and the error average as
+  well as the minimum.
+* **Lock switch.** When the criterion is met, `δ = I = d̂` (§5.6.2,
+  clamped to ±500 ppm), the tracking gains, clamp and slew apply at once,
+  and the tracking error low-pass starts from 0. The loop is **locked**
+  from that block (TH-6 to TH-10). TH-8 is measured from the next block.
+  The jump in `δ` is a ratio step at a block boundary, which the ASRC
+  passes without a click (§5.7). There is no gain blend: in S4 a 3 s
+  blend carried acquisition noise into tracking and cost 21 of 96 TH-6
+  scenarios.
+* **Last locked trim.** The value of `I` at the end of the last block the
+  loop spent in tracking. The lock block counts: it ends in tracking.
+* **Acquisition wobble.** Before lock, the 1 Hz loop chases the early DLL
+  estimates and the pre-lock target (§5.6.4). The trim wobbles by up to
+  ±3.5 cents (the clamp), concentrated in the first ~2 s. After that it
+  stays at ≲ 0.3 cents (≈ 150 ppm rms) until lock (median ≈ 5.7 s). The
+  same happens after each re-acquire. This is accepted and is
+  TH-9-compliant. Heard as noise rather than pitch, the steady tones
+  (997 Hz and 440 Hz) of the end-to-end skeleton test, recorded while
+  the loop was still in acquisition, measured roughly −65 to −80 dB
+  THD+N (stories `9e8f77`, `9d54f9`; a measurement, not a threshold),
+  against −100 dB or better in that test's locked runs; the loop-driven
+  TH-1/TH-2 limits apply only after lock (§5.11).
+* **First lock.** The first lock is counted per bound generation. A new
+  generation, or an output device (re)open (§5.6.2), starts the slot
+  "not yet locked" again. §5.5.2 (re-buffer) and §5.6.4 (hysteresis)
+  depend on it.
+* **Target changes before the first lock** restart the hold and the
+  error average (above), whatever the stream state.
+* **Target changes after the first lock.** A change of `target_frames`
+  (§5.6.4) has one of these effects, chosen by the stream state at the
+  target update (§5.5 step 3, the state at the start of the block).
+  Whether the loop is frozen is judged at step 7 of the same block, from
+  the state at the end of the block's state checks. So a change in a
+  block that ends in Priming or Idle, or that re-buffers, leaves no
+  pending re-acquire, and a change in the block that takes the Priming
+  exit (Priming at step 3) has no effect on the loop.
+  * **A rise that re-buffers** (§5.5.2): the stream goes to Priming and
+    resumes in tracking (Start of Streaming, below). There is no
+    re-acquire. In Streaming the re-buffer first fades out over `F`
+    output frames, and with `B < F` (for example 48-frame blocks at
+    48 kHz) the fade spans several blocks: the rise block, and the
+    following ones until the fade ends, are still in Streaming. While a
+    re-buffer fade is latched (§5.5.3), a target change neither
+    re-acquires nor leaves a pending re-acquire, and `reacquires` is not
+    counted. A re-acquire left pending by an earlier block (frozen
+    Streaming or Concealing) is not applied in those blocks either; the
+    Priming that ends the fade cancels it (below). The loop otherwise
+    updates as usual in those blocks.
+  * **Streaming, loop not frozen:** if the loop is in tracking, it
+    returns to acquisition with `I` kept (a *re-acquire*), and it locks
+    again by the same criterion. If it is already in acquisition, only
+    the hold and the error average restart (above).
+  * **Streaming with the loop frozen (below), or Concealing:** a
+    re-acquire becomes *pending*. It is applied at the first block in
+    which the loop updates in Streaming again. A pending re-acquire is
+    cancelled when the stream enters Priming or Idle, because the Start
+    of Streaming rules below then decide the mode.
+  * **Priming, Stalled or Idle:** no effect on the loop. Every exit from
+    these states into a timeline that continues goes through the aligned
+    priming exit, which uses the current target. The one other exit, the
+    final segment after a re-buffer (§5.5.3), plays out with the loop
+    frozen and ends in Idle or Priming. While Idle, `target_frames` is not updated at all
+    (§5.6.4).
+
+  Each re-acquire (tracking → acquisition, including an applied pending
+  one) counts `reacquires` (§5.12). A re-buffer is not a re-acquire.
+* **Start of Streaming.** On Priming → Streaming, the render thread
+  advances the read position by
+
+  ```text
+  skip = max(0, min(fill − target_frames − m, (W − R') − W_low))
+  m    = (R' + φ') − (R₀ + φ₀)
+  ```
+
+  frames. `fill` is step 4's fill (§5.5) at the block's instant and at
+  the block-start position `(R₀, φ₀)`. `(R', φ')` is the position after
+  the discards of step 6 in the same block (events that are due), so `m`
+  is the part of the excess those discards already removed. It is
+  nonzero only when a discard to a `Reset.at` that lay past the `W`
+  snapshot of the block that applied the `Reset` completes in the exit
+  block.
+  `W` is the step 1 snapshot. The integer part of `skip` is
+  discarded from the ring and the fraction goes into `φ`. There is
+  **no skip** when `fill` is not finite, on a resume from Concealing
+  (§5.5.2), on the final-segment exit after a re-buffer (§5.5.3), or on
+  a Priming exit whose block already has a known final segment pending
+  (an `EndOfStream{at}` or same-generation `Reset{at}` at the front of
+  the pending list, so its fade-out is latched from the pre-skip
+  position). The rules below
+  are applied at step 7 of that block (§5.5), before its PI update, and
+  that update computes its error at the read position after the skip.
+  The loop therefore starts with zero error whenever the skip is not
+  limited by `0` or by `(W − R') − W_low`. The first Streaming of a session
+  (and the first after an output device (re)open, §5.6.2) starts in
+  acquisition with `I = δ = 0`. A re-prime within the same session,
+  including after a re-buffer, resumes in tracking with `δ = I` = the last
+  locked trim if the loop has locked in this generation. Otherwise it
+  resumes in acquisition with `δ = I` = the last trim. In both cases the
+  error low-pass, the error average and the hold start from 0, and TH-8 is
+  measured from the next block. Resuming in tracking applies even when
+  the arrival DLL was re-initialised or re-phased during the session
+  (§5.6.2) (*provisional*, Appendix B.1). The final-segment exit after a
+  re-buffer (§5.5.3) is not a Start of Streaming: it has no skip, no
+  mode change and no reset of loop state, and `ρ` comes from the held
+  `δ`. An ordinary Priming exit in a Priming entered by a re-buffer can
+  find a final segment already pending (§5.5.3). It is still a Start of
+  Streaming for the mode rules, but it has no skip, and the loop stays
+  frozen until the stream leaves Streaming, so the mode it starts in
+  has no effect on that segment.
+* **Frozen.** The loop is frozen (no update) in Priming, Concealing,
+  Stalled and Idle. In Streaming it is also frozen while a known final
+  segment is pending (an `EndOfStream{at}` or same-generation `Reset{at}`
+  at the front of the pending list, §5.5.3), and while either DLL has no point
+  (§5.6.2), because `fill` is then undefined or spans two timelines.
+  Frozen means that `I`, `δ`, `e_f`, `ē`, the hold, the mode and the time
+  in acquisition keep their values. `ρ` is computed from the held `δ`.
+  Concealing keeps advancing the read index virtually with that `ρ`
+  (§5.5.2).
+* **Non-finite fill.** If the fill of a block is not finite (for example
+  from a corrupt `φ`), the loop does not update in that block, and `ρ`
+  comes from the held `δ`. If `ρ` itself is not finite or not positive,
+  `ρ_nom` is used (§5.5, `ρ` guard).
+* Each block's PI update gives the `δ` for the next block. That block
+  computes `ρ = ρ_nom × (1 + δ)` in f64 from the rates then in force and
+  hands it to the ASRC (§5.5, one-block `δ` lag).
+
+#### 5.6.4 Adaptive buffer target (amendment 1)
+
+```text
+plan_ms         = max(target_latency_ms (if configured), observed_burst_ms + render_period_ms + 2.0)
+plan_frames     = ceil(min(plan_ms, 100) × fs_in / 1000)
+burst_frames    = ceil(observed_burst_ms × fs_in / 1000)
+floor_frames    = burst_frames + W_low + round(fs_in / 1000)        (W_low from §5.5.1)
+required_frames = max(plan_frames, floor_frames)
+```
+
+`plan_ms` is the PLAN §6 formula. `floor_frames` is an additional `max`
+over it, with no other change to it. **Why a floor is needed:** the
+arrival DLL tracks the write index after each write, so just before a
+burst arrives the raw fill is about `target − burst`. With the PLAN term
+alone, that is `render_period + 2 ms`. But
+`W_low = render_period + 2 ms + M + H`, which counts the same 2 ms again
+and adds the `δ` margin `M` and `H` on top. A locked stream would then dip below the low watermark
+before every burst and conceal for no reason. The floor keeps the
+pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
+
+* `observed_burst_ms` is the largest interval between consecutive accepted
+  datagrams in the trailing 10 s window. Intervals that span a `Gap`,
+  `Reset` or stall are excluded, so the value is at most 50 ms. Before
+  10 s of data exist, it is
+  `max(window so far, hint_ms)`, with
+  `hint_ms = min(capture_block_frames / fs_in × 1000, 50)`, rounded to
+  the nearest ns (the published word holds whole ns, below). The cap
+  keeps the 50 ms bound for any hint. `capture_block_frames` comes from
+  the session's `client_hello` (§4.A.3). The network thread applies it
+  before it processes the first datagram of the generation, and the hint
+  follows the current `fs_in`.
+* **Window lifetime.** A new generation clears the window (and the
+  period intervals, below) at its first accepted datagram. An epoch or
+  `fs_in` change within the generation keeps them: the intervals are in
+  ns, not frames.
+* **Pause freeze** (*provisional*, Appendix B.1). The window ages only
+  while the ingest tracking record has `idle = false` (§5.4): each
+  accepted datagram advances the window's time by its interval to the
+  previous accepted datagram, unless the record was Idle when it arrived.
+  Time spent Idle is not counted, neither for the 10 s window nor for
+  "10 s of data exist", so a stream that resumes after a pause has the same
+  `observed_burst_ms` and `period_ms` as when it paused. The interval
+  across the pause spans a `Reset` and is excluded as above. Together with
+  the skipped target update while Idle (below), a resume after a
+  pause neither changes the target nor re-acquires.
+* **Publication.** The burst estimator runs on the network thread (§5.4
+  step 8). After each update it publishes `observed_burst_ms` and
+  `period_ms` (below) together, lock-free:
+  * both are packed as u32 nanoseconds into one `AtomicU64`: bits 63–32
+    hold `observed_burst_ms`, bits 31–0 hold `period_ms`. Both are at
+    most 50 ms, so they fit;
+  * the word is stored with Release before `W` is published;
+  * the render thread loads it with Acquire once per block, at step 3 of
+    the per-block order (§5.5), and computes everything in this section
+    from those two values.
+* `render_period_ms` is `B / fs_out × 1000`, where `B` is the output device
+  period in frames (the WASAPI engine period, or `block_frames` for the
+  WAV sink).
+* The 100 ms cap applies to `plan_ms`. The floor wins over the cap. For
+  a render period up to 40 ms, the floor's largest value (a 50 ms burst,
+  plus `W_low` and 1 ms) plus the largest head (25 ms, below) is at most
+  118 ms of `fs_in` frames plus the `δ` margin `M` and `H` (§5.5.1).
+  That is 22,814 frames at 192 kHz in and 44.1 kHz out (`M` = 18,
+  `H` = 140). With one more 50 ms burst in flight it is 32,414 frames,
+  which still fits the 57,600-frame ring (§5.3.1) in Streaming, with a
+  margin of 25,186 frames. These fits use the largest head, which the
+  2 ms minimum head (below) does not change.
+* **Priming occupancy.** The Priming exit waits for `target_frames` and
+  for both DLLs to have a point. After a re-phase the arrival DLL has one
+  a burst after the timeline starts (§5.6.2). Occupancy before the exit
+  is therefore at most `target_frames` + 2 bursts + one render period:
+  * up to a burst beyond target is buffered when the rebind applies;
+  * the exit is not taken in the rebind block, during which up to one
+    render period plus a burst more arrives.
+
+  This fits the 57,600-frame ring (§5.3.1) at every rate and for every
+  render period up to 40 ms. The worst case is 192 kHz in, 44.1 kHz out and
+  50 ms bursts:
+
+  | Render period | Worst occupancy (frames) | Margin to 57,600 |
+  | :--- | :--- | :--- |
+  | 10 ms | 38,162 | 19,438 |
+  | 20 ms | 42,006 | 15,594 |
+  | 40 ms | 49,694 | 7,906 |
+
+  For `fs_in ≤ 96 kHz` the worst case at 40 ms is 24,848 frames. These
+  figures include the `δ` margin `M` of `W_low` (§5.5.1, story
+  `13ce22`), which added 6 to 18 frames to each of them.
+
+Worked examples (`H = 32`, §5.5.1), computed exactly (integer or rational
+arithmetic). `W_low` includes its `δ` margin (§5.5.1: `M` = 3 at
+B = 480, 2 at B = 336 and B = 128). They give `required_frames`.
+`target_frames` adds the head (below). With a steady burst size,
+`observed_burst_ms = period_ms`, so `excess_ms = 0` and the head is the
+2 ms minimum. The last column is then the target before the first lock,
+`required_frames + fresh`:
+
+| Case | `plan_ms` → `plan_frames` | `burst_frames` + `W_low` + 1 ms | `required_frames` | + 2 ms head → `target_frames` |
+| :--- | :--- | :--- | :--- | :--- |
+| 44.1 kHz in, 48 kHz out, 10 ms bursts, B = 480 (10 ms) | 10 + 10 + 2 = 22 ms → ceil(970.2) = 971 | 441 + 565 + 44 = 1050 | **1050** (23.81 ms) | ceil(88.2) = 89 → **1139** (25.83 ms) |
+| 48 kHz in and out, 10 ms bursts, B = 480 | 22 ms → 1056 | 480 + 611 + 48 = 1139 | **1139** (23.73 ms) | 96 → **1235** (25.73 ms) |
+| 48 kHz in and out, 128-frame bursts (2.667 ms), B = 128 | 2.667 + 2.667 + 2 = 7.33 ms → 352 | 128 + 258 + 48 = 434 | **434** (9.04 ms) | 96 → **530** (11.04 ms) |
+| Same, with `target_latency_ms = 10.0` | max(10, 7.33) = 10 ms → 480 | 434 | **max(480, 434) = 480** | 96 → **576** (12.00 ms) |
+| 48 kHz in and out, 10 ms bursts, B = 336 (7 ms) | 10 + 7 + 2 = 19 ms → 912 | 480 + 466 + 48 = 994 | **994** (20.71 ms) | 96 → **1090** (22.71 ms) |
+
+The third row uses the exact burst of 128/48000 s. The implementation
+works from the published word in whole ns (above). There the hint for
+128 frames at 48 kHz is 2,666,667 ns (rounded to the nearest ns), which
+gives `plan_frames = ceil(352.00002) = 353`, `burst_frames =
+ceil(128.00002) = 129` and `required_frames = 129 + 258 + 48 =` **435**
+(9.06 ms), so `target_frames` is 435 + 96 = **531** (11.06 ms). A
+measured window maximum of 2,666,666 ns gives 434 and 530. Both are
+correct; tests compare against the integer-ns values. The fourth row is
+480 and 576 in both cases.
+
+**Target with hysteresis.** Priming (§5.3.4) and the PI (§5.6.3) use
+`target_frames`, and
+
+```text
+target_ms = target_frames / fs_in × 1000
+```
+
+`target_frames` follows `required_frames` with hysteresis. The render
+thread updates it at the start of every render block of a bound
+generation, before the state checks of §5.5 (step 3 of the per-block
+order). It skips the update while the stream is Idle, so `target_frames`,
+`held` and the fall timer keep their values across a pause:
+
+* **Burst period.** `period_ms` is the median of the last 32 (or fewer)
+  intervals of at least 0.5 ms between consecutive accepted datagrams.
+  These are the intervals that feed `observed_burst_ms`, with the same
+  exclusions. Sort the `n` intervals in ascending order and take element
+  `floor(n/2)`, counting from 0. While `n < 8`,
+  `period_ms = hint_ms` (above, rounded to the nearest ns;
+  `capture_block_frames ≥ 1`, §4.A.3).
+* **Burst-size change.** A size change is assumed when
+  `observed_burst_ms > 1.5 × period_ms` and
+  `observed_burst_ms − period_ms > 5 ms`. The median lags a size change,
+  so the excess is then not jitter.
+* **Fresh head.** `excess_ms = 0` during a burst-size change, and
+  `max(0, observed_burst_ms − period_ms)` otherwise.
+  `head_ms = ceil(4 × max(2.0, 1.5 × excess_ms)) / 4`, that is rounded up
+  to a multiple of 0.25 ms. `fresh = ceil(head_ms × fs_in / 1000)` frames.
+  **Head bound:** without a size change, either
+  `observed_burst_ms ≤ 1.5 × period_ms`, so
+  `excess_ms ≤ observed_burst_ms / 3 ≤ 16.7 ms` (`observed_burst_ms` is
+  at most 50 ms), or `excess_ms ≤ 5 ms`. So
+  `2 ms ≤ head_ms ≤ 25 ms`. The upper bound comes from `1.5 × 16.7 ms`
+  and does not depend on the minimum.
+* **Why the minimum head is 2 ms** (story `64caf1`, human decision
+  2026-12-01; it was 1 ms). After the first lock, the target rises only
+  when `required_frames > target_frames`, and a rise re-adds a head and
+  re-acquires (below, §5.6.3). With a 1 ms minimum and little jitter,
+  the head left only about 1 ms between `required_frames` and the
+  target. One late arrival interval after lock then raised
+  `observed_burst_ms`, and with it `required_frames`, just above the
+  target. The rise added a fresh head on top and stepped the target by
+  about 3 ms, forcing a re-acquire: about 14 % per stream-hour in
+  simulation, each with the ±3.5-cent acquisition wobble for about 2 s
+  (§5.6.3). With a 2 ms minimum, the late interval stays inside the
+  head. In simulation (32,000 runs of 60 s and 800 runs of 600 s) there
+  were then no re-acquires.
+* **State.** `target_frames`, a held head `held` (frames) and a fall
+  timer. Binding a new generation clears all three (`held = 0`).
+* **`fs_in` change within a generation** (a format rebind at a new
+  epoch, §5.5.3). `target_frames` and `held` are in frames of the old
+  `fs_in`, so at the first target update with the new `fs_in` all three
+  are cleared, as for a new generation. Whether the loop has locked in
+  this generation (§5.6.3) is kept. If the slot has locked, the target
+  is rebuilt by the after-lock rise rule (`required_frames` + `fresh`);
+  if not, by the pre-lock rule (`required_frames` + `held`, with
+  `held = fresh`). That block is in
+  Priming, because the rebind leaves the stream in Priming and the
+  Priming exit is not taken in the rebind block (§5.3.4). So the rise
+  neither re-buffers nor affects the loop (§5.6.3), and the next Start
+  of Streaming is a same-session re-prime. An epoch change that keeps
+  `fs_in` keeps the target state.
+* **Before the first lock** (§5.6.3), every block:
+  `held = max(held, fresh)` and `target_frames = required_frames + held`.
+  The fall timer stays 0. A change of `target_frames` restarts the lock
+  hold (§5.6.3).
+* **After the first lock**, every block, in this order:
+  * **Rise (immediate).** If `required_frames > target_frames`: the head
+    is `fresh` when a burst-size change is assumed, and `max(held, fresh)`
+    otherwise. Then `target_frames = required_frames + head`,
+    `held = head`, and the fall timer is 0. A rise may re-buffer (§5.5.2).
+  * **Fall (bounded).** Otherwise, if
+    `target_frames − required_frames > 2 × max(held, fresh)`, the fall
+    timer grows by `T_block`. It counts output frames (`B` per block),
+    so 20 s is exactly `20 × fs_out` frames. When it reaches 20 s,
+    `target_frames = required_frames + fresh`, `held = fresh`, and the
+    timer is 0. If the condition does not hold, the timer is 0.
+  * The effects of a change on the loop are in §5.6.3 (target changes
+    after the first lock).
+* **Behaviour.** Small burst-size steps (±1 ms at 48 kHz/480) stay inside
+  the hysteresis. A burst decrease (1024 → 480) lowers the target within
+  10 s (window) + 20 s (hold): S4 measured 30.0 s, and the loop was back
+  in tracking at 38.1 s. In 192 S4 matrix runs there was no re-lock after
+  lock.
+* **Latency cost** (accepted 2026-12-01). Whenever the target is set
+  (every block before the first lock, a rise, a fall) it is at least
+  2 ms above `required_frames`. After lock, `required_frames` can then
+  creep up inside the head while the target stays put, so the gap can
+  shrink towards 0 (the case the 2 ms minimum is there for, above). If
+  `required_frames` falls instead, a gap of up to twice the head
+  (`2 × max(held, fresh)`) stands indefinitely, because the fall timer
+  does not run; a larger gap, as after a burst decrease, lasts until the
+  timer's 20 s expire. The standing gap is at most about 4.0 ms at arrival
+  jitter 0.6 ms p99 (twice the 2 ms head; S4, run with the former 1 ms
+  minimum, measured 3.9 ms) and at most about 5.0 ms at 1.0 ms p99
+  (twice a 2.5 ms head, which the minimum does not change). The 2 ms
+  minimum raised the mean target by about 0.48 ms over the 1 ms minimum
+  in simulation, and start-up underruns roughly halved.
+* TH-10 and TH-15 are measured against this `target_ms`.
+
+### 5.7 ASRC (amendment 6)
+
+* **Custom polyphase windowed-sinc** interpolation, with a continuous
+  ratio driven by `ρ` per block. Spike S4 chose it over `rubato`, which
+  does not expose the fractional phase `φ` that §5.6.2 needs, has no
+  Kaiser window, and fails TH-3 at 64 taps. Naive sample dropping or
+  duplication, and low-order polynomial interpolators, are rejected.
+* **Prototype:** `h(t) = 2fc·sinc(2fc·t)·I0(β√(1 − (2t/N)²))/I0(β)` for
+  `|t| < N/2` samples at `fs_ref = min(fs_in, fs_out)`, with **N = 64**.
+  It is normalised to unit mean DC gain over phases.
+* **Design rule:** `f_pass = 20 kHz`, `f_stop = fs_ref − 20 kHz`, and
+  `A = 8 + 14.36·N·(f_stop − f_pass)/fs_ref`. If `A > 140 dB`, set
+  `A = 140 dB` and `f_stop = f_pass + (A − 8)·fs_ref/(14.36·N)`. Then
+  `β = 0.1102·(A − 8.7)` and `fc = (f_pass + f_stop)/2`.
+  * 48 kHz reference: A 140 dB, β 14.469, fc 23 447 Hz, transition
+    20–26.9 kHz.
+  * 44.1 kHz reference: A 93.4 dB, β 9.339, fc 22 050 Hz, transition
+    20–24.1 kHz.
+* **Phases:** **L = 256** tabulated phases: (L + 1) × 2H f32 coefficients
+  (`2H` taps per row, `H` below): 64.25 KiB for `fs_in ≤ fs_out`, up to
+  281 KiB for 192 → 44.1 kHz, shared read-only per conversion. The two
+  phases around `φ·L` are interpolated linearly.
+* **Cutoff scaling:** when `fs_out < fs_in` (downsampling), the kernel is
+  stretched by `fs_in/fs_out`. Tap `j` of the output at read position `P`
+  gets `(fs_out/fs_in)·h((j − P)·fs_out/fs_in)`. That scales the cutoff by
+  `fs_out/fs_in`, so content above the output Nyquist is attenuated
+  before decimation (TH-4), and uses `2·ceil(N·fs_in/(2·fs_out))` taps.
+  With `s = min(1, fs_out/fs_in)`, row `q` of the table holds
+  `s·h((j + 1 − H − q/L)·s)` for `j = 0 … 2H − 1`, the table
+  renormalised to unit mean DC gain over the `L` phases.
+* **Unsupported conversions:** a rate of 0, `min(fs_in, fs_out) ≤ 40 kHz`,
+  or `fs_in/fs_out > 192/44.1` gives no kernel (a render fault if
+  rendered, §5.5).
+* **Look-ahead:** an output frame at read position `P = R + φ` reads input
+  frames `R − H + 1 … R + H`, with
+  `H = ceil(N·max(1, fs_in/fs_out)/2)` (§5.5.1).
+* **Interface and numerics:** stereo f32 frames in and out, f32
+  coefficients and accumulation, and an f64 read position and ratio.
+  Within a block `P_k = P_0 + ρ·k`, so no rounding accumulates. `R` and
+  `φ` are observable. `ρ` is constant within a block and changes only at
+  block boundaries. `ρ` is guarded inside the processing call (§5.5, `ρ`
+  guard). A seek only moves forward, and the next expected input index
+  may jump forward. The processing call MUST NOT allocate: all buffers
+  are sized at slot allocation for the largest ratio and block. It MUST
+  NOT index without checks (§5.1).
+* The ASRC input is always sanitized (§5.2). Changes of `ρ` between
+  blocks MUST NOT produce clicks. Story `0b18ec` runs the step test; spike
+  S4 measured no residual above the −129 dBFS floor for ±2000 ppm steps.
+* **Non-normative option (TH-4).** N = 80 with `f_stop = fs_out/2`, used
+  only when `fs_in > fs_out`, would also meet the literal 0–24 kHz reading
+  of TH-4 (−110.6 dB). It costs +0.17 ms of look-ahead and 25 % more
+  MACs. It is not required in v1.
+* **Measurement** (TH-1 to TH-4, `lanmixer-testkit::analysis`): f64 FFT of
+  length `N_fft` with a periodic 7-term Blackman-Harris window. THD+N
+  notches the fundamental at ±12 bins around the peak, which is
+  `±12·fs/N_fft` Hz, and integrates the rest over 20 Hz–20 kHz. `fs` is
+  the rate of the analysed signal. A product within the window's main
+  lobe (±7 bins) of the notch edge is partly removed with it, so the
+  **blind zone** is `±19·fs/N_fft` Hz. Any product closer to `f0` than
+  that is not counted.
+
+  | `N_fft` | Bin at 48 kHz | Notch | Blind zone |
+  | :--- | :--- | :--- | :--- |
+  | 2^16 | 0.73 Hz | ±8.8 Hz | ±13.9 Hz |
+  | 2^18 | 0.18 Hz | ±2.2 Hz | ±3.5 Hz |
+  | 2^20 | 0.046 Hz | ±0.55 Hz | ±0.87 Hz |
+
+  `N_fft` MUST put every expected product outside the blind zone. For a
+  ratio within 0.1 % of an integer ratio, the ASRC's fractional phase
+  cycles slowly. At 48 kHz + 100 ppm → 48 kHz it cycles at
+  100 ppm × 48 kHz = 4.8 Hz, so products sit at `f0 ± k·4.8 Hz`. Minimum
+  `N_fft` per row (S4 measured every row at 2^20):
+
+  | Row | Measurement | Minimum `N_fft` |
+  | :--- | :--- | :--- |
+  | TH-1, TH-2: 48 kHz + 100 ppm → 48 kHz, fixed ratio | THD+N, ±12-bin notch | 2^18 (2^20 recommended) |
+  | TH-1, TH-2: 44.1 kHz → 48 kHz, fixed ratio | THD+N, ±12-bin notch | 2^16 (the phase pattern repeats every 160 output frames, so products are 300 Hz apart) |
+  | TH-1, TH-2: `ρ` driven by the locked loop (§5.11) | THD+N with a ±2 Hz notch, plus the close-in level | 2^20 |
+  | TH-3 | Gain of 1/3-octave tones by least-squares sine fit | no FFT |
+  | TH-4: 96 kHz → 48 kHz | Alias level per input tone, 20 Hz–20 kHz and 20–24 kHz reported separately. The test adds an in-band pilot (3 kHz, −20 dBFS) that is excluded from the alias search; a test tone's alias `fs_out − f_tone` must not coincide with the pilot | 2^16 (an exact 2:1 ratio has no phase products) |
+
+  The **close-in level** is the power between the ±12-bin notch edge and
+  the ±2 Hz notch edge, on both sides of `f0`, relative to the tone
+  (dBc). At 2^20 that is the 0.55–2 Hz band. Band and notch arguments are
+  validated: an empty or invalid band, a band above Nyquist, or `f0`
+  outside 20 Hz–20 kHz is an error, never −∞ dB.
+
+### 5.8 Channel strip
+
+Per slot, at `fs_out`, after the ASRC and the fades:
+
+* **Gain:** `gain_db` from −60 to +12 dB, converted to linear amplitude
+  and ramped (§5.5.4).
+* **Mute:** a ramp to 0 (§5.5.4).
+* **Pan / balance law** (*Ruled (Q2)*). For `p ∈ [−1, 1]`:
+  `gL = min(1, 1 − p)` and `gR = min(1, 1 + p)`. At the center both are
+  unity, so a mono source (already `L = R`) reaches both outputs at
+  unity. At `p = −1`, the right channel is 0. Pan changes are ramped
+  (§5.5.4).
+* **Meters**, post-strip and per channel: `peak` = max |x| and `rms` =
+  sqrt(Σx² / n) over the reading window (Σx² in `f64`, §5.2). A meter
+  skips non-finite samples (NaN or ±Inf) in `observe`: such a sample
+  contributes nothing to `peak` or Σx², but the frame still counts in `n`
+  (as silence, so it lowers `rms`). Reading
+  uses request/ack semantics. The first read only arms a request. The
+  render thread publishes at a block end when a request is pending. A
+  reading spans from the previous answered request to that block end.
+  There is no hold or decay; an empty window reads 0. Meter windows are
+  not generation-tagged, so a window can span a rebind; §5.12 says how
+  readers handle that.
+* **Strip defaults.** Defaults saved in the config are in range by
+  construction (§3.2: out-of-range values fail config load). Admission
+  re-validates them like any strip command (finite, −60…+12 dB, −1…1)
+  before it publishes them; strip commands are validated, never clamped
+  by the caller (the cell's own clamp, §5.3.2, is only a safety net).
+
+### 5.9 Master bus and limiter (amendment 10)
+
+1. Sum all slots in f32 into a stereo bus. Bound each bus sample: NaN
+   becomes 0, and any other value is clamped to ±32768 (defence in depth
+   beyond §5.2; this bounds ±Inf and overflowed sums). Then apply
+   `master_gain_db`. The master gain is fixed at start, with no ramp.
+2. **Limiter:** sample-peak, stereo-linked, zero look-ahead, instant
+   attack, release time constant 100 ms. For each frame:
+   * `x_dB = 20·log10(max(|L|, |R|))`. Let `C = limiter_ceiling_db` and
+     the knee width `K = 4 dB`.
+   * Static curve: `y = x` for `x < C − K/2` (so `g_t = 0 dB`);
+     `y = x − (x − C + K/2)² / (2K)` for `C − K/2 ≤ x ≤ C + K/2`; and
+     `y = C` for `x > C + K/2`. The curve is continuous and monotonic, and
+     its maximum is `C`.
+   * The target gain is `g_t = 0 dB` for `x < C − K/2`, **including
+     silence**: a zero peak gives `x = −∞`, where the knee formula would
+     produce NaN, and `f32::clamp` passes NaN through. Implementations MUST
+     take the `x < C − K/2` branch for a zero peak (compare the linear
+     peak against `10^((C − K/2)/20)` before taking a logarithm).
+     Otherwise `g_t = y − x` (≤ 0 dB). If `g_t < g`, set
+     `g = g_t` at once (attack). Otherwise
+     `g = g_t + (g − g_t)·exp(−1 / (0.1 · fs_out))` (release; `fs_out`
+     per §4.C). During release, when `g_t = 0 dB` and `g > −1e-6 dB`,
+     `g` snaps to exactly 0 dB. Apply the same `g` to both channels.
+   * An equivalent linear-domain implementation is acceptable if it
+     matches this curve within 0.01 dB.
+3. **Final hard clamp** of every sample to `±10^(C/20)`.
+
+Consequences, tested in story `29b102`: for any finite input,
+|out| ≤ ceiling; signals at or below −6 dBFS pass within 0.01 dB (the knee
+starts at C − 2 dB = −2.3 dBFS with the default ceiling). The −6 dBFS
+claim holds only for C > −4 dB, a master gain of 0 dB and a limiter at
+rest. Gain-reduction telemetry (§5.12) is the maximum reduction since the
+last read: the render thread folds each processed block's maximum
+reduction into a running maximum, and the reader takes it and resets it
+to 0 in one atomic step.
+
+### 5.10 Output mapping
+
+The render thread renders in the **device mix format** (§6.1):
+
+* The bus is stereo. Mono client streams are already L = R (§5.3.1), so
+  **mono → L+R** and **stereo → front L/R**.
+* Device channels: bus L goes to the channel whose mask bit is
+  `SPEAKER_FRONT_LEFT` and bus R to `SPEAKER_FRONT_RIGHT`. If the format
+  has no channel mask, channels 0 and 1 are used. **All other device
+  channels get silence.** On a 1-channel device, output `(L + R) / 2`.
+* Sample conversion: f32 is written as is. For b-bit integer PCM, the
+  sample is `clamp(round(x · 2^(b−1)), −2^(b−1), 2^(b−1) − 1)`, with no
+  dither in v1.
+
+### 5.11 Numeric thresholds (PLAN §6)
+
+Each threshold is a testable requirement. The test scenarios are in §7 (M1).
+"After lock" means in Streaming, in tracking, after the lock criterion of
+§5.6.3 is met. Three intervals are excluded:
+
+* from a re-acquire (§5.6.3) until the block in which the loop locks
+  again, which is measured;
+* from a re-buffer (§5.5.2) until the first Streaming block in tracking
+  after the resume, which is measured;
+* from an injected loss onward, for which TH-15 applies.
+
+**Post-re-phase window** (TH-7 and TH-10 only; *provisional*,
+Appendix B.1, validated by story `aa635f`, the closed-loop
+simulation). The overwrite of a
+provisional phase (§5.6.2) steps the fill once, and the tracking loop
+works the step off at its slew limit for tens of seconds (§5.6.2, cost).
+TH-7 and TH-10 therefore also exclude this window:
+
+* **Start:** the accepted datagram whose timeline start re-phases the
+  arrival DLL (§5.6.2: `RESET_STREAM`, or the first timeline after Idle).
+* **End:** once the PI has updated (§5.6.3) for 60 s of render time,
+  counted as the sum of `T_block` over the blocks with a PI update, from
+  the first render block that reads the arrival DLL state published by
+  the overwrite (§5.6.2). That block may still be in Priming, if the
+  first window closes before the Priming exit. Blocks in which the loop
+  is frozen (a pause, Concealing) do not count, because the loop then
+  holds the transient.
+* A new re-phase starts a new window, which replaces any open one. A
+  shift (§5.6.2) keeps the DLL's window state and does not end the
+  window: it stays open until the overwrite's 60 s have elapsed. It
+  ends early only if the arrival DLL is re-initialised (§5.6.2). A
+  window whose provisional phase is never overwritten has not started
+  its 60 s, and stays open until a re-phase replaces it or a
+  re-initialisation ends it.
+* **Why 60 s:** in the §5.6.2 model a 0.6 ms step (p99 of the jitter
+  budget) is back within ±8 ppm after 39 s, and a 0.9 ms step (p99.9)
+  after 55 s. 60 s covers steps up to about 0.93 ms. TH-10, measured on
+  the filtered fill error `e_f` (§5.6.3), recovers sooner: 5.8 s at
+  0.6 ms and 10.9 s at 0.9 ms. Just above 0.9 ms the `e_f` trough
+  crosses −0.5 ms, and the recovery jumps to about 28 s.
+* **Report and stop.** If, in any seed of the §7 M1 pause/resume run,
+  `δ` is still outside ±8 ppm of the drift or `e_f` outside ±0.5 ms at
+  the end of the window, the validating story reports the step size,
+  the peak `δ − d` and the settle time, and stops for a human decision.
+  It does not lengthen the window or retune the loop on its own.
+* The window does not exempt anything else. TH-8, TH-9 and TH-11 to
+  TH-14 apply throughout it. The `reacquires` and `rebuffers` counts,
+  and `underrun`, are asserted over the whole run, window included. The
+  step cannot trigger either: `target_frames` does not depend on `fill`
+  (§5.6.4), a re-buffer needs a target rise (§5.5.2), and the fill
+  trough (−0.27 ms at the p99 step, −0.49 ms at the p99.9 step) stays
+  inside the 1 ms margin of `floor_frames` above `W_low`.
+
+**Post-lock settle window** (TH-7 only; story `64caf1`, human decision
+2026-12-01; Appendix B.1). At a lock switch (§5.6.3) `δ = I = d̂`, so
+`δ − d` starts at the error of the DLL rate estimate. In simulation that
+error had a standard deviation of 1.6 ppm with tails to 9.8 ppm, and the
+largest TH-7 excursion after a switch was 11.6 ppm. The tracking loop
+works it off: every excursion was back within ±8 ppm after at most
+2.1 s. TH-7 is therefore judged from 5 s after each lock switch:
+
+* **Lock switch.** A block in which the lock criterion (§5.6.3) moves
+  the loop from acquisition to tracking. Every lock switch opens a
+  window: the first lock of a generation (including the first lock after
+  an output device (re)open, which starts the slot "not yet locked"
+  again), each re-lock after a re-acquire, and a lock after an
+  arrival-DLL re-initialisation (§5.6.2) that starts in acquisition (a
+  new session) or after any other entry into acquisition. A Start of
+  Streaming that resumes in tracking (§5.6.3) is not a lock switch,
+  because `δ` keeps the last locked trim, and it opens no window. So an
+  in-session re-initialisation, which resumes in tracking once the loop
+  has locked in the generation, opens no window.
+* **Extent.** A window opened by lock-switch block `j` holds the block
+  `j` and each later block `i` for which the render time from the start
+  of block `j` to the start of block `i` is less than 5 s. Render time
+  is counted in output frames: the sum of `B` over the blocks `j` to
+  `i − 1` is less than `5 × fs_out`. Every block counts, whatever its
+  stream state and whether or not the loop updates. A block is in the
+  settle window if it is in any window, so a lock switch inside an open
+  window opens a new window that ends 5 s after it. Unlike the
+  post-re-phase window, which counts only blocks with a PI update, the
+  settle window deliberately counts frozen blocks too, so it stays a
+  fixed span of render time. That is covered: a pause ends in a re-phase,
+  whose window takes over (rule 2, below); a loss is excluded from then
+  on (rule 1); and the Priming of a re-buffer lasts tens of ms, so it
+  shortens the settle time by no more than that.
+* **Post-refill recovery window** (*provisional*, Appendix B.1; human
+  decision 2026-12-01, story `aa635f`). A re-buffer (§5.5.2) is not a
+  lock switch, but the loop needs longer to work off the trim excursion
+  that follows it: in simulation `δ − d` peaked at 10.4–12.6 ppm about
+  5.7 s after the resume and was back within ±8 ppm 8.2–9.7 s after
+  the burst step. So a separate window of 15 s starts at the first
+  Streaming block in tracking after a re-buffer, and only there. It is
+  counted like the settle window: it holds that block and each later
+  block while the sum of `B` from it is less than `15 × fs_out`, every
+  block counting. A re-buffer inside an open recovery window starts a
+  new one at its own resume.
+* **Bounds.** Inside the settle window or the post-refill recovery
+  window, `δ` stays within ±16 ppm of the true drift (peak), for a
+  constant drift and a ramp alike. Blocks inside either are not part of
+  the TH-7 rms. Outside both, TH-7 applies unchanged: ±8 ppm peak and
+  3 ppm rms, or ±10 ppm peak while the drift ramps.
+* **Combination with the exclusions.** For TH-7, each block is judged by
+  the first of these rules that applies:
+  1. It is not "after lock", or it is in one of the three exclusions
+     above: TH-7 does not apply.
+  2. It is in the post-re-phase window: TH-7 does not apply, neither
+     the ±16 ppm bound nor the steady-state limits.
+  3. It is in the settle window or the post-refill recovery window:
+     the ±16 ppm peak bound only.
+  4. Otherwise: the steady-state TH-7 limits (peak and rms).
+
+  The re-acquire exclusion ends at the block in which the loop locks
+  again, which is a lock switch, so its settle window starts in that
+  same block. The re-buffer exclusion ends at the first Streaming block
+  in tracking after the resume, where the post-refill recovery window
+  starts, so that block falls under rule 3. A loss or a post-re-phase
+  window that overlaps a settle or recovery window does not pause or
+  extend it, and a re-buffer only starts its own recovery window: blocks
+  that leave those exclusions before the window ends fall under rule 3.
+* The settle and post-refill recovery windows apply to TH-7 only. TH-6,
+  TH-8 (measured from the block after a lock switch, §5.6.3), TH-9 to
+  TH-12 and the `reacquires`, `rebuffers` and `underrun` counts are not
+  changed by them.
+
+Loss-free runs nevertheless allow no re-acquire and no re-buffer at all
+(§7 M1). They contain no re-phase, so the window never applies to them.
+Their settle window is the one after the first lock.
+Warm-up is the first 10 s of a scenario. TH-12 does not count underruns
+in it, but the §7 M1 loss-free runs allow none there either: zero
+underruns from the first Primed block on (human decision 2026-12-03,
+story `139eac`).
+
+**Clock-loop thresholds are simulation thresholds.** In CI, TH-6 to TH-12,
+TH-15 and the loop-driven parts of TH-1 and TH-2 are judged in simulation,
+at the **jitter budget**: arrival-timestamp jitter ≤ 0.6 ms p99 and
+render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
+(exponential) and drawn i.i.d. per capture block and per render block.
+
+* A threshold holds only if every scenario passes for every seed in a run of
+  at least 20 seeds over the §7 M1 scenario matrix. One seed is not
+  enough.
+* **Validation scope.** S4 validated these values only for render blocks
+  B ∈ {128, 480}, with no 96 kHz input, one seed per scenario, and drift
+  ramps at 1 ppm/s. The full §7 M1 matrix is wider. If story `aa635f`
+  finds TH-6 or TH-7 failures on it, it reports the measured worst cases
+  and stops for a human decision. It does not retune the loop or relax a
+  threshold on its own.
+* CI runs a committed, fixed seed set that such a run has shown to pass.
+* Correlated or bursty jitter is a known limitation. Under it, continuity
+  holds (TH-9, TH-11 to TH-14), but TH-7 may not. The hardware soaks (§7
+  M2, M4) log the DLL residuals, `σ_r`, re-locks, re-buffers and
+  `target_ms` changes.
+
+| ID | Requirement |
+| :--- | :--- |
+| TH-1 | ASRC: a 997 Hz tone at −1 dBFS has THD+N ≤ −100 dB, measured over 20 Hz–20 kHz, for both 48 kHz + 100 ppm → 48 kHz and 44.1 kHz → 48 kHz. With `ρ` driven by the locked clock loop, THD+N ≤ −100 dB at `N_fft` = 2^20 with a ±2 Hz notch, and the close-in level ≤ −80 dBc (§5.7). |
+| TH-2 | ASRC: a 19 kHz tone at −1 dBFS has THD+N ≤ −90 dB for the same two conversions. With `ρ` driven by the locked clock loop, THD+N ≤ −85 dB at `N_fft` = 2^20 with a ±2 Hz notch, and the close-in level ≤ −54 dBc (§5.7); the fixed-ratio limit stays −90 dB (Appendix B.1). |
+| TH-3 | ASRC: passband ripple ≤ 0.1 dB from 20 Hz to 20 kHz. |
+| TH-4 | ASRC 96 kHz → 48 kHz: alias products of input tones above 24 kHz that land in 20 Hz–20 kHz are ≤ −90 dB relative to the input tone level. The level of products that land in 20–24 kHz is reported, not asserted. |
+| TH-5 | Clock loop design: about 1 Hz bandwidth in acquisition and 0.05–0.1 Hz in tracking, with ζ ≈ 0.7–1.0. This is shown by the S4 simulation and design note. |
+| TH-6 | The clock loop locks within 15 s of the start of Streaming, at the jitter budget. |
+| TH-7 | After lock, at the jitter budget: for a constant drift, `δ` stays within ±8 ppm of the true drift (peak) and within 3 ppm rms. While the drift ramps at ≤ 0.3 ppm/s, `δ` stays within ±10 ppm of the true drift. These limits apply from 5 s after each lock switch and from 15 s after the resume of each re-buffer; inside the post-lock settle window and the post-refill recovery window (above), `δ` stays within ±16 ppm of the true drift. |
+| TH-8 | After lock, \|dδ/dt\| ≤ 10 ppm/s. |
+| TH-9 | `δ` never exceeds ±2000 ppm in acquisition or ±500 ppm in tracking. |
+| TH-10 | After lock, the filtered fill stays within ±0.5 ms of `target_ms`. |
+| TH-11 | Raw fill never drops below one render block's worth of input frames and never reaches ring capacity. |
+| TH-12 | Zero underruns and zero overruns after the 10 s warm-up. |
+| TH-13 | Under loss and NaN/Inf/1e30 injection, the output stays finite and \|out\| ≤ the limiter ceiling. |
+| TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. Exceptions: a render fault (§5.5) cuts to silence at once, because there is no valid input to fade; the fade-in after it obeys TH-14. A session cut after the safety valve (§5.5: any park of an audible slot without the release cap: gate Off while bound, a `Release(g′)` while bound to another generation, a `Bind` while bound to an audible generation, or a live-generation hold while synced, §5.3.4) drops the binding at once; it is reachable only after the valve freed the slot, which needs the device closed. Every test at renderer level or above (`SlotRenderer`, `Mixer`, the pipeline simulation) that asserts TH-14 also asserts `render_faults == 0`; PLC-level tests have no such counter. |
+| TH-15 | After a loss event, the fill returns to within ±0.5 ms of target within 5 s, without `δ` reaching its clamp. |
+| TH-16 | Test durations: CI simulates 60 s per scenario, except the §7 M1 pause/resume run, which simulates at least 120 s so that its post-re-phase window (§5.11) ends inside the run. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
+
+### 5.12 Telemetry counters
+
+Per slot, lock-free, readable off the real-time threads: `malformed`
+(global), `unknown_session` (global), `wrong_epoch`, `lost`, `late`,
+`duplicate`, `timeline_reset`, `overrun`, `event_overflow`,
+`pending_overflow` (pending-list drops, §5.5.3), `underrun`
+(entries into Concealing), `rebuffers` (re-buffers, §5.5.2; not counted as
+`underrun`), `reacquires` (returns of the clock loop from tracking to
+acquisition after the first lock, §5.6.3; a re-buffer is not one),
+filtered fill (ms; the DLL fill of §5.6.2 at the read position the block
+renders from, as used by the PI error, §5.5 step 7), target (ms), `δ`
+(ppm), stream state, meters (§5.8) and limiter gain reduction (dB, on the
+bus), and `render_faults` (render faults, §5.5; 0 in normal operation).
+A non-real-time thread logs a periodic summary.
+
+* **Per session and global.** Every per-slot counter counts from 0 for
+  each session (generation). `malformed`, `unknown_session` and the
+  limiter gain reduction are global: the two counters are cumulative
+  since server start. Counters are u64 and wrap; differences use
+  wrapping subtraction. The reset is made by the publisher, not by the
+  sources: it keeps the raw source values of its previous publish, and
+  when the generation it publishes for changes, those become the
+  baseline that later publishes subtract. Gauges (fill, target, `δ`,
+  state) are not baselined.
+* **Publish contract** (normative). Per-session counts are exact only if
+  each publisher publishes after every update of its source:
+  * the network thread publishes a slot's ingest counters after every
+    datagram processed for that slot, whatever the outcome (accepted,
+    dropped or counted; `SlotIngest::on_datagram`), and after every
+    per-slot pass of its stall check (§5.3.4; `SlotIngest::poll`),
+    including the one that rebinds the tracking record;
+  * the render thread publishes a slot's render counters and gauges on
+    every render block, including blocks in which the slot is silent,
+    unbound (gate Off) or being released (gate Release).
+
+  A count made after the last publish for the old session (for example
+  by the datagram or block that rebinds) is attributed to the new
+  session.
+* **Tags and absent parts.** Each published part carries the generation
+  it belongs to (§5.3.2). A reader returns a part only when its tag
+  equals the slot's current generation and a consistent read succeeds
+  within the retry bound. A part can therefore be absent: never published
+  for this generation, a tag mismatch, or the retries ran out. Readers
+  MUST treat an absent part as "no data", never as zero counts. The
+  filtered fill is absent while either DLL has no point, and the state
+  is absent while the render thread has the slot unbound.
+* **Gate Off and a release with no bind.** The render part of a gate
+  Off block is published with `gate_off = true` (no stream state),
+  tagged with the gate's bound generation. So is the part of a
+  `Release(g)` block for a generation the gate never bound (a release
+  with no bind, §5.3.4): it carries the tag of the generation the gate
+  bound last, an older one (or 0, no generation), so a reader of `g`
+  never sees it, and `g`'s render part stays absent.
+* **Meters.** Meter windows (§5.8) are not generation-tagged. A meter
+  reading is reported only together with a render part of the current
+  generation. A reading lags its request by one read, so the first two
+  meter windows after a rebind can contain the previous session's audio;
+  the reader discards the first two meter readings after the slot's
+  generation changes.
+* **Limiter gain reduction** is the maximum reduction since the last
+  read (§5.9). Reading resets it, so there MUST be a single reader (the
+  control thread); any further consumers (the M5 API, the log summary)
+  get the value from that reader.
+* **Receive error 997.** The server also counts `recv_io_pending`
+  (global, cumulative since server start): receives that failed with
+  Windows error 997 (`WSA_IO_PENDING`), each of which may have lost a
+  datagram; 0 in normal operation. It is not part of the 1 Hz summary;
+  the server warns once at shutdown if it is nonzero.
+* **History.** A telemetry snapshot holds current values only. Figures
+  over time, such as the observed min–max fill and the trim range in
+  `docs/hw-report-template.md`, are kept by whoever samples the
+  snapshots (the soak runner tracks them from the 1 Hz samples).
+
+---
+
+## 6. OS-Specific Audio Backend Requirements
+
+### 6.1 Windows server (A): WASAPI shared-mode render
+
+* `IAudioClient3::InitializeSharedAudioStream`, event-driven, at the
+  **minimum** period from `GetSharedModeEnginePeriod`. If it fails with
+  `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED` (another stream holds the engine
+  at a different period), initialize at the period from
+  `GetCurrentSharedModeEnginePeriod` instead. This follows the documented
+  API behaviour and is not measured by S1. If `IAudioClient3` is
+  unavailable, fall back to `IAudioClient::Initialize`, shared,
+  event-driven, at the default period. Exclusive mode is not used.
+* Render in the **device mix format** from `GetMixFormat`. That format may
+  have more than 2 channels and may be `WAVEFORMATEXTENSIBLE` (float, or
+  16/24/32-bit PCM). Map it as in §5.10. If the mix format rate is outside
+  §4.C, report an error and retry.
+* The render thread uses MMCSS "Pro Audio" (§5.1), sets FTZ/DAZ (§5.2),
+  and waits on its event with a bounded timeout (2 × period).
+* A device period above `floor(0.040 × fs_out)` frames (40 ms) is
+  rejected at open: the host stays without a device (the service loop,
+  §5.3.4). This keeps the ring fits of §5.6.4 (Appendix B.1).
+* `AUDCLNT_E_DEVICE_INVALIDATED` (unplug, power cycle, or a format change
+  in Sound settings): release the device, enter the no-device service loop
+  (§5.3.4), and reopen every 1 s or on an `IMMNotificationClient`
+  callback. Client sessions stay connected. When the device is back,
+  `fs_out` and the ASRC ratios are recomputed and the slots re-prime.
+* Every COM HRESULT is checked. COM objects and MMCSS registration are
+  released in `Drop`.
+* **Measured engine periods** (S1: `f69926` on hw:win-a, `9ccfe2` on
+  hw:win-c). These are per-device measurements, not guarantees. All
+  endpoints ran at 48 kHz, f32 stereo. The latency they give is in §1.2.
+
+  | Measurement | A: USB DAC (`f69926`) | C: default endpoint (`9ccfe2`) |
+  | :--- | :--- | :--- |
+  | Shared engine period, frames (default / fundamental / min / max) | 480 / 1 / 336 / 480 | 480 / 480 / 480 / 480 on every endpoint, so `IAudioClient3` gives no shorter period |
+  | Render buffer (`GetBufferSize`) | 738 frames at 336; 1056 at 480 | 1056 frames at 480 |
+  | `GetStreamLatency` | 0 | 0 |
+  | Render wake interval p99 / max | 7298.5 / 7985.0 µs at 336; 10330.9 / 11339.5 µs at 480 | 10165.4 / 10855.4 µs at 480 |
+  | Bounded wait (2 × period) timeouts in 60 s | 0 | 0 |
+
+  * `GetStreamLatency` returns 0 in shared mode on both machines, so
+    latency accounting MUST NOT use it.
+  * After a minimum-period stream closes, the engine keeps that period
+    for about 10 s (A).
+  * Padding at wake (a note for `9e27ae` and the latency tool, not a
+    requirement): the probe kept the buffer full, and at each wake 402
+    frames (8.4 ms) were still queued at 336 (A) and 576 frames (12 ms)
+    at 480 (A and C).
+
+### 6.2 Windows client (C): WASAPI loopback
+
+* Loopback capture (`AUDCLNT_STREAMFLAGS_LOOPBACK`) on the render endpoint
+  selected by `capture_device`. Virtual endpoints such as VB-Cable are
+  supported for speakerless use.
+* **Silent render keepalive (mandatory):** an `IAudioClient3` render
+  stream on the same endpoint, at its minimum period, always writing
+  silence. It removes the WASAPI loopback silence stall. Loopback packets
+  are one engine period long; with the keepalive running they follow the
+  endpoint's minimum period. On A's DAC that is 336 frames (480 without
+  the keepalive; dry run); on C it is 480, where the engine period is
+  fixed and the keepalive changes nothing (§6.1).
+* **Measured loopback behaviour** (S1: `f69926` on hw:win-a, `9ccfe2` on
+  hw:win-c; per-device measurements, not guarantees):
+  * Silence stall: without the keepalive, an endpoint with nothing
+    playing delivered 0 packets and 0 events in 20 s (C's default
+    endpoint, and A's idle Realtek endpoint). With it, both delivered
+    steady 480-frame packets, one every 10 ms.
+  * The keepalive's silence arrives as ordinary packets (digital silence
+    on C, about −195 dBFS on A's Realtek endpoint), not flagged
+    `AUDCLNT_BUFFERFLAGS_SILENT`.
+  * The first packet of a stream carries
+    `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`.
+  * Event-driven loopback capture worked on Windows build 26300 (A and
+    C).
+  * On C with the keepalive, the host-side interval between packets (QPC
+    at `GetBuffer`) was at most 10.816 ms. The server-side burst interval
+    was not measured.
+  * `client_hello.capture_block_frames` (§4.A.3) is the keepalive-on
+    packet size: 480 on C.
+* **Endpoint volume and mute.** On C (one endpoint), the loopback RMS
+  stayed at −43.0 dBFS through a −16.94 dB endpoint volume change and
+  through mute, so loopback there is captured before endpoint volume and
+  mute. This may be device-dependent. lanmixer does not follow the
+  client's endpoint volume or mute: the stream level is controlled on the
+  server's channel strip (§5.8).
+* **No timer-clocked fallback** is ever added. Audio datagrams are sent
+  only for captured frames.
+* Default-device change (when `capture_device = "default"`) and capture
+  format change: re-initialize the capture, then follow the §4.B.5 order
+  (`END_OF_STREAM`, `format_update`, new epoch). A re-init always sends
+  `format_update`, even when the format is unchanged.
+* The capture event loop pushes into the SPSC capture ring. The sender
+  thread packetizes and sends (§6.5).
+* DSCP: best effort only (§4.D).
+
+### 6.3 Linux client (D): PipeWire virtual sink
+
+* `pipewire-rs` creates a node with `media.class = "Audio/Sink"`,
+  `node.name` = `capture_device` (`"default"` means `"lanmixer"`), F32LE,
+  2 channels (FL, FR), and requests `node.latency = "128/<rate>"`. No root
+  and no physical sound card are needed.
+* A hardware-less sink is **timer-clocked at the graph quantum (1024 by
+  default)**. The quantum actually delivered with the `node.latency`
+  request, the graph rate the sink gets, and the suspend behavior when
+  nothing plays are `TBD (spike S3)`. If the node is suspended, the client
+  sends `END_OF_STREAM` (§4.B.4, case 3).
+* PipeWire daemon restart: detect the core disconnect, retry the
+  connection every 1 s, and on success follow the §4.B.5 order.
+* The process callback only pushes into the SPSC ring (§5.1).
+* Releases link `libpipewire-0.3` **dynamically**.
+
+### 6.4 macOS client (B): CoreAudio Process Tap
+
+* `AudioHardwareCreateProcessTap` (macOS 14.2+) as a global stereo tap
+  that excludes lanmixer's own process, plus an aggregate device. Use
+  `CATapMuteBehavior.mutedWhenTapped` when `mute_local_output = true`.
+* The Objective-C/CoreAudio FFI is isolated in `macos_capture.rs`, with a
+  documented safety contract on each `unsafe` block.
+* **Permission:** `NSAudioCaptureUsageDescription` MUST be present,
+  through an embedded `__info_plist` section or a `.app` bundle, and the
+  binary MUST be at least ad-hoc signed. Packaging (single binary or
+  bundle), TCC behavior when launched from Terminal versus `launchd`, and
+  the tap stream format are `TBD (spike S2)`.
+* **TCC denial produces silent zeros, so it MUST be detected.** The
+  detection method is `TBD (spike S2)`. Required behavior (*provisional*
+  until S2; Q4): log an error that names the permission and how to grant
+  it, send **one EOS marker (3 copies)**, the case-3 marker of §4.B.4,
+  without repeating it on each recheck, keep the control session up, and
+  re-check every 5 s.
+* The IOProc only pushes into the SPSC ring (§5.1).
+
+### 6.5 Client pipeline (all OSes)
+
+* The capture callback or event loop writes frames into an SPSC capture
+  ring (capacity 100 ms at `fs_in`, allocated at capture init and never in
+  the callback), then wakes the sender without blocking.
+* If the ring is full, the callback drops frames and adds the count to an
+  atomic. The sender applies the §4.B.4 discontinuity rules.
+* The **sender thread** runs at elevated priority. It drains all available
+  frames as one block, applies the packetizer (§4.B.6), and sends with
+  `sendto` to `<server control IP>:udp_port`.
+* **Wake on capture.** The sender MUST be woken by the capture path (the
+  non-blocking wake above) and send as soon as it wakes. A bounded wait
+  with a timeout is allowed as a safety net. Timed polling is not enough,
+  even at a period of 1 ms or less. The poll phase adds a sawtooth of up
+  to one poll period to every arrival time. That raises and moves the
+  delay floor that the server's min-delay prefilter relies on (§5.6.2),
+  and it degrades the rate estimate.
+* **Delay-floor steps.** The server follows a persistent step in the
+  arrival-delay floor (a new queue, a different scheduling regime) as a
+  phase step within the arrival DLL's 0.05 Hz bandwidth. That is graceful
+  but not free. A +0.5 ms step gives a trim transient of about 81 ppm,
+  which exceeds TH-7 while it decays.
+
+---
+
+## 7. Phased Implementation Milestones
+
+Each milestone compiles cleanly (`cargo fmt --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`) on all three CI OSes and passes its exit gate.
+Exit gates are judged at Gate 3 (PLAN §3).
+
+### Milestone 0: Project and spikes
+
+* SPEC v1 (this document), repository hygiene, workspace skeleton (§2),
+  CI, release workflow, branch protection.
+* Spikes S1–S4 report and update this document. They resolve Appendix B
+  before the M1 DSP stories pass Gate 1.
+
+### Milestone 1: Foundation, protocol and deterministic DSP
+
+* **Scope:** the codec and packetizer (§4.B), control framing (§4.A),
+  config and CLI (§3), audio traits and mock (§3.6), the test kit, the
+  ring, ingest, PLC, clock recovery, ASRC, strip, bus and limiter, slot
+  lifecycle (§5), telemetry, and the walking skeleton (mock client →
+  localhost UDP → server → WAV sink).
+* **Mandatory automated tests:**
+  1. Codec: round-trip property test; every §4.B.3 rejection; decode never
+     panics on arbitrary bytes; wrapping deltas across `u32::MAX → 0` and
+     at ±2³¹; every packetizer output ≤ 1400 B for every rate, channel
+     count and `m` in §4.C/§4.B.6; 192 kHz stereo at 1 ms gives 2 × 96.
+  2. Control: incremental decoding byte by byte and of coalesced frames;
+     `N > 4096` and `N = 0` rejected before allocating; unknown `type` and
+     version mismatch give typed errors; malformed JSON and invalid UTF-8
+     never panic; a round trip of every message.
+  3. Config: both §3.4/§3.5 examples parse; unknown keys, role mismatch,
+     out-of-range values and invalid IPs each fail and name the key. This
+     includes `network.server_addr` with `0.0.0.0`, multicast or
+     `255.255.255.255`; `127.0.0.1:5` is accepted.
+  4. Ingest: a gap of N frames fills exactly N; late and duplicate
+     datagrams are dropped and counted; a gap > 50 ms resets; NaN, Inf and
+     1e30 never reach the ring unsanitized; triple EOS-marker copies are
+     dropped as duplicates; a slot reused after a session that ended
+     without EOS is not released by stale stall state (§5.3.4); a render
+     `restart_request` leads to a `Reset` on the next accepted datagram.
+  5. **Integration scenarios** (`crates/lanmixer-dsp/tests/`: `clock_sim`,
+     the closed-loop simulation with a modelled ASRC, and `pipeline_sim`,
+     the real ingest and `Mixer` path; deterministic by seed, at the
+     §5.11 jitter budget with the committed seed set): +100 ppm, −100 ppm, a drift ramp of −30 ppm + 0.3 ppm/s
+     (48 kHz → 48 kHz), 44.1 kHz → 48 kHz and 96 kHz → 48 kHz. Each runs
+     with capture/render block I/O of 48, 128, 480 and 1024 frames.
+     * **Loss-free runs** assert **TH-6 to TH-12**, `rebuffers == 0`,
+       `reacquires == 0` (§5.12) and no underrun at all, the warm-up
+       included: zero Concealing entries from the first Primed block on
+       (§5.11, story `139eac`).
+     * **Burst-step run:** 48 kHz → 48 kHz at +100 ppm, render block 480.
+       The capture block steps from 480 to 1024 frames at t = 30 s. It
+       asserts exactly one re-buffer (`rebuffers == 1`), TH-9 and TH-7
+       with the 15 s post-refill recovery window (§5.11). The `clock_sim`
+       run models the ASRC and has no TH-14 check; TH-14 across a
+       re-buffer is asserted at renderer level, in
+       `crates/lanmixer-dsp/tests/render_continuity.rs`. The `clock_sim`
+       run also asserts (*provisional*, Appendix B.1) at most one
+       underrun (the first gap after the step, before any estimator can
+       see the new size) and tracking again within 15 s of the step.
+     * **Pause/resume run:** 48 kHz → 48 kHz at +100 ppm, capture and
+       render blocks 480. After lock, the client ends the timeline with
+       `END_OF_STREAM` at t = 25 s and resumes at t = 30 s; a second
+       variant resumes with a `RESET_STREAM` datagram instead of a pause.
+       It lasts at least 120 s (the TH-16 exception). It asserts
+       `reacquires == 0`, `rebuffers == 0`, no underrun, and TH-8
+       across the resume. TH-7 and TH-10 are asserted before the resume
+       and from the end of the post-re-phase window (§5.11) to the end
+       of the run; the §5.11 report-and-stop rule tests `δ` and `e_f` at
+       the window's end. It also bounds the *resume delay*, from the
+       arrival time `t_k` (§5.6.2) of the first datagram of the new
+       timeline (the first after the EOS, or the `RESET_STREAM` datagram
+       itself) to the output time of the first audible frame of the new timeline.
+       That frame is the first output frame `k` of a block `j` whose
+       canonical position is at or after the new `Reset.at` (§5.5.3)
+       and whose gain is nonzero; its output time is `t_j + k/fs_out`,
+       with `t_j` the block's timestamp (§5.6.2). The bound is at most
+       `target_ms` plus **two** render periods,
+       in both variants. Derivation, with `T` the render period, `P` the
+       capture-burst period and `t0` the first arrival:
+       * the Priming exit (§5.3.4) is taken in the first block after
+         the rebind block in which the available frames of the new
+         timeline reach `target_frames` (both DLLs have a point a burst
+         after `t0`, which is earlier);
+       * the rebind block is the first block after `t0` in the EOS
+         variant. In the `RESET_STREAM` variant it is the block in which
+         the old timeline's buffered frames run out (§5.5.3), and those
+         were about `target_ms − P` at `t0`. Either way the next block
+         is at most about `t0 + target_ms + T − P`;
+       * the burst that completes `target_frames` arrives at
+         `t0 + (ceil(target_frames / C) − 1)·P` plus its extra delay
+         over the first, where `C` is the burst size in frames. That is
+         before `t0 + target_ms` plus that extra delay;
+       * so the delay is below `target_ms + T` plus the extra arrival
+         delay. With zero jitter the supremum is exactly `target_ms + T`
+         (when `target_frames` is just above a multiple of `C`), so a
+         one-period bound has no margin. A harness driving the merged
+         PLC core (`plc.rs`) over C ∈ {128, 480, 1024}, B ∈ {128, 480},
+         50 block phases and 20 seeds at the budget measured at most
+         `target_ms + 1.16·T`. For 480/480 it measured at most
+         `target_ms + 0.56·T` at this run's expected targets of 1184 to
+         1283 frames (measured with the former 1 ms minimum head,
+         §5.6.4; with the 2 ms head the low end is 48 frames higher,
+         1232, and the top end, where the head already exceeded 1 ms,
+         moves by less), but `target_ms + 1.04·T` at a target of 1921
+         frames, so the margin depends on the target.
+     * **Loss and injection runs** repeat each scenario with 2 % random
+       loss, a 20 ms burst loss, and NaN/Inf/1e30 injection. The burst
+       drops every datagram whose first frame is sampled in a 20 ms window;
+       it enters Concealing only when the arrival gap exceeds the fill above
+       `W_low`, so underrun counts are reported, not asserted. These runs
+       assert **TH-9 and TH-13 to TH-15** (for a burst, TH-15 when it caused
+       an underrun), plus "no underruns other than those caused by the
+       injected loss". Under random loss, TH-15 is judged from the first
+       accepted datagram after the last loss. Every entry into
+       Concealing must be attributable to an injected loss event: it
+       starts no earlier than that event and no later than
+       `target_ms + T_block` after it. The impairments start
+       after the §5.11 10 s warm-up, so the warm-up allows no entry, as in
+       the loss-free runs (story `139eac`).
+     * Durations follow **TH-16**.
+  6. ASRC: TH-1 to TH-4, measured with `lanmixer-testkit::analysis` at
+     the FFT lengths of §5.7. The loop-driven parts of TH-1/TH-2 apply the
+     `ρ` sequence of a locked loop-driven scenario from item 5. They are
+     measured at the `Mixer` output of the pipeline simulation, with the
+     strip at −6 dB.
+  7. No-alloc harness on every hot path in §5.1.
+* **Exit gate:** review of protocol, config, DSP math and real-time
+  safety.
+
+### Milestone 2: Windows server (A) and Windows client (C)
+
+* **Scope:** §6.1, §6.2, `--list-devices`, server control sessions and UDP
+  demux, render integration, the client runtime with reconnect,
+  `format_update` handling, and a latency measurement tool (repeatability
+  ±0.5 ms).
+* **Verification:** C → A over 10 GbE. Added latency over local playback
+  ≤ N ms (N = 40 ms, a computed bound, §1.2), measured with the latency
+  tool, which confirms, tightens or revises N. A **1 h soak**
+  (TH-16) with zero underruns or overruns after warm-up and the fill within
+  TH-10. No stall when nothing plays on C. USB DAC unplug/replug and a
+  Sound-settings rate change recover without a restart.
+* **Exit gate:** review of the WASAPI/COM `unsafe` code, thread safety,
+  socket options and error recovery.
+
+### Milestone 3: Linux client (D) and multi-client mixing
+
+* **Scope:** §6.3. C and D stream into A at the same time with mismatched
+  rates (for example 44.1 kHz and 48 kHz into a 96 kHz DAC).
+* **Verification:** per-client gain and mute; the limiter holds two
+  summed 0 dBFS signals at or below the ceiling; client sleep or
+  disconnect fades out cleanly (§5.3.4).
+* **Exit gate:** review of the PipeWire FFI and lifecycle, and multi-slot
+  concurrency.
+
+### Milestone 4: macOS client (B) and four-machine soak
+
+* **Scope:** §6.4. Documentation of permission setup, plus service
+  templates for `launchd`, `systemd --user` and Windows Task Scheduler.
+* **Verification:** B, C and D stream at the same time while A plays local
+  audio, in a **4 h soak** (TH-16), with zero underruns or overruns after
+  warm-up and the fill within TH-10.
+* **Exit gate:** review of the CoreAudio/ObjC FFI, memory safety and
+  format hot-switching.
+
+### Milestone 5: Discovery, control API and UI
+
+* **Scope:** NIC-pinned mDNS (`server_addr = "auto"`), a local HTTP/WS
+  control and telemetry API, and a Windows tray mixer UI.
+* The HTTP API binds only to `api_bind` (loopback), checks `Host` and
+  `Origin`, and accepts only `application/json` bodies. The API schema
+  (story `15cc70`) and the mDNS record format (story `e3cfe2`) are
+  *placeholders*, not specified in v1.
+* **Exit gate:** final security, resource use (idle CPU and RAM) and UX
+  review.
+
+---
+
+## 8. Adversarial Review Protocol & Checklist
+
+Every submission is checked against these **automatic rejection
+criteria**. PLAN §5 adds the process rules.
+
+| Category | Automatic rejection / red flags |
+| :--- | :--- |
+| **Real-time safety** | Allocation, locks, or unbounded blocking on an audio thread (§5.1): `Mutex`, `RwLock`, `Condvar`, `Vec` growth, `String`/`format!`, logging, file I/O, or waits not bounded by the audio API contract. `sendto` or any work beyond the SPSC push and a non-blocking wake inside a CoreAudio or PipeWire callback. A hot path not covered by the no-alloc harness. The network receive thread not at elevated priority, or allocating per datagram. |
+| **DSP & clock sync** | Sample drop/duplication or a non-windowed-sinc interpolator instead of the §5.7 ASRC. Clock recovery driven by smoothed fill instead of the §5.6 timestamp DLLs. Trim outside ±500/±2000 ppm or the wrong sign convention. Gain jumps without the 5 ms ramp. Missing or misplaced sanitization (NaN/Inf → 0, clamp ±4.0, on the network thread before the ASRC). FTZ/DAZ not set on DSP threads. Concealment steeper than TH-14. Any TH threshold failed or not tested. |
+| **Networking** | Datagrams over 1400 B. Non-wrapping `seq`/`frame_index` comparison. Control frames read without the 4 KiB cap, or allocation before the length check. Sockets not bound to `bind_ip`. A missing `session_id`, source-IP or `stream_epoch` check. Nonzero reserved or flag bits accepted. Reordering, or zero-filling across a gap > 50 ms instead of a reset. |
+| **Rust & `unsafe` FFI** | Unchecked COM/CoreAudio/PipeWire error codes. Dangling pointers across callbacks. Missing `Drop` cleanup for OS handles or MMCSS. `unwrap()`/`expect()` on network, config or device input. A panic that can unwind across an FFI callback. An `unsafe` block without a safety comment. |
+| **Operational resilience** | Server crash or hang when the output device disappears. A client that hangs permanently after a server restart. A WASAPI loopback stall on silence, or a timer-clocked fallback added. Slots not freed after the 3 s stall or heartbeat loss. Allocation on format change or reconnect. |
+| **Security (trust model §1.3)** | Predictable or zero `session_id`. Unbounded pre-hello connections. A missing read timeout. An HTTP API reachable off-host or missing the Host/Origin checks. |
+
+---
+
+## 9. Recommended Crates (starting point)
+
+* **CLI and config:** `clap` (derive), `serde`, `toml`; `ctrlc` for the Ctrl-C handler.
+* **Control plane:** `serde_json`; `uuid` (v4); `getrandom` for
+  `session_id`.
+* **Networking:** `std::net` and `socket2` (DSCP, buffer sizes, bind).
+  Blocking threads are used on the UDP hot path. `tokio` is allowed only
+  for the TCP control plane and the M5 HTTP API.
+* **Lock-free queues:** `rtrb` (preferred) or `ringbuf`.
+* **Resampling:** a custom polyphase windowed-sinc resampler (§5.7). Spike
+  S4 rejected `rubato`.
+* **Logging:** `tracing` and `tracing-subscriber`, never on audio threads.
+* **OS audio:** Windows: `windows`. Linux: `pipewire` (`pipewire-rs`),
+  linked dynamically. macOS: `objc2` / `coreaudio-sys`, or a minimal C or
+  Swift shim, per spike S2.
+* **Discovery (M5):** `mdns-sd`.
+* **Testing:** seeded in-test PRNG loops (SplitMix64; no property-test
+  dependency), `cargo-fuzz`, `loom` (slot state machine).
+
+---
+
+## Appendix A. Amendment traceability (PLAN §6)
+
+| # | Amendment | Implemented in |
+| :--- | :--- | :--- |
+| 1 | Latency headline "adds ≤ N ms" with N from S1 (N = 40 ms, computed; confirmed, tightened or revised by the M2 latency tool); adaptive target; no fixed default | §1.2 goal 2; §3.3 `target_latency_ms`; §5.6.4; §7 M2 |
+| 2 | Lossless uncompressed transport, exact on the wire only | §1.2 goal 1 |
+| 3 | Timestamp-based clock recovery: two DLLs, common instant, ±500/±2000 ppm, slew, sign | §5.6; TH-5 to TH-9 |
+| 4 | Header `frame_index` and `stream_epoch` instead of `sample_rate`; even split | §4.B.1, §4.B.4, §4.B.5, §4.B.6 |
+| 5 | No silence gate or silence heartbeats; render keepalive only; no timer fallback | §3.3 (no `silence_gate_db`); §4.B.2; §4.B.4; §6.2 |
+| 6 | Polyphase windowed-sinc, Kaiser, ~64 taps, cutoff scaling; rubato vs custom decided by S4 (custom) | §5.5.1 (`H`); §5.7; §9 |
+| 7 | Stream ingest component; PLC in the consumer at a low watermark; 50 ms stall fade, 3 s slot free | §5.3.4; §5.4; §5.5 |
+| 8 | Pre-allocated slots at max rate × channels; generation state machine | §4.C; §5.3 |
+| 9 | Sanitize at ingest on the network thread (NaN/Inf → 0, clamp ±4.0); FTZ/DAZ | §5.2; §5.4 step 6 |
+| 10 | Sample-peak, stereo-linked, zero look-ahead limiter with ~100 ms release and a hard clamp | §5.9 |
+| 11 | RT wording: no allocation, no locks, no unbounded blocking; callbacks push only; elevated network thread | §5.1; §8 |
+| 12 | Windows output in the device mix format; FormatUpdate on device changes; DSCP best effort | §4.D; §5.10; §6.1; §6.2 |
+| 13 | PipeWire `node.latency` ≈ 128/rate; timer-clocked 1024 quantum; dynamic libpipewire | §6.3 |
+| 14 | macOS usage string, `__info_plist` or bundle, ad-hoc signing, TCC-zeros detection, S2 decides | §1.2 goal 5; §6.4 |
+| 15 | Trusted-LAN threat model, random `session_id`, `client_id` bounds, source IP, 4 KiB cap, timeouts, pre-hello cap, HTTP Host/Origin, PSK post-1.0 | §1.3; §4.A.4; §4.A.6; §5.4 step 1; §7 M5 |
+| 16 | Integration tests in `crates/lanmixer/tests/` | §2; §7 M1 |
+
+Numeric thresholds: §5.11 (TH-1 to TH-16), used in §7.
+
+## Appendix B. Open items
+
+| ID | Item | Decided by |
+| :--- | :--- | :--- |
+| OI-1 | Latency headline N (§1.2, §7 M2) | Decided (computed, 40 ms; human decision 2026-12-04, story `29fca1`) from S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c) with the §5.5.1 and §5.6.4 formulas; derivation and assumptions in §1.2. The M2 latency tool (`1a0079`) and the soak (`7793e1`) confirm, tighten or revise it |
+| OI-2 | WASAPI engine periods of A's DAC and C's endpoint; loopback chunk size with and without the keepalive; volume/mute effect; callback jitter (§6.1, §6.2) | Closed: measured on A (`f69926`) and C (`9ccfe2`); values are per-device, not guarantees. A's DAC: engine period min 336, default 480 frames; C: fixed at 480. Loopback packets follow the keepalive-on minimum period (336 on A, 480 on C); without the keepalive an idle endpoint stalls. Loopback on C is captured before endpoint volume and mute (one endpoint, possibly device-dependent). Wake jitter and timeouts in §6.1 |
+| OI-3 | Render timestamp source for the render DLL (§5.6.2) | Decided by S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c; human decision 2026-12-04, revised after Gate 2 of `29fca1`): the render timestamp is the wake-up time; OS-reported device positions are not mixed in (§5.6.2, §4.D). Wake-up residual rms A 115.3 / 124.5 µs (B = 336 / 480), C 48.6 µs; p99 0.35–0.40 ms on A and 0.16–0.18 ms on C, unloaded, within S4's ≤ 1 ms p99. `IAudioClock::GetPosition` (A 41.0 / 82.3 µs, C 22.3 µs) is an option for `9e27ae` that would need a separate design, because feeding it into the fill removes the first-order cancellation of render-wake jitter. S4 (`f5826f`) finding: render-timestamp jitter must stay below the render period; ≤ 1 ms p99 costs little |
+| OI-4 | DLL bandwidths and coefficients (§5.6.2) | Decided by S4 (`f5826f`): 0.05 Hz, ζ 0.7, least-squares start-up, 0.5 ms burst merge, min-delay prefilter (min(16 bursts, 0.1 s)) on both DLLs |
+| OI-5 | PI gains, lock criterion, acquisition → tracking switch, slew-limit values (§5.6.3) | Decided by S4 (`f5826f`): acquisition 1 Hz / ζ 0.8; tracking design 0.065 Hz / ζ 1.2 with a 1 s error low-pass (measured 0.085 Hz, ζ 0.91); slew 20000 / 8 ppm/s; lock on \|e\| ≤ 0.01 ms and DLL rate s.e. ≤ 2.5 ppm; direct switch to the DLL rate ratio at lock |
+| OI-6 | `rubato` vs custom; phases, Kaiser β, transition band, tap count, look-ahead `H` (§5.5.1, §5.7) | Decided by S4 (`f5826f`): custom; N = 64, L = 256, β and cutoff per §5.7 (β 14.47 at 48 kHz, 9.34 at 44.1 kHz), H = ceil(N·max(1, fs_in/fs_out)/2) = 32 for fs_in ≤ fs_out |
+| OI-7 | macOS packaging (single binary with `__info_plist` vs `.app`), signing, TCC behavior, denial detection, tap format (§6.4) | `TBD (spike S2)` |
+| OI-8 | PipeWire delivered quantum with `node.latency`, graph rate, suspend behavior, restart behavior (§6.3) | `TBD (spike S3)` |
+| OI-9 | mDNS record format | Placeholder (story `e3cfe2`, M5) |
+| OI-10 | HTTP/WS API schema | Placeholder (story `15cc70`, M5) |
+| OI-11 | PSK/HMAC authentication | Placeholder (story `fe8f85`, post-1.0) |
+
+### B.1 Provisional values
+
+These are *provisional*: chosen by this document, not by PLAN or Gate 1,
+and not yet raised as questions. Each one can change only through a SPEC
+update.
+
+| Item | Value | Section |
+| :--- | :--- | :--- |
+| Adaptive target cap on `plan_ms` | 100 ms | §5.6.4 |
+| Connections in AwaitHello at once | 4 | §4.A.6 |
+| Closing connections kept at once | 64 | §4.A.6 |
+| Limiter knee width | 4 dB | §5.9 |
+| Limiter release snap threshold | 1e-6 dB | §5.9 |
+| Bus sample bound before master gain | ±32768 | §5.9 |
+| Strip command quantisation | gain 0.01 dB; pan 1/32767 | §5.3.2 |
+| Slot ring capacity | 57,600 frames (300 ms at 192 kHz, about 461 KB per slot) | §5.3.1 |
+| Slot event queue capacity | 256 entries | §5.3.1 |
+| `client_hello.capture_block_frames` (burst seed) | u32, ≥ 1 (the human ruled on 2026-12-01 that 0 is rejected with `bad_format`); the hint is capped at 50 ms in §5.6.4 | §4.A.3, §4.A.5, §5.6.4 |
+| `ping.last_rtt_us` | optional u64 | §4.A.3 |
+| macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
+| Re-buffer predicate (**PROVISIONAL**, validated by story `aa635f`) | After the first lock, on a target rise, with no final segment pending: in Streaming, re-buffer if and only if `fill − burst_frames < W_low` (the new `observed_burst_ms`, head not in the test); in Concealing, every rise re-buffers; never in Priming, Stalled or Idle. The S4 simulation instead re-buffers on any rise of more than 2 ms including the head, in Streaming or Concealing. **`aa635f` (closed loop, 20 seeds):** validated. Loss-free matrix (1600 runs): 0 re-buffers and 0 re-acquires. Burst-step: exactly one re-buffer in 20 of 20 seeds, back in tracking 0.05–0.06 s after the step, 0 re-acquires. With the earlier 1 ms minimum head, 5 of 1600 loss-free runs had a post-lock rise that this predicate turned into a re-acquire (the S4 rule re-buffered on the same seeds); resolved by the 2 ms head (`64caf1`) | §5.5.2 |
+| Arrival DLL at a timeline start (validated by `aa635f`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `aa635f` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7). **`aa635f` (closed loop, 20 seeds):** validated. 200 ms dropout: `Shift(9600)` in 20 of 20, TH-15 recovery ≤ 0.03 s, 0 re-acquires. Implausible jump (`frame_index += fs_in`): re-initialised in 20 of 20, TH-15 recovery ≤ 2.82 s, `|δ|` ≤ 0.35 of the clamp. `RESET_STREAM` and the resume after EOS: re-phased in 40 of 40; largest overwrite step 0.658 ms (peak `δ − d` +87.5 ppm, back within ±8 ppm after 41.6 s) | §5.6.2 |
+| Post-re-phase window for TH-7 and TH-10 (**PROVISIONAL**, validated by story `aa635f`) | from the datagram that re-phases the arrival DLL until 60 s of PI updates after the first block that reads the DLL published by the overwrite; ends early only on an arrival-DLL re-initialisation, replaced by a new re-phase. TH-8, TH-9, TH-11 to TH-14 and the `reacquires`/`rebuffers`/`underrun` counts are not exempt. Derived from a deterministic model of the tracking loop (0.6 ms step: 39 s; 0.9 ms: 55 s), not from S4. Accepted for 0.1.0 by the human on 2026-12-01 (transient +84/−52 ppm for about 40 s at p99, about 106 ppm for 55 s at p99.9); a post-M1 story will hide the phase correction from the loop. `aa635f` asserts TH-7/TH-10 after the window in the ≥ 120 s pause/resume run (TH-16) and reports and stops if any seed is still outside at the window's end. **`aa635f` (40 pause/resume runs, 20 seeds per variant):** validated. The window ends at 85.1 s (`RESET_STREAM`) and 90.1 s (EOS); at its end `|δ − d|` ≤ 0.93 ppm and `|e_f|` ≤ 0.0031 ms; no TH-7 or TH-10 miss before the cut or after the window. Largest step 0.658 ms: +87.5 ppm, back within ±8 ppm after 41.6 s, `e_f` within ±0.5 ms after 7.0 s | §5.11, §7 M1, TH-16 |
+| Post-lock settle window for TH-7 (human decision 2026-12-01, story `64caf1`; validated by `aa635f`) | TH-7 peak and rms are judged from 5 s of render time after each lock switch (first lock, re-lock after a re-acquire, lock after a re-initialisation that starts in acquisition, that is a new session; an in-session re-initialisation resumes in tracking and opens none; a re-buffer is covered by the post-refill recovery window instead); inside, the peak bound is ±16 ppm. Cause: at the switch `δ = I = d̂`, so the error is that of the DLL rate estimate (sd 1.6 ppm, tails to 9.8 ppm, observed worst 11.6 ppm), back within ±8 ppm after at most 2.1 s. Fable analysis with the 5 s window: 0 of 32,000 runs fail; worst peak 5.89 ppm, ramp worst 8.46 ppm. Steady-state limits unchanged. **`aa635f` (1600 loss-free runs, 2 ms head):** validated. Worst settle-window peak 8.25 ppm (48 kHz +100 ppm, 1024/1024, seed 17); steady-state worst peak 5.39 ppm (ramp 4.66 ppm) and rms 1.71 ppm | §5.11, §5.6.3 |
+| Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `aa635f`) | the last locked trim is kept, as for any re-prime; not simulated by S4. **`aa635f`:** validated. Resumes in tracking in all 40 pause/resume runs and all 20 jump (re-initialisation) runs, with 0 re-acquires and TH-8 holding across the resume | §5.6.3 |
+| Pause freeze (validated by `aa635f`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |
+| Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1` and TH-9 are asserted in the `clock_sim` run, which models the ASRC and has no TH-14 check; TH-14 is normative, and is asserted across a re-buffer at renderer level (`crates/lanmixer-dsp/tests/render_continuity.rs`). **`aa635f` (20 seeds):** validated. At most one underrun after the step (16 seeds one, 4 seeds none), back in tracking 0.05–0.06 s after the step (the re-buffer resumes in tracking). TH-7 is asserted with the post-refill recovery window: inside it `δ − d` peaks at 10.39–12.58 ppm (bound ±16 ppm) and is back within ±8 ppm 8.2–9.7 s after the step (8.1–9.7 s into the window; worst-case margin to the window's 15 s is 5.3 s); after it the steady peak is ≤ 3.18 ppm and the rms ≤ 1.49 ppm | §7 M1 |
+| Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
+| Loop-driven TH-2 (human decision 2026-12-02; story `2bacdb`) | With `ρ` driven by the locked clock loop, the 19 kHz THD+N limit (`thd_n_db_notch`, ±2 Hz) is −85 dB; the fixed-ratio ASRC limit stays −90 dB, and TH-1 and both close-in limits are unchanged. Measured (pipeline simulation, 20 seeds, 480/480): worst −89.12 dB at 44.1 kHz + 100 ppm → 48 kHz, seed 10. The run's `ρ` sequence equals `clock_sim`'s bit for bit; the ASRC driven alone with that `ρ` reproduces the analysis window bit for bit; the same ASRC at a fixed `ρ` gives −107.61 dB. The loss is the ASRC's response to the loop's δ wander (phase modulation) | §5.11 TH-2, §7 M1 |
+| Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
+| Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
+| DLL gain `k2 = K2·Δt` after a long gap (decided after story `aa635f`: no bound) | not bounded. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probed TH-15 with long outages, and none needs a bound on `Δt` in `k2` (largest rate step 25.7 ppm, TH-15 recovered within 0.03 s). **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
+| DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim_startup`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation (which barely discriminates: the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm, weak evidence for the smaller bound): twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
+
+### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
+
+| Q | Ruling | Sections |
+| :--- | :--- | :--- |
+| Q1 | Packetizer splits each drained block into `ceil(n/P)` near-equal datagrams with no hold-back: accepted as written. | §4.B.6 |
+| Q2 | Accepted: the `wav`/`mock` test backends and keys; `master_gain_db`; per-client `pan` with the unity-center balance law; IPv4 only; loopback-only `api_bind`. Also: `block_frames / sample_rate ≤ 40 ms`; OS support is a separate platform check, so the examples parse on every OS; the WAV sink finalizes its header on clean shutdown. | §3.2, §3.3, §3.6, §5.8 |
+| Q3 | Accepted with changes: a session starts Idle-equivalent; stall timers arm on the first accepted datagram and re-arm on leaving Idle; `idle` is in the ingest tracking record; the network thread publishes `stalled_since` and the control thread performs the 3 s release (polling at ≤ 100 ms); no EOS marker at session start; the case-3 EOS marker is sent 3 times with the same `seq`; the "silent by 50 ms + 2 ms" claim is conditional; the low watermark does not apply to a known final segment. Goodbye reasons `name_in_use`, `protocol_error`, `replaced` and `shutdown` are accepted. | §4.A.3, §4.B.4, §5.3.4, §5.4, §5.5.1 |
+| Q4 | Accepted: client downmix of >2 channels (side and back at 0.7071 each, no normalization), a 5 s retry for an unsupported rate. TCC behavior stays provisional pending S2, with one marker (3 copies) sent and the session kept up. | §4.C, §6.4 |

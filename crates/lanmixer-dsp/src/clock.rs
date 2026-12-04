@@ -1,0 +1,1887 @@
+//! Clock recovery (SPEC §5.6): timestamp DLLs on the arrival and render
+//! timelines, the fill at a common instant, the burst estimator, the
+//! adaptive buffer target and the PI trim loop.
+//!
+//! Pure logic: no clock reads (callers pass timestamps, monotonic ns, from
+//! the one time base of §5.6.2), no allocation, no locks, no syscalls. All
+//! state is `f64`; timestamps are `u64` ns and every `Δt` is an integer ns
+//! difference converted to seconds. The only libm call is `sqrt`.
+//!
+//! # Threads and data flow
+//!
+//! * **Network thread**, one [`ArrivalClock`] per slot. Its
+//!   [`ArrivalClock::hook`] is the [`ArrivalSink`] passed to
+//!   `SlotIngest::on_datagram`. In `pre` it applies the §5.6.2 timeline-start
+//!   rules (shift, re-phase with a provisional phase, re-initialise) and
+//!   publishes the arrival DLL before the `Reset` is pushed. In `post` it
+//!   feeds the DLL (burst merge, min-delay window, least-squares start-up)
+//!   and the burst estimator, and publishes both before `W`.
+//! * **Shared words**, one [`ClockShared`] per slot: a seqlock of atomics
+//!   over the DLL tuple `has_point, p, r, t_p, σ_r`, and the burst word
+//!   (`observed_burst` and `period`, u32 ns each, in one `AtomicU64`).
+//! * **Render thread**: one [`RenderDll`] per output device
+//!   ([`RenderDll::on_block`] first in every block, [`RenderDll::on_device_open`]
+//!   on a (re)open), and one [`SlotClock`] per slot. Per block the consumer
+//!   (6e253b) calls [`SlotClock::pre_block`] after draining the events
+//!   (target, fill, re-buffer predicate, `clocks_ready` and this block's
+//!   `ρ`; §5.5 steps 3-5), feeds the result into `plc::BlockInput`
+//!   (`rho: pre.rho`), runs `PlcCore::block`, applies the start-of-Streaming
+//!   skip (`plc::prime_skip`), then calls [`SlotClock::post_block`] (§5.5
+//!   step 7) with `PlcCore::rebuffer_fade_latched` and
+//!   `PlcCore::final_segment_pending` read after the block.
+//!
+//! # One-block `δ` lag (§5.5)
+//!
+//! The stream logic needs `ρ` from step 6 on, before the block's PI update
+//! (step 7) has run, so the update gives the trim `δ` for the **next**
+//! block. The lag is on `δ`, not on `ρ`: [`SlotClock::pre_block`] builds
+//! this block's `ρ = ρ_nom·(1 + δ_prev)` ([`PreBlock::rho`]) from the
+//! `fs_in` bound at the start of the block and the current `fs_out`, so a
+//! rebind (which `PlcCore` applies in step 6 and which takes effect from the
+//! next block) or a device reopen never leaves a `ρ` built from the old
+//! rates. `δ_prev` is the `δ` that step 7 of the previous block left
+//! ([`SlotClock::delta`]); it is 0 for a new slot, after a new generation
+//! is bound and after [`SlotClock::on_device_open`], so `ρ = ρ_nom` then.
+//! [`SlotClock::post_block`] returns nothing: the `δ` it leaves is
+//! [`SlotClock::delta`], and TH-8/TH-9 are judged on that value.
+//! Step 7's recomputed fill uses the same `ρ` as step 4.
+//!
+//! # Rulings (a24577 Gate 1 and worker)
+//!
+//! * The "filtered fill" telemetry (§5.12) is the §5.6.2 DLL fill
+//!   ([`SlotClock::fill_ms`]).
+//! * A new generation clears both arrival estimators (DLL and burst window);
+//!   an epoch or rate change re-initialises the DLL at the next timeline
+//!   start and keeps the burst window.
+//! * Publication happens only at arrivals.
+//! * A re-phase request (`RESET_STREAM`, or a start while Idle) whose
+//!   datagram is dropped for overrun or event overflow is remembered and
+//!   applied at the start that is carried out (ingest keeps the start
+//!   pending but clears `idle`).
+//! * The least-squares gains are used only while the age `T` is positive;
+//!   with `T = 0` (coincident timestamps) the steady-state gains apply.
+//! * A re-acquire also restarts the hold and the error average (it is a
+//!   target change, §5.6.3 lock criterion).
+//! * The target-change effects of §5.6.3 are chosen by the stream state
+//!   at the target update (step 3); whether the loop is frozen is judged at
+//!   step 7 of the same block. While a re-buffer fade is latched, a target
+//!   change has no re-acquire effect (8cf6ce).
+//! * An `fs_in` change within a generation clears the target state at the
+//!   first target update whose `fs_in` differs from the previous update's;
+//!   the lock is kept (§5.6.4, 8cf6ce).
+
+use std::f64::consts::PI;
+use std::sync::atomic::{AtomicU64, Ordering, fence};
+
+use crate::ingest::{Arrival, ArrivalPre, ArrivalSink};
+use crate::plc::{Cause, StreamState, w_low_frames};
+
+const NS_PER_S: f64 = 1e9;
+
+/// DLL closed-loop bandwidth, Hz (§5.6.2).
+pub const DLL_F3DB_HZ: f64 = 0.05;
+/// DLL damping (§5.6.2).
+pub const DLL_ZETA: f64 = 0.7;
+/// Arrival measurements closer than this to the previous one belong to
+/// the same burst (§5.6.2).
+pub const BURST_MERGE_NS: u64 = 500_000;
+/// Bound on each DLL's rate, relative to its nominal rate: after every loop
+/// step `r` is clamped to `nominal·(1 ± DLL_RATE_BOUND)` (§5.6.2, 139eac).
+pub const DLL_RATE_BOUND: f64 = 1000e-6;
+/// Min-delay window length in mean point spacings (§5.6.2).
+pub const WINDOW_SPACINGS: f64 = 16.0;
+/// Min-delay window cap, s (§5.6.2).
+pub const WINDOW_MAX_S: f64 = 0.1;
+/// Gain of the mean point spacing average `S` (§5.6.2).
+pub const SPACING_GAIN: f64 = 0.05;
+/// Time constant of the `σ_e²` average, s (§5.6.2).
+pub const SIGMA_E_TAU_S: f64 = 2.0;
+
+/// Acquisition bandwidth, Hz, and design damping (§5.6.3).
+pub const ACQ_F3DB_HZ: f64 = 1.0;
+/// Acquisition design damping.
+pub const ACQ_ZETA: f64 = 0.8;
+/// Acquisition trim clamp (fraction; 2000 ppm).
+pub const ACQ_CLAMP: f64 = 2000e-6;
+/// Acquisition slew limit (fraction per s; 20000 ppm/s).
+pub const ACQ_SLEW: f64 = 20_000e-6;
+/// Tracking bandwidth, Hz (§5.6.3).
+pub const TRK_F3DB_HZ: f64 = 0.065;
+/// Tracking design damping.
+pub const TRK_ZETA: f64 = 1.2;
+/// Tracking error low-pass time constant, s.
+pub const TRK_ERR_TAU_S: f64 = 1.0;
+/// Tracking trim clamp (fraction; 500 ppm).
+pub const TRK_CLAMP: f64 = 500e-6;
+/// Tracking slew limit (fraction per s; 8 ppm/s).
+pub const TRK_SLEW: f64 = 8e-6;
+/// Minimum time in acquisition before the lock hold counts, s.
+pub const LOCK_MIN_S: f64 = 0.5;
+/// Lock hold, s.
+pub const LOCK_HOLD_S: f64 = 0.5;
+/// Lock error bound on the 0.5 s error average, ms.
+pub const LOCK_ERR_MS: f64 = 0.01;
+/// Lock bound on the DLL lock statistic (fraction; 2.5 ppm).
+pub const LOCK_SIGMA: f64 = 2.5e-6;
+/// Time constant of the error average `ē`, s.
+pub const ERR_AVG_S: f64 = 0.5;
+
+/// Burst-estimator window, ns of active time (§5.6.4).
+pub const BURST_WINDOW_NS: u64 = 10_000_000_000;
+/// Bucket width of the burst window, ns (100 buckets).
+pub const BURST_BUCKET_NS: u64 = 100_000_000;
+const BURST_BUCKETS: usize = 100;
+/// Upper bound of `observed_burst`, `period` and the hint, ns (50 ms).
+pub const BURST_MAX_NS: u32 = 50_000_000;
+/// Intervals kept for the burst-period median.
+pub const PERIOD_INTERVALS: usize = 32;
+/// Below this many intervals the period is the hint.
+pub const PERIOD_MIN_INTERVALS: usize = 8;
+/// Intervals shorter than this do not feed the period median, ns.
+pub const PERIOD_MIN_INTERVAL_NS: u32 = 500_000;
+/// Jitter allowance of the shift plausibility test, ns (§5.6.2).
+pub const PLAUSIBLE_MARGIN_NS: u64 = 10_000_000;
+/// `plan_ms` cap, ns (§5.6.4).
+pub const PLAN_CAP_NS: u64 = 100_000_000;
+/// `plan_ms` margin, ns (§5.6.4).
+pub const PLAN_MARGIN_NS: u64 = 2_000_000;
+/// Minimum fresh head, ns (§5.6.4; 64caf1 raised it from 1 ms).
+pub const MIN_HEAD_NS: u64 = 2_000_000;
+/// Fall hold of the target hysteresis, s (§5.6.4).
+pub const FALL_HOLD_S: u64 = 20;
+/// Seqlock reader retries after the first attempt (a24577 decision 4).
+pub const SEQLOCK_RETRIES: usize = 4;
+
+/// `κ(ζ) = √(1 + 2ζ² + √((1 + 2ζ²)² + 1))`: closed-loop −3 dB bandwidth over
+/// natural frequency of the second-order loop (§5.6.2).
+#[must_use]
+pub fn kappa(zeta: f64) -> f64 {
+    let a = 1.0 + 2.0 * zeta * zeta;
+    (a + (a * a + 1.0).sqrt()).sqrt()
+}
+
+/// Natural angular frequency `ω = 2π·f3dB/κ(ζ)`, rad/s.
+#[must_use]
+pub fn omega(f3db: f64, zeta: f64) -> f64 {
+    2.0 * PI * f3db / kappa(zeta)
+}
+
+/// DLL gains per unit time `(K1, K2) = (2ζω, ω²)`, in s⁻¹ and s⁻²
+/// (0.2147 and 0.02351).
+#[must_use]
+pub fn dll_gains() -> (f64, f64) {
+    let w = omega(DLL_F3DB_HZ, DLL_ZETA);
+    (2.0 * DLL_ZETA * w, w * w)
+}
+
+/// `a - b` in seconds, from an integer ns difference (wrapping, signed).
+fn secs(a: u64, b: u64) -> f64 {
+    (a.wrapping_sub(b) as i64) as f64 / NS_PER_S
+}
+
+// ---------------------------------------------------------------- DLL
+
+/// A `(time, cumulative frames)` point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Point {
+    t: u64,
+    x: f64,
+}
+
+/// Where a DLL is in its life (§5.6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DllPhase {
+    /// Re-initialised (or new): no point; the next offered point seeds it.
+    Empty,
+    /// Re-phased: rate, gains state, `σ_e²` and `S` kept; no point until
+    /// the next offered point, which sets the provisional phase.
+    Rephased,
+    /// Has a point: `Ŵ(t)` is defined.
+    Live,
+}
+
+/// The published DLL tuple (§5.6.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DllSnapshot {
+    /// The DLL has a point; `p`, `r` and `t_p_ns` are meaningful.
+    pub has_point: bool,
+    /// Frames at `t_p_ns` on the tracked line.
+    pub p: f64,
+    /// Rate, frames per second.
+    pub r: f64,
+    /// Time of `p`, monotonic ns.
+    pub t_p_ns: u64,
+    /// Relative standard error of `r` (infinite while `n < 3`).
+    pub sigma_r: f64,
+}
+
+impl DllSnapshot {
+    /// No point.
+    pub const NONE: Self = Self {
+        has_point: false,
+        p: 0.0,
+        r: 0.0,
+        t_p_ns: 0,
+        sigma_r: f64::INFINITY,
+    };
+
+    /// The line at `t_ns`, if the snapshot has a point.
+    #[must_use]
+    pub fn eval(&self, t_ns: u64) -> Option<f64> {
+        self.has_point
+            .then(|| self.p + self.r * secs(t_ns, self.t_p_ns))
+    }
+}
+
+/// Second-order DLL over `(time, cumulative frames)` points with a burst
+/// merge (arrival side), a min-delay window, least-squares start-up, a rate
+/// bound ([`DLL_RATE_BOUND`]) and the three timeline-start updates of
+/// §5.6.2. Ported from the S4 spike (`spikes/s4-clock-asrc/src/clock.rs`)
+/// without the blend, `ls_max_s` and the single-point re-seed.
+#[derive(Debug, Clone)]
+pub struct Dll {
+    nominal: f64,
+    k1: f64,
+    k2: f64,
+    merge: bool,
+    phase: DllPhase,
+    /// The phase came from a provisional point; the first window close
+    /// overwrites it instead of stepping the loop.
+    provisional: bool,
+    p: f64,
+    r: f64,
+    t_p: u64,
+    n: u64,
+    age: f64,
+    var: f64,
+    last_meas: Option<u64>,
+    pending: Option<Point>,
+    last_offer: Option<u64>,
+    spacing: Option<f64>,
+    win_start: u64,
+    best: Option<Point>,
+    last_ls: bool,
+}
+
+impl Dll {
+    /// An arrival DLL (burst merge on) with nominal rate `fs_in`.
+    #[must_use]
+    pub fn arrival(fs_in: u32) -> Self {
+        Self::new(f64::from(fs_in), true)
+    }
+
+    /// A render DLL (no burst merge) with nominal rate `fs_out`.
+    #[must_use]
+    pub fn render(fs_out: u32) -> Self {
+        Self::new(f64::from(fs_out), false)
+    }
+
+    fn new(nominal: f64, merge: bool) -> Self {
+        let (k1, k2) = dll_gains();
+        Self {
+            nominal,
+            k1,
+            k2,
+            merge,
+            phase: DllPhase::Empty,
+            provisional: false,
+            p: 0.0,
+            r: nominal,
+            t_p: 0,
+            n: 0,
+            age: 0.0,
+            var: 0.0,
+            last_meas: None,
+            pending: None,
+            last_offer: None,
+            spacing: None,
+            win_start: 0,
+            best: None,
+            last_ls: false,
+        }
+    }
+
+    /// Life phase.
+    #[must_use]
+    pub fn phase(&self) -> DllPhase {
+        self.phase
+    }
+
+    /// `true` while `Ŵ(t)` (or `Ŷ(t)`) is defined.
+    #[must_use]
+    pub fn has_point(&self) -> bool {
+        self.phase == DllPhase::Live
+    }
+
+    /// The current phase is still the provisional one of a re-phase.
+    #[must_use]
+    pub fn is_provisional(&self) -> bool {
+        self.provisional
+    }
+
+    /// Rate `r`, frames per second.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.r
+    }
+
+    /// Points that reached the loop, `n` (the seed counts).
+    #[must_use]
+    pub fn points(&self) -> u64 {
+        self.n
+    }
+
+    /// Age `T`, s: the sum of `Δt` over the points that reached the loop.
+    #[must_use]
+    pub fn age_s(&self) -> f64 {
+        self.age
+    }
+
+    /// Mean point spacing `S`, s (`None` until the first interval).
+    #[must_use]
+    pub fn spacing_s(&self) -> Option<f64> {
+        self.spacing
+    }
+
+    /// Time of the last measurement, ns.
+    #[must_use]
+    pub fn last_measurement(&self) -> Option<u64> {
+        self.last_meas
+    }
+
+    /// The last loop step used the least-squares gains.
+    #[must_use]
+    pub fn last_step_least_squares(&self) -> bool {
+        self.last_ls
+    }
+
+    /// `σ_r = σ_e·√(12/(n·T²)) / r`; infinite while `n < 3` or `T = 0`.
+    #[must_use]
+    pub fn sigma_r(&self) -> f64 {
+        if self.n < 3 || self.age <= 0.0 || self.r <= 0.0 {
+            return f64::INFINITY;
+        }
+        self.var.sqrt() * (12.0 / (self.n as f64 * self.age * self.age)).sqrt() / self.r
+    }
+
+    /// The tracked line at `t_ns`, if the DLL has a point.
+    #[must_use]
+    pub fn eval(&self, t_ns: u64) -> Option<f64> {
+        self.has_point()
+            .then(|| self.p + self.r * secs(t_ns, self.t_p))
+    }
+
+    /// The published tuple.
+    #[must_use]
+    pub fn snapshot(&self) -> DllSnapshot {
+        if self.has_point() {
+            DllSnapshot {
+                has_point: true,
+                p: self.p,
+                r: self.r,
+                t_p_ns: self.t_p,
+                sigma_r: self.sigma_r(),
+            }
+        } else {
+            DllSnapshot {
+                sigma_r: self.sigma_r(),
+                r: self.r,
+                ..DllSnapshot::NONE
+            }
+        }
+    }
+
+    /// One measurement: time `t_ns`, cumulative frames `x` (the write index
+    /// after the write, or the output frames before the block).
+    pub fn measure(&mut self, t_ns: u64, x: f64) {
+        let pt = Point { t: t_ns, x };
+        let same_burst = self.merge
+            && self
+                .last_meas
+                .is_some_and(|l| t_ns.saturating_sub(l) < BURST_MERGE_NS);
+        self.last_meas = Some(t_ns);
+        if same_burst {
+            self.pending = Some(pt);
+            return;
+        }
+        if let Some(b) = self.pending.take() {
+            self.offer(b);
+        }
+        if self.merge {
+            self.pending = Some(pt);
+        } else {
+            self.offer(pt);
+        }
+    }
+
+    /// Shift by `-fd` frames: `p`, the pending burst point and the window's
+    /// best point. Rate, gains, age, `S`, `σ_e²` and window are kept.
+    pub fn shift(&mut self, fd: f64) {
+        self.p -= fd;
+        if let Some(b) = &mut self.pending {
+            b.x -= fd;
+        }
+        if let Some(b) = &mut self.best {
+            b.x -= fd;
+        }
+    }
+
+    /// Re-phase (§5.6.2): keep `r`, `n`, `T`, `σ_e²` and `S`; drop the
+    /// pending burst point and the window's best point; no point until the
+    /// next offered point. An `Empty` DLL stays re-initialised.
+    pub fn rephase(&mut self) {
+        match self.phase {
+            DllPhase::Empty => self.reinit(self.nominal),
+            DllPhase::Rephased | DllPhase::Live => {
+                self.phase = DllPhase::Rephased;
+                self.provisional = false;
+                self.pending = None;
+                self.best = None;
+            }
+        }
+    }
+
+    /// Re-initialise with nominal rate `nominal` (frames/s): clears the
+    /// point, `r`, `n`, `T`, `σ_e²`, the pending burst point, the window
+    /// and its best point, and `S`.
+    pub fn reinit(&mut self, nominal: f64) {
+        *self = Self::new(nominal, self.merge);
+    }
+
+    fn seed(&mut self, pt: Point) {
+        self.p = pt.x;
+        self.t_p = pt.t;
+        self.r = self.nominal;
+        self.n = 1;
+        self.age = 0.0;
+        self.var = 0.0;
+        self.phase = DllPhase::Live;
+        self.provisional = false;
+        self.win_start = pt.t;
+        self.best = None;
+    }
+
+    fn offer(&mut self, pt: Point) {
+        match self.phase {
+            DllPhase::Empty => {
+                self.seed(pt);
+                self.last_offer = Some(pt.t);
+            }
+            DllPhase::Rephased => {
+                // Provisional phase: no loop step, no change to n or T, and
+                // the interval to this point does not update S.
+                self.p = pt.x;
+                self.t_p = pt.t;
+                self.phase = DllPhase::Live;
+                self.provisional = true;
+                self.win_start = pt.t;
+                self.best = Some(pt);
+                self.last_offer = Some(pt.t);
+            }
+            DllPhase::Live => {
+                if let Some(prev) = self.last_offer {
+                    let d = secs(pt.t, prev);
+                    self.spacing = Some(match self.spacing {
+                        None => d,
+                        Some(s) => s + SPACING_GAIN * (d - s),
+                    });
+                }
+                self.last_offer = Some(pt.t);
+                let win = (WINDOW_SPACINGS * self.spacing.unwrap_or(0.0)).min(WINDOW_MAX_S);
+                if secs(pt.t, self.win_start) >= win {
+                    if let Some(b) = self.best.take() {
+                        if self.provisional {
+                            self.p = b.x;
+                            self.t_p = b.t;
+                            self.provisional = false;
+                        } else {
+                            self.step(b);
+                        }
+                    }
+                    self.win_start = pt.t;
+                }
+                let better = match self.best {
+                    None => true,
+                    Some(b) => pt.x - b.x > self.r * secs(pt.t, b.t),
+                };
+                if better {
+                    self.best = Some(pt);
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, pt: Point) {
+        let dt = secs(pt.t, self.t_p).max(0.0);
+        let pred = self.p + self.r * dt;
+        let e = pt.x - pred;
+        self.n += 1;
+        self.age += dt;
+        let n = self.n as f64;
+        let k1_ls = 2.0 * (2.0 * n - 1.0) / (n * (n + 1.0));
+        let use_ls = k1_ls > self.k1 * dt && self.age > 0.0;
+        let (k1, k2) = if use_ls {
+            (k1_ls, 6.0 / (n * (n + 1.0) * (self.age / (n - 1.0))))
+        } else {
+            ((self.k1 * dt).min(1.0), self.k2 * dt)
+        };
+        self.last_ls = use_ls;
+        self.p = pred + k1 * e;
+        self.r += k2 * e;
+        // Rate bound (§5.6.2, 139eac): the early least-squares steps
+        // (k2 = 1/T at n = 2) over a one-spacing baseline from the
+        // unfiltered seed can move r by tens of percent. `max`/`min`, not
+        // `clamp`: no panic path. A NaN `e` also makes `p` NaN, which the
+        // check below catches.
+        let lim = self.nominal * DLL_RATE_BOUND;
+        self.r = self.r.max(self.nominal - lim).min(self.nominal + lim);
+        self.var += (dt / SIGMA_E_TAU_S).min(1.0) * (e * e - self.var);
+        self.t_p = pt.t;
+        if !(self.p.is_finite() && self.r.is_finite() && self.r > 0.0 && self.var.is_finite()) {
+            // Unreachable with finite inputs; never publish NaN.
+            self.reinit(self.nominal);
+        }
+    }
+}
+
+/// The render-side DLL of one output device (§5.6.2): one point per render
+/// block, no burst merge. One instance may serve every slot.
+#[derive(Debug, Clone)]
+pub struct RenderDll {
+    dll: Dll,
+}
+
+impl RenderDll {
+    /// A render DLL for output rate `fs_out`.
+    #[must_use]
+    pub fn new(fs_out: u32) -> Self {
+        Self {
+            dll: Dll::render(fs_out),
+        }
+    }
+
+    /// First call of every render block: `t_ns` is the block timestamp
+    /// (`BlockInfo::timestamp_ns`), `y` the output frames before the block.
+    pub fn on_block(&mut self, t_ns: u64, y: u64) {
+        self.dll.measure(t_ns, y as f64);
+    }
+
+    /// The output device was (re)opened, possibly at a new rate: the DLL
+    /// re-initialises (§5.6.2). Call [`SlotClock::on_device_open`] for
+    /// every slot too.
+    pub fn on_device_open(&mut self, fs_out: u32) {
+        self.dll.reinit(f64::from(fs_out));
+    }
+
+    /// The DLL has a point.
+    #[must_use]
+    pub fn has_point(&self) -> bool {
+        self.dll.has_point()
+    }
+
+    /// `Ŷ(t)`, if the DLL has a point.
+    #[must_use]
+    pub fn eval(&self, t_ns: u64) -> Option<f64> {
+        self.dll.eval(t_ns)
+    }
+
+    /// Rate `r_Y`, frames per second.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.dll.rate()
+    }
+
+    /// `σ_r` of the render DLL.
+    #[must_use]
+    pub fn sigma_r(&self) -> f64 {
+        self.dll.sigma_r()
+    }
+
+    /// The underlying DLL.
+    #[must_use]
+    pub fn dll(&self) -> &Dll {
+        &self.dll
+    }
+}
+
+// ---------------------------------------------------------------- shared words
+
+/// Packs the burst word: `observed_burst` ns in bits 63-32, `period` ns in
+/// bits 31-0 (§5.6.4).
+#[must_use]
+pub const fn pack_burst(observed_ns: u32, period_ns: u32) -> u64 {
+    ((observed_ns as u64) << 32) | period_ns as u64
+}
+
+/// Unpacks the burst word into `(observed_burst_ns, period_ns)`.
+#[must_use]
+pub const fn unpack_burst(word: u64) -> (u32, u32) {
+    ((word >> 32) as u32, word as u32)
+}
+
+/// Lock-free words shared by one slot's [`ArrivalClock`] (single writer,
+/// network thread) and [`SlotClock`] (reader, render thread).
+///
+/// The DLL tuple is a seqlock built from atomics only: the writer bumps the
+/// sequence to odd, fences (Release), stores the fields and stores the even
+/// sequence with Release; the reader loads the sequence (Acquire), the
+/// fields, fences (Acquire) and re-loads the sequence. A reader gives up
+/// after [`SEQLOCK_RETRIES`] retries and keeps its previous snapshot.
+#[derive(Debug, Default)]
+pub struct ClockShared {
+    seq: AtomicU64,
+    has_point: AtomicU64,
+    p: AtomicU64,
+    r: AtomicU64,
+    t_p: AtomicU64,
+    sigma_r: AtomicU64,
+    burst: AtomicU64,
+}
+
+impl ClockShared {
+    /// No point published, burst word 0.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            has_point: AtomicU64::new(0),
+            p: AtomicU64::new(0),
+            r: AtomicU64::new(0),
+            t_p: AtomicU64::new(0),
+            sigma_r: AtomicU64::new(0),
+            burst: AtomicU64::new(0),
+        }
+    }
+
+    /// Writer side (one thread only): publishes the DLL tuple (Release).
+    pub fn publish_dll(&self, s: &DllSnapshot) {
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.has_point
+            .store(u64::from(s.has_point), Ordering::Relaxed);
+        self.p.store(s.p.to_bits(), Ordering::Relaxed);
+        self.r.store(s.r.to_bits(), Ordering::Relaxed);
+        self.t_p.store(s.t_p_ns, Ordering::Relaxed);
+        self.sigma_r.store(s.sigma_r.to_bits(), Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// Reader side: a consistent DLL tuple, or `None` if every one of the
+    /// `1 + SEQLOCK_RETRIES` attempts overlapped a write. Bounded; never
+    /// blocks.
+    #[must_use]
+    pub fn read_dll(&self) -> Option<DllSnapshot> {
+        for _ in 0..=SEQLOCK_RETRIES {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let has_point = self.has_point.load(Ordering::Relaxed) != 0;
+            let p = f64::from_bits(self.p.load(Ordering::Relaxed));
+            let r = f64::from_bits(self.r.load(Ordering::Relaxed));
+            let t_p_ns = self.t_p.load(Ordering::Relaxed);
+            let sigma_r = f64::from_bits(self.sigma_r.load(Ordering::Relaxed));
+            fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return Some(DllSnapshot {
+                    has_point,
+                    p,
+                    r,
+                    t_p_ns,
+                    sigma_r,
+                });
+            }
+            std::hint::spin_loop();
+        }
+        None
+    }
+
+    /// Writer side: stores the burst word (Release), before `W`.
+    pub fn publish_burst(&self, observed_ns: u32, period_ns: u32) {
+        self.burst
+            .store(pack_burst(observed_ns, period_ns), Ordering::Release);
+    }
+
+    /// Reader side: loads the burst word (Acquire), once per block.
+    #[must_use]
+    pub fn load_burst(&self) -> (u32, u32) {
+        unpack_burst(self.burst.load(Ordering::Acquire))
+    }
+}
+
+// ---------------------------------------------------------------- burst estimator
+
+/// `hint = min(capture_block_frames / fs_in, 50 ms)`, rounded to the
+/// nearest ns (§5.6.4). 0 when `fs_in = 0`.
+#[must_use]
+pub fn hint_ns(capture_block_frames: u32, fs_in: u32) -> u32 {
+    if fs_in == 0 {
+        return 0;
+    }
+    let fs = u128::from(fs_in);
+    let ns = (u128::from(capture_block_frames) * 1_000_000_000 + fs / 2) / fs;
+    ns.min(u128::from(BURST_MAX_NS)) as u32
+}
+
+/// The §5.6.4 burst estimator: the largest accepted inter-arrival interval
+/// in the trailing 10 s of *active* time (100 buckets of 100 ms), and the
+/// median of the last 32 intervals of at least 0.5 ms. Active time advances
+/// by each accepted arrival's interval unless the tracking record was idle
+/// (the pause freeze; a24577 decision 5).
+#[derive(Debug, Clone)]
+pub struct BurstEstimator {
+    max_ns: [u32; BURST_BUCKETS],
+    /// Bucket number + 1 (0 = empty).
+    bucket: [u64; BURST_BUCKETS],
+    active_ns: u64,
+    prev_t: Option<u64>,
+    recent: [u32; PERIOD_INTERVALS],
+    n_recent: u64,
+}
+
+impl Default for BurstEstimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BurstEstimator {
+    /// Empty.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            max_ns: [0; BURST_BUCKETS],
+            bucket: [0; BURST_BUCKETS],
+            active_ns: 0,
+            prev_t: None,
+            recent: [0; PERIOD_INTERVALS],
+            n_recent: 0,
+        }
+    }
+
+    /// Forget everything (new generation).
+    pub fn clear(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Active time since the first arrival, ns.
+    #[must_use]
+    pub fn active_ns(&self) -> u64 {
+        self.active_ns
+    }
+
+    /// One accepted arrival at `t_ns`. `idle_before`: the tracking record
+    /// was idle when it arrived. `interval_valid`: the interval to the
+    /// previous arrival spans no `Gap`, `Reset` or stall.
+    pub fn on_arrival(&mut self, t_ns: u64, idle_before: bool, interval_valid: bool) {
+        if let Some(prev) = self.prev_t {
+            let iv = t_ns.saturating_sub(prev);
+            if !idle_before {
+                self.active_ns = self.active_ns.saturating_add(iv);
+            }
+            if interval_valid {
+                self.record(iv.min(u64::from(BURST_MAX_NS)) as u32);
+            }
+        }
+        self.prev_t = Some(t_ns);
+    }
+
+    fn record(&mut self, iv: u32) {
+        if iv >= PERIOD_MIN_INTERVAL_NS {
+            let i = (self.n_recent % PERIOD_INTERVALS as u64) as usize;
+            if let Some(cell) = self.recent.get_mut(i) {
+                *cell = iv;
+            }
+            self.n_recent = self.n_recent.wrapping_add(1);
+        }
+        let s = self.active_ns / BURST_BUCKET_NS;
+        let i = (s % BURST_BUCKETS as u64) as usize;
+        if let (Some(b), Some(m)) = (self.bucket.get_mut(i), self.max_ns.get_mut(i)) {
+            if *b != s + 1 {
+                *b = s + 1;
+                *m = 0;
+            }
+            *m = (*m).max(iv);
+        }
+    }
+
+    /// `observed_burst`, ns: the window maximum, or `max(window, hint)`
+    /// before 10 s of active time exist.
+    #[must_use]
+    pub fn observed_ns(&self, hint_ns: u32) -> u32 {
+        let s = self.active_ns / BURST_BUCKET_NS;
+        let mut m = 0;
+        for (b, v) in self.bucket.iter().zip(&self.max_ns) {
+            if *b != 0 {
+                let idx = *b - 1;
+                if idx + BURST_BUCKETS as u64 > s && idx <= s {
+                    m = m.max(*v);
+                }
+            }
+        }
+        if self.active_ns >= BURST_WINDOW_NS {
+            m
+        } else {
+            m.max(hint_ns)
+        }
+    }
+
+    /// `period`, ns: element `floor(n/2)` of the last `n ≤ 32` intervals
+    /// of at least 0.5 ms in ascending order, or the hint while `n < 8`.
+    #[must_use]
+    pub fn period_ns(&self, hint_ns: u32) -> u32 {
+        let n = self.n_recent.min(PERIOD_INTERVALS as u64) as usize;
+        if n < PERIOD_MIN_INTERVALS {
+            return hint_ns;
+        }
+        let mut v = self.recent;
+        let v = &mut v[..n];
+        v.sort_unstable();
+        v.get(n / 2).copied().unwrap_or(hint_ns)
+    }
+}
+
+// ---------------------------------------------------------------- arrival side
+
+/// How the arrival DLL was updated at a timeline start (§5.6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineAction {
+    /// Shifted by `-fd` frames.
+    Shift(i32),
+    /// Re-phased (or left re-initialised if it had no seed).
+    Rephase,
+    /// Re-initialised.
+    Reinit,
+}
+
+/// The network-thread side of one slot's clock recovery: the arrival DLL,
+/// the burst estimator and the timeline-start rules. Feed it through
+/// [`Self::hook`] (an [`ArrivalSink`]) or [`Self::on_pre`] / [`Self::on_post`].
+#[derive(Debug, Clone)]
+pub struct ArrivalClock {
+    dll: Dll,
+    burst: BurstEstimator,
+    generation: Option<u32>,
+    epoch: u8,
+    fs_in: u32,
+    capture_block_frames: u32,
+    reinit_latch: bool,
+    rephase_latch: bool,
+    idle_before: bool,
+    last_action: Option<TimelineAction>,
+}
+
+impl Default for ArrivalClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ArrivalClock {
+    /// Unbound; the first accepted datagram binds it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            dll: Dll::arrival(0),
+            burst: BurstEstimator::new(),
+            generation: None,
+            epoch: 0,
+            fs_in: 0,
+            capture_block_frames: 0,
+            reinit_latch: true,
+            rephase_latch: false,
+            idle_before: true,
+            last_action: None,
+        }
+    }
+
+    /// The session's `capture_block_frames` (§4.A.3), for the hint. The
+    /// network thread sets it when it applies the slot's session or format.
+    pub fn set_capture_block_frames(&mut self, frames: u32) {
+        self.capture_block_frames = frames;
+    }
+
+    /// The hint at the current rate, ns.
+    #[must_use]
+    pub fn hint_ns(&self) -> u32 {
+        hint_ns(self.capture_block_frames, self.fs_in)
+    }
+
+    /// Current `observed_burst`, ns.
+    #[must_use]
+    pub fn observed_burst_ns(&self) -> u32 {
+        self.burst.observed_ns(self.hint_ns())
+    }
+
+    /// Current burst `period`, ns.
+    #[must_use]
+    pub fn period_ns(&self) -> u32 {
+        self.burst.period_ns(self.hint_ns())
+    }
+
+    /// The arrival DLL.
+    #[must_use]
+    pub fn dll(&self) -> &Dll {
+        &self.dll
+    }
+
+    /// The burst estimator.
+    #[must_use]
+    pub fn burst(&self) -> &BurstEstimator {
+        &self.burst
+    }
+
+    /// The update applied at the last timeline start.
+    #[must_use]
+    pub fn last_timeline_action(&self) -> Option<TimelineAction> {
+        self.last_action
+    }
+
+    /// An [`ArrivalSink`] for `SlotIngest::on_datagram` that publishes to
+    /// `shared`.
+    pub fn hook<'a>(&'a mut self, shared: &'a ClockShared) -> ArrivalHook<'a> {
+        ArrivalHook {
+            clock: self,
+            shared,
+        }
+    }
+
+    /// [`ArrivalSink::pre`]: timeline-start rules; publishes the DLL before
+    /// the `Reset` is pushed.
+    pub fn on_pre(&mut self, shared: &ClockShared, pre: &ArrivalPre) {
+        self.idle_before = pre.idle;
+        if self.generation != Some(pre.generation) {
+            self.generation = Some(pre.generation);
+            self.burst.clear();
+            self.reinit_latch = true;
+            self.rephase_latch = false;
+        }
+        if self.epoch != pre.epoch || self.fs_in != pre.fs_in {
+            self.reinit_latch = true;
+        }
+        self.epoch = pre.epoch;
+        self.fs_in = pre.fs_in;
+        if pre.timeline_start {
+            let action = self.timeline_action(pre);
+            match action {
+                TimelineAction::Shift(fd) => self.dll.shift(f64::from(fd)),
+                TimelineAction::Rephase => self.dll.rephase(),
+                TimelineAction::Reinit => self.dll.reinit(f64::from(self.fs_in)),
+            }
+            self.reinit_latch = false;
+            self.rephase_latch = false;
+            self.last_action = Some(action);
+            shared.publish_dll(&self.dll.snapshot());
+        } else if !pre.writes && (pre.reset_stream || pre.idle) {
+            // The start stays pending in ingest, but `idle` is cleared and
+            // the next datagram may not carry RESET_STREAM.
+            self.rephase_latch = true;
+        }
+    }
+
+    /// [`ArrivalSink::post`]: DLL measurement (if frames were written) and
+    /// burst estimator; publishes both before `W`.
+    pub fn on_post(&mut self, shared: &ClockShared, arrival: &Arrival) {
+        if arrival.frames_written > 0 {
+            self.dll.measure(arrival.t_ns, arrival.w_after as f64);
+        }
+        self.burst
+            .on_arrival(arrival.t_ns, self.idle_before, arrival.interval_valid);
+        shared.publish_dll(&self.dll.snapshot());
+        shared.publish_burst(self.observed_burst_ns(), self.period_ns());
+    }
+
+    fn timeline_action(&self, pre: &ArrivalPre) -> TimelineAction {
+        if self.reinit_latch || pre.resync_baseline {
+            return TimelineAction::Reinit;
+        }
+        if pre.reset_stream || pre.idle || self.rephase_latch {
+            return TimelineAction::Rephase;
+        }
+        match self.dll.phase() {
+            DllPhase::Live if self.plausible(pre) => TimelineAction::Shift(pre.fd),
+            DllPhase::Live | DllPhase::Empty => TimelineAction::Reinit,
+            DllPhase::Rephased => TimelineAction::Rephase,
+        }
+    }
+
+    /// `fd ≥ 0` and `|fd − fd_exp| ≤ r·(observed_burst + 10 ms)` with
+    /// `fd_exp = r·(t_k − t_last) − frame_count`.
+    fn plausible(&self, pre: &ArrivalPre) -> bool {
+        let Some(t_last) = self.dll.last_measurement() else {
+            return false;
+        };
+        if pre.fd < 0 {
+            return false;
+        }
+        let r = self.dll.rate();
+        let dt_ns = pre.t_ns.saturating_sub(t_last) as f64;
+        let fd_exp = r * dt_ns / NS_PER_S - f64::from(pre.frame_count);
+        let tol_ns = (u64::from(self.observed_burst_ns()) + PLAUSIBLE_MARGIN_NS) as f64;
+        let tol = r * tol_ns / NS_PER_S;
+        (f64::from(pre.fd) - fd_exp).abs() <= tol
+    }
+}
+
+/// [`ArrivalSink`] adapter returned by [`ArrivalClock::hook`].
+#[derive(Debug)]
+pub struct ArrivalHook<'a> {
+    clock: &'a mut ArrivalClock,
+    shared: &'a ClockShared,
+}
+
+impl ArrivalSink for ArrivalHook<'_> {
+    fn pre(&mut self, pre: &ArrivalPre) {
+        self.clock.on_pre(self.shared, pre);
+    }
+
+    fn post(&mut self, arrival: &Arrival) {
+        self.clock.on_post(self.shared, arrival);
+    }
+}
+
+// ---------------------------------------------------------------- target
+
+fn frames_ceil(ns: u128, fs_in: u32) -> u64 {
+    let f = (ns * u128::from(fs_in)).div_ceil(1_000_000_000);
+    u64::try_from(f).unwrap_or(u64::MAX)
+}
+
+/// `burst_frames = ceil(observed_burst × fs_in)` (§5.6.4).
+#[must_use]
+pub fn burst_frames(observed_ns: u32, fs_in: u32) -> u64 {
+    frames_ceil(u128::from(observed_ns), fs_in)
+}
+
+/// `required_frames` of §5.6.4 in exact integer arithmetic:
+/// `max(plan_frames, burst_frames + W_low + round(fs_in/1000))`, with
+/// `plan = max(target_latency, observed_burst + B/fs_out + 2 ms)` capped at
+/// 100 ms. `b` is the render period in output frames, `h` the ASRC
+/// look-ahead in input frames.
+#[must_use]
+pub fn required_frames(
+    observed_ns: u32,
+    fs_in: u32,
+    fs_out: u32,
+    b: u32,
+    h: u32,
+    target_latency_ns: Option<u64>,
+) -> u64 {
+    let fo = u128::from(fs_out.max(1));
+    // plan in ns, scaled by fs_out.
+    let mut plan =
+        (u128::from(observed_ns) + u128::from(PLAN_MARGIN_NS)) * fo + u128::from(b) * 1_000_000_000;
+    if let Some(tl) = target_latency_ns {
+        plan = plan.max(u128::from(tl) * fo);
+    }
+    plan = plan.min(u128::from(PLAN_CAP_NS) * fo);
+    let plan_frames =
+        u64::try_from((plan * u128::from(fs_in)).div_ceil(fo * 1_000_000_000)).unwrap_or(u64::MAX);
+    let floor = burst_frames(observed_ns, fs_in)
+        .saturating_add(w_low_frames(fs_in, fs_out, b, h))
+        .saturating_add((u64::from(fs_in) + 500) / 1000);
+    plan_frames.max(floor)
+}
+
+/// The fresh head of §5.6.4: `(fresh frames, burst-size change)`.
+/// `head = ceil(4·max(2 ms, 1.5·excess))/4`, `excess = 0` during a size
+/// change, else `max(0, observed − period)`.
+#[must_use]
+pub fn fresh_head(observed_ns: u32, period_ns: u32, fs_in: u32) -> (u64, bool) {
+    let (o, p) = (u128::from(observed_ns), u128::from(period_ns));
+    let size_change = 2 * o > 3 * p && o > p + 5_000_000;
+    let excess = if size_change { 0 } else { o.saturating_sub(p) };
+    // head / 0.25 ms = max(2·MIN_HEAD, 3·excess) / 0.5 ms, rounded up.
+    let quarters = (3 * excess)
+        .max(2 * u128::from(MIN_HEAD_NS))
+        .div_ceil(500_000);
+    (frames_ceil(quarters * 250_000, fs_in), size_change)
+}
+
+/// What a target update did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TargetChange {
+    /// `target_frames` changed.
+    pub changed: bool,
+    /// The after-lock rise case (may re-buffer, §5.5.2).
+    pub rose: bool,
+}
+
+/// `target_frames` with hysteresis (§5.6.4): the target, the held head and
+/// the fall timer (counted in output frames).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Target {
+    frames: u64,
+    held: u64,
+    fall: u64,
+}
+
+impl Target {
+    /// `target_frames`.
+    #[must_use]
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// The held head, frames.
+    #[must_use]
+    pub fn held(&self) -> u64 {
+        self.held
+    }
+
+    /// The fall timer, output frames.
+    #[must_use]
+    pub fn fall_frames(&self) -> u64 {
+        self.fall
+    }
+
+    /// One block's update. `locked`: the loop has locked in this
+    /// generation. `b` is the block in output frames.
+    pub fn update(
+        &mut self,
+        required: u64,
+        fresh: u64,
+        size_change: bool,
+        locked: bool,
+        b: u32,
+        fs_out: u32,
+    ) -> TargetChange {
+        let old = self.frames;
+        if !locked {
+            self.held = self.held.max(fresh);
+            self.frames = required.saturating_add(self.held);
+            self.fall = 0;
+            return TargetChange {
+                changed: self.frames != old,
+                rose: false,
+            };
+        }
+        if required > self.frames {
+            let head = if size_change {
+                fresh
+            } else {
+                self.held.max(fresh)
+            };
+            self.frames = required.saturating_add(head);
+            self.held = head;
+            self.fall = 0;
+            return TargetChange {
+                changed: true,
+                rose: true,
+            };
+        }
+        if self.frames - required > 2 * self.held.max(fresh) {
+            self.fall = self.fall.saturating_add(u64::from(b));
+            if self.fall >= FALL_HOLD_S * u64::from(fs_out) {
+                self.frames = required.saturating_add(fresh);
+                self.held = fresh;
+                self.fall = 0;
+                return TargetChange {
+                    changed: self.frames != old,
+                    rose: false,
+                };
+            }
+        } else {
+            self.fall = 0;
+        }
+        TargetChange::default()
+    }
+}
+
+// ---------------------------------------------------------------- PI loop
+
+/// Clock-loop mode (§5.6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// 1 Hz loop, no error low-pass, ±2000 ppm.
+    Acquisition,
+    /// 0.065 Hz loop with a 1 s error low-pass, ±500 ppm, 8 ppm/s.
+    Tracking,
+}
+
+/// One mode's PI parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PiGains {
+    /// Proportional gain, fraction per ms of error.
+    pub kp: f64,
+    /// Integral gain, fraction per (ms·s).
+    pub ki: f64,
+    /// Trim clamp, fraction.
+    pub clamp: f64,
+    /// Slew limit, fraction per s.
+    pub slew: f64,
+    /// Error low-pass time constant, s (0 = none).
+    pub err_tau_s: f64,
+}
+
+/// `Kp = 2ζω/1000`, `Ki = ω²/1000` and the clamps of `mode` (§5.6.3).
+#[must_use]
+pub fn pi_gains(mode: Mode) -> PiGains {
+    let (f, z, clamp, slew, tau) = match mode {
+        Mode::Acquisition => (ACQ_F3DB_HZ, ACQ_ZETA, ACQ_CLAMP, ACQ_SLEW, 0.0),
+        Mode::Tracking => (TRK_F3DB_HZ, TRK_ZETA, TRK_CLAMP, TRK_SLEW, TRK_ERR_TAU_S),
+    };
+    let w = omega(f, z);
+    PiGains {
+        kp: 2.0 * z * w / 1000.0,
+        ki: w * w / 1000.0,
+        clamp,
+        slew,
+        err_tau_s: tau,
+    }
+}
+
+/// The §5.6.3 PI controller: modes, anti-windup, lock criterion and switch.
+/// Freeze, start-of-Streaming and target-change rules live in [`SlotClock`].
+#[derive(Debug, Clone)]
+pub struct PiLoop {
+    mode: Mode,
+    acq: PiGains,
+    trk: PiGains,
+    t_mode: f64,
+    i: f64,
+    delta: f64,
+    e_f: f64,
+    /// `None`: restart from the `e` of the next update.
+    e_avg: Option<f64>,
+    hold: f64,
+}
+
+impl Default for PiLoop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PiLoop {
+    /// Acquisition, `I = δ = 0`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            mode: Mode::Acquisition,
+            acq: pi_gains(Mode::Acquisition),
+            trk: pi_gains(Mode::Tracking),
+            t_mode: 0.0,
+            i: 0.0,
+            delta: 0.0,
+            e_f: 0.0,
+            e_avg: Some(0.0),
+            hold: 0.0,
+        }
+    }
+
+    /// Mode.
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Trim `δ` (fraction).
+    #[must_use]
+    pub fn delta(&self) -> f64 {
+        self.delta
+    }
+
+    /// Integrator `I` (fraction).
+    #[must_use]
+    pub fn integrator(&self) -> f64 {
+        self.i
+    }
+
+    /// Lock hold so far, s.
+    #[must_use]
+    pub fn hold_s(&self) -> f64 {
+        self.hold
+    }
+
+    /// Time in the current mode (loop updates only), s.
+    #[must_use]
+    pub fn time_in_mode_s(&self) -> f64 {
+        self.t_mode
+    }
+
+    /// Error average `ē`, ms (`None` until the next update after a restart).
+    #[must_use]
+    pub fn error_average(&self) -> Option<f64> {
+        self.e_avg
+    }
+
+    /// Filtered error `e_f`, ms.
+    #[must_use]
+    pub fn filtered_error(&self) -> f64 {
+        self.e_f
+    }
+
+    /// Start of Streaming in `mode` with `δ = I = trim`; the error
+    /// low-pass, error average, hold and time in mode start from 0.
+    pub fn start(&mut self, mode: Mode, trim: f64) {
+        let trim = if trim.is_finite() { trim } else { 0.0 };
+        self.mode = mode;
+        self.t_mode = 0.0;
+        self.i = trim;
+        self.delta = trim;
+        self.e_f = 0.0;
+        self.e_avg = Some(0.0);
+        self.hold = 0.0;
+    }
+
+    /// A target change: the hold restarts and the error average restarts
+    /// from the `e` of the next [`Self::update`], which is the same block's
+    /// `e` when the loop updates in the block of the change (§5.6.3: the
+    /// restart is applied before the update). The time in acquisition is
+    /// kept.
+    pub fn target_moved(&mut self) {
+        self.hold = 0.0;
+        self.e_avg = None;
+    }
+
+    /// Tracking → acquisition with `I` (and `δ`) kept.
+    pub fn reacquire(&mut self) {
+        self.mode = Mode::Acquisition;
+        self.t_mode = 0.0;
+        self.hold = 0.0;
+    }
+
+    /// One block: error `e_ms = fill_ms − target_ms`, block period `tb_s`,
+    /// the drift estimate `d_hat` and the lock statistic `sigma`. Returns
+    /// `true` if the loop locked (switched to tracking) in this block. A
+    /// non-finite `e_ms` or `tb_s` leaves the loop unchanged.
+    pub fn update(&mut self, e_ms: f64, tb_s: f64, d_hat: f64, sigma: f64) -> bool {
+        if !(e_ms.is_finite() && tb_s.is_finite() && tb_s > 0.0) {
+            return false;
+        }
+        let g = match self.mode {
+            Mode::Acquisition => self.acq,
+            Mode::Tracking => self.trk,
+        };
+        self.t_mode += tb_s;
+        self.e_f = if g.err_tau_s > 0.0 {
+            self.e_f + (e_ms - self.e_f) * tb_s / (g.err_tau_s + tb_s)
+        } else {
+            e_ms
+        };
+        let i_next = self.i + g.ki * self.e_f * tb_s;
+        let raw = g.kp * self.e_f + i_next;
+        let step = g.slew * tb_s;
+        let limited = raw
+            .clamp(-g.clamp, g.clamp)
+            .clamp(self.delta - step, self.delta + step);
+        if limited == raw {
+            self.i = i_next;
+        }
+        self.delta = limited;
+
+        let a = (tb_s / ERR_AVG_S).min(1.0);
+        let avg = match self.e_avg {
+            None => e_ms,
+            Some(v) => v + a * (e_ms - v),
+        };
+        self.e_avg = Some(avg);
+        if self.mode != Mode::Acquisition {
+            return false;
+        }
+        if self.t_mode >= LOCK_MIN_S
+            && avg.abs() <= LOCK_ERR_MS
+            && sigma <= LOCK_SIGMA
+            && d_hat.is_finite()
+        {
+            self.hold += tb_s;
+        } else {
+            self.hold = 0.0;
+        }
+        if self.hold < LOCK_HOLD_S {
+            return false;
+        }
+        // Lock switch: δ = I = d̂, tracking gains at once, e_f from 0.
+        let d = d_hat.clamp(-TRK_CLAMP, TRK_CLAMP);
+        self.mode = Mode::Tracking;
+        self.t_mode = 0.0;
+        self.hold = 0.0;
+        self.i = d;
+        self.delta = d;
+        self.e_f = 0.0;
+        true
+    }
+}
+
+// ---------------------------------------------------------------- slot clock
+
+/// Inputs to [`SlotClock::pre_block`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreBlockInput {
+    /// Render block timestamp `t_j`, ns (the one passed to
+    /// [`RenderDll::on_block`]).
+    pub t_ns: u64,
+    /// Output frames before this block, `Y_j`.
+    pub y: u64,
+    /// Stream state at the start of the block (`PlcCore::state`).
+    pub state: StreamState,
+    /// Bound generation (`PlcCore::generation`).
+    pub generation: Option<u32>,
+    /// Bound input rate (`PlcCore::fs_in`).
+    pub fs_in: u32,
+    /// Render block `B`, output frames.
+    pub b: u32,
+    /// ASRC look-ahead `H`, input frames.
+    pub h: u32,
+    /// Read index `R` at the start of the block.
+    pub r: u64,
+    /// Fractional read phase `φ` at the start of the block.
+    pub phi: f64,
+}
+
+/// Result of [`SlotClock::pre_block`]; feeds `plc::BlockInput`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreBlock {
+    /// `target_frames` (§5.6.4).
+    pub target_frames: u64,
+    /// The §5.6.2 fill at this block's instant, input frames; `None` while
+    /// either DLL has no point.
+    pub fill_frames: Option<f64>,
+    /// Both DLLs have a point (`BlockInput::clocks_ready`).
+    pub clocks_ready: bool,
+    /// The §5.5.2 re-buffer predicate (`BlockInput::rebuffer`). The
+    /// pending-list condition is checked by `PlcCore`.
+    pub rebuffer: bool,
+    /// The ratio this block renders with (`BlockInput::rho`):
+    /// `ρ_nom·(1 + δ_prev)` with `ρ_nom = fs_in / fs_out` from this block's
+    /// `fs_in` and the current `fs_out`, and `δ_prev` the trim the previous
+    /// block's step 7 left (§5.5, one-block `δ` lag). Finite and positive
+    /// (`ρ_nom`, or 1 for unusable rates, otherwise).
+    pub rho: f64,
+}
+
+/// Inputs to [`SlotClock::post_block`], from the executed `BlockPlan`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostBlockInput {
+    /// State at the end of the block (`BlockPlan::after`).
+    pub after: StreamState,
+    /// `BlockPlan::cause`.
+    pub cause: Option<Cause>,
+    /// `BlockPlan::rebuffered`.
+    pub rebuffered: bool,
+    /// Read index `R` the block rendered from: after `discard_to` and the
+    /// start-of-Streaming skip.
+    pub r: u64,
+    /// Fractional phase `φ` the block rendered from.
+    pub phi: f64,
+    /// `PlcCore::final_segment_pending` after the block.
+    pub final_segment_pending: bool,
+    /// `PlcCore::rebuffer_fade_latched` after the block: a re-buffer
+    /// fade-out is still running (Streaming, `rebuffered` false). A target
+    /// change then has no re-acquire effect (§5.6.3, "A rise that
+    /// re-buffers").
+    pub rebuffer_fade_latched: bool,
+}
+
+/// Per-block values carried from `pre_block` to `post_block`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Scratch {
+    state: StreamState,
+    tb_s: f64,
+    arrival_ok: bool,
+    render_ok: bool,
+    w_hat: f64,
+    y_off: f64,
+    change: TargetChange,
+    d_hat: f64,
+    sigma: f64,
+}
+
+/// The render-thread side of one slot's clock recovery: target, fill,
+/// re-buffer predicate and the PI loop with its freeze, start and
+/// target-change rules (§5.5, §5.6.3, §5.6.4).
+#[derive(Debug, Clone)]
+pub struct SlotClock {
+    fs_out: u32,
+    target_latency_ns: Option<u64>,
+    generation: Option<u32>,
+    fs_in: u32,
+    snap: DllSnapshot,
+    target: Target,
+    pi: PiLoop,
+    /// `fs_in` of the last target update in this generation (0: none).
+    target_fs_in: u32,
+    locked_once: bool,
+    streamed: bool,
+    pending_reacquire: bool,
+    last_locked: Option<f64>,
+    reacquires: u64,
+    /// `δ_prev`: the trim the last step 7 left (0 after a new generation or
+    /// a device reopen).
+    delta_used: f64,
+    /// This block's ratio, set by `pre_block` (and `on_device_open`).
+    rho: f64,
+    fill: Option<f64>,
+    blk: Scratch,
+}
+
+/// `ρ = (fs_in / fs_out)·(1 + δ)`, or the nominal ratio when that is not
+/// finite and positive (1 when the nominal ratio itself is unusable).
+fn ratio(fs_in: u32, fs_out: u32, delta: f64) -> f64 {
+    let nominal = f64::from(fs_in) / f64::from(fs_out);
+    let nominal = if nominal.is_finite() && nominal > 0.0 {
+        nominal
+    } else {
+        1.0
+    };
+    let rho = nominal * (1.0 + delta);
+    if rho.is_finite() && rho > 0.0 {
+        rho
+    } else {
+        nominal
+    }
+}
+
+impl SlotClock {
+    /// A slot clock for output rate `fs_out`. `target_latency_ms` is the
+    /// configured floor (§3.3), if any. Until the first
+    /// [`Self::pre_block`] binds an `fs_in`, `fs_in` is taken as `fs_out`
+    /// and [`Self::rho`] is that `ρ_nom` (1) with `δ = 0`.
+    #[must_use]
+    pub fn new(fs_out: u32, target_latency_ms: Option<f64>) -> Self {
+        let target_latency_ns = target_latency_ms
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
+            .map(|ms| (ms * 1e6).round() as u64);
+        Self {
+            fs_out,
+            target_latency_ns,
+            generation: None,
+            fs_in: fs_out,
+            snap: DllSnapshot::NONE,
+            target: Target::default(),
+            pi: PiLoop::new(),
+            target_fs_in: 0,
+            locked_once: false,
+            streamed: false,
+            pending_reacquire: false,
+            last_locked: None,
+            reacquires: 0,
+            delta_used: 0.0,
+            rho: ratio(fs_out, fs_out, 0.0),
+            fill: None,
+            blk: Scratch {
+                state: StreamState::Idle,
+                tb_s: 0.0,
+                arrival_ok: false,
+                render_ok: false,
+                w_hat: 0.0,
+                y_off: 0.0,
+                change: TargetChange::default(),
+                d_hat: 0.0,
+                sigma: f64::INFINITY,
+            },
+        }
+    }
+
+    /// Trim `δ`, ppm.
+    #[must_use]
+    pub fn delta_ppm(&self) -> f64 {
+        self.pi.delta() * 1e6
+    }
+
+    /// Trim `δ` (fraction) as step 7 of the last block left it: the `δ`
+    /// the next block renders with (§5.5, one-block `δ` lag), and the value
+    /// TH-8 and TH-9 are judged on.
+    #[must_use]
+    pub fn delta(&self) -> f64 {
+        self.pi.delta()
+    }
+
+    /// The ratio of the current block, as returned in [`PreBlock::rho`] by
+    /// the last [`Self::pre_block`]; `ρ_nom` with `δ = 0` after
+    /// [`Self::on_device_open`] and before the first `pre_block`. It is not
+    /// updated by [`Self::post_block`]: the next block's ratio depends on
+    /// the rates then in force.
+    #[must_use]
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// Filtered fill (the §5.6.2 DLL fill), ms, at the last block.
+    #[must_use]
+    pub fn fill_ms(&self) -> Option<f64> {
+        self.fill.map(|f| f / f64::from(self.fs_in.max(1)) * 1000.0)
+    }
+
+    /// `target_frames`.
+    #[must_use]
+    pub fn target_frames(&self) -> u64 {
+        self.target.frames()
+    }
+
+    /// `target_ms = target_frames / fs_in × 1000`.
+    #[must_use]
+    pub fn target_ms(&self) -> f64 {
+        self.target.frames() as f64 / f64::from(self.fs_in.max(1)) * 1000.0
+    }
+
+    /// The target state.
+    #[must_use]
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// Loop mode.
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        self.pi.mode()
+    }
+
+    /// The PI loop.
+    #[must_use]
+    pub fn pi(&self) -> &PiLoop {
+        &self.pi
+    }
+
+    /// The §5.12 `reacquires` counter.
+    #[must_use]
+    pub fn reacquires(&self) -> u64 {
+        self.reacquires
+    }
+
+    /// The loop has locked in the bound generation.
+    #[must_use]
+    pub fn locked_once(&self) -> bool {
+        self.locked_once
+    }
+
+    /// A re-acquire is pending (§5.6.3).
+    #[must_use]
+    pub fn reacquire_pending(&self) -> bool {
+        self.pending_reacquire
+    }
+
+    /// The last arrival-DLL snapshot read.
+    #[must_use]
+    pub fn arrival_snapshot(&self) -> DllSnapshot {
+        self.snap
+    }
+
+    /// The output device was (re)opened at `fs_out` (§5.6.2 "Device
+    /// (re)open", §5.6.3; provisional, Appendix B.1). `ρ_nom`, `T_block`,
+    /// `W_low` and `required_frames` use the new `fs_out` from the next
+    /// block. The loop restarts (acquisition, `I = δ = 0`), the slot is
+    /// "not yet locked", and its next Start of Streaming is a first one,
+    /// whatever its state. `target_frames` is kept (the pre-lock rule
+    /// rebuilds it from the next block). The re-prime of a Streaming or
+    /// Concealing slot is the consumer's: call `PlcCore::on_device_open`.
+    pub fn on_device_open(&mut self, fs_out: u32) {
+        self.fs_out = fs_out;
+        self.pi = PiLoop::new();
+        self.locked_once = false;
+        self.last_locked = None;
+        self.pending_reacquire = false;
+        self.streamed = false;
+        self.delta_used = 0.0;
+        self.rho = ratio(self.fs_in, fs_out, 0.0);
+    }
+
+    fn new_generation(&mut self) {
+        self.target = Target::default();
+        self.target_fs_in = 0;
+        self.pi = PiLoop::new();
+        self.locked_once = false;
+        self.streamed = false;
+        self.pending_reacquire = false;
+        self.last_locked = None;
+        self.delta_used = 0.0;
+    }
+
+    /// §5.5 steps 3-5 for one slot, after the render DLL point, the `W`
+    /// snapshot and the drain: loads the arrival DLL (seqlock) and the
+    /// burst word, updates the target (skipped while Idle or unbound),
+    /// computes the fill and the re-buffer predicate.
+    pub fn pre_block(
+        &mut self,
+        shared: &ClockShared,
+        render: &RenderDll,
+        inp: &PreBlockInput,
+    ) -> PreBlock {
+        if inp.generation != self.generation {
+            if inp.generation.is_some() {
+                self.new_generation();
+            }
+            self.generation = inp.generation;
+        }
+        self.fs_in = inp.fs_in;
+        if let Some(s) = shared.read_dll() {
+            let usable = s.p.is_finite() && s.r.is_finite() && s.r > 0.0;
+            self.snap = if s.has_point && !usable {
+                DllSnapshot::NONE
+            } else {
+                s
+            };
+        }
+        let (observed, period) = shared.load_burst();
+        let fs_in = inp.fs_in;
+        let w_low = w_low_frames(fs_in, self.fs_out, inp.b, inp.h);
+
+        // Step 3: target.
+        let mut change = TargetChange::default();
+        if self.generation.is_some() && inp.state != StreamState::Idle && fs_in > 0 {
+            // §5.6.4: the target state is in frames of the previous
+            // update's fs_in (updates are skipped while Idle, so not
+            // necessarily the previous block's). The lock is kept.
+            if self.target_fs_in != 0 && self.target_fs_in != fs_in {
+                self.target = Target::default();
+            }
+            self.target_fs_in = fs_in;
+            let required = required_frames(
+                observed,
+                fs_in,
+                self.fs_out,
+                inp.b,
+                inp.h,
+                self.target_latency_ns,
+            );
+            let (fresh, size_change) = fresh_head(observed, period, fs_in);
+            change = self.target.update(
+                required,
+                fresh,
+                size_change,
+                self.locked_once,
+                inp.b,
+                self.fs_out,
+            );
+        }
+
+        // Step 4: fill at t_j, with the ratio this block renders with.
+        self.rho = ratio(fs_in, self.fs_out, self.delta_used);
+        let rho = self.rho;
+        let w_hat = self.snap.eval(inp.t_ns);
+        let y_hat = render.eval(inp.t_ns);
+        let arrival_ok = w_hat.is_some();
+        let render_ok = y_hat.is_some();
+        let w_hat = w_hat.unwrap_or(0.0);
+        let y_off = y_hat.map_or(0.0, |y| y - inp.y as f64);
+        let fill = if arrival_ok && render_ok {
+            let f = w_hat - (inp.r as f64 + inp.phi + rho * y_off);
+            f.is_finite().then_some(f)
+        } else {
+            None
+        };
+        self.fill = fill;
+
+        // Step 5: re-buffer predicate.
+        let rebuffer = change.rose
+            && self.locked_once
+            && match inp.state {
+                StreamState::Streaming => {
+                    fill.is_some_and(|f| f - (burst_frames(observed, fs_in) as f64) < w_low as f64)
+                }
+                StreamState::Concealing => true,
+                _ => false,
+            };
+
+        let r_y = render.rate();
+        let d_hat = (self.snap.r / f64::from(fs_in)) / (r_y / f64::from(self.fs_out)) - 1.0;
+        let (s_w, s_y) = (self.snap.sigma_r, render.sigma_r());
+        self.blk = Scratch {
+            state: inp.state,
+            tb_s: f64::from(inp.b) / f64::from(self.fs_out),
+            arrival_ok,
+            render_ok,
+            w_hat,
+            y_off,
+            change,
+            d_hat,
+            sigma: (s_w * s_w + s_y * s_y).sqrt(),
+        };
+        PreBlock {
+            target_frames: self.target.frames(),
+            fill_frames: fill,
+            clocks_ready: arrival_ok && render_ok,
+            rebuffer,
+            rho,
+        }
+    }
+
+    /// §5.5 step 7 for one slot, after `PlcCore::block` and the
+    /// start-of-Streaming skip: start-of-Streaming modes, target-change
+    /// effects (re-acquire, pending re-acquire and its cancel), the freeze
+    /// rules and the PI update. It leaves the `δ` for the **next** block
+    /// ([`Self::delta`]; held when frozen); that block's `ρ` comes from
+    /// its own [`Self::pre_block`] (§5.5, one-block `δ` lag).
+    pub fn post_block(&mut self, out: &PostBlockInput) {
+        let blk = self.blk;
+        if out.cause == Some(Cause::Primed) {
+            self.start_streaming();
+        }
+        let frozen = out.after != StreamState::Streaming
+            || out.final_segment_pending
+            || !blk.arrival_ok
+            || !blk.render_ok;
+
+        // Target-change effects, by the state at the target update. A
+        // re-buffer (done, or its fade still latched) has none.
+        if blk.change.changed {
+            if !self.locked_once {
+                self.pi.target_moved();
+            } else if !out.rebuffered
+                && !out.rebuffer_fade_latched
+                && matches!(blk.state, StreamState::Streaming | StreamState::Concealing)
+            {
+                if frozen {
+                    self.pending_reacquire = true;
+                } else {
+                    self.apply_reacquire();
+                }
+            }
+        }
+        if matches!(out.after, StreamState::Priming | StreamState::Idle) {
+            self.pending_reacquire = false;
+        }
+
+        // Fill at the position the block rendered from, with step 4's ρ.
+        if blk.arrival_ok && blk.render_ok {
+            let f = blk.w_hat - (out.r as f64 + out.phi + self.rho * blk.y_off);
+            self.fill = f.is_finite().then_some(f);
+        }
+
+        if !frozen && let Some(f) = self.fill {
+            // A re-acquire left pending by an earlier frozen or Concealing
+            // block is not applied while a re-buffer fade is latched: the
+            // fade ends in Priming, which cancels it (§5.6.3).
+            if self.pending_reacquire && !out.rebuffer_fade_latched {
+                self.pending_reacquire = false;
+                self.apply_reacquire();
+            }
+            let fill_ms = f / f64::from(self.fs_in.max(1)) * 1000.0;
+            let e = fill_ms - self.target_ms();
+            if self.pi.update(e, blk.tb_s, blk.d_hat, blk.sigma) {
+                self.locked_once = true;
+            }
+        }
+        if self.pi.mode() == Mode::Tracking {
+            self.last_locked = Some(self.pi.integrator());
+        }
+        self.delta_used = self.pi.delta();
+    }
+
+    fn start_streaming(&mut self) {
+        self.pending_reacquire = false;
+        if !self.streamed {
+            self.streamed = true;
+            self.pi.start(Mode::Acquisition, 0.0);
+        } else if let (true, Some(trim)) = (self.locked_once, self.last_locked) {
+            self.pi.start(Mode::Tracking, trim);
+        } else {
+            let trim = self.pi.delta();
+            self.pi.start(Mode::Acquisition, trim);
+        }
+    }
+
+    fn apply_reacquire(&mut self) {
+        if self.pi.mode() == Mode::Tracking {
+            self.pi.reacquire();
+            self.reacquires = self.reacquires.wrapping_add(1);
+        }
+        self.pi.target_moved();
+    }
+}
+
+#[cfg(test)]
+mod tests;

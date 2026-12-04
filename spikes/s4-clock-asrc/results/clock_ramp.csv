@@ -1,0 +1,16 @@
+Configuration,Arrival / render p99 (ms),Ramp: lock (s),Ramp: peak / rms |delta-d| (ppm),Constant: lock (s),Constant: peak / rms (ppm)
+first draft,0.01 / 0.01,4.5,8.1 / 5.5,4.5,2.2 / 0.9
+first draft,0.6 / 0.1,10.2,11.3 / 8.2,10.7,4.3 / 2.3
+first draft,1 / 0.1,13.6,10.7 / 7.0,12.6,8.4 / 2.5
+proposed with 0.02 Hz DLLs (LS phase about 46 s),0.01 / 0.01,1.1,7.2 / 5.3,1.5,0.4 / 0.1
+proposed with 0.02 Hz DLLs (LS phase about 46 s),0.6 / 0.1,7.8,6.4 / 5.3,9.9,3.7 / 0.9
+proposed with 0.02 Hz DLLs (LS phase about 46 s),1 / 0.1,7.1,7.5 / 5.5,8.0,1.4 / 0.5
+"proposed (0.05 Hz, LS ends at about 2/(zeta w) = 18.6 s)",0.01 / 0.01,1.1,3.8 / 2.2,1.5,0.4 / 0.1
+"proposed (0.05 Hz, LS ends at about 2/(zeta w) = 18.6 s)",0.6 / 0.1,7.8,6.4 / 2.5,9.9,3.7 / 1.0
+"proposed (0.05 Hz, LS ends at about 2/(zeta w) = 18.6 s)",1 / 0.1,7.1,4.9 / 2.5,8.0,1.5 / 0.7
+"proposed, LS capped at 10 s",0.01 / 0.01,1.1,4.7 / 2.3,1.5,0.4 / 0.1
+"proposed, LS capped at 10 s",0.6 / 0.1,7.8,6.4 / 2.6,9.9,3.7 / 1.1
+"proposed, LS capped at 10 s",1 / 0.1,7.1,4.9 / 2.5,8.0,1.2 / 0.6
+"proposed, LS capped at 5 s",0.01 / 0.01,1.1,5.0 / 2.4,1.5,0.4 / 0.1
+"proposed, LS capped at 5 s",0.6 / 0.1,7.9,9.3 / 2.9,10.3,9.8 / 2.9
+"proposed, LS capped at 5 s",1 / 0.1,7.1,4.6 / 2.4,8.2,1.9 / 0.9
