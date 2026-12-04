@@ -478,7 +478,7 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
     let mut after = Polled {
         h: &h,
         c: &mut c,
-        limit: Duration::from_millis(2500),
+        limit: Duration::from_millis(3500),
         after_ns: ended_ns + 200_000_000,
     };
     let (last, slot) = until_parts(

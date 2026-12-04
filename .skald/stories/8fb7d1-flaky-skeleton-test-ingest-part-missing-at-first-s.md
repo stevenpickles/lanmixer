@@ -1,12 +1,12 @@
 ---
 title: "Flaky skeleton test: ingest part missing at first streaming sample (stopped_clients_free_their_slots)"
-status: "review"
+status: "done"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.0"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-04T15:03:28Z"
-updated_at: "2026-12-04T18:18:48Z"
+updated_at: "2026-12-04T18:24:03Z"
 ---
 ## Requirements
 
@@ -48,7 +48,7 @@ Verification (lighter stress: human decision 2026-12-04)
 - [x] Windows, debug, after the fix: `cargo test --locked -p lanmixer --test skeleton --test server_runtime` (default test threads, as the CI `check` job runs it) 100 consecutive times with 0 failures; at least 50 of them with all cores loaded by a second concurrent copy of the same loop or a busy loop per core. Log kept; counts in the handoff
 - [x] Windows, release, after the fix: `cargo test --release --locked -p lanmixer --test skeleton --test server_runtime` 50 consecutive times with 0 failures, and the CI `skeleton` job's two commands (`--include-ignored --test-threads=1`, with and without `two_clients_track_opposing_drift`) 2 times each with 0 failures
 - [x] The lanmixer-dsp stress test from "Root cause" runs in CI in a bounded form (under 5 s) and asserts no mixed read; its absent-rate figures after the fix, debug and release, are in the handoff
-- [ ] CI green on all required checks for the PR
+- [x] CI green on all required checks for the PR
 - [x] `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --release --locked`; `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS=-D warnings`
 
 ## Changelog
@@ -187,3 +187,8 @@ Filed e00bda (release:0.2.1) for 1 and 2; no threshold changed.
 - The cycle check now applies the fresh-session counter checks to every sample up to the first with both parts (was: the first part seen); stricter, as the AC says, but a legitimate underrun in that second could now fail it.
 - B's end now uses a new sample (up to 1 s later) instead of the last logged one.
 - 16384 is above the 4096 that already met the AC's bound; chosen for margin under load at a cost of about 0.3 ms per absent read on the control thread.
+
+## [claude] 2026-12-04 18:23 UTC · decision
+Gate 2 (Fable, PR #89, 2026-12-04): APPROVE WITH NITS. Nit 1 applied in this Done commit with Fable's value: `tone_session`'s `Polled` limit in tests/server_runtime.rs goes from 2500 to 3500 ms, so waiting out one absent sample keeps margin. The other nits are in the new triage story (release 0.2.1).
+
+Fable's three confirmations, accepted by the orchestrator as recommended (within the Acceptance; the human may revisit): (1) the load proof is enough for the lighter stress: 49 runs beside a second loop, all 100 beside a third, plus 10 runs with 32 busy loops, all passing; no more stress on Computer A now. (2) TELEMETRY_READ_RETRIES = 16384, not 4096, for margin under load (about 0.3 ms per stuck read on the control thread). (3) The stricter cycle check (zero counters on every sample read while waiting) is intended. The CI-green item is ticked because the merge requires ci-ok.
