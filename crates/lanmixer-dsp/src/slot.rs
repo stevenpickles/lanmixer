@@ -57,8 +57,11 @@
 //! made consistent by the double read of `state_gen`. The two telemetry
 //! cells are seqlocks (the [`ClockShared`] pattern, see
 //! [`crate::telemetry`]): the writer never loops, and the reader returns
-//! `None` for a cell after [`SEQLOCK_RETRIES`](crate::clock::SEQLOCK_RETRIES)
-//! retries or when its generation tag differs from the slot's.
+//! `None` for a cell after
+//! [`TELEMETRY_READ_RETRIES`](crate::telemetry::TELEMETRY_READ_RETRIES)
+//! retries or when its generation tag differs from the slot's. That bound
+//! is the control thread's own; the render thread's clock reader keeps
+//! [`SEQLOCK_RETRIES`](crate::clock::SEQLOCK_RETRIES) (SPEC §5.6.2).
 //!
 //! * **Free -> Active** ([`ControlSlots::admit`]), in this order (SPEC
 //!   §5.3.4): (1) `stalled_since = 0` and `restart_request = 0`; (2)

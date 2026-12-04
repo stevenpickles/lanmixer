@@ -2920,9 +2920,17 @@ A non-real-time thread logs a periodic summary.
 * **Tags and absent parts.** Each published part carries the generation
   it belongs to (§5.3.2). A reader returns a part only when its tag
   equals the slot's current generation and a consistent read succeeds
-  within the retry bound. A part can therefore be absent: never published
-  for this generation, a tag mismatch, or the retries ran out. Readers
-  MUST treat an absent part as "no data", never as zero counts. The
+  within the retry bound. The telemetry reader is not a real-time thread,
+  so its retry bound is its own, separate from the render thread's clock
+  reader bound (§5.6.2, one plus four retries): large enough that a read
+  overlapping a burst of publishes (the network thread publishes after
+  every datagram) still succeeds, spin only (no sleep, no lock) and
+  bounded (16384 retries in the implementation). A part can therefore be
+  absent: never published for this generation, a tag mismatch, or the
+  retries ran out (a writer preempted mid-publish can outlast any spin).
+  An absent part is legal in any one reading. Readers MUST treat an
+  absent part as "no data", never as zero counts, and a check on a part
+  waits for a reading that has it. The
   filtered fill is absent while either DLL has no point, and the state
   is absent while the render thread has the slot unbound.
 * **Gate Off and a release with no bind.** The render part of a gate

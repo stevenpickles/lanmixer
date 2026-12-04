@@ -23,6 +23,7 @@ use lanmixer_protocol::control::{
 use lanmixer_protocol::packet::{Header, encode};
 
 mod common;
+use common::parts::{SampleSource, until_parts};
 use common::{FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch, wait_for};
 
 const FRAMES: u16 = 48;
@@ -297,6 +298,24 @@ fn poll_samples<T>(
     None
 }
 
+/// [`poll_samples`] up to `limit`, taking only samples read after
+/// `after_ns`, as a [`SampleSource`].
+struct Polled<'a> {
+    h: &'a ServerHandle,
+    c: &'a mut Client,
+    limit: Duration,
+    after_ns: u64,
+}
+
+impl SampleSource for Polled<'_> {
+    fn feed<T>(&mut self, mut f: impl FnMut(&TelemetrySample) -> Option<T>) -> Option<T> {
+        let after_ns = self.after_ns;
+        poll_samples(self.h, self.c, self.limit, |s| {
+            (s.at_ns > after_ns).then(|| f(&s)).flatten()
+        })
+    }
+}
+
 /// Waits until the last [`GATE_PAIRS`] sample pairs are clean, and returns
 /// their mean trim (ppm); `None` at [`GATE_DEADLINE`]. Pushes every sample
 /// to `log`.
@@ -452,14 +471,39 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
         (steady, sender.join().unwrap(), monitor.join().unwrap())
     });
     let took = started.elapsed();
-    // A sample read after the tone's end, so the last second counts too.
+    // A sample read after the tone's end, so the last second counts too,
+    // with both parts: a part absent from one sample (SPEC §5.12) is waited
+    // out; one that is present and wrong fails at once.
     let ended_ns = monotonic_ns();
-    let last = poll_samples(&h, &mut c, Duration::from_millis(2500), |s| {
-        (s.at_ns > ended_ns + 200_000_000).then_some(s)
-    });
-    let last = last.expect("a sample after the tone");
+    let mut after = Polled {
+        h: &h,
+        c: &mut c,
+        limit: Duration::from_millis(2500),
+        after_ns: ended_ns + 200_000_000,
+    };
+    let (last, slot) = until_parts(
+        &mut after,
+        0,
+        |_| true,
+        |_| true,
+        |t| {
+            if t.slot_state != SlotState::Active {
+                return Err(format!("slot 0 is {:?}", t.slot_state));
+            }
+            if let Some(i) = t.ingest.filter(|i| *i != IngestCounters::default()) {
+                return Err(format!("ingest counters {i:?}, expected all 0"));
+            }
+            match t.render {
+                Some(r) if (r.pending_overflow, r.render_faults) != (0, 0) => Err(format!(
+                    "pending_overflow {}, render_faults {}",
+                    r.pending_overflow, r.render_faults
+                )),
+                _ => Ok(()),
+            }
+        },
+    )
+    .unwrap_or_else(|e| panic!("a sample after the tone: {e}"));
     eprintln!("{}", last.summary_line());
-    let slot = last.slot(0).expect("slot 0");
     assert_eq!(slot.slot_state, SlotState::Active);
 
     // Loopback loses and reorders nothing.
