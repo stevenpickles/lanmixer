@@ -2,10 +2,10 @@
 title: "Clock: recover from render stalls before first lock"
 status: "backlog"
 rank: 190
-tags: ["epic:m1-core", "model:opus", "release:0.2.0"]
+tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-02T14:42:29Z"
+updated_at: "2026-12-04T15:56:31Z"
 ---
 ## Requirements
 

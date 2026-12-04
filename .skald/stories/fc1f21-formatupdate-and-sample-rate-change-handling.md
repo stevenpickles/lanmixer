@@ -2,10 +2,10 @@
 title: "FormatUpdate and sample-rate change handling"
 status: "ready"
 rank: 330
-tags: ["epic:m2-windows", "model:opus", "release:0.2.0"]
+tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-01T15:06:56Z"
+updated_at: "2026-12-04T16:04:46Z"
 ---
 ## Requirements
 
@@ -18,3 +18,6 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 ## Acceptance
 
 - [ ] Rate change mid-stream is click-free and allocation-free
+
+## [claude] 2026-12-04 16:04 UTC · context
+Fast-path 0.2.0 (2026-12-04): this story now also owns, from 534d97, the client's default-device change and capture re-init (SPEC §6.2), the §4.C downmix of more than 2 channels, and the 5 s retry on an unsupported rate.

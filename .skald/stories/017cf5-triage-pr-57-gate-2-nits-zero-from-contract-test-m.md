@@ -2,10 +2,10 @@
 title: "Triage: PR #57 Gate 2 nits (zero_from contract test, mock test comments, SPEC wrap)"
 status: "backlog"
 rank: 70
-tags: ["epic:m1-core", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-01T23:01:35Z"
-updated_at: "2026-12-02T20:49:32Z"
+updated_at: "2026-12-04T15:56:23Z"
 ---
 ## Requirements
 

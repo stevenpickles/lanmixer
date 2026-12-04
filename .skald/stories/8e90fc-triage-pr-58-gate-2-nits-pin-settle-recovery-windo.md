@@ -2,10 +2,10 @@
 title: "Triage: PR #58 Gate 2 nits (pin settle/recovery windows in harness unit test, §7 wording)"
 status: "backlog"
 rank: 80
-tags: ["epic:m1-core", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-02T01:10:01Z"
-updated_at: "2026-12-02T20:49:36Z"
+updated_at: "2026-12-04T15:56:29Z"
 ---
 ## Requirements
 

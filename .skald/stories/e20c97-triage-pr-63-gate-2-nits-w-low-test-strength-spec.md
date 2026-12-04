@@ -2,10 +2,10 @@
 title: "Triage: PR #63 Gate 2 nits (W_low test strength, SPEC wording)"
 status: "backlog"
 rank: 110
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-02T03:16:07Z"
-updated_at: "2026-12-02T20:49:40Z"
+updated_at: "2026-12-04T15:56:35Z"
 ---
 ## Requirements
 

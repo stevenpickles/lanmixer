@@ -2,10 +2,10 @@
 title: "Triage: PR #82 Gate 2 nits (line wraps, remaining M5 wording)"
 status: "backlog"
 rank: 280
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-03T14:33:06Z"
-updated_at: "2026-12-03T14:33:06Z"
+updated_at: "2026-12-04T15:56:35Z"
 ---
 ## Requirements
 

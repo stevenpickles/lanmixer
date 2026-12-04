@@ -2,10 +2,10 @@
 title: "Triage: PR #46 Gate 2 nits (PLAN CI wording, nightly job name)"
 status: "backlog"
 rank: 10
-tags: ["epic:m0-project", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-01T19:46:38Z"
-updated_at: "2026-12-02T20:49:34Z"
+updated_at: "2026-12-04T15:56:26Z"
 ---
 ## Requirements
 

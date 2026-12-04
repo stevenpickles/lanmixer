@@ -2,10 +2,10 @@
 title: "Telemetry: count stall-initiated timeline restarts (uncounted breaks)"
 status: "backlog"
 rank: 210
-tags: ["epic:m1-foundation", "model:opus", "release:0.2.0"]
+tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T20:47:56Z"
-updated_at: "2026-12-02T20:47:56Z"
+updated_at: "2026-12-04T15:56:26Z"
 ---
 ## Requirements
 

@@ -2,10 +2,10 @@
 title: "Triage: PR #72 Gate 2 nits (session cap test, invariants, SPEC session wording)"
 status: "backlog"
 rank: 180
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-02T13:17:52Z"
-updated_at: "2026-12-02T20:49:35Z"
+updated_at: "2026-12-04T15:56:27Z"
 ---
 ## Requirements
 

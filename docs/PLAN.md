@@ -40,7 +40,12 @@ Fable review; that review's findings are folded in below.
   * `epic:` — `m0-project`, `spikes`, `m1-foundation`, `m2-windows`,
     `m3-linux`, `m4-macos`, `m5-ui`, `post-1.0`.
   * `release:` — M0 + spikes + M1 → `0.1.0` (tag only, no binaries),
-    M2 → `0.2.0`, M3 → `0.3.0`, M4 → `0.4.0`, M5 → `1.0.0`.
+    M2 → `0.2.0` and `0.2.1`, M3 → `0.3.0`, M4 → `0.4.0`, M5 → `1.0.0`.
+    `0.2.0` is the first part of M2 (human decision 2026-12-04, story
+    `9e27ae`): WASAPI playback on A and loopback capture on C, checked by
+    the human hearing C through A's DAC. `0.2.1` completes M2 and its
+    SPEC §7 exit gates (invalidation recovery, `--list-devices`, format
+    changes, latency tool, network hardening, 1 h soak).
   * `model:opus` / `model:sonnet` / `model:fable` / `owner:human` — who
     picks it up (`skald next --tag model:opus`).
   * `hw:win-a`, `hw:win-c`, `hw:linux-d`, `hw:mac-b` — needs a run on that
