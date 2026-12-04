@@ -1,21 +1,44 @@
 ---
 title: "Fold S1 results into SPEC (OI-1/2/3, §6.1, §6.2)"
-status: "ready"
-rank: 490
+status: "in_progress"
+rank: 10
 tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["9ccfe2", "f65934"]
+assignee: "opus-worker"
 created_at: "2026-12-01T15:53:38Z"
-updated_at: "2026-12-01T16:23:21Z"
+updated_at: "2026-12-04T14:23:13Z"
 ---
 ## Requirements
 
-Using the A report and proposed text on f69926 and the C report on its human run story, set final values for OI-1/OI-2/OI-3 (latency headline N, WASAPI periods/loopback chunk/target defaults, render timestamp source) and update SPEC §6.1 and §6.2 and Appendix B. Update README's latency sentence once N is final.
+Using the A report and proposed text on f69926 and the C report on its human run story, set final values for OI-1/OI-2/OI-3 (latency headline N, WASAPI periods/loopback chunk/target defaults, render timestamp source) and update SPEC §6.1 and §6.2 and Appendix B.
 
 ## Acceptance
 
-- [ ] OI-1/2/3 resolved in SPEC with data citations
-- [ ] §6.1 and §6.2 updated; Appendix B open items removed or narrowed
-- [ ] README latency sentence states N
+Scope: `docs/SPEC.md` only, plus this story file. No code, no `spikes/`, no `docs/PLAN.md`, no `README.md` (README's latency sentence is owned by f31af5). Data sources: the A report, decision note and Gate 2 note on `f69926` (hw:win-a, 2026-12-01), the C report on `9ccfe2` (hw:win-c, 2026-12-04), and the Gate 2 caveat note on this story. Every figure written into SPEC must be traceable to one of those notes and cite the story id and machine. A's proposed replacement text is a starting point only: it predates C, the `δ` margin `M` (13ce22) and the 2 ms head (64caf1).
+
+- [ ] **OI-1 / N.** §1.2 goal 2, §7 M2 verification, Appendix A row 1 and Appendix B OI-1 state N = 40 ms as a computed design bound for the reference setup (48 kHz, capture and render engine periods ≤ 10 ms, wired LAN), to be confirmed or tightened by the M2 latency tool (1a0079) and soak (7793e1). No `TBD (spike S1)` remains for N. The derivation is given once (in §1.2 or a short note it points to) and recomputed with the current §5.5.1 and §5.6.4 formulas (H = 32, `M`, 2 ms head): capture ≤ one loopback period (10 ms on C) + `target_frames` + 1 ms network, render path taken as 0. It shows at least these cases at 48 kHz: B = 336 → 1090 frames (22.71 ms) → 33.71 ms; B = 480 → 1235 frames (25.73 ms) → 36.73 ms; and the same two with C's largest host-side inter-packet interval (10.816 ms) → 34.54 ms and 37.56 ms. The worker recomputes these with exact integer arithmetic and reports any difference instead of copying them.
+- [ ] The derivation names its unmeasured assumptions: render path = 0, 1 ms network allowance, the server-side `observed_burst_ms` for C → A not measured, and no load. It says the M2 latency tool (1a0079) and the soak (7793e1) confirm N.
+- [ ] §5.6.4 worked examples gain one row for 48 kHz in and out, 10 ms bursts, B = 336 (`W_low` = 466, `required_frames` = 994, `target_frames` = 1090), consistent with the existing rows' format. Existing rows are unchanged.
+- [ ] **OI-2 / §6.1.** The "Typical engine periods ... `TBD (spike S1)`" bullet is replaced with measured values, each labelled with its machine: A's USB DAC engine period default 480 / fundamental 1 / min 336 / max 480 frames at 48 kHz; C's endpoints fixed at 480 (min = default = max), so `IAudioClient3` gives no shorter period there; render buffer 738 frames at 336 and 1056 frames at 480; `GetStreamLatency` returns 0 on both and MUST NOT be used for latency accounting; render wake jitter p99 and max for A (336 and 480) and C (480); no 2 × period wait timeout in 60 s; the engine keeps a minimum period for about 10 s after the stream closes (A). The text says these are per-device measurements, not guarantees.
+- [ ] §6.1 includes the `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED` fallback to `GetCurrentSharedModeEnginePeriod` (documented API behaviour), labelled "not measured by S1". The "prefill about one period" SHOULD is left out; only the observed padding at wake (402 and 576 frames) is recorded, as a note for 9e27ae and the latency tool.
+- [ ] **OI-2 / §6.2.** The keepalive bullet no longer claims unconditionally that the keepalive shrinks the loopback period: loopback packets are one engine period; with the keepalive they follow the endpoint's minimum period (336 on A's DAC, 480 on C, where it changes nothing). The silence stall is stated with data: 0 packets in 20 s without the keepalive (C's default endpoint and A's idle Realtek endpoint), steady 480-frame packets with it. Also recorded: keepalive silence is not flagged `SILENT`; the first packet of a stream carries `DATA_DISCONTINUITY`; event-driven loopback worked on build 26300; `client_hello.capture_block_frames` is the keepalive-on packet size (480 on C). The `TBD (spike S1)` sentence is gone.
+- [ ] **Volume and mute.** §6.2 records C's result (loopback RMS constant at −43.0 dBFS through a −16.94 dB endpoint change and through mute, one endpoint) as measured on C and possibly device-dependent, and states that lanmixer does not follow the client's endpoint volume or mute: the stream level is controlled on the server's channel strip. SPEC text only; no new normative client requirement.
+- [ ] **OI-3.** The §5.6.2 "Timestamp source (OI-3)" bullet, the §4.D sentence "OS-reported timestamps are not mixed in while OI-3 is open", and Appendix B OI-3 are updated so that the render timestamp SHOULD come from `IAudioClock::GetPosition` with its QPC stamp, falling back to the wake-up time if the call fails, citing residuals from both machines (A: 41 / 82 µs rms for `GetPosition`, 115 / 125 µs for wake-up QPC; C: 22 µs and 49 µs). The text defines `t_j` and `Y_j` from one `GetPosition` call, the mapping of its QPC stamp into the `monotonic_ns()` base, the failure fallback, and that only differences of `Y` are used. The three places agree with each other.
+- [ ] **Appendix B.** OI-2 is closed as "measured on A and C; values are per-device, not guarantees"; OI-3 is closed per the item above; OI-1 is "decided (computed, 40 ms); confirmation by the M2 latency tool". Each names `f69926` and `9ccfe2` and contains no `TBD (spike S1)`. `grep -n "TBD (spike S1)" docs/SPEC.md` returns nothing, or only lines the handoff lists with a reason.
+- [ ] No other normative change: thresholds (§5.11), formulas (§5.5.1, §5.6.4), wire format and config schema are untouched. A needed change outside the sections above is filed as a new story, not made here.
+- [ ] Follow-ups filed, not done here: (1) a note on 9e27ae that the `BlockInfo::timestamp_ns` doc comment in `crates/lanmixer-audio/src/lib.rs` and the render backend must follow the OI-3 ruling (GetPosition SHOULD), plus the §6.1 fallback and the padding note; (2) a note on 534d97 with C's values (fixed 480-frame period, pre-volume and pre-mute loopback, stall data); (3) a note on f31af5 with the exact README latency sentence that matches the new §1.2.
+- [ ] Quality: `git diff --stat dev` shows only `docs/SPEC.md` and `.skald/stories/`. Every section reference added or touched (§ numbers, story ids, OI ids, TH ids) resolves to an existing heading or story. SPEC style is kept (existing table formats, RFC 2119 keywords as used elsewhere, no email addresses). No code changed, so fmt, clippy and tests are not affected; say so in the handoff instead of running them.
+- [ ] Handoff note (`--kind handoff`) lists: sections changed with line ranges, the final N and its arithmetic, each human decision applied (Q1 to Q5 of 2026-12-04), every figure's source note, what stays unmeasured, and the follow-up notes filed. Story file changes are in the same commit as the SPEC change, with the `Skald-Story: 29fca1` trailer. Move to Review; do not push.
 
 ## [claude] 2026-12-01 16:23 UTC
 From f69926 Gate 2: N = 35 ms has almost no worst-case margin (12.9 ms burst was max over 20 s idle; >13 ms breaches 35 ms at H=48) and the sum is conservative on average; 'render path = 0' is an assumption for the M2 latency tool to confirm. The proposed PERIODICITY_LOCKED fallback and 'SHOULD prefill ~one period' rules were not measured; treat as proposals. DAC-vs-QPC ppm on A ≈ +8 ±1 ppm.
+
+## [claude] 2026-12-04 14:23 UTC · decision
+Gate 1 (Fable, 2026-12-04): APPROVE WITH CHANGES; Acceptance replaced. README's latency sentence moves to f31af5 (its 2026-12-03 human decision owns README wording); this story hands f31af5 the exact sentence.
+
+Human decisions made directly in the orchestrator session (AskUserQuestion, 2026-12-04):
+- Q1 N: 40 ms, a computed design bound for 48 kHz, periods ≤ 10 ms, wired LAN; confirmed or tightened by the M2 latency tool (1a0079). Rejected: 35 ms (under 0.5 ms margin, wrong at B = 480), per-configuration figures, leaving N open.
+- Q2 OI-3: render timestamp SHOULD come from IAudioClock::GetPosition with its QPC stamp, falling back to the wake-up time on failure; implemented in 9e27ae.
+- Q3 volume/mute: document only. SPEC §6.2 records C's pre-volume, pre-mute loopback as possibly device-dependent; lanmixer does not follow local volume or mute; level is set on the server strip. No follow-up story.
+- Q4: include the PERIODICITY_LOCKED fallback labelled "not measured by S1"; leave out the prefill SHOULD.
+- Q5: close OI-2 (per-device values) and OI-3; OI-1 decided (computed), confirmation by the M2 latency tool.
