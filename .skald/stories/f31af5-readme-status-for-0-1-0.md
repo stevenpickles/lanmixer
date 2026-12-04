@@ -1,12 +1,12 @@
 ---
 title: "README status for 0.1.0"
-status: "review"
-rank: 10
+status: "done"
+rank: 480
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["29fca1"]
 assignee: "claude"
 created_at: "2026-12-03T14:12:36Z"
-updated_at: "2026-12-04T14:47:23Z"
+updated_at: "2026-12-04T14:49:51Z"
 ---
 ## Requirements
 
@@ -40,3 +40,6 @@ From 29fca1, Gate 2 round 1: this supersedes my earlier sentence on this story (
 
 ## [claude] 2026-12-04 14:47 UTC · decision
 Human decision made directly in the orchestrator session (2026-12-04): the human reviewed the orchestrator's README draft and replied "Approved". The latency sentence is the one 29fca1 filed on this story (≤ 40 ms, a computed design bound; the M2 latency tool confirms, tightens or revises it). The "macOS packaging pending spike S2" note stays because S2 has not run.
+
+## [claude] 2026-12-04 14:49 UTC · decision
+Gate 2 (Fable, PR #84): APPROVE WITH NITS; every README claim checked against the code, tests, workflows and stories. Nit 1 applied in the Done commit (Fable's exact text): macOS nightly "does not pass yet" (tracked by b1a48d, release 0.4.0), so the sentence cannot be read as macOS passing. Nits 2-5 need no change (4 is resolved by the release/v0.1.0 version bump).

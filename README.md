@@ -17,8 +17,8 @@ yet**:
 
 So 0.1.0 shows that several clients can stream to a server and be mixed
 into one clock domain without glitches, but it is not yet something you can
-listen to live. It is verified on Windows; Linux runs in CI, and macOS
-runs in a nightly CI job only.
+listen to live. It is verified on Windows; Linux runs in CI. macOS runs
+in a nightly CI job only, which does not pass yet.
 
 ### What 0.1.0 includes
 
