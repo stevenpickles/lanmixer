@@ -2127,8 +2127,8 @@ and makes the loop warble.
     locked, the target follows the pre-lock rule (§5.6.4) and so tracks
     the new `fs_out` from the next block.
   * **Timestamp source (OI-3).** `t_j` is the wake-up time: the
-    monotonic clock read when the render thread wakes for the block
-    (QPC on Windows), as before S1. OS-reported device positions are not
+    monotonic clock (`monotonic_ns()`, §4.D) read when the render thread wakes
+    for the block, as before S1. OS-reported device positions are not
     mixed in. S1 closed OI-3 with this source (`f69926` on hw:win-a,
     `9ccfe2` on hw:win-c, no load): the wake-up residual against a
     linear fit was 115.3 µs rms (`B` = 336) and 124.5 µs (`B` = 480) on
@@ -3352,7 +3352,7 @@ Numeric thresholds: §5.11 (TH-1 to TH-16), used in §7.
 
 | ID | Item | Decided by |
 | :--- | :--- | :--- |
-| OI-1 | Latency headline N (§1.2, §7 M2) | Decided (computed, 40 ms; human decision 2026-12-04, story `29fca1`) from S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c) with the §5.5.1 and §5.6.4 formulas; derivation and assumptions in §1.2. Confirmation by the M2 latency tool (`1a0079`) and the soak (`7793e1`) |
+| OI-1 | Latency headline N (§1.2, §7 M2) | Decided (computed, 40 ms; human decision 2026-12-04, story `29fca1`) from S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c) with the §5.5.1 and §5.6.4 formulas; derivation and assumptions in §1.2. The M2 latency tool (`1a0079`) and the soak (`7793e1`) confirm, tighten or revise it |
 | OI-2 | WASAPI engine periods of A's DAC and C's endpoint; loopback chunk size with and without the keepalive; volume/mute effect; callback jitter (§6.1, §6.2) | Closed: measured on A (`f69926`) and C (`9ccfe2`); values are per-device, not guarantees. A's DAC: engine period min 336, default 480 frames; C: fixed at 480. Loopback packets follow the keepalive-on minimum period (336 on A, 480 on C); without the keepalive an idle endpoint stalls. Loopback on C is captured before endpoint volume and mute (one endpoint, possibly device-dependent). Wake jitter and timeouts in §6.1 |
 | OI-3 | Render timestamp source for the render DLL (§5.6.2) | Decided by S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c; human decision 2026-12-04, revised after Gate 2 of `29fca1`): the render timestamp is the wake-up time; OS-reported device positions are not mixed in (§5.6.2, §4.D). Wake-up residual rms A 115.3 / 124.5 µs (B = 336 / 480), C 48.6 µs; p99 0.35–0.40 ms on A and 0.16–0.18 ms on C, unloaded, within S4's ≤ 1 ms p99. `IAudioClock::GetPosition` (A 41.0 / 82.3 µs, C 22.3 µs) is an option for `9e27ae` that would need a separate design, because feeding it into the fill removes the first-order cancellation of render-wake jitter. S4 (`f5826f`) finding: render-timestamp jitter must stay below the render period; ≤ 1 ms p99 costs little |
 | OI-4 | DLL bandwidths and coefficients (§5.6.2) | Decided by S4 (`f5826f`): 0.05 Hz, ζ 0.7, least-squares start-up, 0.5 ms burst merge, min-delay prefilter (min(16 bursts, 0.1 s)) on both DLLs |

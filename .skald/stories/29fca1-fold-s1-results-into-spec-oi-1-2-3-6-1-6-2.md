@@ -1,12 +1,12 @@
 ---
 title: "Fold S1 results into SPEC (OI-1/2/3, §6.1, §6.2)"
-status: "review"
-rank: 10
+status: "done"
+rank: 470
 tags: ["epic:spikes", "model:opus", "release:0.1.0"]
 blocked_by: ["9ccfe2", "f65934"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:53:38Z"
-updated_at: "2026-12-04T14:38:13Z"
+updated_at: "2026-12-04T14:39:45Z"
 ---
 ## Requirements
 
@@ -107,3 +107,6 @@ Round 1 handoff (Gate 2, PR #83), opus-worker. Docs only; no code changed.
 - N7: §6.2 "336 frames (480 without the keepalive; dry run)"; the f69926 note labels A's DAC loopback a dry run.
 - 9e27ae: new context note that supersedes my earlier one (wake-up time stays; GetPosition is an option with the B1 caveat and unmeasured right after Start; lib.rs doc comments need no behaviour change, only stale "OI-3 open/TBD" wording; PERIODICITY_LOCKED fallback kept with the unverified MATCH_FORMAT condition; padding note kept).
 - OI-3 acceptance item re-ticked. Story stays in Review. N figures and the §5.6.4 row are unchanged.
+
+## [claude] 2026-12-04 14:39 UTC · decision
+Gate 2 round 2 (Fable, PR #83, f9394ca): APPROVE WITH NITS. B1 resolved; the three OI-3 places agree; no GetPosition mechanism left in SPEC. Both round 2 nits applied in the Done commit: §5.6.2 OI-3 bullet says `monotonic_ns()` (§4.D) instead of "(QPC on Windows)"; Appendix B OI-1 uses "confirm, tighten or revise". No triage story: round 1 nits N1, N3, N5, N7 were applied in f9394ca, N4 and N6 are on 9e27ae, N2 became moot with the revised OI-3 decision.
