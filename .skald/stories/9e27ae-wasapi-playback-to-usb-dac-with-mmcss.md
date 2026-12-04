@@ -1,11 +1,12 @@
 ---
 title: "WASAPI playback to USB DAC with MMCSS"
-status: "ready"
-rank: 270
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
+assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-04T15:56:56Z"
+updated_at: "2026-12-04T16:24:59Z"
 ---
 ## Requirements
 
@@ -19,9 +20,36 @@ Inputs: SPEC §6.1 and the S1 data on f69926 and 9ccfe2 (archived), and the cont
 
 ## Acceptance
 
-- [ ] Renders mixer output to the DAC in its mix format
-- [ ] MMCSS registered and reverted on drop
-- [ ] Pre-merge hw smoke report from A
+Design (Gate 1 decisions D1-D7, accepted by the human 2026-12-04; record any deviation as a decision note)
+- [ ] `windows = "=0.101.0"` is a `[workspace.dependencies]` entry used only under `[target.'cfg(windows)'.dependencies]` of lanmixer-audio, with the smallest feature list that builds; `Cargo.lock` updated; `cargo deny check` passes with no new allow entries
+- [ ] FFI lives in `lanmixer-audio/src/win_playback.rs` and a private `win_common.rs` (cfg windows); pure logic lives in `wasapi_core.rs` (all OSes, no `unsafe`); SPEC §2 lists both new files; lanmixer-dsp and lanmixer-protocol are untouched and still `forbid(unsafe_code)`
+- [ ] Every `unsafe` block has a `// SAFETY:` comment naming the invariant (pointer validity and length from `GetBuffer`, alignment check before forming `&mut [f32]`, handle ownership, COM apartment); no `unsafe impl Send/Sync`; "the crate's only unsafe" wording is corrected in lib.rs, denormals.rs, SPEC §2 and PLAN §6 item 17
+- [ ] One backend thread does all COM work: `CoInitializeEx(MTA)` and `CoUninitialize` on that thread, every interface created and released there, every HRESULT checked; the thread has an abort-on-panic guard
+- [ ] Open: endpoint by `server.output_device` ("default" = default console render endpoint; else case-insensitive exact friendly name, then unique substring; no match or ambiguous match is an error that lists the active endpoints); IAudioClient3 at the minimum period, on `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED` the current engine period, IAudioClient default period if IAudioClient3 is unavailable; shared mode, event-driven, mix format
+- [ ] Format: float32 only (FLOAT tag or EXTENSIBLE float subformat, 32 bits, block align 4 x channels), 1-32 channels, and for 2 or more channels either no mask or FL and FR both present; anything else is an `AudioError` whose text states the found format; `format()` reports the device rate and channel count, `period_frames()` the initialized period
+- [ ] Render loop: bounded wait of 2 x period; `BlockInfo::timestamp_ns` is `monotonic_ns()` read right after the wait returns; buffer prefilled with silence and kept full (write `buffer - padding` frames per wake, callback writes directly into the device buffer, never called with an empty slice); a timeout is not an error
+- [ ] Audio-thread code between waits does not allocate, lock, log or index with a possible panic; an error leaves the loop, stores the fault flag (`Arc<AtomicBool>`) and is returned through `stop()` for the host to log
+- [ ] MMCSS "Pro Audio" is registered on the render thread and reverted before the thread exits (Drop guard); a registration failure is not fatal and is reported in the open info, which the server logs (device name, format, period, buffer frames, mmcss ok or failed)
+- [ ] `stop()` and `Drop`: atomic stop flag plus join, no per-callback lock; `IAudioClient::Stop`, MMCSS revert, event handle close, COM release and `CoUninitialize` all run; the callback is dropped on the thread that called `stop`; `stop` is idempotent and returns within about 2 periods
+- [ ] Server wiring: `output_backend = "wasapi"` builds the WASAPI factory (the "not implemented" error is gone); the fault flag feeds the existing host loop, so a device error leads to `device_lost()`, a logged warning and the 1 s reopen; a first-open failure is a start error (exit 1) naming `server.output_device`
+- [ ] Doc comments in lanmixer-audio/src/lib.rs say OI-3 is decided (wake-up time, SPEC §5.6.2)
+
+Tests in CI (windows-latest and ubuntu-latest; no audio endpoints)
+- [ ] Unit tests for `wasapi_core`: format classification (float, PCM 16/24/32, extensible, bad block align), the channel and mask rule, endpoint name matching (default, exact, unique substring, ambiguous, none; the error lists names)
+- [ ] The render-loop body runs against a fake device behind a small trait: normal wakes, timeout, zero space (no callback), device error (fault flag set, loop exits, callback handed back, no further callback), stop flag; the per-wake path runs inside `lanmixer_testkit::no_alloc::assert_no_alloc`
+- [ ] Windows only: opening a device name that cannot exist returns an error promptly (no hang, no panic), whether or not the runner has an audio service; a server run with that name exits 1 and stderr names `server.output_device`
+- [ ] Existing tests still pass unchanged in meaning (`server_example_platform_dependent`, render_host, server_runtime, skeleton)
+- [ ] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; all green locally on Windows and in CI on both OSes
+
+Hardware (hw:win-a; the orchestrator runs it, the human listens)
+- [ ] `#[ignore]` hardware tests in lanmixer-audio pass on A (`cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`): open the DAC by name and the default endpoint, render 5 s of silence, callbacks arrive at the reported period, timestamps non-decreasing, the per-wake path (real device, driven on the test thread) is clean under `assert_no_alloc`, `stop` returns and a second open succeeds
+- [ ] Pre-merge smoke on A, release build: server with `output_backend = "wasapi"` and `output_device` naming the DAC; two local mock clients (997 Hz and 440 Hz, `level_dbfs = -30`, `drift_ppm` +100 and -100) for 10 minutes. The human hears two steady tones with no clicks, dropouts or pitch wobble, and A's own audio mixed with them. After a 10 s warm-up the 1 Hz telemetry shows underrun, rebuffers, reacquires, render_faults, lost and late all 0, and fill within 0.5 ms of target with delta_ppm settled near +100 and -100. The log shows the period (336 expected) and MMCSS ok. Ctrl-C exits with code 0 within 2 s
+- [ ] Best effort, report only: unplug and replug the DAC during a run; record whether the 1 s reopen recovers without a restart
+- [ ] Report pasted as a note with the docs/hw-report-template.md header
+
+Handoff
+- [ ] Story has a `## Changelog` section (user wording, including the known limits: no device-change handling, no `--list-devices`, UDP source-IP check already in place but no DSCP or network-thread priority yet)
+- [ ] Handoff note: files changed, the final `windows` feature list, the SAFETY inventory (one line per unsafe block group), what 534d97 can reuse from `win_common` / `wasapi_core` (function names), deviations, and discovered work filed as new stories
 
 ## [claude] 2026-12-01 17:11 UTC
 From 29b102 Gate 2: the limiter passes subnormal signal samples through unchanged on its fast path by design (FTZ/DAZ belongs to lanmixer-audio). The WASAPI render backend MUST set FTZ/DAZ on the render thread (§5.2).
@@ -49,3 +77,16 @@ From 29fca1, Gate 2 round 1 (PR #83). This note SUPERSEDES my earlier 29fca1 con
 
 ## [claude] 2026-12-04 15:56 UTC · decision
 Human decision made directly in the orchestrator session (AskUserQuestion, 2026-12-04): reach "sound from C plays through A's DAC" as fast as possible and tag that as 0.2.0. A's own apps mix with it in the Windows shared-mode engine. 0.2.0 = 8fb7d1 (CI flake), this story (WASAPI playback on A plus server wiring), 534d97 (loopback on C plus client wiring), 8e59a3 (licence notices for the first binaries) and the human C → A milestone check. Everything else formerly 0.2.0 moved to 0.2.1. Requirements rescoped accordingly; acceptance is rewritten at Gate 1.
+
+## [claude] 2026-12-04 16:24 UTC · decision
+Gate 1 (Fable, 2026-12-04, joint review with 534d97): Acceptance replaced. Run 9e27ae first; 534d97 reuses its win_common/wasapi_core and follows on a stacked branch.
+
+Human decisions made directly in the orchestrator session (AskUserQuestion, 2026-12-04), all as Fable recommended:
+- D1: `windows = "=0.101.0"` pinned as in the S1 probe (not the wasapi crate or cpal).
+- D2: FFI in lanmixer-audio (win_playback.rs, win_common.rs) with an unsafe-free, CI-tested wasapi_core.rs.
+- D3: one backend-owned thread per stream does all COM work; no unsafe impl Send.
+- D4: a fault flag (Arc<AtomicBool>) feeds the existing host loop: device lost, logged, reopened every 1 s. On the client a capture error exits 1.
+- D5: keep the device buffer full (prefill silence, write buffer − padding per wake), as proven in S1; one-period prefill is left to the latency tool (1a0079).
+- D6: SPEC §6.1 period chain: IAudioClient3 minimum, PERIODICITY_LOCKED → current engine period, else IAudioClient default.
+- D7: float32 only; 1-32 channels with no mask or FL+FR present.
+For 534d97: D7 downmix of more than 2 channels now (SPEC §4.C), D8 keepalive on its own thread, D9 packet handling as reviewed, D10 a rate outside §4.C exits 1 (retry in 0.2.1).
