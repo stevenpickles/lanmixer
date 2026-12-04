@@ -9,7 +9,8 @@
 //!   reused, [`Mixer::on_device_open`] runs (so `device_open` is true before
 //!   the first block), and the stream starts with a callback that owns the
 //!   `Box<Mixer>`.
-//! * [`RenderHost::device_lost`] when the owner detects loss (detection is
+//! * [`RenderHost::device_lost`] when the owner detects loss (a stream
+//!   fault, [`RenderHost::is_faulted`]; notification-based detection is
 //!   story 06af49): the stream is stopped, the `Mixer` comes back over the
 //!   hand-off channel, and [`Mixer::on_device_lost`] runs.
 //! * [`RenderHost::service`] every 10 ms while there is no device, and a
@@ -200,6 +201,17 @@ impl RenderHost {
     #[must_use]
     pub fn is_open(&self) -> bool {
         matches!(self.state, Some(State::Open { .. }))
+    }
+
+    /// The open stream reports a device fault
+    /// ([`AudioPlayback::is_faulted`]): it stopped rendering by itself and
+    /// the owner should call [`Self::device_lost`]. False without a device.
+    #[must_use]
+    pub fn is_faulted(&self) -> bool {
+        match &self.state {
+            Some(State::Open { stream, .. }) => stream.is_faulted(),
+            _ => false,
+        }
     }
 
     /// The `Mixer`, while there is no device (`None` while a callback owns
