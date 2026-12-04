@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.1.0"]
 blocked_by: ["0a9415", "0e1b25", "2bacdb", "5380bb", "891428", "8edbf8", "a34ce8", "c2fa21", "eaf952", "f504a9", "fa9678"]
 assignee: "opus-skeleton"
 created_at: "2026-12-01T15:03:20Z"
-updated_at: "2026-12-03T02:47:40Z"
+updated_at: "2026-12-04T14:39:40Z"
 ---
 ## Requirements
 
@@ -260,3 +260,12 @@ Evidence (release, Windows, nothing else building): quiet 5 of 5, 0 retries, gat
 
 ## [claude] 2026-12-03 02:47 UTC · decision
 Gate 2 approved by Fable: round 2 APPROVE on c6f852a; follow-up on 2e203c6 (gate deadline 120 s, watchdog 300 s, per human decision on N1) APPROVE conditional on green CI. Deferred nits in triage 933e24; SPEC nit to 839bba.
+
+## [claude] 2026-12-04 14:39 UTC · context
+Human Ctrl-C check in a real Windows console (the item left open from PR #74 Gate 2), run 2026-12-04 by the human in PowerShell 7 with the dev 8565ced release build. Server on 127.0.0.1 with the WAV backend; one mock client (997 Hz, 48 kHz stereo).
+
+- Test 1, Ctrl+C on the streaming client: exited cleanly, exit code 0; the server logged the client goodbye and kept running.
+- Test 2, Ctrl+C on the server while the client streamed: exited cleanly, exit code 0.
+- WAV header check after the server exit: file 41,879,098 bytes; RIFF size 41,879,090 (= file − 8); data size 41,879,040 (= file − 58); 109.1 s at 48 kHz. RESULT: OK, header finalized.
+
+Closes the manual Ctrl-C item for 0.1.0.
