@@ -5,7 +5,7 @@ rank: 470
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.0"]
 blocked_by: []
 created_at: "2026-12-04T15:03:28Z"
-updated_at: "2026-12-04T15:03:44Z"
+updated_at: "2026-12-04T15:14:05Z"
 ---
 ## Requirements
 
@@ -27,3 +27,6 @@ Find the cause and fix it: either the test keeps sampling until both parts are p
 - [ ] Test or product fixed so the race cannot fail the test; no weakening of the counter checks
 - [ ] Stress run: the skeleton test target in release mode at least 50 times on Windows with no failure
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
+
+## [claude] 2026-12-04 15:14 UTC · context
+Gate 3 (Fable, PR #85) re-reading of the failure, which replaces the hypothesis in Requirements: the failing sample was steady state (`gen=4 state=streaming fill_ms=51.95 target_ms=52.00 ... ingest=n/a`), at least 52 ms into streaming, and the network thread publishes the ingest part after every datagram and every 5 ms poll (`runtime/net.rs`, `SlotNet::publish`), so "not yet published" is ruled out. Most likely the reader's seqlock retries ran out while overlapping an ingest write (`SEQLOCK_RETRIES = 4`, `SeqCell::read` in `crates/lanmixer-dsp/src/telemetry.rs`). SPEC §5.12 allows an absent part when "the retries ran out", so this is a test bug: `skeleton.rs:836` assumes the first Streaming sample always has an ingest part, and the same assumption is in `render.expect("a render part")` and `b_start.ingest.expect(...)` (about line 805). Fix: keep sampling until both parts are present; optionally review whether the retry bound is enough in debug builds. Product impact: at worst one `ingest=n/a` in a 1 Hz log line. Not reproduced.
