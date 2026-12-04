@@ -236,6 +236,10 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
     owner on 2026-12-01 (story 5380bb) as standard real-time audio
     practice and as SPEC §5.2 requires. The practical exposure is that
     compile-time folding of subnormals may differ from runtime results.
+    It is no longer the only `unsafe`: the WASAPI/COM FFI of the Windows
+    backends (`win_common`, `win_playback`, story 9e27ae) is the second
+    group, also in `lanmixer-audio`, every block with a `// SAFETY:`
+    comment.
 
 ### Numeric thresholds (for SPEC §5/§7)
 * **ASRC quality.** For a 997 Hz tone at −1 dBFS, THD+N must be ≤ −100 dB

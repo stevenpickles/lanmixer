@@ -199,6 +199,10 @@ lanmixer/
     │       ├── denormals.rs      # FTZ/DAZ for the calling thread (§5.2)
     │       ├── mock.rs           # seeded oscillator, drift/jitter, virtual clock,
     │       │                     # WAV-file playback sink (§3.6)
+    │       ├── wasapi_core.rs    # all OSes, no unsafe: WASAPI format rules, endpoint
+    │       │                     # matching, render loop over a device trait (§6.1)
+    │       ├── win_common.rs     # cfg(target_os = "windows"), private: COM, events,
+    │       │                     # MMCSS, endpoints, shared-mode init (§6.1, §6.2)
     │       ├── win_playback.rs   # cfg(target_os = "windows"): WASAPI render (§6.1)
     │       ├── win_capture.rs    # cfg(target_os = "windows"): loopback (§6.2)
     │       ├── macos_capture.rs  # cfg(target_os = "macos"): Process Tap (§6.4)
@@ -233,10 +237,13 @@ lanmixer/
             └── analysis.rs       # windowed FFT, THD+N, tone generators, alias measurement
 ```
 
-Lint and safety rules for each crate are in PLAN §4. Setting FTZ/DAZ
-(§5.2) needs `unsafe` (`core::arch::asm!`). It lives in `lanmixer-audio`
-(`denormals`), called by the render host's callback wrapper at the top of
-every device callback (§5.2). `lanmixer-dsp` stays `forbid(unsafe_code)`.
+Lint and safety rules for each crate are in PLAN §4. `unsafe` code lives
+only in `lanmixer-audio`: setting FTZ/DAZ (§5.2) with `core::arch::asm!`
+in `denormals`, called by the render host's callback wrapper at the top of
+every device callback (§5.2), and the WASAPI/COM FFI of the Windows
+backends in `win_common` and `win_playback` (story `9e27ae`).
+`wasapi_core` holds their platform-independent logic without `unsafe`.
+`lanmixer-dsp` and `lanmixer-protocol` stay `forbid(unsafe_code)`.
 
 ---
 
@@ -1017,7 +1024,7 @@ capture event loops on clients, and the client sender thread. On them:
 * **FTZ and DAZ** are set before any audio is processed (x86-64: MXCSR
   bits 15 and 6; aarch64: FPCR.FZ). The render host's callback wrapper
   sets them at the top of every device callback, before it calls the
-  mixer (story `5380bb`; `lanmixer_audio::denormals`, the `unsafe` code
+  mixer (story `5380bb`; `lanmixer_audio::denormals`, `unsafe` code
   of §2), so they hold whichever thread the backend runs the callback
   on. The mixer in `lanmixer-dsp` does not set them.
 * All DSP runs in `f32`, except clock-recovery and phase accumulators,

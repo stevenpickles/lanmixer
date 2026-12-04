@@ -222,6 +222,40 @@ fn server_wav_open_failure_exits_1_naming_the_key() {
     assert!(err(&o).contains("server.wav.path"), "{}", err(&o));
 }
 
+/// `output_backend = "wasapi"` with an `output_device` no endpoint has:
+/// the server exits 1 promptly and stderr names `server.output_device`
+/// (story 9e27ae; also on runners without an audio service). Only the
+/// read-only endpoint enumeration runs.
+#[cfg(windows)]
+#[test]
+fn server_wasapi_unknown_device_exits_1_naming_the_key() {
+    let d = scratch("wasapi_unknown");
+    let f = d.join("server.toml");
+    let text = format!(
+        "role = \"server\"
+[network]
+bind_ip = \"127.0.0.1\"
+control_port = {}
+         audio_port = {}
+mdns_enabled = false
+[server]
+output_backend = \"wasapi\"
+         output_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"
+",
+        free_port(false),
+        free_port(true),
+    );
+    std::fs::write(&f, text).unwrap();
+    let t = std::time::Instant::now();
+    let o = run(&d, &["--config", f.to_str().unwrap()]);
+    let took = t.elapsed();
+    let e = err(&o);
+    assert_eq!(o.status.code(), Some(1), "{e}");
+    assert!(e.contains("error: server.output_device: "), "{e}");
+    assert!(!e.contains("not implemented"), "{e}");
+    assert!(took < std::time::Duration::from_secs(15), "took {took:?}");
+}
+
 /// `lanmixer --config <server.toml>` runs until Ctrl-C, which finalizes
 /// the WAV. SIGINT is sent with `kill` on Unix; on Windows a console
 /// control event cannot be sent to the child from a test, so the process

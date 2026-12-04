@@ -10,10 +10,23 @@
 //! | `lanmixer-net` | the UDP socket, every slot's ingest, arrival clock and ingest telemetry publisher, the global drop counters | blocking receive; poll pass at most every 5 ms |
 //! | `lanmixer-wake` | the socket that wakes the network thread's receive ([`net::Waker`]) | 5 ms |
 //! | WAV driver (inside `WavSink`) | the render callback (`Mixer::process`) | `block_frames` |
+//! | `lanmixer-wasapi-render` (inside `WasapiPlayback`, Windows) | all COM work and the render callback (`Mixer::process`), MMCSS "Pro Audio" | the device period |
 //!
 //! Logging (`tracing`) happens on the host and control threads only, never
 //! on the network thread or in the render callback. A panic on a runtime
 //! thread aborts the process (decision 10).
+//!
+//! # Output device
+//!
+//! `output_backend = "wav"` opens the WAV sink (`server.wav.path`);
+//! `"wasapi"` (Windows only) opens `server.output_device` with
+//! [`WasapiPlayback`](lanmixer_audio::win_playback::WasapiPlayback) and
+//! logs what it opened (device, format, period, buffer, MMCSS). A device
+//! error ends that stream's render loop and sets its fault flag
+//! ([`AudioPlayback::is_faulted`]); the host loop polls it every tick
+//! like a [`ServerHandle::report_device_lost`] request: the device is
+//! closed (the stream's error is logged), the no-device service loop
+//! runs, and the device is reopened every 1 s (SPEC §6.1, story 9e27ae).
 //!
 //! # Startup ([`Server::bind`])
 //!
@@ -102,7 +115,8 @@ pub enum StartError {
     },
     /// The output device could not be opened.
     Device {
-        /// Config key (`server.wav.path` or `server.output_backend`).
+        /// Config key (`server.wav.path`, `server.output_device` or
+        /// `server.output_backend`).
         key: &'static str,
         /// What failed.
         message: String,
@@ -139,7 +153,7 @@ impl std::error::Error for StartError {
 #[derive(Debug)]
 pub struct RunError {
     /// Config key of the device (`server.wav.path` or
-    /// `server.output_backend`).
+    /// `server.output_device`).
     pub key: &'static str,
     /// The device error.
     pub source: AudioError,
@@ -376,11 +390,47 @@ fn device_factory(cfg: &ServerConfig) -> Result<(DeviceFactory, &'static str), S
             key: "server.wav",
             message: "missing for output_backend = \"wav\"".to_owned(),
         }),
-        (OutputBackend::Wasapi, _) => Err(StartError::Device {
-            key: "server.output_backend",
-            message: "\"wasapi\" output is not implemented yet; use \"wav\"".to_owned(),
-        }),
+        (OutputBackend::Wasapi, _) => wasapi_factory(&cfg.output_device),
     }
+}
+
+/// The WASAPI device factory (story 9e27ae): opens `server.output_device`
+/// and logs what it opened.
+#[cfg(windows)]
+fn wasapi_factory(device: &str) -> Result<(DeviceFactory, &'static str), StartError> {
+    use lanmixer_audio::win_playback::WasapiPlayback;
+    let device = device.to_owned();
+    let factory: DeviceFactory = Box::new(move || {
+        let stream = WasapiPlayback::open(&device).map_err(|e| e.to_string())?;
+        let i = stream.open_info();
+        let mmcss = match &i.mmcss {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => format!("failed: {e}"),
+        };
+        info!(
+            device = %i.name,
+            default = i.is_default,
+            fs_out = i.format.sample_rate,
+            channels = i.format.channels,
+            period_frames = i.period_frames,
+            buffer_frames = i.buffer_frames,
+            mix_format = %i.mix_format,
+            init = %i.init,
+            %mmcss,
+            "output device opened (WASAPI shared mode)"
+        );
+        Ok(Box::new(stream) as Box<dyn AudioPlayback>)
+    });
+    Ok((factory, "server.output_device"))
+}
+
+/// Config validation refuses `"wasapi"` off Windows; this is the backstop.
+#[cfg(not(windows))]
+fn wasapi_factory(_device: &str) -> Result<(DeviceFactory, &'static str), StartError> {
+    Err(StartError::Device {
+        key: "server.output_backend",
+        message: "\"wasapi\" is only supported on Windows".to_owned(),
+    })
 }
 
 impl Server {
@@ -611,10 +661,13 @@ impl Server {
                 wake_checked = true;
                 self.check_wakes();
             }
-            if self.shared.lost.swap(false, Ordering::AcqRel) && host.is_open() {
+            // A loss request (tests, 06af49) or a stream fault (a device
+            // error ended the render loop; the stream's stop returns it).
+            let requested = self.shared.lost.swap(false, Ordering::AcqRel);
+            if (requested || host.is_faulted()) && host.is_open() {
                 self.shared.fs_out.store(0, Ordering::Release);
                 if let Err(e) = host.device_lost() {
-                    error!(key = self.device_key, error = %e, "output device stop failed");
+                    error!(key = self.device_key, error = %e, "output device failed");
                 }
                 warn!(
                     key = self.device_key,
@@ -951,6 +1004,114 @@ mod tests {
             "{err}"
         );
         assert_eq!(run_to_exit(false), (0, String::new()));
+    }
+
+    /// A stream that faults when the test sets its flag, like a WASAPI
+    /// stream whose render loop hit `AUDCLNT_E_DEVICE_INVALIDATED`.
+    struct Faulting {
+        callback: Option<PlaybackCallback>,
+        fault: Arc<AtomicBool>,
+        stop_errors: Arc<AtomicU64>,
+    }
+
+    impl DeviceInfo for Faulting {
+        fn name(&self) -> &str {
+            "faulting"
+        }
+        fn id(&self) -> &str {
+            "faulting"
+        }
+        fn is_default(&self) -> bool {
+            false
+        }
+    }
+
+    impl AudioPlayback for Faulting {
+        fn format(&self) -> StreamFormat {
+            StreamFormat {
+                sample_rate: 48_000,
+                channels: 2,
+            }
+        }
+        fn period_frames(&self) -> u32 {
+            480
+        }
+        fn start(&mut self, callback: PlaybackCallback) -> Result<(), AudioError> {
+            self.callback = Some(callback);
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), AudioError> {
+            self.callback = None;
+            if self.fault.load(Ordering::Acquire) {
+                self.stop_errors.fetch_add(1, Ordering::Relaxed);
+                Err(AudioError::Io(std::io::Error::other("device invalidated")))
+            } else {
+                Ok(())
+            }
+        }
+        fn is_faulted(&self) -> bool {
+            self.fault.load(Ordering::Acquire)
+        }
+    }
+
+    /// A stream fault reaches the host loop: the device is closed (its
+    /// stop error taken), the no-device service loop runs and the device
+    /// is reopened about 1 s later; the new stream is healthy.
+    #[test]
+    fn a_stream_fault_closes_and_reopens_the_device() {
+        let first_fault = Arc::new(AtomicBool::new(false));
+        let stop_errors = Arc::new(AtomicU64::new(0));
+        let opens = Arc::new(AtomicU64::new(0));
+        let (ff, se, op) = (
+            Arc::clone(&first_fault),
+            Arc::clone(&stop_errors),
+            Arc::clone(&opens),
+        );
+        let factory: DeviceFactory = Box::new(move || {
+            let n = op.fetch_add(1, Ordering::Relaxed);
+            let fault = if n == 0 {
+                Arc::clone(&ff)
+            } else {
+                Arc::new(AtomicBool::new(false))
+            };
+            Ok(Box::new(Faulting {
+                callback: None,
+                fault,
+                stop_errors: Arc::clone(&se),
+            }) as Box<dyn AudioPlayback>)
+        });
+        let stop = StopSignal::new();
+        let s = stop.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // The stream is not Send: bind and run on the host thread.
+        let host = std::thread::spawn(move || {
+            let server = Server::bind_inner(&config(), s, Some(factory), None).expect("bind");
+            let _ = tx.send(Arc::clone(&server.shared));
+            server.run()
+        });
+        let shared = rx.recv_timeout(Duration::from_secs(10)).expect("bound");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(shared.stats().device_opens, 1);
+        first_fault.store(true, Ordering::Release);
+        let t = Instant::now();
+        while shared.stats().device_opens < 2 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let took = t.elapsed();
+        let stats = shared.stats();
+        stop.stop();
+        assert!(
+            host.join().expect("host").is_ok(),
+            "the new stream stops cleanly"
+        );
+        assert_eq!(stats.device_opens, 2, "reopened after {took:?}");
+        assert!(
+            took >= Duration::from_millis(900) && took < Duration::from_secs(3),
+            "reopen took {took:?}"
+        );
+        assert!(stats.service_passes > 0, "the no-device loop ran");
+        assert_eq!(stop_errors.load(Ordering::Relaxed), 1);
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
     }
 
     #[test]
