@@ -5,7 +5,7 @@ rank: 680
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["29fca1"]
 created_at: "2026-12-03T14:12:36Z"
-updated_at: "2026-12-03T14:12:37Z"
+updated_at: "2026-12-04T14:28:16Z"
 ---
 ## Requirements
 
@@ -18,3 +18,12 @@ Human decision (AskUserQuestion, 2026-12-03): a separate 0.1.0 story, not part o
 - [ ] README status section matches the 0.1.0 feature set and roadmap; no claim beyond what is implemented and tested
 - [ ] The latency sentence matches SPEC after 29fca1
 - [ ] Human reviewed the wording
+
+## [opus-worker] 2026-12-04 14:28 UTC · context
+From 29fca1: README latency sentence that matches the new SPEC §1.2 goal 2 (replace the current "Latency goal ... until that spike has measured it." bullet):
+
+* Latency goal: lanmixer adds ≤ 40 ms over local playback at 48 kHz with
+  capture and render periods of 10 ms or less on a wired LAN. This is a
+  design bound computed from the S1 measurements (stories f69926 and
+  9ccfe2), not yet measured end to end; the M2 latency tool (story 1a0079)
+  confirms or tightens it.
