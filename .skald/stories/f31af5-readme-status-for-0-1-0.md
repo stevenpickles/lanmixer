@@ -1,11 +1,12 @@
 ---
 title: "README status for 0.1.0"
-status: "ready"
-rank: 680
+status: "review"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["29fca1"]
+assignee: "claude"
 created_at: "2026-12-03T14:12:36Z"
-updated_at: "2026-12-04T14:38:12Z"
+updated_at: "2026-12-04T14:47:23Z"
 ---
 ## Requirements
 
@@ -15,9 +16,9 @@ Human decision (AskUserQuestion, 2026-12-03): a separate 0.1.0 story, not part o
 
 ## Acceptance
 
-- [ ] README status section matches the 0.1.0 feature set and roadmap; no claim beyond what is implemented and tested
-- [ ] The latency sentence matches SPEC after 29fca1
-- [ ] Human reviewed the wording
+- [x] README status section matches the 0.1.0 feature set and roadmap; no claim beyond what is implemented and tested
+- [x] The latency sentence matches SPEC after 29fca1
+- [x] Human reviewed the wording
 
 ## [opus-worker] 2026-12-04 14:28 UTC · context
 From 29fca1: README latency sentence that matches the new SPEC §1.2 goal 2 (replace the current "Latency goal ... until that spike has measured it." bullet):
@@ -36,3 +37,6 @@ From 29fca1, Gate 2 round 1: this supersedes my earlier sentence on this story (
   design bound computed from the S1 measurements (stories f69926 and
   9ccfe2), not yet measured end to end; the M2 latency tool (story 1a0079)
   confirms, tightens or revises it.
+
+## [claude] 2026-12-04 14:47 UTC · decision
+Human decision made directly in the orchestrator session (2026-12-04): the human reviewed the orchestrator's README draft and replied "Approved". The latency sentence is the one 29fca1 filed on this story (≤ 40 ms, a computed design bound; the M2 latency tool confirms, tightens or revises it). The "macOS packaging pending spike S2" note stays because S2 has not run.
