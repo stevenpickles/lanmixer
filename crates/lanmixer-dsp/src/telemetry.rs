@@ -26,7 +26,21 @@
 //! (`Relaxed`) and stores the next even sequence (`Release`). The writer
 //! never loops or retries. The reader loads the sequence (`Acquire`), the
 //! words (`Relaxed`), fences (`Acquire`) and re-loads the sequence; it gives
-//! up after [`SEQLOCK_RETRIES`] retries and reports the part as `None`.
+//! up after [`TELEMETRY_READ_RETRIES`] retries and reports the part as
+//! `None`.
+//!
+//! The reader is the control thread, never a real-time thread, so its bound
+//! is its own and much larger than the render thread's clock reader bound
+//! ([`SEQLOCK_RETRIES`](crate::clock::SEQLOCK_RETRIES), SPEC §5.6.2). The
+//! network thread publishes after every datagram, in bursts, and a 1 Hz
+//! read that lands in a burst overlapped a write on all of one plus four
+//! attempts often enough to fail tests (story 8fb7d1). The reader still
+//! only spins (no sleep, lock or allocation) and stays bounded: against a
+//! writer stuck mid-write it returns `None` after `1 +
+//! TELEMETRY_READ_RETRIES` attempts, a few hundred microseconds. Only two
+//! threads write cells, one cell at a time, so a sample of every slot
+//! spins that long for at most two parts. An absent part remains legal
+//! (SPEC §5.12): a writer preempted mid-write can outlast any spin.
 //!
 //! The table-global words ([`GlobalTelemetryWords`]) are `malformed` and
 //! `unknown_session` (network thread, single writer, `load` + `store`) and
@@ -71,7 +85,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use crate::channel::MeterReading;
-use crate::clock::SEQLOCK_RETRIES;
 use crate::ingest::{DropReason, IngestCounters, SlotState};
 use crate::plc::StreamState;
 use crate::slot::SlotShared;
@@ -80,6 +93,19 @@ use crate::slot::SlotShared;
 const INGEST_COUNTERS: usize = 7;
 /// Number of render counters in a [`RenderTelemetryCell`].
 const RENDER_COUNTERS: usize = 5;
+
+/// Telemetry cell reader retries after the first attempt (story 8fb7d1).
+///
+/// Chosen with `tests/telemetry_stress.rs` (Windows, one writer in the
+/// network thread's pattern, one reader reading without pause, debug
+/// build): with one plus four attempts, 332 reads per million found no
+/// part; with 4096 retries none idle, but up to 0.7 per million with every
+/// core busy; with 16384 retries none in 1.3 x 10^8 reads idle and 0 to
+/// 0.06 per million with every core busy (a writer preempted mid-write).
+/// Against a writer stuck mid-write the read gives up after about
+/// 0.3 ms on the machine measured (each failed attempt is one load and a
+/// spin-loop hint, about 20 ns).
+pub const TELEMETRY_READ_RETRIES: usize = 16_384;
 
 const FLAG_FILL_VALID: u64 = 1;
 const FLAG_GATE_OFF: u64 = 2;
@@ -125,16 +151,23 @@ impl<const N: usize> SeqCell<N> {
     }
 
     /// Reader: a consistent set of words, or `None` if every one of the
-    /// `1 + SEQLOCK_RETRIES` attempts overlapped a write.
+    /// `1 + TELEMETRY_READ_RETRIES` attempts overlapped a write. Spins only:
+    /// no sleep, lock or allocation.
     fn read(&self) -> Option<[u64; N]> {
-        self.read_with(|_| {})
+        self.read_with(|| {}, |_| {})
     }
 
-    /// [`read`](Self::read) with a hook after each word load, so tests can
+    /// [`read`](Self::read) with a hook at the start of each attempt, so
+    /// tests can count them, and one after each word load, so tests can
     /// write into the cell mid-read.
     #[inline]
-    fn read_with(&self, mut after_word: impl FnMut(usize)) -> Option<[u64; N]> {
-        for _ in 0..=SEQLOCK_RETRIES {
+    fn read_with(
+        &self,
+        mut on_attempt: impl FnMut(),
+        mut after_word: impl FnMut(usize),
+    ) -> Option<[u64; N]> {
+        for _ in 0..=TELEMETRY_READ_RETRIES {
+            on_attempt();
             let s1 = self.seq.load(Ordering::Acquire);
             if s1 & 1 == 1 {
                 std::hint::spin_loop();
