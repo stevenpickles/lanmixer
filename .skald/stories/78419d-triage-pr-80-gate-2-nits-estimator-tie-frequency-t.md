@@ -2,10 +2,10 @@
 title: "Triage: PR #80 Gate 2 nits (estimator tie, frequency tolerance, CI filter)"
 status: "backlog"
 rank: 270
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-03T05:48:31Z"
-updated_at: "2026-12-03T05:48:31Z"
+updated_at: "2026-12-04T15:56:29Z"
 ---
 ## Requirements
 

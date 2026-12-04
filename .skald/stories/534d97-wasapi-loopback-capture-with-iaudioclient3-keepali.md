@@ -5,17 +5,17 @@ rank: 290
 tags: ["epic:m2-windows", "hw:win-c", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-04T14:28:16Z"
+updated_at: "2026-12-04T15:56:56Z"
 ---
 ## Requirements
 
-Loopback capture plus silent IAudioClient3 render keepalive (fixes silence stall, shrinks
-period). Callback → SPSC ring → sender thread. Virtual endpoint selection (e.g. VB-Cable).
-Default-device change triggers FormatUpdate.
+Fast-path 0.2.0 scope (human decision 2026-12-04): the smallest client change that sends C's system audio. Absorbs c2320d (client wiring).
 
-Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
+`client.capture_mode = "loopback"` captures the endpoint named by `client.capture_device` ("default" or a friendly-name substring) with event-driven WASAPI loopback, plus the mandatory silent IAudioClient3 render keepalive (SPEC §6.2: without it loopback stalls when nothing plays). Float mix format only; refuse others with a clear error. The callback pushes to the existing SPSC capture ring and wakes the sender, exactly like the mock source; hello carries the keepalive-on packet size as `capture_block_frames`. CLI `capture_mode = "loopback"` runs end to end against the existing client runtime (handshake, sender, reconnect with backoff).
 
-> Coarse story: split and pass Gate 1 (Fable feature review, docs/PLAN.md §3) at claim time, before a worker is spawned.
+Out of scope (0.2.1): default-device change and FormatUpdate, virtual-endpoint conveniences beyond name matching, `--list-devices`.
+
+Inputs: SPEC §6.2 and the C report on 9ccfe2 (archived) and the context notes on this story from 29fca1. Computer C's pre-merge smoke is run by the human (as for S1).
 
 ## Acceptance
 
@@ -33,3 +33,6 @@ From 29fca1 (S1 fold into SPEC, 2026-12-04), C's values (9ccfe2, hw:win-c), now 
 - First packet of each stream carries DATA_DISCONTINUITY (one per stream); the capture path must not treat it as a real gap if that matters for §4.B.4 accounting.
 - Event-driven loopback worked on build 26300 (A and C); no polling fallback needed.
 - Host-side packet intervals on C (QPC at GetBuffer), keepalive on: p99 ~10.14 ms, max 10.816 ms over the runs. The server-side burst interval C → A was not measured; N = 40 ms (§1.2) holds while server-side observed_burst_ms ≤ 12.0 ms at B = 480.
+
+## [claude] 2026-12-04 15:56 UTC · decision
+Human decision 2026-12-04 (see the decision note on 9e27ae): fast-path 0.2.0. Requirements rescoped; c2320d (client wiring) is absorbed into this story; default-device change and FormatUpdate move to 0.2.1. Acceptance is rewritten at Gate 1.

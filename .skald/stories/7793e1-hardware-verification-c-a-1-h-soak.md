@@ -2,10 +2,10 @@
 title: "Hardware verification: C → A 1 h soak"
 status: "ready"
 rank: 350
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "owner:human", "release:0.2.0"]
+tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "owner:human", "release:0.2.1"]
 blocked_by: ["06af49", "1a0079", "632685", "fc1f21"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T15:06:57Z"
+updated_at: "2026-12-04T15:56:29Z"
 ---
 ## Requirements
 

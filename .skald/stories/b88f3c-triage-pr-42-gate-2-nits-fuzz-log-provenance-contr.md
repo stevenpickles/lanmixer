@@ -2,10 +2,10 @@
 title: "Triage: PR #42 Gate 2 nits (fuzz log provenance, CONTRIBUTING wording)"
 status: "backlog"
 rank: 10
-tags: ["epic:m0-project", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-01T19:23:39Z"
-updated_at: "2026-12-02T20:49:38Z"
+updated_at: "2026-12-04T15:56:33Z"
 ---
 ## Requirements
 

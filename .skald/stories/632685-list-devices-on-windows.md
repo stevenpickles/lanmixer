@@ -2,10 +2,10 @@
 title: "--list-devices on Windows"
 status: "ready"
 rank: 300
-tags: ["epic:m2-windows", "model:sonnet", "release:0.2.0"]
+tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: ["9e8f77"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-01T15:06:54Z"
+updated_at: "2026-12-04T15:56:28Z"
 ---
 ## Requirements
 

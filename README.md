@@ -42,7 +42,8 @@ in a nightly CI job only, which does not pass yet.
 
 | Release | Adds |
 | :--- | :--- |
-| 0.2.0 | Windows: WASAPI playback on the server and WASAPI loopback capture on clients; latency measurement tool |
+| 0.2.0 | Windows: WASAPI playback on the server and WASAPI loopback capture on clients |
+| 0.2.1 | Windows hardening: device recovery, `--list-devices`, sample-rate changes, latency measurement tool, 1 h soak |
 | 0.3.0 | Linux client: PipeWire capture |
 | 0.4.0 | macOS client: CoreAudio process tap capture, signing and notarization |
 | 1.0.0 | Server discovery (mDNS), a local control API and a tray UI |

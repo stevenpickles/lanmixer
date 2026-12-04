@@ -5,16 +5,17 @@ rank: 270
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-04T14:38:12Z"
+updated_at: "2026-12-04T15:56:56Z"
 ---
 ## Requirements
 
-IAudioClient3 event-driven shared-mode render in device mix format (incl. >2 ch /
-WAVEFORMATEXTENSIBLE), fallback to IAudioClient, MMCSS Pro Audio, Drop cleanup.
+Fast-path 0.2.0 scope (human decision 2026-12-04): the smallest server change that plays the mix on A's DAC.
 
-Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
+`output_backend = "wasapi"` renders the mixer output with event-driven shared-mode WASAPI on the endpoint named by `server.output_device` ("default" or a friendly-name substring), in the device mix format (float, any channel count via the existing §5.10 output mapping; refuse other sample formats with a clear error). IAudioClient3 at the minimum period when available, else IAudioClient at the default period. MMCSS "Pro Audio" on the render thread, reverted on stop. Render timestamps are the wake-up time (SPEC §5.6.2, OI-3). Includes the server wiring that used to be in 1655a2 (CLI `output_backend = "wasapi"` no longer fails with "not implemented"); 1655a2 keeps only the network hardening (source-IP check, thread priority, DSCP) for 0.2.1.
 
-> Coarse story: split and pass Gate 1 (Fable feature review, docs/PLAN.md §3) at claim time, before a worker is spawned.
+Out of scope (0.2.1): device invalidation recovery (06af49; on device loss the server may log and use the existing 1 s reopen), `--list-devices`, format changes.
+
+Inputs: SPEC §6.1 and the S1 data on f69926 and 9ccfe2 (archived), and the context notes on this story from 29fca1. Computer A is the orchestrator's machine, so the pre-merge smoke runs here with the human listening.
 
 ## Acceptance
 
@@ -45,3 +46,6 @@ From 29fca1, Gate 2 round 1 (PR #83). This note SUPERSEDES my earlier 29fca1 con
 - Still valid from the earlier note: §6.1 `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED` fallback (initialize at `GetCurrentSharedModeEnginePeriod`), documented API behaviour, not measured by S1. Unverified: the documented PERIODICITY_LOCKED condition may apply only when `AUDCLNT_STREAMOPTIONS_MATCH_FORMAT` is set; check the Microsoft docs for `IAudioClient3::InitializeSharedAudioStream` before relying on it.
 - Still valid: padding note (§6.1, not a requirement). The probe kept the buffer full; at each wake 402 frames (8.4 ms) were queued at 336 (A; buffer 738) and 576 frames (12 ms) at 480 (A and C; buffer 1056). How much to keep queued is for this story and the latency tool (1a0079); the prefill SHOULD was left out of SPEC (Q4).
 - Also in §6.1: GetStreamLatency = 0 on both (MUST NOT be used for latency accounting); engine keeps a min period about 10 s after a min-period stream closes (A); 0 bounded-wait timeouts in 60 s.
+
+## [claude] 2026-12-04 15:56 UTC · decision
+Human decision made directly in the orchestrator session (AskUserQuestion, 2026-12-04): reach "sound from C plays through A's DAC" as fast as possible and tag that as 0.2.0. A's own apps mix with it in the Windows shared-mode engine. 0.2.0 = 8fb7d1 (CI flake), this story (WASAPI playback on A plus server wiring), 534d97 (loopback on C plus client wiring), 8e59a3 (licence notices for the first binaries) and the human C → A milestone check. Everything else formerly 0.2.0 moved to 0.2.1. Requirements rescoped accordingly; acceptance is rewritten at Gate 1.

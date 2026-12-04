@@ -2,10 +2,10 @@
 title: "Build-provenance attestation for release artifacts"
 status: "backlog"
 rank: 110
-tags: ["epic:m0-project", "model:sonnet", "release:0.2.0"]
+tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-02T03:10:57Z"
+updated_at: "2026-12-04T15:56:34Z"
 ---
 ## Requirements
 

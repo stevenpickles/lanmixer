@@ -2,10 +2,10 @@
 title: "Triage: PR #60 Gate 2 nits (slot stress/interleaving test strength, strip-at-Bind wording)"
 status: "backlog"
 rank: 90
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-02T02:28:31Z"
-updated_at: "2026-12-02T20:49:38Z"
+updated_at: "2026-12-04T15:56:32Z"
 ---
 ## Requirements
 
