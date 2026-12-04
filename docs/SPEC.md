@@ -58,10 +58,10 @@ one central Windows host connected to a USB DAC.
    **N = 40 ms**. N is a computed design bound for the reference setup
    (48 kHz, capture and render engine periods ≤ 10 ms, wired LAN), derived
    below. The M2 latency tool (story `1a0079`) and the C → A soak
-   (`7793e1`) confirm or tighten it. "Added latency" is measured as in §7
-   (M2): the end-to-end latency from a client's capture point to the DAC
-   output, minus the latency of playing the same signal locally on
-   Computer A through the same device. The per-client buffer target is
+   (`7793e1`) confirm, tighten or revise it. "Added latency" is measured
+   as in §7 (M2): the end-to-end latency from a client's capture point to
+   the DAC output, minus the latency of playing the same signal locally
+   on Computer A through the same device. The per-client buffer target is
    adaptive (§5.6.4).
 3. **Glitch-free multi-clock operation.** Computer A's output device is the
    only master clock. Each client stream has its own jitter buffer and a
@@ -100,11 +100,13 @@ At 48 kHz in and out, computed exactly:
 With these assumptions the bound holds while the server-side
 `observed_burst_ms` stays at or below 12.0 ms at `B` = 480, or 13.2 ms at
 `B` = 336 (above 11.33 ms the head grows with the excess, §5.6.4).
+A's dry-run loopback showed host-side maxima of 12.9 and 13.1 ms
+(`f69926`), above the `B` = 480 limit.
 Unmeasured assumptions: the render path is 0; the network adds at most
 1 ms; the server-side `observed_burst_ms` for C → A was not measured (S1
 measured host-side packet intervals on C only); the S1 runs were made
 without CPU or network load. The M2 latency tool (`1a0079`) and the soak
-(`7793e1`) confirm N.
+(`7793e1`) confirm, tighten or revise N.
 
 ### 1.3 Trust Model (amendment 15)
 
@@ -956,10 +958,8 @@ every 5 s without connecting.
   primes it once at startup. Render and capture block timestamps
   (`BlockInfo::timestamp_ns`) use the same base. The virtual mock backend
   instead uses its own `mock::VirtualClock`, which is not tied to this
-  base. The only OS-reported timestamp mixed in is the WASAPI render
-  block timestamp: the QPC stamp of `IAudioClock::GetPosition`, mapped
-  into this base as in §5.6.2 (OI-3), with the wake-up time as the
-  fallback.
+  base. Render block timestamps are the wake-up time (§5.6.2, OI-3).
+  OS-reported device positions and timestamps are not mixed in.
 * Client: see §6.5.
 * mDNS record format (M5, story `e3cfe2`). *Placeholder:* not specified in
   v1. mDNS MUST bind only to `bind_ip`'s interface.
@@ -2090,9 +2090,7 @@ and makes the loop warble.
     phase.
 * **Render DLL** (render thread), over `(t_j, Y_j)`. `t_j` is the
   render-block timestamp (`BlockInfo::timestamp_ns`, §4.D). `Y_j` is the
-  block's position in output frames: the device position at `t_j`, or
-  the cumulative count of output frames before block `j` (timestamp
-  source, below). It uses the same
+  cumulative count of output frames before block `j`. It uses the same
   parameters, with no burst merge. It has a point from the first block
   after it is (re)initialised. It depends only on the output device,
   so one instance MAY serve every slot.
@@ -2128,31 +2126,19 @@ and makes the loop warble.
     in. `target_frames` is not cleared. Because the slot is not yet
     locked, the target follows the pre-lock rule (§5.6.4) and so tracks
     the new `fs_out` from the next block.
-  * **Timestamp source (OI-3).** On WASAPI (§6.1), `t_j` and `Y_j`
-    SHOULD come from one `IAudioClock::GetPosition` call per render
-    block, made after the wake-up:
-    * `Y_j = position × fs_out / f_dev` output frames (f64), where
-      `position` is the call's device position and `f_dev` is the value
-      of `IAudioClock::GetFrequency` (384,000 on A and C).
-    * `t_j` is the call's QPC stamp (in 100 ns units) mapped into the
-      `monotonic_ns()` base of the time-base bullet above: right after the
-      call, read the QPC in 100 ns units (`q_now`) and `monotonic_ns()`
-      (`m_now`); then `t_j = m_now − 100 × (q_now − qpc_stamp)` ns.
-    * Only differences of `Y` are used (the render DLL and the fill,
-      below), so the constant offset between the device position and the
-      frames written cancels. That offset is the queued audio: about
-      473 frames at `B` = 480 on C, 708 at 336 and 937 at 480 on A.
-    * **Fallback.** If the call fails, the block's `t_j` is its wake-up
-      time. A render DLL fed from `GetPosition` never takes a wake-up
-      point, because the offset above would enter it as a phase step: the
-      block offers no point and computes its fill with `Y_j = Ŷ(t_j)`. If
-      the call fails on the first block after the device is opened, the
-      device stream uses the wake-up time and the cumulative count of
-      output frames before the block for every block.
-    * S1 measured the residual rms against a linear fit (`f69926` on
-      hw:win-a, `9ccfe2` on hw:win-c): `GetPosition` with its QPC stamp
-      41 µs (`B` = 336) and 82 µs (`B` = 480) on A, 22 µs on C (`B` =
-      480); the wake-up QPC 115 and 125 µs on A, 49 µs on C.
+  * **Timestamp source (OI-3).** `t_j` is the wake-up time: the
+    monotonic clock read when the render thread wakes for the block
+    (QPC on Windows), as before S1. OS-reported device positions are not
+    mixed in. S1 closed OI-3 with this source (`f69926` on hw:win-a,
+    `9ccfe2` on hw:win-c, no load): the wake-up residual against a
+    linear fit was 115.3 µs rms (`B` = 336) and 124.5 µs (`B` = 480) on
+    A, and 48.6 µs on C (`B` = 480), with p99 0.35–0.40 ms on A and
+    0.16–0.18 ms on C, within S4's ≤ 1 ms p99 (below).
+    `IAudioClock::GetPosition` with its QPC stamp had lower residuals
+    (41.0 and 82.3 µs on A, 22.3 µs on C) and is an option story `9e27ae`
+    may evaluate, but feeding it into the fill removes the first-order
+    cancellation of render-wake jitter (fill, below), so it would need a
+    separate design.
   * S4 found that a wake-up timestamp is acceptable while its jitter stays
     well below the render period: ≤ 1 ms p99 is recommended. Jitter above
     the render period makes the render DLL lose the device timeline. In
@@ -2429,9 +2415,10 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
 Worked examples (`H = 32`, §5.5.1), computed exactly (integer or rational
 arithmetic). `W_low` includes its `δ` margin (§5.5.1: `M` = 3 at
 B = 480, 2 at B = 336 and B = 128). They give `required_frames`.
-`target_frames` adds the head (below). With a steady burst size, `observed_burst_ms = period_ms`, so
-`excess_ms = 0` and the head is the 2 ms minimum. The last column is then
-the target before the first lock, `required_frames + fresh`:
+`target_frames` adds the head (below). With a steady burst size,
+`observed_burst_ms = period_ms`, so `excess_ms = 0` and the head is the
+2 ms minimum. The last column is then the target before the first lock,
+`required_frames + fresh`:
 
 | Case | `plan_ms` → `plan_frames` | `burst_frames` + `W_low` + 1 ms | `required_frames` | + 2 ms head → `target_frames` |
 | :--- | :--- | :--- | :--- | :--- |
@@ -3026,8 +3013,8 @@ A non-real-time thread logs a periodic summary.
   silence. It removes the WASAPI loopback silence stall. Loopback packets
   are one engine period long; with the keepalive running they follow the
   endpoint's minimum period. On A's DAC that is 336 frames (480 without
-  the keepalive); on C it is 480, where the engine period is fixed and the
-  keepalive changes nothing (§6.1).
+  the keepalive; dry run); on C it is 480, where the engine period is
+  fixed and the keepalive changes nothing (§6.1).
 * **Measured loopback behaviour** (S1: `f69926` on hw:win-a, `9ccfe2` on
   hw:win-c; per-device measurements, not guarantees):
   * Silence stall: without the keepalive, an endpoint with nothing
@@ -3261,7 +3248,7 @@ Exit gates are judged at Gate 3 (PLAN §3).
   ±0.5 ms).
 * **Verification:** C → A over 10 GbE. Added latency over local playback
   ≤ N ms (N = 40 ms, a computed bound, §1.2), measured with the latency
-  tool, which confirms or tightens N. A **1 h soak**
+  tool, which confirms, tightens or revises N. A **1 h soak**
   (TH-16) with zero underruns or overruns after warm-up and the fill within
   TH-10. No stall when nothing plays on C. USB DAC unplug/replug and a
   Sound-settings rate change recover without a restart.
@@ -3342,7 +3329,7 @@ criteria**. PLAN §5 adds the process rules.
 
 | # | Amendment | Implemented in |
 | :--- | :--- | :--- |
-| 1 | Latency headline "adds ≤ N ms" with N from S1 (N = 40 ms, computed; confirmed by the M2 latency tool); adaptive target; no fixed default | §1.2 goal 2; §3.3 `target_latency_ms`; §5.6.4; §7 M2 |
+| 1 | Latency headline "adds ≤ N ms" with N from S1 (N = 40 ms, computed; confirmed, tightened or revised by the M2 latency tool); adaptive target; no fixed default | §1.2 goal 2; §3.3 `target_latency_ms`; §5.6.4; §7 M2 |
 | 2 | Lossless uncompressed transport, exact on the wire only | §1.2 goal 1 |
 | 3 | Timestamp-based clock recovery: two DLLs, common instant, ±500/±2000 ppm, slew, sign | §5.6; TH-5 to TH-9 |
 | 4 | Header `frame_index` and `stream_epoch` instead of `sample_rate`; even split | §4.B.1, §4.B.4, §4.B.5, §4.B.6 |
@@ -3367,7 +3354,7 @@ Numeric thresholds: §5.11 (TH-1 to TH-16), used in §7.
 | :--- | :--- | :--- |
 | OI-1 | Latency headline N (§1.2, §7 M2) | Decided (computed, 40 ms; human decision 2026-12-04, story `29fca1`) from S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c) with the §5.5.1 and §5.6.4 formulas; derivation and assumptions in §1.2. Confirmation by the M2 latency tool (`1a0079`) and the soak (`7793e1`) |
 | OI-2 | WASAPI engine periods of A's DAC and C's endpoint; loopback chunk size with and without the keepalive; volume/mute effect; callback jitter (§6.1, §6.2) | Closed: measured on A (`f69926`) and C (`9ccfe2`); values are per-device, not guarantees. A's DAC: engine period min 336, default 480 frames; C: fixed at 480. Loopback packets follow the keepalive-on minimum period (336 on A, 480 on C); without the keepalive an idle endpoint stalls. Loopback on C is captured before endpoint volume and mute (one endpoint, possibly device-dependent). Wake jitter and timeouts in §6.1 |
-| OI-3 | Render timestamp source for the render DLL (§5.6.2) | Closed by S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c; human decision 2026-12-04): the render timestamp SHOULD come from `IAudioClock::GetPosition` with its QPC stamp, falling back to the wake-up time if the call fails (§5.6.2, §4.D). Residual rms: A 41 / 82 µs (`GetPosition`, B = 336 / 480) against 115 / 125 µs (wake-up QPC); C 22 µs against 49 µs. S4 (`f5826f`) finding: render-timestamp jitter must stay below the render period; ≤ 1 ms p99 costs little |
+| OI-3 | Render timestamp source for the render DLL (§5.6.2) | Decided by S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c; human decision 2026-12-04, revised after Gate 2 of `29fca1`): the render timestamp is the wake-up time; OS-reported device positions are not mixed in (§5.6.2, §4.D). Wake-up residual rms A 115.3 / 124.5 µs (B = 336 / 480), C 48.6 µs; p99 0.35–0.40 ms on A and 0.16–0.18 ms on C, unloaded, within S4's ≤ 1 ms p99. `IAudioClock::GetPosition` (A 41.0 / 82.3 µs, C 22.3 µs) is an option for `9e27ae` that would need a separate design, because feeding it into the fill removes the first-order cancellation of render-wake jitter. S4 (`f5826f`) finding: render-timestamp jitter must stay below the render period; ≤ 1 ms p99 costs little |
 | OI-4 | DLL bandwidths and coefficients (§5.6.2) | Decided by S4 (`f5826f`): 0.05 Hz, ζ 0.7, least-squares start-up, 0.5 ms burst merge, min-delay prefilter (min(16 bursts, 0.1 s)) on both DLLs |
 | OI-5 | PI gains, lock criterion, acquisition → tracking switch, slew-limit values (§5.6.3) | Decided by S4 (`f5826f`): acquisition 1 Hz / ζ 0.8; tracking design 0.065 Hz / ζ 1.2 with a 1 s error low-pass (measured 0.085 Hz, ζ 0.91); slew 20000 / 8 ppm/s; lock on \|e\| ≤ 0.01 ms and DLL rate s.e. ≤ 2.5 ppm; direct switch to the DLL rate ratio at lock |
 | OI-6 | `rubato` vs custom; phases, Kaiser β, transition band, tap count, look-ahead `H` (§5.5.1, §5.7) | Decided by S4 (`f5826f`): custom; N = 64, L = 256, β and cutoff per §5.7 (β 14.47 at 48 kHz, 9.34 at 44.1 kHz), H = ceil(N·max(1, fs_in/fs_out)/2) = 32 for fs_in ≤ fs_out |

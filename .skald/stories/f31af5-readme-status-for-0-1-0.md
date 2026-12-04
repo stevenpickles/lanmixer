@@ -5,7 +5,7 @@ rank: 680
 tags: ["epic:m0-project", "model:sonnet", "release:0.1.0"]
 blocked_by: ["29fca1"]
 created_at: "2026-12-03T14:12:36Z"
-updated_at: "2026-12-04T14:28:16Z"
+updated_at: "2026-12-04T14:38:12Z"
 ---
 ## Requirements
 
@@ -27,3 +27,12 @@ From 29fca1: README latency sentence that matches the new SPEC §1.2 goal 2 (rep
   design bound computed from the S1 measurements (stories f69926 and
   9ccfe2), not yet measured end to end; the M2 latency tool (story 1a0079)
   confirms or tightens it.
+
+## [opus-worker] 2026-12-04 14:38 UTC · context
+From 29fca1, Gate 2 round 1: this supersedes my earlier sentence on this story ("confirms or tightens" became "confirms, tightens or revises" in SPEC §1.2). README latency bullet that matches SPEC §1.2:
+
+* Latency goal: lanmixer adds ≤ 40 ms over local playback at 48 kHz with
+  capture and render periods of 10 ms or less on a wired LAN. This is a
+  design bound computed from the S1 measurements (stories f69926 and
+  9ccfe2), not yet measured end to end; the M2 latency tool (story 1a0079)
+  confirms, tightens or revises it.
