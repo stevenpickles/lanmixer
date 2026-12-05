@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-04T16:52:57Z"
+updated_at: "2026-12-05T13:50:51Z"
 ---
 ## Requirements
 
@@ -42,7 +42,7 @@ Tests in CI (windows-latest and ubuntu-latest; no audio endpoints)
 - [ ] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; all green locally on Windows and in CI on both OSes
 
 Hardware (hw:win-a; the orchestrator runs it, the human listens)
-- [ ] `#[ignore]` hardware tests in lanmixer-audio pass on A (`cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`): open the DAC by name and the default endpoint, render 5 s of silence, callbacks arrive at the reported period, timestamps non-decreasing, the per-wake path (real device, driven on the test thread) is clean under `assert_no_alloc`, `stop` returns and a second open succeeds
+- [x] `#[ignore]` hardware tests in lanmixer-audio pass on A (`cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`): open the DAC by name and the default endpoint, render 5 s of silence, callbacks arrive at the reported period, timestamps non-decreasing, the per-wake path (real device, driven on the test thread) is clean under `assert_no_alloc`, `stop` returns and a second open succeeds
 - [ ] Pre-merge smoke on A, release build: server with `output_backend = "wasapi"` and `output_device` naming the DAC; two local mock clients (997 Hz and 440 Hz, `level_dbfs = -30`, `drift_ppm` +100 and -100) for 10 minutes. The human hears two steady tones with no clicks, dropouts or pitch wobble, and A's own audio mixed with them. After a 10 s warm-up the 1 Hz telemetry shows underrun, rebuffers, reacquires, render_faults, lost and late all 0, and fill within 0.5 ms of target with delta_ppm settled near +100 and -100. The log shows the period (336 expected) and MMCSS ok. Ctrl-C exits with code 0 within 2 s
 - [ ] Best effort, report only: unplug and replug the DAC during a run; record whether the 1 s reopen recovers without a restart
 - [ ] Report pasted as a note with the docs/hw-report-template.md header
@@ -160,3 +160,12 @@ Hardware: pending
 - Acceptance 17 (CI on both OSes), 18-21 and 23 remain.
 
 Discovered work: none filed. The two load-sensitive server_runtime tests above are reported to the orchestrator rather than filed.
+
+## [opus-worker] 2026-12-05 13:50 UTC · handoff
+Hardware tests on A (hw:win-a), commit 23b8db6, release build, 2026-12-05, machine quiet:
+`LANMIXER_HW_DAC="Mesh Card" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture`: 3 passed.
+- Every open: "Speakers (Mesh Card)" (also the default render endpoint), 48000 Hz, 2 ch, 32-bit float (WAVE_FORMAT_EXTENSIBLE, mask 0x3), IAudioClient3 at the minimum period 336 frames, buffer 738 frames, MMCSS ok.
+- `wasapi_hw_dac_by_name_renders_silence`: 715 callbacks, 240240 frames in 5 s, mean callback interval 7.005 ms for a 7.000 ms period, timestamps non-decreasing, no empty or partial-frame slice, no fault, stop 5.1 ms, second stop no-op, second open ok.
+- `wasapi_hw_default_endpoint_renders_silence`: same; mean interval 7.000 ms, stop 7.6 ms.
+- `wasapi_hw_per_wake_path_does_not_allocate`: 500 real-device wakes driven on the test thread inside assert_no_alloc, timestamps non-decreasing.
+The pre-merge smoke ran 13:38-13:49 UTC; its report (with the human's listening verdict) follows separately.
