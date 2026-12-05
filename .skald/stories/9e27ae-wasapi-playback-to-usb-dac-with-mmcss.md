@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-05T13:50:51Z"
+updated_at: "2026-12-05T14:00:47Z"
 ---
 ## Requirements
 
@@ -43,9 +43,9 @@ Tests in CI (windows-latest and ubuntu-latest; no audio endpoints)
 
 Hardware (hw:win-a; the orchestrator runs it, the human listens)
 - [x] `#[ignore]` hardware tests in lanmixer-audio pass on A (`cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`): open the DAC by name and the default endpoint, render 5 s of silence, callbacks arrive at the reported period, timestamps non-decreasing, the per-wake path (real device, driven on the test thread) is clean under `assert_no_alloc`, `stop` returns and a second open succeeds
-- [ ] Pre-merge smoke on A, release build: server with `output_backend = "wasapi"` and `output_device` naming the DAC; two local mock clients (997 Hz and 440 Hz, `level_dbfs = -30`, `drift_ppm` +100 and -100) for 10 minutes. The human hears two steady tones with no clicks, dropouts or pitch wobble, and A's own audio mixed with them. After a 10 s warm-up the 1 Hz telemetry shows underrun, rebuffers, reacquires, render_faults, lost and late all 0, and fill within 0.5 ms of target with delta_ppm settled near +100 and -100. The log shows the period (336 expected) and MMCSS ok. Ctrl-C exits with code 0 within 2 s
-- [ ] Best effort, report only: unplug and replug the DAC during a run; record whether the 1 s reopen recovers without a restart
-- [ ] Report pasted as a note with the docs/hw-report-template.md header
+- [x] Pre-merge smoke on A, release build: server with `output_backend = "wasapi"` and `output_device` naming the DAC; two local mock clients (997 Hz and 440 Hz, `level_dbfs = -30`, `drift_ppm` +100 and -100) for 10 minutes. The human hears two steady tones with no clicks, dropouts or pitch wobble, and A's own audio mixed with them. After a 10 s warm-up the 1 Hz telemetry shows underrun, rebuffers, reacquires, render_faults, lost and late all 0, and fill within 0.5 ms of target with delta_ppm settled near +100 and -100. The log shows the period (336 expected) and MMCSS ok. Ctrl-C exits with code 0 within 2 s
+- [x] Best effort, report only: unplug and replug the DAC during a run; record whether the 1 s reopen recovers without a restart
+- [x] Report pasted as a note with the docs/hw-report-template.md header
 
 Handoff
 - [x] Story has a `## Changelog` section (user wording, including the known limits: no device-change handling, no `--list-devices`, UDP source-IP check already in place but no DSCP or network-thread priority yet)
@@ -169,3 +169,45 @@ Hardware tests on A (hw:win-a), commit 23b8db6, release build, 2026-12-05, machi
 - `wasapi_hw_default_endpoint_renders_silence`: same; mean interval 7.000 ms, stop 7.6 ms.
 - `wasapi_hw_per_wake_path_does_not_allocate`: 500 real-device wakes driven on the test thread inside assert_no_alloc, timestamps non-decreasing.
 The pre-merge smoke ran 13:38-13:49 UTC; its report (with the human's listening verdict) follows separately.
+
+## [claude] 2026-12-05 14:00 UTC · decision
+Orchestrator decision (2026-12-05), the human may revisit: the single fill excursion of 0.51 / 0.53 ms at 13:40:01 UTC in the pre-merge smoke (both slots at once, about 3 s, delta_ppm about -40 ppm common-mode, re-settled by 13:40:48; no counter moved; nothing audible per the human) is accepted for this story as a one-off against the 'fill within 0.5 ms of target' criterion. The investigation is story c59652 (release 0.2.1).
+
+## [opus-worker] 2026-12-05 14:00 UTC · handoff
+Hardware report, 9e27ae pre-merge smoke and hardware checks on A
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11, build 10.0.26300.9974
+Audio device:           "Speakers (Mesh Card)" (USB, VID_30BE), default render endpoint, shared mode
+Audio format:           48000 Hz, 2 ch, 32-bit float (WAVE_FORMAT_EXTENSIBLE, mask 0x3); IAudioClient3 minimum period 336 frames (7.0 ms), buffer 738 frames
+lanmixer commit:        23b8db6 (release build)
+Commands run:           LANMIXER_HW_DAC="Mesh Card" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture
+                        lanmixer --config server.toml (output_backend = "wasapi", output_device = "Mesh Card", 127.0.0.1)
+                        lanmixer --config client-tone-997.toml (mock 997 Hz, -30 dBFS, drift +100 ppm)
+                        lanmixer --config client-tone-440.toml (mock 440 Hz, -30 dBFS, drift -100 ppm)
+Duration:               server 2026-12-05 13:38:17 - 13:49:42 UTC; both clients streaming 13:38:20 - 13:49:34 UTC (about 11 min); A's own audio (classical music) playing through the same device
+
+Telemetry (1 Hz, after the 10 s warm-up, 671 lines)
+  Underruns:            0 (also rebuffers, reacquires, pending_overflow, render_faults, wrong_epoch, lost, late, duplicate, timeline_reset, event_overflow: 0 on both slots; malformed 0, unknown_session 0, limiter GR 0.00 dB)
+  Overruns:             0
+  Buffer fill:          target 23.81 ms (997 Hz) / 23.29 ms (440 Hz); |fill - target| mean 0.018 / 0.016 ms, max 0.51 / 0.53 ms (one line each, 13:40:01 UTC), otherwise <= 0.44 ms
+  Trim (ppm):           settled +91.5 (sd 1.7, 86.7..97.1) and -108.4 (sd 1.7, -112.5..-103.2) over the second half; settled within 8 ppm from 13:40:48 / 13:40:38. The common -8.5 ppm offset is the DAC clock against QPC (the mock clients pace by the wall clock).
+  Added latency:        not measured (latency tool 1a0079)
+
+Verdict:                PASS (the 0.53 ms fill excursion accepted as a one-off by orchestrator decision; investigation c59652)
+Notes:                  At 13:40:00 UTC (08:40:00 local) both slots moved together: fill -0.4..-0.53 ms for about 3 s and delta_ppm about -40 ppm (re-settled by 13:40:48); no counter moved. A common-mode change on both slots points at the server side (render wake timing or the device clock), not a client; worth matching to what the human did or heard at that time.
+                        Log: "output device opened (WASAPI shared mode) device=Speakers (Mesh Card) default=true fs_out=48000 channels=2 period_frames=336 buffer_frames=738 ... init=IAudioClient3 at the minimum period (336) mmcss=ok". No WARN or ERROR lines.
+                        Shutdown: a Ctrl-C console event from a helper (AttachConsole + GenerateConsoleCtrlEvent) did not reach the processes (they were started from a console-less background shell, so Ctrl-C was disabled for them); a Ctrl-Break console event (same handler in the ctrlc crate) was used. Event at about 13:49:42.15 UTC; "server stopped" logged 13:49:42.173; exit code 0 (well under 2 s). Clients also exited 0. A real console Ctrl-C was checked only on a mock client earlier (exit 0).
+                        Hardware tests (wasapi_hw, 3 of 3 pass): by name and default, 715 callbacks / 240240 frames in 5 s, mean interval 7.005 / 7.000 ms at a 7.000 ms period, timestamps non-decreasing, stop in 5.1 / 7.6 ms, second open ok; 500 real-device wakes on the test thread allocation-free.
+                        Human listening (the human, during the smoke, classical music on A through the same device): "I didn't notice anything in particular with the audio"; nothing heard at 13:40:00 UTC.
+                        Console Ctrl-C (the human, PowerShell 7, release 23b8db6, WASAPI server): stopped promptly, exit code 0.
+                        Unplug/replug (the human, server idle): opened 13:58:55.879 (period 336, mmcss ok); unplug 13:59:08.609 -> ERROR output device failed: IAudioClient::GetCurrentPadding 0x88890004 (AUDCLNT_E_DEVICE_INVALIDATED), WARN output device lost; reopening every 1 s; 13:59:09.6-13:59:20.6 one WARN reopen failed per second (no active render endpoint matches "Mesh Card", listing the other 3 endpoints); replug -> 13:59:21.675 output device opened (same format, period 336, mmcss ok), 13:59:21.677 reopened; telemetry continued at 1 Hz; Ctrl-C 13:59:29.67, stopped 13:59:29.69. Recovered through the 1 s reopen without a restart.
+```
+
+## [opus-worker] 2026-12-05 14:00 UTC · handoff
+Hardware phase complete (addendum to the 2026-12-04 handoff, which still holds for files, features, SAFETY inventory, reuse and deviations).
+- Hardware tests 3/3, pre-merge smoke, console Ctrl-C (exit 0) and DAC unplug/replug recovery all pass on A; report in the previous note. Acceptance 22/23.
+- Open: item 17 (CI green on ubuntu-latest and windows-latest; the Linux and macOS builds were not compiled locally).
+- Discovered work filed: c59652 (release 0.2.1, ready, blocked by 9e27ae): investigate the common-mode fill excursion seen at 13:40:00 UTC in the smoke.
+- Note for smoke tooling: processes started from a console-less background shell ignore a generated Ctrl-C (the console's Ctrl-C is disabled for them); a Ctrl-Break event reaches the same ctrlc handler and gave a clean exit 0. A real console Ctrl-C was checked by the human.
