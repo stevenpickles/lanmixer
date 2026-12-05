@@ -10,8 +10,15 @@
 //!   [`PlaybackCallback`].
 //! * [`DeviceInfo`]: the identity of the device a stream is open on.
 //! * [`StreamFormat`], [`BlockInfo`] and [`AudioError`].
-//! * [`denormals`]: FTZ/DAZ for the render callback (SPEC §5.2). It holds
-//!   the crate's only `unsafe` code.
+//! * [`denormals`]: FTZ/DAZ for the render callback (SPEC §5.2), with
+//!   `asm!`.
+//!
+//! `unsafe` code lives in [`denormals`] and in the Windows FFI modules: the
+//! private `win_common` (COM, events, MMCSS, endpoints, shared-mode
+//! initialization) and `win_playback` (the WASAPI render stream). The
+//! platform-independent part of the WASAPI backends (format rules, endpoint
+//! matching, the render loop) is the private, `unsafe`-free `wasapi_core`,
+//! compiled and tested on every OS.
 //!
 //! The OS backends (WASAPI, CoreAudio, PipeWire) implement the two stream
 //! traits. The [`mock`] module implements them without any OS dependency,
@@ -95,10 +102,10 @@
 //! the wall-clock mock use [`monotonic_ns`], which the network receive path
 //! also uses for datagram arrival times, so the arrival and render DLLs of
 //! SPEC §5.6.2 compare instants on the same axis. The virtual mock uses its
-//! own [`mock::VirtualClock`] instead. Whether a real backend later reports a
-//! device clock position instead of the wake time is TBD (spikes S1/S4,
-//! SPEC Appendix B OI-3). Until then, a backend stamps each block by calling
-//! [`monotonic_ns`] when it wakes, and does not convert OS-reported
+//! own [`mock::VirtualClock`] instead. OI-3 is decided (SPEC §5.6.2,
+//! Appendix B): the timestamp is the wake-up time. A backend stamps each
+//! block by calling [`monotonic_ns`] when it wakes (the WASAPI render loop:
+//! right after its event wait returns), and does not convert OS-reported
 //! timestamps, which this base cannot represent (see [`monotonic_ns`]).
 
 use std::fmt;
@@ -112,8 +119,13 @@ pub mod mock;
 pub mod linux_capture;
 #[cfg(target_os = "macos")]
 pub mod macos_capture;
+// Used only by the Windows backends; compiled and unit-tested everywhere.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod wasapi_core;
 #[cfg(target_os = "windows")]
 pub mod win_capture;
+#[cfg(target_os = "windows")]
+mod win_common;
 #[cfg(target_os = "windows")]
 pub mod win_playback;
 
@@ -142,7 +154,8 @@ pub struct BlockInfo {
     /// Non-decreasing across the blocks of one stream. Real backends use the
     /// [`monotonic_ns`] time base; the virtual mock uses its
     /// [`mock::VirtualClock`]. This is the `t_j` of the render DLL in SPEC
-    /// §5.6.2, and the capture-side wake time on clients.
+    /// §5.6.2 (OI-3 decided: the wake-up time), and the capture-side wake
+    /// time on clients.
     pub timestamp_ns: u64,
 }
 
@@ -258,8 +271,19 @@ pub trait AudioPlayback: DeviceInfo {
     /// # Errors
     ///
     /// A backend error while shutting down (for the WAV sink: finalizing the
-    /// file). The stream is stopped anyway.
+    /// file), or the device error that stopped a faulted stream (see
+    /// [`is_faulted`](Self::is_faulted)). The stream is stopped anyway.
     fn stop(&mut self) -> Result<(), AudioError>;
+
+    /// True once the stream has stopped rendering by itself because of a
+    /// device error (for WASAPI: any failed call in the render loop, such as
+    /// `AUDCLNT_E_DEVICE_INVALIDATED`). The callback is no longer called;
+    /// the owner should treat the device as lost, call
+    /// [`stop`](Self::stop) (which returns the error) and reopen. Cheap: an
+    /// atomic load. The default is false (streams that cannot fault).
+    fn is_faulted(&self) -> bool {
+        false
+    }
 }
 
 /// Errors reported by audio backends.
@@ -283,6 +307,21 @@ pub enum AudioError {
     /// An I/O error (for example writing the WAV test sink, or spawning a
     /// driver thread).
     Io(std::io::Error),
+    /// No device matches the request (for example `server.output_device`).
+    /// The text lists the available devices.
+    DeviceNotFound(String),
+    /// The device's format is not supported. The text states the format
+    /// found.
+    UnsupportedFormat(String),
+    /// An OS audio API call failed.
+    Os {
+        /// The failed call, for example `"IAudioClient::Initialize"`.
+        call: &'static str,
+        /// The OS error code (an HRESULT on Windows).
+        code: i32,
+        /// The OS's text for the code, or a well-known name; may be empty.
+        message: String,
+    },
 }
 
 impl fmt::Display for AudioError {
@@ -292,6 +331,20 @@ impl fmt::Display for AudioError {
             Self::AlreadyStarted => f.write_str("audio stream is already started"),
             Self::Stopped => f.write_str("audio stream was stopped and cannot be restarted"),
             Self::Io(e) => write!(f, "audio I/O error: {e}"),
+            Self::DeviceNotFound(m) | Self::UnsupportedFormat(m) => f.write_str(m),
+            Self::Os {
+                call,
+                code,
+                message,
+            } => {
+                // HRESULTs are written as unsigned hex.
+                write!(f, "{call} failed: 0x{:08X}", *code as u32)?;
+                if message.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, " ({message})")
+                }
+            }
         }
     }
 }
@@ -321,7 +374,7 @@ impl From<std::io::Error> for AudioError {
 /// set before any audio thread runs; after that, a call only reads the
 /// clock and does not allocate, lock or block.
 ///
-/// # Limitation: OS timestamps cannot be mapped yet
+/// # Limitation: OS timestamps cannot be mapped
 ///
 /// The base is an opaque [`Instant`] captured at the first call, so there
 /// is no way to convert a raw timestamp that an audio API reports (a QPC
@@ -329,10 +382,9 @@ impl From<std::io::Error> for AudioError {
 /// time in a CoreAudio `AudioTimeStamp`, `pw_time.now` from PipeWire) onto
 /// this axis. Backends therefore read `monotonic_ns()` when they wake and
 /// use that as [`BlockInfo::timestamp_ns`]; they must not mix in OS-reported
-/// times. Whether the render DLL should use device timestamps instead is
-/// open item OI-3 (SPEC §5.6.2, Appendix B, spikes S1/S4). If it should, a
-/// helper that converts raw platform clock values to this base will be
-/// added then; the S4 clock design decides its shape.
+/// times. OI-3 is decided (SPEC §5.6.2, Appendix B): the render DLL uses
+/// the wake-up time, so no conversion of raw platform clock values to this
+/// base is needed.
 pub fn monotonic_ns() -> u64 {
     static BASE: OnceLock<Instant> = OnceLock::new();
     let base = *BASE.get_or_init(Instant::now);
