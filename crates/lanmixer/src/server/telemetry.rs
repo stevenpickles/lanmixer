@@ -19,8 +19,10 @@ use super::mixer_state::MixerState;
 
 /// Formats one summary line: the global counters, then one group per slot
 /// that is not Free, in the order given. Each value uses its SPEC §5.12
-/// name; a part not yet published for the slot's generation reads
-/// `ingest=n/a` or `render=n/a`.
+/// name; an absent part reads `ingest=n/a` or `render=n/a`: not yet
+/// published for the slot's generation, or a read whose retries ran out
+/// while the writer was publishing (rare, SPEC §5.12). A part can be
+/// absent from one line and present in the next.
 ///
 /// ```text
 /// telemetry malformed=0 unknown_session=0 limiter_gr_db=0.00 clients=1 | client=0 gen=1 slot=active state=streaming fill_ms=10.50 target_ms=12.00 delta_ppm=-3.25 underrun=0 ...
