@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-c", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-05T14:07:45Z"
+updated_at: "2026-12-05T14:30:18Z"
 ---
 ## Requirements
 
@@ -21,22 +21,22 @@ Inputs: SPEC §6.2 and the C report on 9ccfe2 (archived) and the context notes o
 ## Acceptance
 
 Design (Gate 1 decisions D1-D4, D7-D10, accepted by the human 2026-12-04; record any deviation as a decision note)
-- [ ] `win_capture.rs` reuses 9e27ae's `win_common` and `wasapi_core` (COM guard, event, MMCSS, format parsing, endpoint selection, shared-render init, fault flag); no second copy of them; no new dependency or `windows` feature beyond what loopback needs; `cargo deny check` passes
-- [ ] Every `unsafe` block has a `// SAFETY:` comment (packet pointer validity until `ReleaseBuffer`, length = frames x block align, alignment check before forming `&[f32]`); no `unsafe impl Send/Sync`; dsp and protocol untouched
-- [ ] Capture thread and keepalive thread each do their own `CoInitializeEx(MTA)` / `CoUninitialize`, register MMCSS "Pro Audio" and revert it before exit, check every HRESULT, and carry an abort-on-panic guard
-- [ ] Open: render endpoint by `client.capture_device` (same matching rule and listing error as `server.output_device`); loopback is shared mode, event-driven (`LOOPBACK | EVENTCALLBACK`), mix format, float32 only with a clear error otherwise; a rate outside SPEC §4.C is an error (exit 1; the 5 s retry is 0.2.1)
-- [ ] Keepalive: a silent render stream on the same endpoint (IAudioClient3 minimum period, PERIODICITY_LOCKED and IAudioClient fallbacks as in 9e27ae), buffer kept full with `AUDCLNT_BUFFERFLAGS_SILENT`, running before the capture starts and stopped after the capture stops; if it fails at open the capture open fails; if it fails later the fault flag is set
-- [ ] `format()` is the device rate with 1 or 2 channels; a mix format with more than 2 channels is downmixed per SPEC §4.C (mask-driven, LFE dropped, no normalization) into a scratch buffer allocated at open; `period_frames()` is the engine's current shared-mode period read after the keepalive is running (fallback: default device period in frames), and is what hello sends as `capture_block_frames`
-- [ ] Capture loop: bounded wait; at each wake drain packets until `GetNextPacketSize` is 0, one callback per packet, timestamp `monotonic_ns()` at wake; a SILENT-flagged packet is delivered as zeros without reading the data pointer; DATA_DISCONTINUITY is counted only and never creates a gap or reset; a timeout sends nothing (no timer-clocked fallback); the callback is never called with an empty slice
-- [ ] Audio-thread code does not allocate, lock, log or index with a possible panic; an error leaves the loop, stores the fault flag and is returned through `stop()`
-- [ ] `stop()` and `Drop`: stop flag plus join for both threads (capture first, then keepalive), `IAudioClient::Stop` on both streams, MMCSS revert, handles closed, COM released; callback dropped on the caller's thread; idempotent
-- [ ] Client wiring: `capture_mode = "loopback"`, and `"auto"` on Windows, build the WASAPI capture and run the existing client runtime; off Windows `"auto"`, `"process_tap"` and `"pipewire_sink"` keep the "not implemented" exit 1; a capture fault makes `run_role` stop the client, print an error naming `client.capture_device`, and exit 1
+- [x] `win_capture.rs` reuses 9e27ae's `win_common` and `wasapi_core` (COM guard, event, MMCSS, format parsing, endpoint selection, shared-render init, fault flag); no second copy of them; no new dependency or `windows` feature beyond what loopback needs; `cargo deny check` passes
+- [x] Every `unsafe` block has a `// SAFETY:` comment (packet pointer validity until `ReleaseBuffer`, length = frames x block align, alignment check before forming `&[f32]`); no `unsafe impl Send/Sync`; dsp and protocol untouched
+- [x] Capture thread and keepalive thread each do their own `CoInitializeEx(MTA)` / `CoUninitialize`, register MMCSS "Pro Audio" and revert it before exit, check every HRESULT, and carry an abort-on-panic guard
+- [x] Open: render endpoint by `client.capture_device` (same matching rule and listing error as `server.output_device`); loopback is shared mode, event-driven (`LOOPBACK | EVENTCALLBACK`), mix format, float32 only with a clear error otherwise; a rate outside SPEC §4.C is an error (exit 1; the 5 s retry is 0.2.1)
+- [x] Keepalive: a silent render stream on the same endpoint (IAudioClient3 minimum period, PERIODICITY_LOCKED and IAudioClient fallbacks as in 9e27ae), buffer kept full with `AUDCLNT_BUFFERFLAGS_SILENT`, running before the capture starts and stopped after the capture stops; if it fails at open the capture open fails; if it fails later the fault flag is set
+- [x] `format()` is the device rate with 1 or 2 channels; a mix format with more than 2 channels is downmixed per SPEC §4.C (mask-driven, LFE dropped, no normalization) into a scratch buffer allocated at open; `period_frames()` is the engine's current shared-mode period read after the keepalive is running (fallback: default device period in frames), and is what hello sends as `capture_block_frames`
+- [x] Capture loop: bounded wait; at each wake drain packets until `GetNextPacketSize` is 0, one callback per packet, timestamp `monotonic_ns()` at wake; a SILENT-flagged packet is delivered as zeros without reading the data pointer; DATA_DISCONTINUITY is counted only and never creates a gap or reset; a timeout sends nothing (no timer-clocked fallback); the callback is never called with an empty slice
+- [x] Audio-thread code does not allocate, lock, log or index with a possible panic; an error leaves the loop, stores the fault flag and is returned through `stop()`
+- [x] `stop()` and `Drop`: stop flag plus join for both threads (capture first, then keepalive), `IAudioClient::Stop` on both streams, MMCSS revert, handles closed, COM released; callback dropped on the caller's thread; idempotent
+- [x] Client wiring: `capture_mode = "loopback"`, and `"auto"` on Windows, build the WASAPI capture and run the existing client runtime; off Windows `"auto"`, `"process_tap"` and `"pipewire_sink"` keep the "not implemented" exit 1; a capture fault makes `run_role` stop the client, print an error naming `client.capture_device`, and exit 1
 
 Tests in CI (windows-latest and ubuntu-latest; no audio endpoints)
-- [ ] Unit tests for the downmix (stereo pass-through, mono, 5.1 back, 5.1 side, 7.1, no mask) and for packet handling (SILENT gives zeros, DISCONTINUITY gives no gap, short and long packets), with the per-packet path inside `assert_no_alloc`
-- [ ] The capture-loop body runs against a fake device behind the trait: steady packets, several packets in one wake, timeout (no callback), device error (fault flag, loop exits, callback handed back), stop flag
-- [ ] Windows only: opening a capture device name that cannot exist returns an error promptly; `client_role_without_a_capture_backend_exits_1` is replaced by per-OS tests that cannot start a real stream (Windows: a config with a nonexistent `capture_device` exits 1 naming `client.capture_device`; Linux: the example still exits 1 naming `client.capture_mode`)
-- [ ] Existing client tests and the skeleton pass
+- [x] Unit tests for the downmix (stereo pass-through, mono, 5.1 back, 5.1 side, 7.1, no mask) and for packet handling (SILENT gives zeros, DISCONTINUITY gives no gap, short and long packets), with the per-packet path inside `assert_no_alloc`
+- [x] The capture-loop body runs against a fake device behind the trait: steady packets, several packets in one wake, timeout (no callback), device error (fault flag, loop exits, callback handed back), stop flag
+- [x] Windows only: opening a capture device name that cannot exist returns an error promptly; `client_role_without_a_capture_backend_exits_1` is replaced by per-OS tests that cannot start a real stream (Windows: a config with a nonexistent `capture_device` exits 1 naming `client.capture_device`; Linux: the example still exits 1 naming `client.capture_mode`)
+- [x] Existing client tests and the skeleton pass
 - [ ] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; all green locally on Windows and in CI on both OSes
 
 Hardware
@@ -46,8 +46,12 @@ Hardware
 - [ ] Report pasted as a note with the docs/hw-report-template.md header (hw:win-c)
 
 Handoff
-- [ ] Story has a `## Changelog` section (user wording, with the limits: no default-device or format change handling, a capture error ends the client, C's own speakers keep playing unless muted)
+- [x] Story has a `## Changelog` section (user wording, with the limits: no default-device or format change handling, a capture error ends the client, C's own speakers keep playing unless muted)
 - [ ] Handoff note: files changed, SAFETY inventory, deviations from SPEC §4.C / §6.2 (rate retry, device change), discovered work filed as stories; c2320d is closed in this story's Done commit
+
+## Changelog
+
+Windows clients can now send their system audio: `capture_mode = "loopback"` (and `"auto"`, the default, on Windows) captures what plays on the render endpoint named by `capture_device` (`"default"` or part of its name), with a silent keepalive stream so capture never stalls when nothing plays. Limits in this release: the endpoint must use a 32-bit float format at a supported rate (more than two channels are downmixed to stereo); a change of default device or of the endpoint's format is not followed; a capture error ends the client with exit code 1; and the local speakers keep playing unless you mute them.
 
 ## [opus-worker] 2026-12-04 14:28 UTC · context
 From 29fca1 (S1 fold into SPEC, 2026-12-04), C's values (9ccfe2, hw:win-c), now in SPEC §6.1/§6.2:
@@ -71,3 +75,56 @@ Gate 1 (Fable), decisions accepted by the human 2026-12-04 (AskUserQuestion in t
 - D9: packet handling: drain to GetNextPacketSize 0 at each wake, one callback per packet; SILENT gives zeros; DATA_DISCONTINUITY is counted only; a timeout sends nothing.
 - D10: a device rate outside SPEC §4.C is an error (exit 1); the 5 s retry is 0.2.1.
 Acceptance rewritten above. Stacked on feature/9e27ae/wasapi-playback (2d26bd8) while PR #88 merges; rebase or merge dev once it lands. c2320d closes in this story's Done commit.
+
+## [opus-worker] 2026-12-05 14:30 UTC · decision
+Worker decisions where the acceptance and D1-D10 left a detail open (the reviewer may revisit):
+- Downmix with more than 2 channels and no channel mask (mask 0): channels 0 and 1 are taken as front left and right and the rest are dropped, matching the render side's output mapping (9e27ae: "no mask" means FL/FR are channels 0 and 1). A mask with fewer bits than channels drops the extra channels. Speakers outside the SPEC Â§4.C formula (FLC, FRC, BC, the top speakers) are dropped like LFE. A 2-channel mix format is passed through whatever its mask.
+- The coefficient is `std::f32::consts::FRAC_1_SQRT_2` (0.70710677) for SPEC's 0.7071 (clippy refuses the literal approximation).
+- Each wake drains at most 256 packets (`MAX_PACKETS_PER_WAKE`), a safety bound against a device that never reports an empty queue; any rest is drained at the next wake. At 10 ms packets a wake drains 1 or 2.
+- The loopback is initialized with a 100 ms buffer (`hnsBufferDuration` = 1 000 000), as the S1 probe measured on A and C (4800 frames on A).
+- The mix format is read and checked on a probe client before the keepalive starts, and read again on the loopback client; if the two differ the open fails (UnsupportedFormat).
+- A keepalive that cannot open is reported as `AudioError::Io` with the text "the silent keepalive render stream (SPEC Â§6.2) failed to open: <cause>", so the client's error names the keepalive.
+- `run_role`'s run loop is factored into a private `run_client(params, capture, stop_flag, err)` so a unit test can drive it with a faulting capture.
+
+## [opus-worker] 2026-12-05 14:30 UTC · handoff
+Code and CI-level work done on feature/534d97/wasapi-loopback (stacked on 9e27ae, 2d26bd8). Story left in_progress.
+
+Files changed
+- `crates/lanmixer-audio/src/win_capture.rs` (was a stub): `WasapiCapture` (`open`, `open_info`, `discontinuities`, `AudioCapture` incl. `is_faulted`), `OpenInfo`, `KeepaliveInfo`, `OPEN_TIMEOUT`; capture thread `lanmixer-wasapi-loopback`, keepalive thread `lanmixer-wasapi-keepalive`; `LoopbackDevice` (CaptureDevice) and `KeepaliveDevice` (RenderDevice); one CI test and three `#[ignore]` hardware tests (`wasapi_hw_loopback_*`).
+- `crates/lanmixer-audio/src/wasapi_core.rs` (no unsafe): `STREAM_RATES`, `classify_capture_format` (+ `CaptureFormatError`), `Downmix` (SPEC Â§4.C), `Packet`, `CaptureDevice`, `Converter` (scratch allocated at open), `capture_wake`, `run_capture_loop`, `MAX_PACKETS_PER_WAKE`; `capture_tests` (12 tests).
+- `crates/lanmixer-audio/src/win_common.rs`: `endpoint_by_id` (new, 1 unsafe block), `activate` and `current_engine_period` made `pub(crate)`.
+- `crates/lanmixer-audio/src/lib.rs`: `AudioCapture::is_faulted` (default false), stop() docs, unsafe-location wording.
+- `crates/lanmixer/src/client/mod.rs`: `Backend`/`capture_backend` (mock; loopback for "loopback" and, on Windows, "auto"; otherwise "not implemented" exit 1), `open_loopback` (logs device, formats, capture_block_frames, keepalive init, MMCSS), `Client::capture_faulted`, private `run_client`; a capture fault prints `error: client.capture_device: capture failed: <error>` and exits 1.
+- `crates/lanmixer/src/client/tests.rs`: `capture_mode_selects_the_backend_per_os`, `a_capture_fault_stops_the_client_with_exit_1_naming_the_device_key`.
+- `crates/lanmixer/tests/config_cli.rs`: `client_role_without_a_capture_backend_exits_1` is now cfg(not(windows)); new cfg(windows) `client_loopback_unknown_device_exits_1_naming_the_key` ("loopback" and "auto").
+- `docs/SPEC.md` Â§2 (file tree, unsafe location), `docs/PLAN.md` Â§6 item 17.
+- No new dependency and no new `windows` feature (IAudioCaptureClient and the loopback flags are in Win32_Media_Audio; HSTRING/PCWSTR in windows::core).
+
+SAFETY inventory (23 new blocks outside tests; clippy `undocumented_unsafe_blocks` is deny and passes)
+win_common.rs (1): `IMMDeviceEnumerator::GetDevice` with an HSTRING that outlives the call.
+win_capture.rs keepalive (10): `SetEventHandle` (event declared before `shared`; struct drops `shared` first), `GetService(IAudioRenderClient)`, `GetBufferSize`, prefill `GetBuffer`/`ReleaseBuffer(SILENT)` on the unstarted stream, `Start`, `Stop`, per wake `GetCurrentPadding`, `GetBuffer(frames)` (pointer unused), `ReleaseBuffer(frames, SILENT)`.
+win_capture.rs loopback (12): `IAudioClient::Initialize(SHARED, LOOPBACK|EVENTCALLBACK, 100 ms, 0, mix format)`, `SetEventHandle` (event declared before the client; struct drops the client first), `GetService(IAudioCaptureClient)`, `GetBufferSize`, `GetDevicePeriod` (fallback only), `Start`, `Stop`, per wake `GetNextPacketSize`, `GetBuffer` (out pointers are live locals, positions not requested), the silent `ReleaseBuffer` on the null/misaligned/overflow error path, `slice::from_raw_parts(p, frames x channels)` (GetBuffer length = frames x nBlockAlign = frames x channels x 4 since the format rule checked block align; non-null and `is_aligned` checked; read-only; not used after the callback returns, before ReleaseBuffer), `ReleaseBuffer(frames)`.
+Tests (2): `Start`/`Stop` in `wasapi_hw_loopback_per_wake_path_does_not_allocate`.
+No `unsafe impl Send/Sync`. lanmixer-dsp and lanmixer-protocol untouched.
+Results ignored on purpose: the silent `ReleaseBuffer` on the capture error path (the error that follows is reported), and the reused `CloseHandle`/`AvRevertMmThreadCharacteristics` in Drop. `IAudioClient::cast::<IAudioClient3>()` failing selects the documented GetDevicePeriod fallback. Every other HRESULT is checked. GetBuffer returning 0 frames (AUDCLNT_S_BUFFER_EMPTY) gives no callback and no ReleaseBuffer.
+
+Order of operations (acceptance 5, 6, 9): capture thread selects the endpoint and checks the mix format on a probe client, then starts the keepalive thread and waits until its stream is started, then initializes the loopback and reads `GetCurrentSharedModeEnginePeriod` (the period sent as capture_block_frames). On exit: loop ends, loopback `Stop`, loopback released, MMCSS reverted, then keepalive stop flag + join (its `Stop`, release, MMCSS revert, CoUninitialize), then the capture thread's CoUninitialize; the callback returns through the join and is dropped on the stopping thread.
+
+Deviations from SPEC Â§4.C / Â§6.2 (all per Gate 1)
+- Â§4.C "retry the capture init every 5 s" on an unsupported rate: not implemented; an unsupported rate (or a non-float32 format) is an open error, exit 1 naming `client.capture_device` (D10; fc1f21, 0.2.1).
+- Â§6.2 default-device change and capture format change: not followed (no IMMNotificationClient, no FormatUpdate); fc1f21. A device error during capture sets the fault flag and the client exits 1.
+- Worker detail decisions (no-mask downmix, 256-packet bound, 100 ms buffer, keepalive error wording) are in the decision note.
+
+Tests (all on A, Windows 11 build 26300, this worktree)
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo test --workspace --release --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` (also `-p lanmixer-audio --document-private-items`), `cargo deny check` (advisories, bans, licenses, sources ok): all green.
+- Not verified locally: the Linux build, clippy and docs (no Linux target installed); CI will show them. Acceptance 15 stays open for CI.
+- Unknown capture device: error in about 7 ms on A, listing the 4 render endpoints.
+
+Hardware on A (hw:win-a, release build; music was probably playing on the default endpoint, so the "nothing playing" condition of acceptance 16 was not controlled)
+- `LANMIXER_HW_DAC="Mesh Card" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture`: 6 passed (3 playback, 3 loopback).
+- Loopback opened "Speakers (Mesh Card)" (default render endpoint), 48000 Hz, 2 ch float32 (EXTENSIBLE, mask 0x3), no downmix, period_frames 336 (= capture_block_frames on A), loopback buffer 4800 frames, MMCSS ok; keepalive IAudioClient3 at the minimum period (336), buffer 738, MMCSS ok.
+- 20 s capture: 2858 callbacks, all exactly 336 frames, 960288 frames (20.006 s), 142-143 packets in every second, max interval between wakes 7.2-7.4 ms, 1 DATA_DISCONTINUITY (the first packet), stop 10-11 ms, second open ok. Open without start then drop: open 15 ms, drop < 1 s. 300 real-device wakes on the test thread allocation-free (100800 frames).
+- Local smoke on A (127.0.0.1, server `output_backend = "wav"`, client `capture_mode = "loopback"`, `capture_device = "default"`, 40 s, music playing): client logged the open line above and `session ended datagrams_sent=40750 send_errors=0 dropped_frames=0`; server telemetry after warm-up (31 lines): underrun, rebuffers, reacquires, pending_overflow, render_faults, wrong_epoch, lost, late, duplicate, timeline_reset, overrun, event_overflow all 0; |fill - target| mean 0.011 ms, max 0.020 ms; delta_ppm 4.6..14.8; no WARN/ERROR; WAV finalized, music at -16..-26 dBFS RMS per second. Ctrl-Break to client then server: both exit 0.
+
+Remaining: acceptance 15 (CI on both OSes), 16 (rerun on A with nothing playing, if the orchestrator wants the condition controlled), 17-19 (human on C), 21 (c2320d closes in the Done commit).
+Discovered work: none filed. Note for the hardware command: `-- --ignored wasapi_hw` also runs the 9e27ae playback tests, which need `LANMIXER_HW_DAC`; `-- --ignored wasapi_hw_loopback` runs only the loopback ones (they use the default endpoint, or `LANMIXER_HW_LOOPBACK`).

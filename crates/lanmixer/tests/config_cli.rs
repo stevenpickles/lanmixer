@@ -147,14 +147,52 @@ fn list_devices_conflicts_with_validate_config() {
     assert_eq!(o.status.code(), Some(2));
 }
 
+/// Off Windows the example's `capture_mode = "auto"` has no capture
+/// backend yet (PipeWire and CoreAudio are later stories): exit 1 naming
+/// `client.capture_mode`.
+#[cfg(not(windows))]
 #[test]
 fn client_role_without_a_capture_backend_exits_1() {
-    // The example uses capture_mode = "auto"; only "mock" exists so far.
     let d = scratch("runtime");
     let c = example("client.example.toml");
     let o = run(&d, &["--config", c.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     assert!(err(&o).contains("client.capture_mode"), "{}", err(&o));
+}
+
+/// On Windows `capture_mode = "loopback"` (and `"auto"`) opens WASAPI
+/// loopback on `client.capture_device`; a name no endpoint has exits 1
+/// promptly naming `client.capture_device` (story 534d97; also on runners
+/// without an audio service). Only the read-only endpoint enumeration
+/// runs: no stream is started.
+#[cfg(windows)]
+#[test]
+fn client_loopback_unknown_device_exits_1_naming_the_key() {
+    let d = scratch("loopback_unknown");
+    for mode in ["loopback", "auto"] {
+        let f = d.join(format!("client-{mode}.toml"));
+        let text = format!(
+            "role = \"client\"
+[network]
+bind_ip = \"127.0.0.1\"
+server_addr = \"127.0.0.1:{}\"
+[client]
+name = \"c\"
+capture_mode = \"{mode}\"
+capture_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"
+",
+            free_port(false),
+        );
+        std::fs::write(&f, text).unwrap();
+        let t = std::time::Instant::now();
+        let o = run(&d, &["--config", f.to_str().unwrap()]);
+        let took = t.elapsed();
+        let e = err(&o);
+        assert_eq!(o.status.code(), Some(1), "{mode}: {e}");
+        assert!(e.contains("error: client.capture_device: "), "{mode}: {e}");
+        assert!(!e.contains("not implemented"), "{mode}: {e}");
+        assert!(took < std::time::Duration::from_secs(15), "took {took:?}");
+    }
 }
 
 #[test]
