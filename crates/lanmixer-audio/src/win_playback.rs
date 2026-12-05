@@ -346,14 +346,15 @@ fn open_stream(request: &str) -> Result<(RenderStream, OpenInfo), AudioError> {
             .map(|_| ())
             .map_err(|e| AudioError::UnsupportedFormat(e.to_string()))
     };
+    let event = Event::new()?;
     let shared = init_shared_event(&endpoint.device, 0, &check)?;
     let raw = shared.format.raw();
     let format =
         classify_render_format(&raw).map_err(|e| AudioError::UnsupportedFormat(e.to_string()))?;
-    let event = Event::new()?;
     // SAFETY: live, initialized event-driven client; the handle stays
-    // valid until the client is released (RenderStream drops `shared`
-    // before `event`).
+    // valid until the client is released: `event` is declared before
+    // `shared` (error paths drop `shared` first) and RenderStream drops
+    // `shared` before `event`.
     unsafe { shared.client.SetEventHandle(event.handle()) }.ctx("IAudioClient::SetEventHandle")?;
     // SAFETY: live, initialized client; GetService returns a new
     // reference-counted interface.

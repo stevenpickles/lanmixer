@@ -237,8 +237,8 @@ lanmixer/
             └── analysis.rs       # windowed FFT, THD+N, tone generators, alias measurement
 ```
 
-Lint and safety rules for each crate are in PLAN §4. `unsafe` code lives
-only in `lanmixer-audio`: setting FTZ/DAZ (§5.2) with `core::arch::asm!`
+Lint and safety rules for each crate are in PLAN §4. In shipping crates,
+`unsafe` code lives only in `lanmixer-audio`: setting FTZ/DAZ (§5.2) with `core::arch::asm!`
 in `denormals`, called by the render host's callback wrapper at the top of
 every device callback (§5.2), and the WASAPI/COM FFI of the Windows
 backends in `win_common` and `win_playback` (story `9e27ae`).

@@ -1,12 +1,12 @@
 ---
 title: "WASAPI playback to USB DAC with MMCSS"
-status: "in_progress"
-rank: 10
+status: "done"
+rank: 20
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-05T14:00:47Z"
+updated_at: "2026-12-05T14:06:57Z"
 ---
 ## Requirements
 
@@ -39,7 +39,7 @@ Tests in CI (windows-latest and ubuntu-latest; no audio endpoints)
 - [x] The render-loop body runs against a fake device behind a small trait: normal wakes, timeout, zero space (no callback), device error (fault flag set, loop exits, callback handed back, no further callback), stop flag; the per-wake path runs inside `lanmixer_testkit::no_alloc::assert_no_alloc`
 - [x] Windows only: opening a device name that cannot exist returns an error promptly (no hang, no panic), whether or not the runner has an audio service; a server run with that name exits 1 and stderr names `server.output_device`
 - [x] Existing tests still pass unchanged in meaning (`server_example_platform_dependent`, render_host, server_runtime, skeleton)
-- [ ] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; all green locally on Windows and in CI on both OSes
+- [x] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; all green locally on Windows and in CI on both OSes
 
 Hardware (hw:win-a; the orchestrator runs it, the human listens)
 - [x] `#[ignore]` hardware tests in lanmixer-audio pass on A (`cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`): open the DAC by name and the default endpoint, render 5 s of silence, callbacks arrive at the reported period, timestamps non-decreasing, the per-wake path (real device, driven on the test thread) is clean under `assert_no_alloc`, `stop` returns and a second open succeeds
@@ -211,3 +211,9 @@ Hardware phase complete (addendum to the 2026-12-04 handoff, which still holds f
 - Open: item 17 (CI green on ubuntu-latest and windows-latest; the Linux and macOS builds were not compiled locally).
 - Discovered work filed: c59652 (release 0.2.1, ready, blocked by 9e27ae): investigate the common-mode fill excursion seen at 13:40:00 UTC in the smoke.
 - Note for smoke tooling: processes started from a console-less background shell ignore a generated Ctrl-C (the console's Ctrl-C is disabled for them); a Ctrl-Break event reaches the same ctrlc handler and gave a clean exit 0. A real console Ctrl-C was checked by the human.
+
+## [claude] 2026-12-05 14:06 UTC · decision
+Gate 2 (Fable) on PR #88 at f032827: APPROVE, no blockers. Orchestrator decisions (2026-12-05; the human may revisit):
+- Applied in the Done commit: (1) should-fix, `open_stream` declares `event` before `shared` so error paths release the client before closing the handle (SAFETY comment updated); (2) nit, `take_pwstr` rejects a null PWSTR with E_POINTER before reading; (3) nit, SPEC §2 says "In shipping crates, `unsafe` code lives only in `lanmixer-audio`". Also fixed the CI `cargo doc` failure on Linux: the module doc in `server/runtime.rs` linked to the Windows-only `WasapiPlayback`; it is now plain code text.
+- No hardware rerun: the change reorders two locals on the open path and adds a null check; the render loop and host loop are unchanged since the smoke on 23b8db6 (Fable recommendation).
+- Finding 4 (any GetDefaultAudioEndpoint failure reads as "no default endpoint") and the host thread blocking for each 1 s reopen attempt (about 66 ms on A, worst case OPEN_TIMEOUT 10 s) go to 06af49 as context, no new story.

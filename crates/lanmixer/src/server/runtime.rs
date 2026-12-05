@@ -20,7 +20,7 @@
 //!
 //! `output_backend = "wav"` opens the WAV sink (`server.wav.path`);
 //! `"wasapi"` (Windows only) opens `server.output_device` with
-//! [`WasapiPlayback`](lanmixer_audio::win_playback::WasapiPlayback) and
+//! `lanmixer_audio::win_playback::WasapiPlayback` and
 //! logs what it opened (device, format, period, buffer, MMCSS). A device
 //! error ends that stream's render loop and sets its fault flag
 //! ([`AudioPlayback::is_faulted`]); the host loop polls it every tick

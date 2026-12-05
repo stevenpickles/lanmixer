@@ -295,9 +295,16 @@ impl Drop for MixFormat {
 
 /// Reads a COM task-allocated wide string and frees it.
 fn take_pwstr(p: PWSTR, call: &'static str) -> Result<String, OsError> {
-    // SAFETY: `p` is a non-null, NUL-terminated UTF-16 string that a COM
-    // call just returned for us to own. It is read once, then freed exactly
-    // once with the task allocator that allocated it.
+    if p.is_null() {
+        return Err(OsError {
+            call,
+            code: windows::Win32::Foundation::E_POINTER.0,
+        });
+    }
+    // SAFETY: `p` is non-null (checked above) and is a NUL-terminated
+    // UTF-16 string that a COM call just returned for us to own. It is
+    // read once, then freed exactly once with the task allocator that
+    // allocated it.
     unsafe {
         let s = p.to_string();
         CoTaskMemFree(Some(p.0.cast_const().cast()));
