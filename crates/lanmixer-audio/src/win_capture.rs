@@ -92,9 +92,10 @@ use crate::{
     AudioCapture, AudioError, BlockInfo, CaptureCallback, DeviceInfo, StreamFormat, monotonic_ns,
 };
 
-/// Longest wait in [`WasapiCapture::open`] for the backend threads to open
-/// the keepalive and the loopback. A thread that takes longer is left to
-/// finish on its own; it releases everything when it finds `open` gone.
+/// Longest wait for one backend thread to open its stream: the capture
+/// thread waits this long for the keepalive, and [`WasapiCapture::open`]
+/// waits twice this long for both. A thread that takes longer is left to
+/// finish on its own; it releases everything when it finds its opener gone.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Name of the capture thread.
@@ -221,7 +222,7 @@ impl WasapiCapture {
     /// Opens loopback capture on the render endpoint `device` (`"default"`
     /// or a friendly name), stopped, with the keepalive running. Blocks
     /// until both backend threads have opened their streams, at most about
-    /// [`OPEN_TIMEOUT`].
+    /// twice [`OPEN_TIMEOUT`].
     ///
     /// # Errors
     ///

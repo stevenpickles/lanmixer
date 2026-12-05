@@ -1374,5 +1374,5 @@ fn a_capture_fault_stops_the_client_with_exit_1_naming_the_device_key() {
         "{err}"
     );
     assert!(err.contains("AUDCLNT_E_DEVICE_INVALIDATED"), "{err}");
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
 }

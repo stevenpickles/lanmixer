@@ -1694,6 +1694,17 @@ mod capture_tests {
     }
 
     #[test]
+    fn downmix_drops_speakers_outside_the_spec_formula() {
+        // 6.1 (FL FR FC LFE BL BR BC, mask 0x13F): BC is outside the SPEC
+        // §4.C formula and is dropped like LFE.
+        let v = [1.0, 2.0, 4.0, 100.0, 8.0, 16.0, 50.0];
+        close(
+            downmix_frame(7, 0x13F, &v),
+            [1.0 + K * 4.0 + K * 8.0, 2.0 + K * 4.0 + K * 16.0],
+        );
+    }
+
+    #[test]
     fn silent_packet_gives_zeros_without_reading_data() {
         let mut conv = Converter::new(Downmix::new(2, 0x3), 480);
         let mut sink = Sink::new();
@@ -1966,6 +1977,23 @@ mod capture_tests {
         let silent = &sink.got()[2880..2880 + 672];
         assert!(silent.iter().all(|&s| s == 0.0));
         assert_eq!(sink.got()[0..4], [0.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_wake_drains_at_most_max_packets_and_the_next_wake_takes_the_rest() {
+        static MANY: [(u32, bool, bool); 300] = [(1, false, false); 300];
+        let mut dev = Fake::new(&[Step::Packets(&MANY), Step::Packets(&[])]);
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 2048);
+        let disc = AtomicU64::new(0);
+        let mut calls = 0u32;
+        let mut cb = |_: &[f32], _: &BlockInfo| calls += 1;
+        let mut now = || 1u64;
+        let w = capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb).unwrap();
+        assert_eq!(u64::from(w.packets), u64::from(MAX_PACKETS_PER_WAKE));
+        assert_eq!(w.frames, u64::from(MAX_PACKETS_PER_WAKE));
+        let w = capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb).unwrap();
+        assert_eq!((w.packets, w.frames), (300 - MAX_PACKETS_PER_WAKE, 44));
+        assert_eq!(calls, 300, "nothing lost, nothing duplicated");
     }
 
     #[test]
