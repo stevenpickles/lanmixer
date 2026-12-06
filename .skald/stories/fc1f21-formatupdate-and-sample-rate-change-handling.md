@@ -1,11 +1,12 @@
 ---
 title: "FormatUpdate: client capture re-init and rate change"
-status: "ready"
-rank: 330
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T23:37:09Z"
+updated_at: "2026-12-06T23:38:39Z"
 ---
 ## Requirements
 
