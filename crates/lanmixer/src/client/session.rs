@@ -404,8 +404,8 @@ fn run_session(
         udp_port = w.udp_port,
         server_sample_rate = w.server_sample_rate,
         heartbeat_interval_ms = w.heartbeat_interval_ms,
-        sender_priority = priority.map_or("failed", Priority::label),
-        dscp_ef = dscp_tcp.and(dscp_udp).label(),
+        sender_priority = %priority.map_or("failed", Priority::label),
+        dscp_ef = %dscp_tcp.and(dscp_udp).label(),
         "session started"
     );
     match priority {

@@ -624,8 +624,8 @@ impl Server {
             control = %control_addr,
             audio = %audio_addr,
             fs_out = fs,
-            net_priority,
-            dscp_ef = dscp_tcp.and(dscp_udp).label(),
+            net_priority = %net_priority,
+            dscp_ef = %dscp_tcp.and(dscp_udp).label(),
             "server listening"
         );
         if cfg.mdns_enabled {
