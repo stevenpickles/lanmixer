@@ -4,8 +4,9 @@ status: "done"
 rank: 60
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "owner:human", "release:0.2.0"]
 blocked_by: ["534d97", "9e27ae", "c11f29"]
+released: "0.2.0"
 created_at: "2026-12-04T15:57:17Z"
-updated_at: "2026-12-06T17:50:02Z"
+updated_at: "2026-12-06T18:28:00Z"
 ---
 ## Requirements
 

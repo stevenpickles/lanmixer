@@ -2,10 +2,10 @@
 title: "Hold before the first lock on an unseeded session: underrun and 2000 ppm excursion"
 status: "backlog"
 rank: 330
-tags: ["epic:m2-windows"]
+tags: ["epic:m2-windows", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-06T15:52:05Z"
+updated_at: "2026-12-06T18:38:08Z"
 ---
 ## Requirements
 

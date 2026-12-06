@@ -5,8 +5,9 @@ rank: 60
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.0"]
 blocked_by: []
 assignee: "sonnet-worker"
+released: "0.2.0"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-06T18:12:25Z"
+updated_at: "2026-12-06T18:28:00Z"
 ---
 ## Requirements
 
