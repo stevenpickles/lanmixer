@@ -12,7 +12,8 @@
 //!   ping, backoff ([`session`]). Starts one sender per session and gets the
 //!   ring consumer back when it joins it.
 //! * **Sender thread** (`lanmixer-sender`, one per session): drains the
-//!   ring, packetizes, sends UDP ([`sender`]).
+//!   ring, packetizes, sends UDP ([`sender`]); elevated priority (Windows:
+//!   MMCSS "Pro Audio"), reported to the session thread.
 //!
 //! # API
 //!
@@ -44,6 +45,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use lanmixer_audio::mock::{MockCapture, MockCaptureParams, Pacing};
+use lanmixer_audio::thread_priority::Priority;
 use lanmixer_audio::{AudioCapture, AudioError, monotonic_ns};
 use lanmixer_protocol::control::{ClientHello, Os, PROTOCOL_VERSION};
 use lanmixer_protocol::packet::Packetizer;
@@ -78,6 +80,10 @@ pub struct ClientStats {
     /// The session thread hit a fatal error (a thread could not be
     /// spawned) and exited: the client no longer connects or streams.
     pub session_fatal: AtomicBool,
+    /// The latest sender thread's priority outcome,
+    /// [`Priority::to_bits`] (0: no session yet, or no report). Written by
+    /// the session thread.
+    pub sender_priority: AtomicU64,
 }
 
 /// A copy of [`ClientStats`] at one instant.
@@ -103,6 +109,8 @@ pub struct ClientStatsSnapshot {
     pub pongs: u64,
     /// See [`ClientStats::session_fatal`].
     pub session_fatal: bool,
+    /// See [`ClientStats::sender_priority`]: the latest outcome.
+    pub sender_priority: Option<Priority>,
 }
 
 impl ClientStats {
@@ -120,6 +128,7 @@ impl ClientStats {
             sessions: r(&self.sessions),
             pongs: r(&self.pongs),
             session_fatal: self.session_fatal.load(Ordering::Acquire),
+            sender_priority: Priority::from_bits(self.sender_priority.load(Ordering::Relaxed)),
         }
     }
 }
@@ -137,6 +146,9 @@ pub struct ClientParams {
     pub packet_duration_ms: u8,
     /// `client.reconnect_backoff_ms`.
     pub reconnect_backoff_ms: u32,
+    /// `network.dscp_ef`: mark the control and audio sockets
+    /// ([`crate::dscp`]).
+    pub dscp_ef: bool,
     /// `client_uuid` override. `None` (the CLI) draws a random v4 UUID at
     /// [`Client::start`]; tests running several clients in one process
     /// can pass distinct values or reuse one to exercise `replaced`.
@@ -171,6 +183,7 @@ impl ClientParams {
                 1
             },
             reconnect_backoff_ms: client.reconnect_backoff_ms,
+            dscp_ef: network.dscp_ef,
             client_uuid: None,
         })
     }
@@ -274,6 +287,7 @@ impl Client {
             server: params.server,
             hello,
             reconnect_backoff_ms: params.reconnect_backoff_ms,
+            dscp_ef: params.dscp_ef,
             sender_safety_park: safety_park,
         };
         let stats = Arc::new(ClientStats::default());

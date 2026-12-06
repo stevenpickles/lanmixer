@@ -12,6 +12,9 @@
 //! * [`StreamFormat`], [`BlockInfo`] and [`AudioError`].
 //! * [`denormals`]: FTZ/DAZ for the render callback (SPEC §5.2), with
 //!   `asm!`.
+//! * [`thread_priority`]: elevated priority for the latency-path threads
+//!   outside this crate (the server's network thread, the client's
+//!   sender), without `unsafe` in the caller.
 //!
 //! `unsafe` code lives in [`denormals`] and in the Windows FFI modules: the
 //! private `win_common` (COM, events, MMCSS, endpoints, shared-mode
@@ -115,6 +118,7 @@ use std::time::Instant;
 
 pub mod denormals;
 pub mod mock;
+pub mod thread_priority;
 
 #[cfg(target_os = "linux")]
 pub mod linux_capture;

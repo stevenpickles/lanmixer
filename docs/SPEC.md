@@ -215,6 +215,8 @@ lanmixer/
     │       ├── denormals.rs      # FTZ/DAZ for the calling thread (§5.2)
     │       ├── mock.rs           # seeded oscillator, drift/jitter, virtual clock,
     │       │                     # WAV-file playback sink (§3.6)
+    │       ├── thread_priority.rs# all OSes, no unsafe: elevate the calling thread
+    │       │                     # (Windows: MMCSS "Pro Audio"), guard reverts (§5.1)
     │       ├── wasapi_core.rs    # all OSes, no unsafe: WASAPI format rules, endpoint
     │       │                     # matching, capture downmix (§4.C), render and
     │       │                     # capture loops over device traits (§6.1, §6.2)
@@ -228,8 +230,9 @@ lanmixer/
     ├── lanmixer/                 # lib + bin
     │   ├── src/
     │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
-    │   │   ├── lib.rs            # declares config, server, client
+    │   │   ├── lib.rs            # declares config, dscp, server, client
     │   │   ├── config.rs         # TOML schema + validation (§3)
+    │   │   ├── dscp.rs           # DSCP EF marking of the control and audio sockets (§4.D)
     │   │   ├── server/
     │   │   │   ├── mod.rs        # declares the server modules
     │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
@@ -1020,11 +1023,23 @@ every 5 s without connecting.
   `dscp_ef = true`. This is best effort. **Windows ignores `IP_TOS`
   without a QoS policy** (Group Policy "Policy-based QoS"), which the
   user documentation states. A failure to set the option is logged once
-  at `warn` and is never fatal.
+  per process at `warn` (one latch for all sockets) and is never fatal.
+  Marked sockets: the server's TCP listener and UDP socket (before
+  `bind`), every accepted control stream (marked explicitly, not left to
+  inheritance from the listener), and the client's TCP control socket
+  (before `connect`, so the SYN carries it) and UDP audio socket. The
+  server's wake socket is local only and is not marked. With
+  `dscp_ef = false` the option is not touched. The server's
+  `server listening` line and the client's `session started` line carry
+  `dscp_ef=on|off|failed`; `on` means the option call succeeded, not that
+  the wire carries the mark.
 * Server UDP socket: bound to `bind_ip:audio_port`. It SHOULD request
   `SO_RCVBUF` ≥ 1 MiB. One **network receive thread** serves all slots.
   It is in the latency path and runs at elevated priority (Windows: MMCSS
-  task "Pro Audio"; failure is logged and not fatal). It uses a blocking
+  task "Pro Audio"; failure is logged and not fatal). The thread never
+  logs: it elevates itself before its loop and hands the outcome to the
+  host thread, which logs it on the `server listening` line
+  (`net_priority=ok|unsupported|failed`, a failure also as one `warn`). It uses a blocking
   receive without a timeout (on Windows a receive timeout can lose data).
   The server sends a wake datagram to the socket every **5 ms**, so the
   thread services stall timers and slot commands even when no traffic
@@ -1081,7 +1096,11 @@ capture event loops on clients, and the client sender thread. On them:
 * Thread priority: Windows audio threads register with MMCSS
   `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
   Other platforms use the audio API's own real-time thread where it has
-  one.
+  one. The server's network receive thread and the client's sender thread
+  are not audio-API threads: they elevate themselves through
+  `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). A
+  failure is logged and not fatal. On Linux and macOS this is
+  unsupported until stories 907c1a and 7fcbfa.
 * The no-alloc harness (`lanmixer-testkit::no_alloc`) MUST cover the codec,
   ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
   paths. Review still checks for locks and syscalls, which the harness
@@ -3367,9 +3386,14 @@ counter and gauge above under its name.
   the callback), then wakes the sender without blocking.
 * If the ring is full, the callback drops frames and adds the count to an
   atomic. The sender applies the §4.B.4 discontinuity rules.
-* The **sender thread** runs at elevated priority. It drains all available
-  frames as one block, applies the packetizer (§4.B.6), and sends with
-  `sendto` to `<server control IP>:udp_port`.
+* The **sender thread** runs at elevated priority (Windows: MMCSS "Pro
+  Audio" through `lanmixer_audio::thread_priority`, set once per session
+  before the loop; other OSes unsupported until 907c1a and 7fcbfa). It
+  hands the outcome to the session thread, which logs it on the
+  `session started` line (`sender_priority=ok|unsupported|failed`); a
+  failure is a `warn` once per process and is not fatal. It drains all
+  available frames as one block, applies the packetizer (§4.B.6), and
+  sends with `sendto` to `<server control IP>:udp_port`.
 * **Wake on capture.** The sender MUST be woken by the capture path (the
   non-blocking wake above) and send as soon as it wakes. A bounded wait
   with a timeout is allowed as a safety net. Timed polling is not enough,

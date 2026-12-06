@@ -852,6 +852,7 @@ fn start_client(server: &FakeServer, backoff_ms: u32) -> Client {
         name: "win-c".to_owned(),
         packet_duration_ms: 1,
         reconnect_backoff_ms: backoff_ms,
+        dscp_ef: false,
         client_uuid: None,
     };
     Client::start(params, mock_capture()).expect("client start")
@@ -1211,6 +1212,7 @@ fn sender_is_woken_by_capture_not_by_its_safety_timeout() {
         name: "win-c".to_owned(),
         packet_duration_ms: 1,
         reconnect_backoff_ms: 100,
+        dscp_ef: false,
         client_uuid: None,
     };
     // A 60 s safety park: audio flows only if the capture callback unparks
@@ -1357,6 +1359,7 @@ fn a_capture_fault_stops_the_client_with_exit_1_naming_the_device_key() {
         name: "fault".to_owned(),
         packet_duration_ms: 1,
         reconnect_backoff_ms: 100,
+        dscp_ef: false,
         client_uuid: None,
     };
     let mut err = Vec::new();
@@ -1375,4 +1378,56 @@ fn a_capture_fault_stops_the_client_with_exit_1_naming_the_device_key() {
     );
     assert!(err.contains("AUDCLNT_E_DEVICE_INVALIDATED"), "{err}");
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}
+
+/// Story 1655a2 R3: the sender's priority outcome reaches the stats in
+/// every session, not only the first.
+#[test]
+fn sender_priority_is_reported() {
+    use lanmixer_audio::thread_priority::Priority;
+
+    fn check(p: Option<Priority>) {
+        let p = p.expect("the sender reported its priority");
+        if cfg!(windows) {
+            // CI runners may have no MMCSS service (Gate 1 decision D3).
+            assert!(
+                matches!(p, Priority::Elevated | Priority::Failed(_)),
+                "{p:?}"
+            );
+        } else {
+            assert_eq!(p, Priority::Unsupported);
+        }
+    }
+
+    fn wait_reported(client: &Client, sessions: u64) -> Option<Priority> {
+        let t = Instant::now();
+        loop {
+            let s = client.stats();
+            if s.sessions >= sessions && s.sender_priority.is_some() {
+                return s.sender_priority;
+            }
+            assert!(t.elapsed() < Duration::from_secs(3), "no report: {s:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    let server = FakeServer::new();
+    let client = start_client(&server, 100);
+    assert_eq!(client.stats().sender_priority, None);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 1000);
+    check(wait_reported(&client, 1));
+    conn.goodbye(GoodbyeReason::Replaced);
+    drop(conn);
+
+    let mut conn = server.accept(Duration::from_secs(3)).expect("reconnect");
+    let _ = conn.hello();
+    // Clear the first session's report: the second must write its own.
+    client.stats.sender_priority.store(0, Ordering::Relaxed);
+    conn.welcome(server.udp_port(), 1000);
+    check(wait_reported(&client, 2));
+    assert_eq!(client.stats().sessions, 2);
+    drop(conn);
+    client.stop().expect("stop");
 }
