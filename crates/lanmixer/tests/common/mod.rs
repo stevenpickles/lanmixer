@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use lanmixer_audio::mock::{DriverDelays, WorstDelay};
+
 pub const FS: u32 = 48_000;
 
 pub fn scratch(name: &str) -> PathBuf {
@@ -38,7 +40,8 @@ pub fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<
 }
 
 /// A sleep that ends this much late is a host stall, which allows one retry
-/// of a missed gate (the rule of 9e8f77).
+/// of a missed gate (the rule of 9e8f77). The same bound applies to the WAV
+/// driver's own sleeps and file writes ([`host_stall`], story 8e80f2).
 pub const STALL: Duration = Duration::from_millis(20);
 
 /// A sleep that ends this much late (one WAV block) may break the audio.
@@ -49,7 +52,9 @@ pub const BREAKING_STALL: Duration = Duration::from_millis(10);
 /// number of overshoots of [`BREAKING_STALL`] or more, and prints those (the
 /// ms since the start at which each ended). It observes nothing of the
 /// server, so no server defect can make it report a stall (short of one that
-/// hogs the CPUs).
+/// hogs the CPUs). By the same token it cannot see a stall of one server
+/// thread alone, such as the WAV driver's blocked file write (story 8e80f2);
+/// [`host_stall`] adds the driver's own record for that.
 pub fn monitor_stalls(stop: &AtomicBool) -> (Duration, usize) {
     const NAP: Duration = Duration::from_millis(2);
     let start = Instant::now();
@@ -117,4 +122,63 @@ pub fn rms(x: &[f32]) -> f64 {
 /// The RMS of each 10 ms window of `x`.
 pub fn levels(x: &[f32]) -> Vec<f64> {
     x.as_chunks::<WIN>().0.iter().map(|w| rms(w)).collect()
+}
+
+/// `d` as "N ms, ending T s into the attempt" (`start_ns` is the attempt's
+/// start on the `monotonic_ns` clock).
+fn delay_text(d: WorstDelay, start_ns: u64) -> String {
+    let at = d.at_ns.saturating_sub(start_ns) as f64 * 1e-9;
+    format!(
+        "{:.1} ms ending {at:.1} s in",
+        d.duration.as_secs_f64() * 1e3
+    )
+}
+
+/// The WAV driver's whole delay record, for the log: which part of its
+/// thread's time was long, and when.
+pub fn driver_text(driver: Option<DriverDelays>, start_ns: u64) -> String {
+    match driver {
+        None => "no WAV driver record".to_owned(),
+        Some(d) => format!(
+            "WAV driver: worst wake-up overshoot {}, longest render callback {}, longest file write {}",
+            delay_text(d.wake, start_ns),
+            delay_text(d.callback, start_ns),
+            delay_text(d.output, start_ns)
+        ),
+    }
+}
+
+/// The evidence of a host stall of [`STALL`] or more during an attempt, if
+/// there was one: the 2 ms monitor's worst overshoot ([`monitor_stalls`]),
+/// or the server's WAV driver thread waking that late from one of its own
+/// sleeps or spending that long in one file write (render side). Neither
+/// part is code under test: the monitor observes nothing of the server, and
+/// the driver's sleep and write are the host's scheduling and file I/O. The
+/// driver's render callback, which is the server's code, is never evidence.
+/// A server defect can produce this evidence only by starving a whole CPU
+/// (as before) or by slowing the disk; see story 8e80f2.
+pub fn host_stall(
+    monitor: Duration,
+    driver: Option<DriverDelays>,
+    start_ns: u64,
+) -> Option<String> {
+    let d = driver.unwrap_or_default();
+    let render = |what: &str, w: WorstDelay| {
+        (w.duration >= STALL).then(|| {
+            format!(
+                "render-side stall: a WAV driver {what} {}",
+                delay_text(w, start_ns)
+            )
+        })
+    };
+    let all: Vec<String> = [
+        render("file write took", d.output),
+        render("sleep overran by", d.wake),
+        (monitor >= STALL)
+            .then(|| format!("host stall: a 2 ms monitor sleep overran by {monitor:?}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
