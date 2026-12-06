@@ -1,12 +1,12 @@
 ---
 title: "--list-devices on Windows"
-status: "review"
+status: "done"
 rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: ["9e8f77"]
 assignee: "sonnet-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T20:42:20Z"
+updated_at: "2026-12-06T20:49:07Z"
 ---
 ## Requirements
 
@@ -167,3 +167,10 @@ Probe: Sonic mix 48000/2/32 F32, GetSharedModeEnginePeriod 480/1/128/480; Realte
 Acc 6 (hw:win-a): a temporary example (not committed) rendered a 440 Hz tone at -30 dBFS on Realtek for 25 s (period_frames 480, buffer 1056). Server and client listings (exit 0) and an S1 probe `list` ran during it. Callbacks stayed at 100 per second throughout (2502 in 25 s), `faulted false` before and after stop, GetCurrentSharedModeEnginePeriod 480 frames during. Stream not stopped, period unchanged.
 
 Unmet / notes: CI (windows-latest, ubuntu-latest) not run. The Windows CLI test accepts exit 1 + `error:` for no audio service. Merge note: only the helper block in `win_common.rs` (around init_shared_event) and one new function next to `current_engine_period` changed, for conflict with 06af49.
+
+## [claude] 2026-12-06 20:48 UTC · decision
+Human decision (2026-12-06, AskUserQuestion): the Mesh Card is not present on A this week; the A checks run on "Speakers (Realtek(R) Audio)" instead. Acceptance 5 was therefore met with the Realtek line, not the DAC line; a Mesh Card re-check of `--list-devices` on A is added to 7793e1 beside the C check.
+
+## [fable] 2026-12-06 20:48 UTC · decision
+Gate 2 (Fable) on PR #98 at 67775a4: APPROVE, no blocking findings; CI green on all checks. Reviewer re-ran fmt, clippy, doc, lanmixer-audio tests (44 passed) and config_cli (18), and `--list-devices` with both examples on A (Realtek and Sonic Studio Virtual Mixer listed, ids equal to Get-PnpDevice). `unsafe` audit: one new block (GetDevicePeriod) sound; COM apartment released after all interfaces; no Initialize on the listing path. Merge-tree with PR #97 clean.
+Non-blocking findings (filed as one triage story): literal line breaks in string literals (format_listing, config_cli tests); acceptance 5 met on Realtek (decision note recorded); Windows CLI test asserts only the heading; IAudioClient3 activation error discarded for any failure; repeated mix-format error on the period line; SPEC §3.1 "fewer" vs code "differ"; unused client match-arm value; RawFormat/Extensible now public.
