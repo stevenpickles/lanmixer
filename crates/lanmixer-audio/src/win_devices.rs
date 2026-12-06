@@ -32,7 +32,9 @@ fn text(e: OsError) -> String {
 pub fn list_render_endpoints() -> Result<Vec<EndpointInfo>, AudioError> {
     let _com = ComApartment::init_mta()?;
     let en = device_enumerator()?;
-    let all = active_endpoints(&en, eRender)?;
+    // A listing tolerates a failed default lookup: it only leaves no
+    // endpoint marked (06af49 R3 applies to `output_device = "default"`).
+    let all = active_endpoints(&en, eRender, false)?;
     Ok(all.iter().map(describe).collect())
 }
 

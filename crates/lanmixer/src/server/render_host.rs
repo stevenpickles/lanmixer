@@ -11,7 +11,7 @@
 //!   `Box<Mixer>`.
 //! * [`RenderHost::device_lost`] when the owner detects loss (a stream
 //!   fault, [`RenderHost::is_faulted`]; notification-based detection is
-//!   story 06af49): the stream is stopped, the `Mixer` comes back over the
+//!   story e89c32): the stream is stopped, the `Mixer` comes back over the
 //!   hand-off channel, and [`Mixer::on_device_lost`] runs.
 //! * [`RenderHost::service`] every 10 ms while there is no device, and a
 //!   new [`RenderHost::open`] about every 1 s (the owner's timers).

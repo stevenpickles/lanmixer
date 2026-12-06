@@ -5,7 +5,7 @@
 //!
 //! | Thread | Owns | Period |
 //! | :--- | :--- | :--- |
-//! | host (the caller of [`Server::run`]; `main` in the CLI) | [`RenderHost`]: open, 10 ms service passes and the 1 s reopen while no device is open, device loss, shutdown | 10 ms |
+//! | host (the caller of [`Server::run`]; `main` in the CLI) | [`RenderHost`]: open, 10 ms service passes and the 1 s reopen attempts (begun and polled, never waited for) while no device is open, device loss, shutdown | 10 ms |
 //! | `lanmixer-control` | the TCP listener and connections, [`SessionManager`] over [`MixerState`], the slot polls, the 1 Hz telemetry summary | 5 ms tick |
 //! | `lanmixer-net` | the UDP socket, every slot's ingest, arrival clock and ingest telemetry publisher, the global drop counters; elevated priority (`lanmixer_audio::thread_priority`, Windows: MMCSS "Pro Audio") | blocking receive; poll pass at most every 5 ms |
 //! | `lanmixer-wake` | the socket that wakes the network thread's receive ([`net::Waker`]) | 5 ms |
@@ -34,7 +34,23 @@
 //! ([`AudioPlayback::is_faulted`]); the host loop polls it every tick
 //! like a [`ServerHandle::report_device_lost`] request: the device is
 //! closed (the stream's error is logged), the no-device service loop
-//! runs, and the device is reopened every 1 s (SPEC §6.1, story 9e27ae).
+//! runs, and the device is reopened (SPEC §6.1, stories 9e27ae and
+//! 06af49).
+//!
+//! A reopen does not pause the service loop (06af49): the device factory
+//! only begins an open (for WASAPI, `WasapiPlayback::begin_open` spawns
+//! the backend thread), and the host polls it once per tick without
+//! blocking. At most one attempt is pending; the next one begins when none
+//! is pending and [`REOPEN_PERIOD`] (1 s) has passed since the previous one
+//! began; the first begins 1 s after the loss. A WASAPI attempt resolves
+//! within its 10 s open timeout. At stop, a pending attempt is dropped
+//! without waiting (its thread releases what it opened). Only the startup
+//! open waits for the result.
+//!
+//! A failed reopen is logged when its message differs from the previous
+//! attempt's, else at most once per [`REOPEN_LOG_INTERVAL`] (60 s), with the
+//! number of attempts since the last line; "output device reopened" gives
+//! the failed attempts and how long the device was away.
 //!
 //! # Startup ([`Server::bind`])
 //!
@@ -99,8 +115,12 @@ use crate::dscp::{self, Dscp};
 
 /// Host tick: a service pass while no device is open.
 pub const HOST_TICK: Duration = Duration::from_millis(10);
-/// Reopen period while no device is open (SPEC §6.1).
+/// Reopen period while no device is open (SPEC §6.1): the least time
+/// between the begin of two attempts.
 pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
+/// A repeated reopen failure (same message) is logged at most this often
+/// (module docs, "Output device").
+pub const REOPEN_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// When the start-up wake check runs: at the first host tick at least this
 /// long after [`Server::run`] began (module docs, "Wake check").
 pub const WAKE_CHECK_AFTER: Duration = Duration::from_millis(100);
@@ -252,7 +272,7 @@ struct Shared {
     wake_done: AtomicBool,
     /// The open device's rate, 0 while none is open.
     fs_out: Arc<AtomicU32>,
-    /// The device-loss request (loss detection, 06af49, and tests).
+    /// The device-loss request ([`ServerHandle::report_device_lost`]).
     lost: AtomicBool,
     net: NetStats,
     waker: Waker,
@@ -288,8 +308,86 @@ fn wakes_arrived(network_passes: u64) -> bool {
     network_passes >= 2
 }
 
-/// Opens a stopped output stream.
-type DeviceFactory = Box<dyn FnMut() -> Result<Box<dyn AudioPlayback>, String> + Send>;
+/// An output device open in progress: each call polls it without
+/// blocking and returns `None` while it is pending, else the stopped
+/// stream or the error (once; it is not polled again). Dropping it
+/// abandons the open without waiting.
+type PendingDevice = Box<dyn FnMut() -> Option<Result<Box<dyn AudioPlayback>, String>>>;
+
+/// Begins opening a stopped output stream (module docs, "Output device").
+type DeviceFactory = Box<dyn FnMut() -> PendingDevice + Send>;
+
+/// An open that has already finished: it resolves at its first poll.
+fn ready(result: Result<Box<dyn AudioPlayback>, String>) -> PendingDevice {
+    let mut result = Some(result);
+    Box::new(move || result.take())
+}
+
+/// Waits for `pending` (the startup open). A WASAPI open resolves within
+/// its 10 s timeout, the WAV sink at once.
+fn wait_open(mut pending: PendingDevice) -> Result<Box<dyn AudioPlayback>, String> {
+    loop {
+        if let Some(r) = pending() {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The reopen log rule (module docs, "Output device"), without a clock:
+/// the caller passes the time.
+#[derive(Debug)]
+struct ReopenLog {
+    /// When the device was lost.
+    lost_at: Instant,
+    /// Failed attempts since the loss.
+    failed: u64,
+    /// Failed attempts since the last logged line.
+    unlogged: u64,
+    /// The previous attempt's message.
+    last_message: Option<String>,
+    /// When a failure was last logged.
+    last_line: Option<Instant>,
+}
+
+impl ReopenLog {
+    fn new(lost_at: Instant) -> Self {
+        Self {
+            lost_at,
+            failed: 0,
+            unlogged: 0,
+            last_message: None,
+            last_line: None,
+        }
+    }
+
+    /// A failed attempt at `now`. Returns the attempts since the last
+    /// logged line (this one included) when this one is to be logged: its
+    /// message differs from the previous attempt's, or no failure was
+    /// logged for [`REOPEN_LOG_INTERVAL`].
+    fn failed(&mut self, message: &str, now: Instant) -> Option<u64> {
+        self.failed += 1;
+        self.unlogged += 1;
+        let changed = self.last_message.as_deref() != Some(message);
+        if changed {
+            self.last_message = Some(message.to_owned());
+        }
+        let due = self
+            .last_line
+            .is_none_or(|t| now.saturating_duration_since(t) >= REOPEN_LOG_INTERVAL);
+        if !(changed || due) {
+            return None;
+        }
+        self.last_line = Some(now);
+        Some(std::mem::take(&mut self.unlogged))
+    }
+
+    /// The device reopened at `now`: the failed attempts since the loss and
+    /// how long the device was away.
+    fn reopened(&self, now: Instant) -> (u64, Duration) {
+        (self.failed, now.saturating_duration_since(self.lost_at))
+    }
+}
 
 /// A bound server whose host loop has not started yet. [`Server::run`]
 /// runs it on the calling thread (the CLI's `main`); [`Server::start`]
@@ -410,9 +508,11 @@ fn device_factory(cfg: &ServerConfig) -> Result<(DeviceFactory, &'static str), S
                 block_frames: wav.block_frames,
             };
             let factory: DeviceFactory = Box::new(move || {
-                WavSink::open(params.clone(), &Pacing::WallClock)
-                    .map(|s| Box::new(s) as Box<dyn AudioPlayback>)
-                    .map_err(|e| format!("cannot open {}: {e}", params.path.display()))
+                ready(
+                    WavSink::open(params.clone(), &Pacing::WallClock)
+                        .map(|s| Box::new(s) as Box<dyn AudioPlayback>)
+                        .map_err(|e| format!("cannot open {}: {e}", params.path.display())),
+                )
             });
             Ok((factory, "server.wav.path"))
         }
@@ -424,14 +524,30 @@ fn device_factory(cfg: &ServerConfig) -> Result<(DeviceFactory, &'static str), S
     }
 }
 
-/// The WASAPI device factory (story 9e27ae): opens `server.output_device`
-/// and logs what it opened.
+/// The WASAPI device factory (stories 9e27ae, 06af49): begins opening
+/// `server.output_device` and logs what it opened.
 #[cfg(windows)]
 fn wasapi_factory(device: &str) -> Result<(DeviceFactory, &'static str), StartError> {
     use lanmixer_audio::win_playback::WasapiPlayback;
     let device = device.to_owned();
     let factory: DeviceFactory = Box::new(move || {
-        let stream = WasapiPlayback::open(&device).map_err(|e| e.to_string())?;
+        let mut pending = match WasapiPlayback::begin_open(&device) {
+            Ok(p) => p,
+            Err(e) => return ready(Err(e.to_string())),
+        };
+        Box::new(move || {
+            pending
+                .poll()
+                .map(|r| r.map(log_opened).map_err(|e| e.to_string()))
+        })
+    });
+    Ok((factory, "server.output_device"))
+}
+
+/// Logs what a WASAPI open opened.
+#[cfg(windows)]
+fn log_opened(stream: lanmixer_audio::win_playback::WasapiPlayback) -> Box<dyn AudioPlayback> {
+    {
         let i = stream.open_info();
         let mmcss = match &i.mmcss {
             Ok(()) => "ok".to_owned(),
@@ -449,9 +565,8 @@ fn wasapi_factory(device: &str) -> Result<(DeviceFactory, &'static str), StartEr
             %mmcss,
             "output device opened (WASAPI shared mode)"
         );
-        Ok(Box::new(stream) as Box<dyn AudioPlayback>)
-    });
-    Ok((factory, "server.output_device"))
+    }
+    Box::new(stream)
 }
 
 /// Config validation refuses `"wasapi"` off Windows; this is the backstop.
@@ -533,7 +648,7 @@ impl Server {
             None => device_factory(cfg)?,
         };
         let fs_out = Arc::new(AtomicU32::new(0));
-        let stream = factory().map_err(|message| StartError::Device {
+        let stream = wait_open(factory()).map_err(|message| StartError::Device {
             key: device_key,
             message,
         })?;
@@ -709,12 +824,15 @@ impl Server {
         let started = Instant::now();
         let mut wake_checked = false;
         let mut next_reopen = started + REOPEN_PERIOD;
+        // At most one reopen attempt, polled once per tick.
+        let mut pending: Option<PendingDevice> = None;
+        let mut away = ReopenLog::new(started);
         while !self.shared.stop.is_stopped() {
             if !wake_checked && started.elapsed() >= WAKE_CHECK_AFTER {
                 wake_checked = true;
                 self.check_wakes();
             }
-            // A loss request (tests, 06af49) or a stream fault (a device
+            // A loss request (tests) or a stream fault (a device
             // error ended the render loop; the stream's stop returns it).
             let requested = self.shared.lost.swap(false, Ordering::AcqRel);
             if (requested || host.is_faulted()) && host.is_open() {
@@ -726,19 +844,28 @@ impl Server {
                     key = self.device_key,
                     "output device lost; reopening every 1 s"
                 );
-                next_reopen = Instant::now() + REOPEN_PERIOD;
+                let now = Instant::now();
+                next_reopen = now + REOPEN_PERIOD;
+                away = ReopenLog::new(now);
             }
             if !host.is_open() {
                 if host.service() {
                     self.shared.service_passes.fetch_add(1, Ordering::Relaxed);
                 }
-                if Instant::now() >= next_reopen {
-                    next_reopen = Instant::now() + REOPEN_PERIOD;
-                    self.reopen(&mut host);
+                let now = Instant::now();
+                if pending.is_none() && now >= next_reopen {
+                    next_reopen = now + REOPEN_PERIOD;
+                    pending = Some((self.factory)());
+                }
+                if let Some(result) = pending.as_mut().and_then(|p| p()) {
+                    pending = None;
+                    self.reopened(&mut host, result, &mut away);
                 }
             }
             std::thread::sleep(HOST_TICK);
         }
+        // Abandoned without waiting (module docs, "Output device").
+        drop(pending);
         self.join_workers();
         let stats = self.shared.stats();
         if stats.recv_io_pending > 0 {
@@ -780,22 +907,43 @@ impl Server {
         );
     }
 
-    fn reopen(&mut self, host: &mut RenderHost) {
-        let stream = match (self.factory)() {
-            Ok(s) => s,
-            Err(message) => {
-                warn!(key = self.device_key, %message, "output device reopen failed");
-                return;
+    /// A reopen attempt resolved: starts the stream, or logs the failure
+    /// by the [`ReopenLog`] rule.
+    fn reopened(
+        &mut self,
+        host: &mut RenderHost,
+        result: Result<Box<dyn AudioPlayback>, String>,
+        away: &mut ReopenLog,
+    ) {
+        let message = match result {
+            Ok(stream) => {
+                let fs = stream.format().sample_rate;
+                match host.open(stream) {
+                    Ok(()) => {
+                        self.shared.fs_out.store(fs, Ordering::Release);
+                        self.shared.device_opens.fetch_add(1, Ordering::Relaxed);
+                        let (failed, gone) = away.reopened(Instant::now());
+                        info!(
+                            key = self.device_key,
+                            fs_out = fs,
+                            failed_attempts = failed,
+                            away_ms = u64::try_from(gone.as_millis()).unwrap_or(u64::MAX),
+                            "output device reopened"
+                        );
+                        return;
+                    }
+                    Err(e) => e.to_string(),
+                }
             }
+            Err(message) => message,
         };
-        let fs = stream.format().sample_rate;
-        match host.open(stream) {
-            Ok(()) => {
-                self.shared.fs_out.store(fs, Ordering::Release);
-                self.shared.device_opens.fetch_add(1, Ordering::Relaxed);
-                info!(key = self.device_key, fs_out = fs, "output device reopened");
-            }
-            Err(e) => warn!(key = self.device_key, error = %e, "output device reopen failed"),
+        if let Some(attempts) = away.failed(&message, Instant::now()) {
+            warn!(
+                key = self.device_key,
+                %message,
+                attempts,
+                "output device reopen failed (a repeat is logged at most once per 60 s)"
+            );
         }
     }
 
@@ -863,9 +1011,9 @@ impl ServerHandle {
     }
 
     /// Reports output device loss to the host thread, which closes the
-    /// device, runs service passes and reopens it every 1 s. The hook for
-    /// loss detection (story 06af49) and tests. For the WAV sink the reopen
-    /// truncates the file.
+    /// device, runs service passes and reopens it (an attempt every 1 s,
+    /// none of them blocking the host loop). For tests. For the WAV sink
+    /// the reopen truncates the file.
     pub fn report_device_lost(&self) {
         self.shared.lost.store(true, Ordering::Release);
     }
@@ -999,8 +1147,15 @@ mod tests {
         }
     }
 
+    /// A factory whose opens finish at once.
+    fn sync_factory(
+        mut open: impl FnMut() -> Result<Box<dyn AudioPlayback>, String> + Send + 'static,
+    ) -> DeviceFactory {
+        Box::new(move || ready(open()))
+    }
+
     fn stub_factory(fail_stop: bool) -> DeviceFactory {
-        Box::new(move || {
+        sync_factory(move || {
             Ok(Box::new(Stub {
                 callback: None,
                 fail_stop,
@@ -1121,7 +1276,7 @@ mod tests {
             Arc::clone(&stop_errors),
             Arc::clone(&opens),
         );
-        let factory: DeviceFactory = Box::new(move || {
+        let factory = sync_factory(move || {
             let n = op.fetch_add(1, Ordering::Relaxed);
             let fault = if n == 0 {
                 Arc::clone(&ff)
@@ -1166,6 +1321,175 @@ mod tests {
         assert!(stats.service_passes > 0, "the no-device loop ran");
         assert_eq!(stop_errors.load(Ordering::Relaxed), 1);
         assert_eq!(opens.load(Ordering::Relaxed), 2);
+    }
+
+    /// A factory whose first open (startup) finishes at once and whose
+    /// later opens stay pending for `delay` (`None`: forever); `begun`
+    /// counts the attempts begun.
+    fn slow_factory(delay: Option<Duration>, begun: Arc<AtomicU64>) -> DeviceFactory {
+        Box::new(move || {
+            let n = begun.fetch_add(1, Ordering::Relaxed);
+            let at = Instant::now();
+            Box::new(move || {
+                let due = n == 0 || delay.is_some_and(|d| at.elapsed() >= d);
+                due.then(|| {
+                    Ok(Box::new(Stub {
+                        callback: None,
+                        fail_stop: false,
+                    }) as Box<dyn AudioPlayback>)
+                })
+            })
+        })
+    }
+
+    /// A server running `factory` on its own host thread (the stream is
+    /// not `Send`), its shared state, and a channel that reports when
+    /// `run` returned.
+    fn run_with(
+        factory: DeviceFactory,
+    ) -> (
+        Arc<Shared>,
+        StopSignal,
+        std::sync::mpsc::Receiver<(bool, Instant)>,
+    ) {
+        let stop = StopSignal::new();
+        let s = stop.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let server = Server::bind_inner(&config(), s, Some(factory), None).expect("bind");
+            let _ = tx.send(Arc::clone(&server.shared));
+            let ok = server.run().is_ok();
+            let _ = done_tx.send((ok, Instant::now()));
+        });
+        let shared = rx.recv_timeout(Duration::from_secs(10)).expect("bound");
+        (shared, stop, done_rx)
+    }
+
+    /// Waits until `f` holds, at most `limit`; returns whether it did.
+    fn until(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < limit {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        f()
+    }
+
+    /// R1: while a reopen is pending, service passes run at the host tick.
+    #[test]
+    fn a_pending_reopen_does_not_pause_the_service_loop() {
+        let begun = Arc::new(AtomicU64::new(0));
+        let factory = slow_factory(Some(Duration::from_millis(500)), Arc::clone(&begun));
+        let (shared, stop, done) = run_with(factory);
+        shared.lost.store(true, Ordering::Release);
+        assert!(until(Duration::from_secs(3), || begun
+            .load(Ordering::Relaxed)
+            == 2));
+        let t = Instant::now();
+        let before = shared.stats().service_passes;
+        // Inside the 500 ms the attempt stays pending.
+        std::thread::sleep(Duration::from_millis(450));
+        let during = shared.stats();
+        let window = t.elapsed();
+        assert_eq!(during.device_opens, 1, "still pending after {window:?}");
+        let passes = during.service_passes - before;
+        eprintln!("{passes} service passes in {window:?} of a pending reopen");
+        assert!(passes >= 15, "{passes} service passes in {window:?}");
+        assert!(until(Duration::from_secs(2), || shared
+            .stats()
+            .device_opens
+            == 2));
+        stop.stop();
+        let (ok, _) = done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("run returns");
+        assert!(ok);
+    }
+
+    /// R1: at most one attempt is pending; none begins while one is.
+    #[test]
+    fn reopen_attempts_do_not_overlap() {
+        let begun = Arc::new(AtomicU64::new(0));
+        let factory = slow_factory(Some(Duration::from_millis(2500)), Arc::clone(&begun));
+        let (shared, stop, done) = run_with(factory);
+        shared.lost.store(true, Ordering::Release);
+        assert!(until(Duration::from_secs(3), || begun
+            .load(Ordering::Relaxed)
+            == 2));
+        let t = Instant::now();
+        // Begun attempts: the startup open and this reopen.
+        while shared.stats().device_opens < 2 {
+            assert_eq!(
+                begun.load(Ordering::Relaxed),
+                2,
+                "a second reopen began {:?} into the pending one",
+                t.elapsed()
+            );
+            assert!(t.elapsed() < Duration::from_secs(4), "never completed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let took = t.elapsed();
+        assert!(
+            took >= Duration::from_millis(2300),
+            "completed after {took:?}"
+        );
+        assert_eq!(begun.load(Ordering::Relaxed), 2);
+        stop.stop();
+        let (ok, _) = done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("run returns");
+        assert!(ok);
+    }
+
+    /// R1: a stop does not wait for a pending reopen.
+    #[test]
+    fn a_stop_during_a_pending_reopen_shuts_down_promptly() {
+        let begun = Arc::new(AtomicU64::new(0));
+        let (shared, stop, done) = run_with(slow_factory(None, Arc::clone(&begun)));
+        shared.lost.store(true, Ordering::Release);
+        assert!(until(Duration::from_secs(3), || begun
+            .load(Ordering::Relaxed)
+            == 2));
+        std::thread::sleep(Duration::from_millis(50));
+        let t = Instant::now();
+        stop.stop();
+        let (ok, at) = done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("run returns");
+        let took = at.saturating_duration_since(t);
+        eprintln!("stopped {took:?} after the signal");
+        assert!(ok);
+        assert!(took < Duration::from_secs(1), "stop took {took:?}");
+        assert_eq!(shared.stats().device_opens, 1);
+    }
+
+    /// R2, without a clock.
+    #[test]
+    fn reopen_failures_log_on_change_and_once_a_minute() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut log = ReopenLog::new(t0);
+        // Attempts every 1 s from 1 s after the loss.
+        assert_eq!(log.failed("gone", at(1)), Some(1), "the first is logged");
+        for s in 2..61 {
+            assert_eq!(log.failed("gone", at(s)), None, "repeat at {s} s");
+        }
+        // 60 s after the last line: logged with the attempts since then.
+        assert_eq!(log.failed("gone", at(61)), Some(60));
+        assert_eq!(log.failed("gone", at(62)), None);
+        // A changed message at once, and a change back too.
+        assert_eq!(log.failed("in use", at(63)), Some(2));
+        assert_eq!(log.failed("gone", at(64)), Some(1));
+        assert_eq!(log.failed("gone", at(65)), None);
+        let (failed, away) = log.reopened(at(66) + Duration::from_millis(250));
+        assert_eq!(failed, 65, "every failed attempt since the loss");
+        assert_eq!(away, Duration::from_millis(66_250));
+        // A fresh loss starts over.
+        let log = ReopenLog::new(at(100));
+        assert_eq!(log.reopened(at(101)), (0, Duration::from_secs(1)));
     }
 
     #[test]

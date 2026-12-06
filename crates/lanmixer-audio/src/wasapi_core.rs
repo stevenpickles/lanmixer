@@ -147,7 +147,7 @@ impl fmt::Display for RawFormat {
 pub(crate) enum FormatProblem {
     /// `WAVE_FORMAT_EXTENSIBLE` whose `cbSize` is below 22.
     TruncatedExtensible,
-    /// Integer PCM (16/24/32-bit PCM output is story 06af49, 0.2.1).
+    /// Integer PCM (not supported in v1; SPEC §6.1).
     IntegerPcm,
     /// Neither float nor PCM.
     UnknownEncoding,
@@ -166,9 +166,7 @@ impl fmt::Display for FormatProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::TruncatedExtensible => "the WAVE_FORMAT_EXTENSIBLE header is truncated",
-            Self::IntegerPcm => {
-                "integer PCM device formats are not supported yet (only 32-bit float)"
-            }
+            Self::IntegerPcm => "integer PCM device formats are not supported (only 32-bit float)",
             Self::UnknownEncoding => "only 32-bit float is supported",
             Self::FloatBits => "only 32-bit float is supported",
             Self::Channels => "the channel count must be 1 to 32",
@@ -295,6 +293,13 @@ fn quoted_list(names: &[String]) -> String {
         .map(|n| format!("{n:?}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Whether a failed `IMMDeviceEnumerator::GetDefaultAudioEndpoint` with
+/// HRESULT `code` means "there is no default endpoint" (story 06af49). Only
+/// `E_NOTFOUND` does; any other failure is an error of the lookup.
+pub(crate) fn is_no_default_endpoint(code: i32) -> bool {
+    code as u32 == 0x8007_0490
 }
 
 /// Selects one of `names` (the friendly names of the active endpoints) for
@@ -1622,6 +1627,20 @@ mod tests {
         let r = run_render_loop(&mut dev, PARAMS, &STOP, &fault, || 1, &mut silent);
         assert!(r.is_ok());
         assert_eq!(dev.waits, 0);
+    }
+
+    #[test]
+    fn only_e_notfound_means_no_default_endpoint() {
+        let hr = |x: u32| x as i32;
+        assert!(is_no_default_endpoint(hr(0x8007_0490)), "E_NOTFOUND");
+        assert_eq!(OsError::code_name(hr(0x8007_0490)), Some("E_NOTFOUND"));
+        assert!(!is_no_default_endpoint(hr(0x8000_4005)), "E_FAIL");
+        assert!(!is_no_default_endpoint(hr(0x8007_0005)), "E_ACCESSDENIED");
+        assert!(
+            !is_no_default_endpoint(hr(0x8889_0010)),
+            "service not running"
+        );
+        assert!(!is_no_default_endpoint(0), "S_OK");
     }
 }
 
