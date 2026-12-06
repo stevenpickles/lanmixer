@@ -2,10 +2,10 @@
 title: "Investigate off-grid arrival anomalies from the 2026-12-06 C-to-A runs"
 status: "backlog"
 rank: 320
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c"]
+tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-06T17:31:14Z"
+updated_at: "2026-12-06T17:50:02Z"
 ---
 ## Requirements
 
@@ -14,12 +14,15 @@ Open observations from the 2026-12-06 hardware runs (story `534d97` step 2 and t
 1. A single underrun on C in a local run with music, at 12:50:15.97 (C clock), off the 30 s hold grid of A's NIC.
 2. A dip of about 1 ms in the filtered fill estimate on A at 14:01:58, off the 30 s grid, which the tracking loop answered at its 8 ppm/s slew down to -133 ppm. Gate 1 of `c11f29` read it as the arrival DLL's response to a step in the delay floor.
 3. Two large arrival intervals in session 2 off the 30 s grid: 14:11:21 (before the first lock) and 14:11:38.
+4. Step 3 of the 0db8ac run: two silences of about 110 and 125 ms at 16:52:36 and 16:53:19 (see the context note).
+5. An 18 ms zero run at 17:15:30.7 from A's recorder chain in the probe run.
+6. delta_ppm excursions of up to 120 ppm from the settled value in the first 100 s after the first lock (0db8ac sessions 1 and 2: -142.72 at 16:37:49, +81.28 at 16:38:17, -95.95 at 16:38:40, -115.42 at 16:51:15).
 
 Evidence: the orchestrator scratchpad `milestone-a\` (server-a.prev.log, server-a.log, s1c.txt) and the notes on `534d97` and `c11f29`.
 
 ## Acceptance
 
-- [ ] Each of the three observations has a written cause (or "not reproducible" with what was tried) in a note
+- [ ] Each observation has a written cause (or "not reproducible" with what was tried) in a note
 - [ ] Any lanmixer defect found is filed as its own story with a reproduction
 
 ## [claude] 2026-12-06 17:31 UTC · context
