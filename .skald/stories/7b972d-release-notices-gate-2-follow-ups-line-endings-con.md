@@ -1,11 +1,12 @@
 ---
 title: "Release notices: Gate 2 follow-ups (line endings, CONTRIBUTING dry-run text, tool toolchain)"
-status: "ready"
-rank: 540
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-06T18:12:19Z"
-updated_at: "2026-12-06T20:25:17Z"
+updated_at: "2026-12-06T20:26:14Z"
 ---
 ## Requirements
 
