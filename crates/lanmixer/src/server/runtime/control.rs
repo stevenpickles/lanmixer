@@ -20,8 +20,10 @@
 //!   oldest, so a peer that provokes refusals and keeps its sockets open
 //!   cannot pile them up.
 //! * Every second the thread reads one [`TelemetrySample`], logs its
-//!   summary line and copies it into the cell the [`ServerHandle`]
-//!   reads. It is the only telemetry reader.
+//!   summary line, updates the burst memory from it
+//!   ([`SessionManager::note_telemetry`]) and copies it into the cell the
+//!   [`ServerHandle`] reads. It is the only telemetry reader (the burst
+//!   memory also reads a session's render part once at its end).
 //! * Stop: [`SessionManager::shutdown`] (`goodbye shutdown` to every
 //!   connection, release of every slot), then poll and flush until no
 //!   release is pending and every connection is closed, for at most
@@ -193,6 +195,8 @@ impl Control {
     fn summary(&mut self) {
         let sample = read_sample(self.mgr.mixer_mut(), monotonic_ns());
         info!(target: "lanmixer::telemetry", "{}", sample.summary_line());
+        // The burst memory (SPEC §5.6.5) from the same reading.
+        self.mgr.note_telemetry(&sample);
         if let Ok(mut cell) = self.telemetry.lock() {
             *cell = Some(sample);
         }

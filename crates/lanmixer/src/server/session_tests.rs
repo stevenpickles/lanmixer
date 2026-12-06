@@ -1039,14 +1039,16 @@ pan = -0.5
 struct OrderSink {
     net: Rc<NetSlots>,
     log: RefCell<Vec<(usize, u32, SlotState, u32)>>,
+    seeds: RefCell<Vec<u32>>,
 }
 
 impl HintSink for OrderSink {
-    fn store_hint(&self, index: usize, capture_block_frames: u32) {
+    fn store_hint(&self, index: usize, capture_block_frames: u32, burst_seed_ns: u32) {
         let snap = self.net.get(index).unwrap().snapshot();
         self.log
             .borrow_mut()
             .push((index, capture_block_frames, snap.state, snap.generation));
+        self.seeds.borrow_mut().push(burst_seed_ns);
     }
 }
 
@@ -1055,6 +1057,7 @@ fn hint_is_stored_before_admit() {
     let mut h = harness_with(1, config(&[]), |net| OrderSink {
         net,
         log: RefCell::new(Vec::new()),
+        seeds: RefCell::new(Vec::new()),
     });
     h.render.set_device_open(true);
     let mut x = hello(1, "a");
@@ -1075,17 +1078,48 @@ fn hint_is_stored_before_admit() {
     h.poll_at(t + 1);
     assert_eq!(h.mgr.hints().log.borrow()[1], (0, 96, SlotState::Free, 1));
     assert_eq!(h.state(0), (SlotState::Active, 2));
+    assert_eq!(
+        *h.mgr.hints().seeds.borrow(),
+        vec![0, 0],
+        "no burst memory yet"
+    );
 }
 
 #[test]
 fn capture_hints_store_and_load() {
     let hints = CaptureHints::new();
-    hints.store_hint(3, 480);
-    hints.store_hint(MAX_CLIENTS, 1); // ignored
+    hints.store_hint(3, 480, 23_500_000);
+    hints.store_hint(MAX_CLIENTS, 1, 1); // ignored
     assert_eq!(
         (hints.load(3), hints.load(0), hints.load(MAX_CLIENTS)),
         (480, 0, 0)
     );
+    assert_eq!(
+        (
+            hints.load_seed(3),
+            hints.load_seed(0),
+            hints.load_seed(MAX_CLIENTS)
+        ),
+        (23_500_000, 0, 0)
+    );
+}
+
+#[test]
+fn admission_seeds_from_the_burst_memory_by_name() {
+    // c11f29 D8/D9: a name the burst memory holds gets its value as the
+    // burst seed, stored with the hint before the admit; another name, or
+    // an unknown one, gets none.
+    let mut h = harness_with(2, config(&[]), |net| OrderSink {
+        net,
+        log: RefCell::new(Vec::new()),
+        seeds: RefCell::new(Vec::new()),
+    });
+    h.render.set_device_open(true);
+    h.mgr.bursts.update("win-c", 23_500_000, |_| false);
+    h.connect(hello(1, "win-c"));
+    h.connect(hello(2, "mac-b"));
+    assert_eq!(*h.mgr.hints().seeds.borrow(), vec![23_500_000, 0]);
+    assert_eq!(h.mgr.burst_memory().lookup("mac-b"), None);
 }
 
 #[test]

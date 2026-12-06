@@ -55,6 +55,9 @@ fn sample(k: u64) -> RenderSample {
         fill_ms: Some(10.5),
         target_ms: 12.0,
         delta_ppm: -3.25,
+        setpoint_ms: 11.5,
+        burst_ms: 23.5,
+        target_capped: false,
     }
 }
 
@@ -101,10 +104,13 @@ fn render_head_round_trips_every_state_and_flag() {
     ];
     for state in states {
         for fill_ms in [None, Some(0.0), Some(-1.5), Some(42.25)] {
-            for gate_off in [false, true] {
+            for (gate_off, target_capped) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let s = RenderSample {
                     state,
                     fill_ms,
+                    target_capped,
                     ..sample(7)
                 };
                 let w = encode_render(0xDEAD_BEEF, gate_off, &s, &render_raw(&s));
@@ -278,6 +284,9 @@ fn seqlock_two_threads_never_tear() {
                         fill_ms: (k % 3 != 0).then_some(x),
                         target_ms: x,
                         delta_ppm: -x,
+                        setpoint_ms: 2.0 * x,
+                        burst_ms: 3.0 * x,
+                        target_capped: k % 2 == 0,
                     },
                 );
             }
@@ -303,6 +312,12 @@ fn seqlock_two_threads_never_tear() {
                 );
                 if k != 0 {
                     assert_eq!((s.target_ms, s.delta_ppm), (x, -x), "torn at {k}");
+                    assert_eq!(
+                        (s.setpoint_ms, s.burst_ms),
+                        (2.0 * x, 3.0 * x),
+                        "torn at {k}"
+                    );
+                    assert_eq!(s.target_capped, k % 2 == 0, "torn at {k}");
                     assert_eq!(s.fill_ms, (k % 3 != 0).then_some(x), "torn at {k}");
                     let want = if k % 2 == 0 {
                         StreamState::Streaming

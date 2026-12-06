@@ -17,6 +17,8 @@ Telemetry
   Underruns:            <count>
   Overruns:             <count>
   Buffer fill:          <target / observed min-max, ms>
+  Target and holds:     <target_ms range; setpoint_ms range; burst_ms max; target_capped seen yes/no>
+  Re-buffers/re-acq.:   <rebuffers; reacquires (0 expected)>
   Trim (ppm):           <final and range>
   Added latency:        <ms over local playback, and how measured>
 

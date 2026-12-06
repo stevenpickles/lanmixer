@@ -108,6 +108,9 @@ pub struct MixerConfig {
     pub fs_out: u32,
     /// The configured target floor (SPEC §3.3), ms.
     pub target_latency_ms: Option<f64>,
+    /// The configured target cap (`server.max_target_ms`, SPEC §3.3,
+    /// §5.6.4), ms; `None` for no cap.
+    pub max_target_ms: Option<f64>,
     /// Limiter ceiling, dBFS (`server.limiter_ceiling_db`).
     pub ceiling_db: f32,
     /// Master gain, dB (`server.master_gain_db`).
@@ -119,6 +122,7 @@ impl Default for MixerConfig {
         Self {
             fs_out: 48_000,
             target_latency_ms: None,
+            max_target_ms: None,
             ceiling_db: CEILING_DB_DEFAULT,
             master_gain_db: MASTER_GAIN_DB_DEFAULT,
         }
@@ -189,7 +193,8 @@ impl Mixer {
                         cfg.fs_out,
                         MIXER_MAX_BLOCK,
                         cfg.target_latency_ms,
-                    ),
+                    )
+                    .with_max_target_ms(cfg.max_target_ms),
                     strip,
                     last: None,
                     action: GateAction::Off,
@@ -285,6 +290,15 @@ impl Mixer {
     #[must_use]
     pub fn last_report(&self, i: usize) -> Option<BlockReport> {
         self.slots.get(i).and_then(|s| s.last)
+    }
+
+    /// The concealment levels (`0..=F`, gain = level / `F`) of the frames
+    /// of the last slot rendered by the last [`Self::process`] sub-block:
+    /// with one slot, that slot's. A test probe (TH-14, c11f29's no-gap
+    /// run).
+    #[must_use]
+    pub fn last_levels(&self) -> &[u32] {
+        self.scratch.levels()
     }
 
     /// Slot `i`'s last gate action.

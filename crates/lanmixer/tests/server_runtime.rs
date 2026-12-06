@@ -44,6 +44,7 @@ fn config(wav: &Path, max_clients: u8) -> Config {
             output_device: "default".to_owned(),
             output_backend: OutputBackend::Wav,
             target_latency_ms: Some(20.0),
+            max_target_ms: None,
             max_clients,
             master_gain_db: 0.0,
             limiter_ceiling_db: -0.3,
@@ -176,11 +177,31 @@ fn admitted(addr: SocketAddrV4, uuid: &str, name: &str) -> (Client, ServerWelcom
 /// Sends the tone as 1 ms datagrams paced by the wall clock until `stop`;
 /// returns the ms sent.
 fn send_tone(udp: &UdpSocket, to: SocketAddrV4, w: &ServerWelcome, stop: &AtomicBool) -> u32 {
+    send_tone_with(udp, to, w, stop, None)
+}
+
+/// [`send_tone`] with an optional network hold (c11f29): every `every`, the
+/// sender sends nothing for `hold`, then the datagrams that came due, back
+/// to back.
+fn send_tone_with(
+    udp: &UdpSocket,
+    to: SocketAddrV4,
+    w: &ServerWelcome,
+    stop: &AtomicBool,
+    hold: Option<(Duration, Duration)>,
+) -> u32 {
     let start = Instant::now();
+    let mut next_hold = hold.map(|(every, _)| every);
     let mut buf = vec![0u8; 1500];
     let mut samples = Vec::with_capacity(usize::from(FRAMES) * 2);
     let mut seq = 0u32;
     while !stop.load(Ordering::Acquire) {
+        if let (Some((every, len)), Some(at)) = (hold, next_hold)
+            && start.elapsed() >= at
+        {
+            std::thread::sleep(len);
+            next_hold = Some(at + every);
+        }
         let due = u32::try_from(start.elapsed().as_millis()).unwrap();
         while seq < due.max(1) {
             let fi = seq * u32::from(FRAMES);
@@ -901,6 +922,132 @@ fn a_peer_that_never_closes_after_goodbye_is_dropped_in_about_1_s() {
     assert!(
         dropped_after >= Duration::from_millis(900) && dropped_after < Duration::from_millis(2000),
         "dropped after {dropped_after:?}"
+    );
+    stop(h);
+}
+
+// ------------------------------------------------------------ burst memory
+
+/// The first sample with slot 0 at `generation` in Streaming, its render
+/// part; pings keep the session alive.
+fn first_streaming(h: &ServerHandle, c: &mut Client, generation: u32) -> RenderSample {
+    poll_samples(h, c, Duration::from_secs(20), |s| {
+        let t = s.slot(0)?;
+        (t.generation == generation)
+            .then_some(t.render)
+            .flatten()
+            .filter(|r| r.state == Some(StreamState::Streaming))
+    })
+    .unwrap_or_else(|| panic!("generation {generation} never streamed"))
+}
+
+/// Ends a session with a client goodbye and waits for the EOF.
+fn goodbye(mut c: Client, w: &ServerWelcome) {
+    c.send(&ControlMessage::Goodbye(Goodbye {
+        reason: GoodbyeReason::Shutdown,
+        session_id: Some(w.session_id),
+        message: None,
+    }));
+    assert_eq!(c.until_eof(), None);
+}
+
+/// c11f29 (SPEC §5.6.5): a session whose telemetry shows a raised
+/// `burst_ms` ends; the next session with the same `client_name` shows a
+/// `burst_ms` at least that large in its first Streaming reading (the
+/// burst seed); a session with another name does not.
+#[test]
+fn burst_memory_seeds_the_next_session_with_the_same_name() {
+    let (h, _wav) = start("burst_memory", 1);
+    let to = h.audio_addr();
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+    // Session 1: a 35 ms hold every 400 ms (below the 50 ms stall timer).
+    let (mut c, w) = admitted(h.control_addr(), UUID_A, "held-c");
+    let done = AtomicBool::new(false);
+    let raised = std::thread::scope(|s| {
+        let sender = s.spawn(|| {
+            send_tone_with(
+                &udp,
+                to,
+                &w,
+                &done,
+                Some((Duration::from_millis(400), Duration::from_millis(35))),
+            )
+        });
+        let end = SetOnDrop(&done);
+        let raised = poll_samples(&h, &mut c, Duration::from_secs(20), |s| {
+            let r = render(&s)?;
+            let generation = s.slot(0)?.generation;
+            (r.state == Some(StreamState::Streaming) && r.burst_ms >= 30.0)
+                .then_some((r.burst_ms, generation))
+        });
+        drop(end);
+        sender.join().unwrap();
+        raised
+    });
+    let (raised, gen1) = raised.expect("session 1 shows a raised burst_ms");
+    eprintln!("session 1 (gen {gen1}): burst_ms {raised:.3}");
+    goodbye(c, &w);
+
+    // Session 2, same name, no holds: seeded.
+    let (mut c, w) = admitted(h.control_addr(), UUID_A, "held-c");
+    let done = AtomicBool::new(false);
+    let (r2, gen2) = std::thread::scope(|s| {
+        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+        let end = SetOnDrop(&done);
+        let generation = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
+            s.slot(0)
+                .filter(|t| t.slot_state == SlotState::Active && t.generation != gen1)
+                .map(|t| t.generation)
+        })
+        .expect("session 2 is live");
+        let r = first_streaming(&h, &mut c, generation);
+        drop(end);
+        sender.join().unwrap();
+        (r, generation)
+    });
+    eprintln!("session 2: first Streaming burst_ms {:.3}", r2.burst_ms);
+    assert!(
+        r2.burst_ms >= raised,
+        "session 2 burst_ms {} < session 1's {raised}",
+        r2.burst_ms
+    );
+    goodbye(c, &w);
+
+    // Sessions with other names: no seed. A host stall of `raised` or more
+    // in the first readings of an unseeded session is possible on a busy
+    // machine, so up to three fresh names are tried; a wrong seed would
+    // show in every one of them (Gate 2 of PR #91).
+    let mut seen = Vec::new();
+    let mut gens = vec![gen1, gen2];
+    for name in ["other-d", "other-e", "other-f"] {
+        let (mut c, w) = admitted(h.control_addr(), UUID_B, name);
+        let done = AtomicBool::new(false);
+        let (r, generation) = std::thread::scope(|s| {
+            let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+            let end = SetOnDrop(&done);
+            let generation = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
+                s.slot(0)
+                    .filter(|t| t.slot_state == SlotState::Active && !gens.contains(&t.generation))
+                    .map(|t| t.generation)
+            })
+            .expect("the session is live");
+            let r = first_streaming(&h, &mut c, generation);
+            drop(end);
+            sender.join().unwrap();
+            (r, generation)
+        });
+        gens.push(generation);
+        eprintln!("{name}: first Streaming burst_ms {:.3}", r.burst_ms);
+        seen.push(r.burst_ms);
+        goodbye(c, &w);
+        if r.burst_ms < raised {
+            break;
+        }
+    }
+    assert!(
+        seen.iter().any(|b| *b < raised),
+        "other names were seeded: {seen:?} >= {raised}"
     );
     stop(h);
 }

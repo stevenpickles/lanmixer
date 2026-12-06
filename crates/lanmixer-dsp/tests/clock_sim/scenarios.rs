@@ -108,6 +108,9 @@ pub fn matrix_config(d: Drift, capture: u32, render: u32, seed: u64) -> Config {
         duration_s: 60.0,
         event: Event::None,
         render_start_s: RENDER_START_S,
+        holds: Vec::new(),
+        burst_seed_ns: 0,
+        max_target_ms: None,
     }
 }
 
@@ -163,6 +166,9 @@ pub fn event_config(e: EventRun, seed: u64) -> Config {
         duration_s,
         event,
         render_start_s: RENDER_START_S,
+        holds: Vec::new(),
+        burst_seed_ns: 0,
+        max_target_ms: None,
     }
 }
 
@@ -278,6 +284,8 @@ pub struct Stats {
     pub th7_rms: f64,
     /// TH-7 peak inside the post-lock settle window, ppm.
     pub th7_settle_peak: f64,
+    /// TH-7 peak inside the setpoint-ramp window (§5.11; c11f29), ppm.
+    pub th7_ramp_peak: f64,
     pub th7_n: usize,
     pub th8_max: f64,
     /// Largest `|δ|` over its mode's clamp (TH-9 holds at ≤ 1).
@@ -379,7 +387,9 @@ fn trim_err_signed(tr: &Trace, i: usize) -> f64 {
 enum Th7 {
     /// Rules 1 and 2: TH-7 does not apply.
     None,
-    /// Rule 3: settle window, ±16 ppm peak only.
+    /// Rule 3: setpoint-ramp window, ±80 ppm peak only (c11f29).
+    Ramp,
+    /// Rule 4: settle window, ±16 ppm peak only.
     Settle,
     /// Rule 4: steady-state limits.
     Steady,
@@ -395,14 +405,23 @@ pub struct Th7Map {
 
 impl Th7Map {
     /// Steady-state samples and eligible blocks (from `steady_from`) among
-    /// the blocks `sel` selects.
+    /// the blocks `sel` selects. Blocks in the setpoint-ramp window are not
+    /// eligible (c11f29): they are judged by the ramp bound instead, and a
+    /// fall's ramp can outlast a 60 s run.
     fn floor(&self, sel: impl Fn(usize) -> bool) -> (usize, usize) {
         let from = self.steady_from.unwrap_or(self.rule.len());
         let n = (0..self.rule.len())
             .filter(|&i| sel(i) && self.rule[i] == Th7::Steady)
             .count();
-        let eligible = (from..self.rule.len()).filter(|&i| sel(i)).count();
+        let eligible = (from..self.rule.len())
+            .filter(|&i| sel(i) && self.rule[i] != Th7::Ramp)
+            .count();
         (n, eligible)
+    }
+
+    /// Blocks in the setpoint-ramp window.
+    pub fn ramp_blocks(&self) -> usize {
+        self.rule.iter().filter(|r| **r == Th7::Ramp).count()
     }
 }
 
@@ -437,6 +456,10 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
     let recovery_frames = 15 * u64::from(FS_OUT);
     let mut since_refill: Option<u64> = None;
     let mut since_first: Option<u64> = None;
+    // Setpoint-ramp window (§5.11; c11f29): while the setpoint differs
+    // from the target, and 30 s of render time after.
+    let ramp_frames = 30 * u64::from(FS_OUT);
+    let mut since_ramp: Option<u64> = None;
     let mut map = Th7Map {
         rule: Vec::with_capacity(tr.blocks.len()),
         steady_from: None,
@@ -455,6 +478,10 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
         if map.steady_from.is_none() && since_first.is_some_and(|f| f >= settle_frames) {
             map.steady_from = Some(i);
         }
+        if b.setpoint_frames != b.target_frames as f64 {
+            since_ramp = Some(0);
+        }
+        let ramp = since_ramp.is_some_and(|f| f < ramp_frames);
         let settle = since_switch.is_some_and(|f| f < settle_frames)
             || since_refill.is_some_and(|f| f < recovery_frames);
         let t = secs(b.t_ns);
@@ -485,19 +512,26 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
         if let Some(f) = &mut since_refill {
             *f += u64::from(tr.cfg.render);
         }
+        if let Some(f) = &mut since_ramp {
+            *f += u64::from(tr.cfg.render);
+        }
         // TH-7, first matching rule: (1) not after lock or excluded;
-        // (2) post-re-phase window; (3) settle or post-refill recovery
-        // window: ±16 ppm peak only (`th7_settle_peak`);
-        // (4) steady state. TH-10 applies in (3) and (4) alike.
+        // (2) post-re-phase window; (3) setpoint-ramp window: ±80 ppm peak
+        // only (`th7_ramp_peak`); (4) settle or post-refill recovery
+        // window: ±16 ppm peak only (`th7_settle_peak`); (5) steady state.
+        // TH-10 applies in (3) to (5) alike.
         let th7_ok = th7_mask.is_none_or(|m| m[i]);
-        map.rule.push(match (c.after_lock && th7_ok, settle) {
-            (false, _) => Th7::None,
-            (true, true) => Th7::Settle,
-            (true, false) => Th7::Steady,
+        map.rule.push(match (c.after_lock && th7_ok, ramp, settle) {
+            (false, _, _) => Th7::None,
+            (true, true, _) => Th7::Ramp,
+            (true, false, true) => Th7::Settle,
+            (true, false, false) => Th7::Steady,
         });
         if c.after_lock && th7_ok {
             let e = trim_err(tr, i);
-            if settle {
+            if ramp {
+                s.th7_ramp_peak = s.th7_ramp_peak.max(e);
+            } else if settle {
                 s.th7_settle_peak = s.th7_settle_peak.max(e);
             } else {
                 s.th7_peak = s.th7_peak.max(e);
@@ -531,6 +565,7 @@ pub fn common_checks(s: &Stats, checks: &mut Vec<Check>) {
 }
 
 fn th7_checks(s: &Stats, ramp: bool, checks: &mut Vec<Check>) {
+    checks.push(Check::le("TH-7 setpoint-ramp peak", s.th7_ramp_peak, 80.0));
     checks.push(Check::le("TH-7 settle peak", s.th7_settle_peak, 16.0));
     if ramp {
         checks.push(Check::le("TH-7 peak (ramp)", s.th7_peak, 10.0));
@@ -600,7 +635,31 @@ pub fn check_matrix(d: Drift, tr: &Trace) -> RunResult {
     c.push(Check::eq("TH-12 overruns", f64::from(s.overruns_warm), 0.0));
     c.push(Check::eq("rebuffers", f64::from(s.rebuffers), 0.0));
     c.push(Check::eq("reacquires", s.reacquires as f64, 0.0));
+    c.push(Check::eq(
+        "post-lock target changes",
+        post_lock_target_changes(tr) as f64,
+        0.0,
+    ));
     result(&tr.cfg, d.name().into(), s, c)
+}
+
+/// Blocks after the first lock that start in Streaming or Concealing and
+/// change `target_frames` (c11f29 Gate 2). `reacquires` is 0 by
+/// construction since c11f29, so this is the check that no target change
+/// (the cause of a re-acquire before c11f29, and of a setpoint ramp since)
+/// happens in a run that should have none.
+pub fn post_lock_target_changes(tr: &Trace) -> usize {
+    tr.blocks
+        .windows(2)
+        .filter(|w| {
+            w[0].locked_once
+                && matches!(
+                    w[1].before,
+                    StreamState::Streaming | StreamState::Concealing
+                )
+                && w[1].target_frames != w[0].target_frames
+        })
+        .count()
 }
 
 fn mark(tr: &Trace, m: Mark) -> Option<&sim::MarkRec> {
@@ -752,6 +811,13 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                     fmt_opt(tr.blocks.last().map(|b| b.target_ms), 2)
                 ),
             ));
+            let peak_target = tr
+                .blocks
+                .iter()
+                .filter(|b| b.t_ns >= step_ns)
+                .map(|b| b.target_ms)
+                .fold(0.0, f64::max);
+            info.push(("max target_ms after step", format!("{peak_target:.2}")));
             info.push(("underruns after step", ur_after.to_string()));
             info.push(("tracking after step (s)", fmt_opt(settled, 2)));
             info.push(("reacquires", s.reacquires.to_string()));
@@ -759,6 +825,7 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 "TH-7 settle peak (ppm)",
                 format!("{:.2}", s.th7_settle_peak),
             ));
+            info.push(("TH-7 ramp peak (ppm)", format!("{:.2}", s.th7_ramp_peak)));
             info.push(("TH-7 steady peak (ppm)", format!("{:.2}", s.th7_peak)));
             info.push(("TH-7 rms (ppm)", format!("{:.2}", s.th7_rms)));
             info.push((
@@ -819,6 +886,11 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 resume.and_then(|m| m.action) == Some(TimelineAction::Rephase),
             ));
             c.push(Check::eq("reacquires", s.reacquires as f64, 0.0));
+            c.push(Check::eq(
+                "post-lock target changes",
+                post_lock_target_changes(tr) as f64,
+                0.0,
+            ));
             c.push(Check::eq("rebuffers", f64::from(s.rebuffers), 0.0));
             c.push(Check::eq("underruns", f64::from(s.underruns), 0.0));
             let resumed = primed_after(tr, rp_ns);
@@ -964,6 +1036,11 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                     want > 0 && action == Some(TimelineAction::Shift(want)),
                 ));
                 c.push(Check::eq("reacquires", s.reacquires as f64, 0.0));
+                c.push(Check::eq(
+                    "post-lock target changes",
+                    post_lock_target_changes(tr) as f64,
+                    0.0,
+                ));
             } else {
                 c.push(Check::yes(
                     "action Reinit",

@@ -23,12 +23,11 @@
 //!   ([`RenderDll::on_block`] first in every block, [`RenderDll::on_device_open`]
 //!   on a (re)open), and one [`SlotClock`] per slot. Per block the consumer
 //!   (6e253b) calls [`SlotClock::pre_block`] after draining the events
-//!   (target, fill, re-buffer predicate, `clocks_ready` and this block's
+//!   (target, fill, re-buffer request, `clocks_ready` and this block's
 //!   `ρ`; §5.5 steps 3-5), feeds the result into `plc::BlockInput`
 //!   (`rho: pre.rho`), runs `PlcCore::block`, applies the start-of-Streaming
 //!   skip (`plc::prime_skip`), then calls [`SlotClock::post_block`] (§5.5
-//!   step 7) with `PlcCore::rebuffer_fade_latched` and
-//!   `PlcCore::final_segment_pending` read after the block.
+//!   step 7) with `PlcCore::final_segment_pending` read after the block.
 //!
 //! # One-block `δ` lag (§5.5)
 //!
@@ -60,12 +59,13 @@
 //!   pending but clears `idle`).
 //! * The least-squares gains are used only while the age `T` is positive;
 //!   with `T = 0` (coincident timestamps) the steady-state gains apply.
-//! * A re-acquire also restarts the hold and the error average (it is a
-//!   target change, §5.6.3 lock criterion).
-//! * The target-change effects of §5.6.3 are chosen by the stream state
-//!   at the target update (step 3); whether the loop is frozen is judged at
-//!   step 7 of the same block. While a re-buffer fade is latched, a target
-//!   change has no re-acquire effect (8cf6ce).
+//! * Target changes after the first lock never touch the loop mode
+//!   (c11f29 D5): the PI error is taken against a *setpoint* that ramps to
+//!   the target at [`SETPOINT_RATE`], and the clock never re-acquires.
+//!   The setpoint moves before the PI update of a block that updates.
+//! * The clock requests a re-buffer only in Concealing, from the state
+//!   (`target_frames - setpoint_frames ≥ 1 ms`), never in Streaming
+//!   (c11f29 D4).
 //! * An `fs_in` change within a generation clears the target state at the
 //!   first target update whose `fs_in` differs from the previous update's;
 //!   the lock is kept (§5.6.4, 8cf6ce).
@@ -126,12 +126,18 @@ pub const LOCK_SIGMA: f64 = 2.5e-6;
 /// Time constant of the error average `ē`, s.
 pub const ERR_AVG_S: f64 = 0.5;
 
-/// Burst-estimator window, ns of active time (§5.6.4).
-pub const BURST_WINDOW_NS: u64 = 10_000_000_000;
-/// Bucket width of the burst window, ns (100 buckets).
-pub const BURST_BUCKET_NS: u64 = 100_000_000;
+/// Burst-estimator window, ns of active time (§5.6.4; c11f29 D3: 600 s).
+pub const BURST_WINDOW_NS: u64 = 600_000_000_000;
+/// Bucket width of the burst window, ns (100 buckets of 6 s): an interval
+/// leaves the window between 594 s and 600 s of active time after it was
+/// recorded.
+pub const BURST_BUCKET_NS: u64 = BURST_WINDOW_NS / BURST_BUCKETS as u64;
 const BURST_BUCKETS: usize = 100;
-/// Upper bound of `observed_burst`, `period` and the hint, ns (50 ms).
+/// The hint counts in `observed_burst` until this much active time exists,
+/// ns (§5.6.4).
+pub const HINT_ACTIVE_NS: u64 = 10_000_000_000;
+/// Upper bound of `observed_burst`, `period`, the hint and the burst seed,
+/// ns (50 ms).
 pub const BURST_MAX_NS: u32 = 50_000_000;
 /// Intervals kept for the burst-period median.
 pub const PERIOD_INTERVALS: usize = 32;
@@ -147,8 +153,18 @@ pub const PLAN_CAP_NS: u64 = 100_000_000;
 pub const PLAN_MARGIN_NS: u64 = 2_000_000;
 /// Minimum fresh head, ns (§5.6.4; 64caf1 raised it from 1 ms).
 pub const MIN_HEAD_NS: u64 = 2_000_000;
+/// Maximum fresh head, ns (§5.6.4; c11f29 D2).
+pub const MAX_HEAD_NS: u64 = 10_000_000;
 /// Fall hold of the target hysteresis, s (§5.6.4).
 pub const FALL_HOLD_S: u64 = 20;
+/// Largest rate at which the setpoint moves towards the target after the
+/// first lock, as a fraction of `fs_in` per second of blocks with a PI
+/// update: 5e-5 is 0.05 ms/s (§5.6.3; c11f29 D5).
+pub const SETPOINT_RATE: f64 = 5e-5;
+/// Re-buffer threshold: in Concealing the clock requests a re-buffer when
+/// `target_frames - setpoint_frames` is at least `round(fs_in / 1000)`
+/// frames, 1 ms (§5.5.2; c11f29 D4).
+pub const REBUFFER_MIN_MS: u32 = 1;
 /// Seqlock reader retries after the first attempt (a24577 decision 4).
 pub const SEQLOCK_RETRIES: usize = 4;
 
@@ -726,10 +742,12 @@ pub fn hint_ns(capture_block_frames: u32, fs_in: u32) -> u32 {
 }
 
 /// The §5.6.4 burst estimator: the largest accepted inter-arrival interval
-/// in the trailing 10 s of *active* time (100 buckets of 100 ms), and the
-/// median of the last 32 intervals of at least 0.5 ms. Active time advances
-/// by each accepted arrival's interval unless the tracking record was idle
-/// (the pause freeze; a24577 decision 5).
+/// in the trailing 600 s of *active* time (100 buckets of 6 s; c11f29 D3),
+/// and the median of the last 32 intervals of at least 0.5 ms. Active time
+/// advances by each accepted arrival's interval unless the tracking record
+/// was idle (the pause freeze; a24577 decision 5). A burst seed (c11f29
+/// D9) is one interval recorded in the window at active time 0; it never
+/// feeds the median.
 #[derive(Debug, Clone)]
 pub struct BurstEstimator {
     max_ns: [u32; BURST_BUCKETS],
@@ -788,6 +806,15 @@ impl BurstEstimator {
         self.prev_t = Some(t_ns);
     }
 
+    /// Records the burst seed `seed_ns` (capped at 50 ms) as one interval
+    /// in the window at the current active time (§5.6.4; c11f29 D9). It
+    /// does not feed the period median. 0 records nothing.
+    pub fn seed(&mut self, seed_ns: u32) {
+        if seed_ns > 0 {
+            self.record_window(seed_ns.min(BURST_MAX_NS));
+        }
+    }
+
     fn record(&mut self, iv: u32) {
         if iv >= PERIOD_MIN_INTERVAL_NS {
             let i = (self.n_recent % PERIOD_INTERVALS as u64) as usize;
@@ -796,6 +823,10 @@ impl BurstEstimator {
             }
             self.n_recent = self.n_recent.wrapping_add(1);
         }
+        self.record_window(iv);
+    }
+
+    fn record_window(&mut self, iv: u32) {
         let s = self.active_ns / BURST_BUCKET_NS;
         let i = (s % BURST_BUCKETS as u64) as usize;
         if let (Some(b), Some(m)) = (self.bucket.get_mut(i), self.max_ns.get_mut(i)) {
@@ -808,7 +839,7 @@ impl BurstEstimator {
     }
 
     /// `observed_burst`, ns: the window maximum, or `max(window, hint)`
-    /// before 10 s of active time exist.
+    /// before [`HINT_ACTIVE_NS`] (10 s) of active time exist.
     #[must_use]
     pub fn observed_ns(&self, hint_ns: u32) -> u32 {
         let s = self.active_ns / BURST_BUCKET_NS;
@@ -821,7 +852,7 @@ impl BurstEstimator {
                 }
             }
         }
-        if self.active_ns >= BURST_WINDOW_NS {
+        if self.active_ns >= HINT_ACTIVE_NS {
             m
         } else {
             m.max(hint_ns)
@@ -867,6 +898,7 @@ pub struct ArrivalClock {
     epoch: u8,
     fs_in: u32,
     capture_block_frames: u32,
+    burst_seed_ns: u32,
     reinit_latch: bool,
     rephase_latch: bool,
     idle_before: bool,
@@ -890,6 +922,7 @@ impl ArrivalClock {
             epoch: 0,
             fs_in: 0,
             capture_block_frames: 0,
+            burst_seed_ns: 0,
             reinit_latch: true,
             rephase_latch: false,
             idle_before: true,
@@ -901,6 +934,14 @@ impl ArrivalClock {
     /// network thread sets it when it applies the slot's session or format.
     pub fn set_capture_block_frames(&mut self, frames: u32) {
         self.capture_block_frames = frames;
+    }
+
+    /// The session's burst seed, ns (§5.6.4; c11f29 D9; 0 = none). The
+    /// network thread sets it with the hint, before the first datagram of
+    /// the generation; the first datagram of a new generation records it as
+    /// one interval in the cleared window.
+    pub fn set_burst_seed(&mut self, seed_ns: u32) {
+        self.burst_seed_ns = seed_ns;
     }
 
     /// The hint at the current rate, ns.
@@ -955,6 +996,7 @@ impl ArrivalClock {
         if self.generation != Some(pre.generation) {
             self.generation = Some(pre.generation);
             self.burst.clear();
+            self.burst.seed(self.burst_seed_ns);
             self.reinit_latch = true;
             self.rephase_latch = false;
         }
@@ -1085,19 +1127,19 @@ pub fn required_frames(
     plan_frames.max(floor)
 }
 
-/// The fresh head of §5.6.4: `(fresh frames, burst-size change)`.
-/// `head = ceil(4·max(2 ms, 1.5·excess))/4`, `excess = 0` during a size
-/// change, else `max(0, observed − period)`.
+/// The fresh head of §5.6.4, frames: `head_ms = ceil(4·min(max(2 ms,
+/// 1.5·excess), 10 ms))/4` with `excess = max(0, observed − period)`, then
+/// `ceil(head_ms·fs_in/1000)` (c11f29 D1/D2: no burst-size-change rule).
 #[must_use]
-pub fn fresh_head(observed_ns: u32, period_ns: u32, fs_in: u32) -> (u64, bool) {
-    let (o, p) = (u128::from(observed_ns), u128::from(period_ns));
-    let size_change = 2 * o > 3 * p && o > p + 5_000_000;
-    let excess = if size_change { 0 } else { o.saturating_sub(p) };
-    // head / 0.25 ms = max(2·MIN_HEAD, 3·excess) / 0.5 ms, rounded up.
+pub fn fresh_head(observed_ns: u32, period_ns: u32, fs_in: u32) -> u64 {
+    let excess = u128::from(observed_ns).saturating_sub(u128::from(period_ns));
+    // head / 0.25 ms = clamp(3·excess, 2·MIN_HEAD, 2·MAX_HEAD) / 0.5 ms,
+    // rounded up.
     let quarters = (3 * excess)
         .max(2 * u128::from(MIN_HEAD_NS))
+        .min(2 * u128::from(MAX_HEAD_NS))
         .div_ceil(500_000);
-    (frames_ceil(quarters * 250_000, fs_in), size_change)
+    frames_ceil(quarters * 250_000, fs_in)
 }
 
 /// What a target update did.
@@ -1105,12 +1147,13 @@ pub fn fresh_head(observed_ns: u32, period_ns: u32, fs_in: u32) -> (u64, bool) {
 pub struct TargetChange {
     /// `target_frames` changed.
     pub changed: bool,
-    /// The after-lock rise case (may re-buffer, §5.5.2).
+    /// The after-lock rise case.
     pub rose: bool,
 }
 
-/// `target_frames` with hysteresis (§5.6.4): the target, the held head and
-/// the fall timer (counted in output frames).
+/// `target_frames` with hysteresis (§5.6.4), before the `max_target_ms`
+/// cap: the target, the held head and the fall timer (counted in output
+/// frames).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Target {
     frames: u64,
@@ -1119,7 +1162,7 @@ pub struct Target {
 }
 
 impl Target {
-    /// `target_frames`.
+    /// `target_frames` before the cap.
     #[must_use]
     pub fn frames(&self) -> u64 {
         self.frames
@@ -1143,7 +1186,6 @@ impl Target {
         &mut self,
         required: u64,
         fresh: u64,
-        size_change: bool,
         locked: bool,
         b: u32,
         fs_out: u32,
@@ -1159,11 +1201,7 @@ impl Target {
             };
         }
         if required > self.frames {
-            let head = if size_change {
-                fresh
-            } else {
-                self.held.max(fresh)
-            };
+            let head = self.held.max(fresh);
             self.frames = required.saturating_add(head);
             self.held = head;
             self.fall = 0;
@@ -1172,7 +1210,7 @@ impl Target {
                 rose: true,
             };
         }
-        if self.frames - required > 2 * self.held.max(fresh) {
+        if self.frames - required > 2 * fresh {
             self.fall = self.fall.saturating_add(u64::from(b));
             if self.fall >= FALL_HOLD_S * u64::from(fs_out) {
                 self.frames = required.saturating_add(fresh);
@@ -1187,6 +1225,43 @@ impl Target {
             self.fall = 0;
         }
         TargetChange::default()
+    }
+}
+
+/// The held period floor of the cap (§5.6.4; c11f29 Gate 2): the floor
+/// follows `period_floor` up at once, but down only when it falls more than
+/// `round(fs_in / 1000)` frames (1 ms) below the held value, so the jitter
+/// of the median period does not move a target held at the floor every
+/// block. `held = 0` (a new generation or an `fs_in` change) takes
+/// `period_floor`.
+#[must_use]
+pub fn hold_cap_floor(held: u64, period_floor: u64, fs_in: u32) -> u64 {
+    let band = (u64::from(fs_in) + 500) / 1000;
+    if held == 0 || period_floor > held || period_floor + band < held {
+        period_floor
+    } else {
+        held
+    }
+}
+
+/// The applied target of §5.6.4 under `server.max_target_ms` (c11f29 D7):
+/// `min(uncapped, max(floor(max_target·fs_in), period_floor))`, where
+/// `period_floor = required_frames(period) + ceil(2 ms·fs_in)` is what the
+/// typical burst period needs. `max_target_ns = None` applies no cap.
+#[must_use]
+pub fn capped_target(
+    uncapped: u64,
+    max_target_ns: Option<u64>,
+    fs_in: u32,
+    period_floor: u64,
+) -> u64 {
+    match max_target_ns {
+        None => uncapped,
+        Some(cap) => {
+            let cap_frames = u64::try_from(u128::from(cap) * u128::from(fs_in) / 1_000_000_000)
+                .unwrap_or(u64::MAX);
+            uncapped.min(cap_frames.max(period_floor))
+        }
     }
 }
 
@@ -1234,7 +1309,8 @@ pub fn pi_gains(mode: Mode) -> PiGains {
 }
 
 /// The §5.6.3 PI controller: modes, anti-windup, lock criterion and switch.
-/// Freeze, start-of-Streaming and target-change rules live in [`SlotClock`].
+/// Freeze, start-of-Streaming, setpoint and target-change rules live in
+/// [`SlotClock`].
 #[derive(Debug, Clone)]
 pub struct PiLoop {
     mode: Mode,
@@ -1337,14 +1413,15 @@ impl PiLoop {
         self.e_avg = None;
     }
 
-    /// Tracking → acquisition with `I` (and `δ`) kept.
+    /// Tracking → acquisition with `I` (and `δ`) kept. Since c11f29 (D5)
+    /// [`SlotClock`] never calls it; kept for the loop's own tests.
     pub fn reacquire(&mut self) {
         self.mode = Mode::Acquisition;
         self.t_mode = 0.0;
         self.hold = 0.0;
     }
 
-    /// One block: error `e_ms = fill_ms − target_ms`, block period `tb_s`,
+    /// One block: error `e_ms = fill_ms − setpoint_ms`, block period `tb_s`,
     /// the drift estimate `d_hat` and the lock statistic `sigma`. Returns
     /// `true` if the loop locked (switched to tracking) in this block. A
     /// non-finite `e_ms` or `tb_s` leaves the loop unchanged.
@@ -1435,15 +1512,17 @@ pub struct PreBlockInput {
 /// Result of [`SlotClock::pre_block`]; feeds `plc::BlockInput`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreBlock {
-    /// `target_frames` (§5.6.4).
+    /// The applied `target_frames` (§5.6.4, after the `max_target_ms` cap).
     pub target_frames: u64,
     /// The §5.6.2 fill at this block's instant, input frames; `None` while
     /// either DLL has no point.
     pub fill_frames: Option<f64>,
     /// Both DLLs have a point (`BlockInput::clocks_ready`).
     pub clocks_ready: bool,
-    /// The §5.5.2 re-buffer predicate (`BlockInput::rebuffer`). The
-    /// pending-list condition is checked by `PlcCore`.
+    /// The clock's §5.5.2 re-buffer request (`BlockInput::rebuffer`): only
+    /// in Concealing, after the first lock, with `target_frames −
+    /// setpoint_frames ≥ round(fs_in / 1000)`. The pending-list condition
+    /// is checked by `PlcCore`.
     pub rebuffer: bool,
     /// The ratio this block renders with (`BlockInput::rho`):
     /// `ρ_nom·(1 + δ_prev)` with `ρ_nom = fs_in / fs_out` from this block's
@@ -1469,44 +1548,49 @@ pub struct PostBlockInput {
     pub phi: f64,
     /// `PlcCore::final_segment_pending` after the block.
     pub final_segment_pending: bool,
-    /// `PlcCore::rebuffer_fade_latched` after the block: a re-buffer
-    /// fade-out is still running (Streaming, `rebuffered` false). A target
-    /// change then has no re-acquire effect (§5.6.3, "A rise that
-    /// re-buffers").
-    pub rebuffer_fade_latched: bool,
 }
 
 /// Per-block values carried from `pre_block` to `post_block`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Scratch {
-    state: StreamState,
     tb_s: f64,
     arrival_ok: bool,
     render_ok: bool,
     w_hat: f64,
     y_off: f64,
-    change: TargetChange,
+    changed: bool,
     d_hat: f64,
     sigma: f64,
 }
 
-/// The render-thread side of one slot's clock recovery: target, fill,
-/// re-buffer predicate and the PI loop with its freeze, start and
-/// target-change rules (§5.5, §5.6.3, §5.6.4).
+/// The render-thread side of one slot's clock recovery: target (with the
+/// `max_target_ms` cap), setpoint, fill, re-buffer request and the PI loop
+/// with its freeze and start rules (§5.5, §5.6.3, §5.6.4).
 #[derive(Debug, Clone)]
 pub struct SlotClock {
     fs_out: u32,
     target_latency_ns: Option<u64>,
+    max_target_ns: Option<u64>,
     generation: Option<u32>,
     fs_in: u32,
     snap: DllSnapshot,
     target: Target,
+    /// The applied target (after the cap), frames.
+    applied: u64,
+    /// The applied target is below the uncapped one.
+    capped: bool,
+    /// The held period floor of the cap, frames (0: none yet; c11f29
+    /// Gate 2): see [`hold_cap_floor`].
+    cap_floor: u64,
+    /// The PI setpoint, frames of `fs_in` (§5.6.3).
+    setpoint: f64,
+    /// `observed_burst` as loaded in the last block, ns.
+    burst_ns: u32,
     pi: PiLoop,
     /// `fs_in` of the last target update in this generation (0: none).
     target_fs_in: u32,
     locked_once: bool,
     streamed: bool,
-    pending_reacquire: bool,
     last_locked: Option<f64>,
     reacquires: u64,
     /// `δ_prev`: the trim the last step 7 left (0 after a new generation or
@@ -1535,45 +1619,61 @@ fn ratio(fs_in: u32, fs_out: u32, delta: f64) -> f64 {
     }
 }
 
+/// A positive finite ms value in whole ns.
+fn ms_to_ns(ms: Option<f64>) -> Option<u64> {
+    ms.filter(|ms| ms.is_finite() && *ms > 0.0)
+        .map(|ms| (ms * 1e6).round() as u64)
+}
+
 impl SlotClock {
     /// A slot clock for output rate `fs_out`. `target_latency_ms` is the
-    /// configured floor (§3.3), if any. Until the first
-    /// [`Self::pre_block`] binds an `fs_in`, `fs_in` is taken as `fs_out`
-    /// and [`Self::rho`] is that `ρ_nom` (1) with `δ = 0`.
+    /// configured floor (§3.3), if any; no `max_target_ms` cap (see
+    /// [`Self::with_max_target_ms`]). Until the first [`Self::pre_block`]
+    /// binds an `fs_in`, `fs_in` is taken as `fs_out` and [`Self::rho`] is
+    /// that `ρ_nom` (1) with `δ = 0`.
     #[must_use]
     pub fn new(fs_out: u32, target_latency_ms: Option<f64>) -> Self {
-        let target_latency_ns = target_latency_ms
-            .filter(|ms| ms.is_finite() && *ms > 0.0)
-            .map(|ms| (ms * 1e6).round() as u64);
         Self {
             fs_out,
-            target_latency_ns,
+            target_latency_ns: ms_to_ns(target_latency_ms),
+            max_target_ns: None,
             generation: None,
             fs_in: fs_out,
             snap: DllSnapshot::NONE,
             target: Target::default(),
+            applied: 0,
+            capped: false,
+            cap_floor: 0,
+            setpoint: 0.0,
+            burst_ns: 0,
             pi: PiLoop::new(),
             target_fs_in: 0,
             locked_once: false,
             streamed: false,
-            pending_reacquire: false,
             last_locked: None,
             reacquires: 0,
             delta_used: 0.0,
             rho: ratio(fs_out, fs_out, 0.0),
             fill: None,
             blk: Scratch {
-                state: StreamState::Idle,
                 tb_s: 0.0,
                 arrival_ok: false,
                 render_ok: false,
                 w_hat: 0.0,
                 y_off: 0.0,
-                change: TargetChange::default(),
+                changed: false,
                 d_hat: 0.0,
                 sigma: f64::INFINITY,
             },
         }
+    }
+
+    /// The same clock with the `server.max_target_ms` cap (§3.3, §5.6.4;
+    /// `None`, or a non-finite or non-positive value: no cap).
+    #[must_use]
+    pub fn with_max_target_ms(mut self, max_target_ms: Option<f64>) -> Self {
+        self.max_target_ns = ms_to_ns(max_target_ms);
+        self
     }
 
     /// Trim `δ`, ppm.
@@ -1603,22 +1703,52 @@ impl SlotClock {
     /// Filtered fill (the §5.6.2 DLL fill), ms, at the last block.
     #[must_use]
     pub fn fill_ms(&self) -> Option<f64> {
-        self.fill.map(|f| f / f64::from(self.fs_in.max(1)) * 1000.0)
+        self.fill.map(|f| self.frames_to_ms(f))
     }
 
-    /// `target_frames`.
+    fn frames_to_ms(&self, frames: f64) -> f64 {
+        frames / f64::from(self.fs_in.max(1)) * 1000.0
+    }
+
+    /// The applied `target_frames` (after the `max_target_ms` cap): what
+    /// Priming, the setpoint and the re-buffer request use.
     #[must_use]
     pub fn target_frames(&self) -> u64 {
-        self.target.frames()
+        self.applied
     }
 
-    /// `target_ms = target_frames / fs_in × 1000`.
+    /// `target_ms = target_frames / fs_in × 1000` (the applied target).
     #[must_use]
     pub fn target_ms(&self) -> f64 {
-        self.target.frames() as f64 / f64::from(self.fs_in.max(1)) * 1000.0
+        self.frames_to_ms(self.applied as f64)
     }
 
-    /// The target state.
+    /// The applied target is below the uncapped one (§5.12
+    /// `target_capped`).
+    #[must_use]
+    pub fn target_capped(&self) -> bool {
+        self.capped
+    }
+
+    /// The PI setpoint, frames of `fs_in` (§5.6.3).
+    #[must_use]
+    pub fn setpoint_frames(&self) -> f64 {
+        self.setpoint
+    }
+
+    /// The PI setpoint, ms (§5.12 `setpoint_ms`).
+    #[must_use]
+    pub fn setpoint_ms(&self) -> f64 {
+        self.frames_to_ms(self.setpoint)
+    }
+
+    /// `observed_burst` as loaded in the last block, ms (§5.12 `burst_ms`).
+    #[must_use]
+    pub fn burst_ms(&self) -> f64 {
+        f64::from(self.burst_ns) / 1e6
+    }
+
+    /// The target state before the cap.
     #[must_use]
     pub fn target(&self) -> &Target {
         &self.target
@@ -1636,7 +1766,8 @@ impl SlotClock {
         &self.pi
     }
 
-    /// The §5.12 `reacquires` counter.
+    /// The §5.12 `reacquires` counter. Since c11f29 (D5) the clock never
+    /// re-acquires, so it stays 0.
     #[must_use]
     pub fn reacquires(&self) -> u64 {
         self.reacquires
@@ -1646,12 +1777,6 @@ impl SlotClock {
     #[must_use]
     pub fn locked_once(&self) -> bool {
         self.locked_once
-    }
-
-    /// A re-acquire is pending (§5.6.3).
-    #[must_use]
-    pub fn reacquire_pending(&self) -> bool {
-        self.pending_reacquire
     }
 
     /// The last arrival-DLL snapshot read.
@@ -1666,14 +1791,14 @@ impl SlotClock {
     /// block. The loop restarts (acquisition, `I = δ = 0`), the slot is
     /// "not yet locked", and its next Start of Streaming is a first one,
     /// whatever its state. `target_frames` is kept (the pre-lock rule
-    /// rebuilds it from the next block). The re-prime of a Streaming or
-    /// Concealing slot is the consumer's: call `PlcCore::on_device_open`.
+    /// rebuilds it from the next block, and the setpoint follows it). The
+    /// re-prime of a Streaming or Concealing slot is the consumer's: call
+    /// `PlcCore::on_device_open`.
     pub fn on_device_open(&mut self, fs_out: u32) {
         self.fs_out = fs_out;
         self.pi = PiLoop::new();
         self.locked_once = false;
         self.last_locked = None;
-        self.pending_reacquire = false;
         self.streamed = false;
         self.delta_used = 0.0;
         self.rho = ratio(self.fs_in, fs_out, 0.0);
@@ -1681,19 +1806,22 @@ impl SlotClock {
 
     fn new_generation(&mut self) {
         self.target = Target::default();
+        self.applied = 0;
+        self.capped = false;
+        self.cap_floor = 0;
+        self.setpoint = 0.0;
         self.target_fs_in = 0;
         self.pi = PiLoop::new();
         self.locked_once = false;
         self.streamed = false;
-        self.pending_reacquire = false;
         self.last_locked = None;
         self.delta_used = 0.0;
     }
 
     /// §5.5 steps 3-5 for one slot, after the render DLL point, the `W`
     /// snapshot and the drain: loads the arrival DLL (seqlock) and the
-    /// burst word, updates the target (skipped while Idle or unbound),
-    /// computes the fill and the re-buffer predicate.
+    /// burst word, updates the target and the cap (skipped while Idle or
+    /// unbound), computes the fill and the re-buffer request.
     pub fn pre_block(
         &mut self,
         shared: &ClockShared,
@@ -1716,36 +1844,53 @@ impl SlotClock {
             };
         }
         let (observed, period) = shared.load_burst();
+        self.burst_ns = observed;
         let fs_in = inp.fs_in;
-        let w_low = w_low_frames(fs_in, self.fs_out, inp.b, inp.h);
 
-        // Step 3: target.
-        let mut change = TargetChange::default();
+        // Step 3: target, then the cap.
+        let mut changed = false;
         if self.generation.is_some() && inp.state != StreamState::Idle && fs_in > 0 {
             // §5.6.4: the target state is in frames of the previous
             // update's fs_in (updates are skipped while Idle, so not
             // necessarily the previous block's). The lock is kept.
-            if self.target_fs_in != 0 && self.target_fs_in != fs_in {
+            let rate_change = self.target_fs_in != 0 && self.target_fs_in != fs_in;
+            if rate_change {
                 self.target = Target::default();
+                self.cap_floor = 0;
             }
             self.target_fs_in = fs_in;
-            let required = required_frames(
-                observed,
-                fs_in,
-                self.fs_out,
-                inp.b,
-                inp.h,
-                self.target_latency_ns,
-            );
-            let (fresh, size_change) = fresh_head(observed, period, fs_in);
-            change = self.target.update(
-                required,
-                fresh,
-                size_change,
-                self.locked_once,
-                inp.b,
-                self.fs_out,
-            );
+            let req = |burst: u32| {
+                required_frames(
+                    burst,
+                    fs_in,
+                    self.fs_out,
+                    inp.b,
+                    inp.h,
+                    self.target_latency_ns,
+                )
+            };
+            let required = req(observed);
+            let fresh = fresh_head(observed, period, fs_in);
+            self.target
+                .update(required, fresh, self.locked_once, inp.b, self.fs_out);
+            let uncapped = self.target.frames();
+            let applied = if self.max_target_ns.is_some() {
+                let period_floor =
+                    req(period).saturating_add(frames_ceil(u128::from(MIN_HEAD_NS), fs_in));
+                self.cap_floor = hold_cap_floor(self.cap_floor, period_floor, fs_in);
+                capped_target(uncapped, self.max_target_ns, fs_in, self.cap_floor)
+            } else {
+                uncapped
+            };
+            changed = applied != self.applied;
+            self.applied = applied;
+            self.capped = applied < uncapped;
+            if !self.locked_once || rate_change {
+                // Before the first lock the setpoint is the target
+                // (§5.6.3); after an fs_in change the old setpoint is in
+                // frames of the old rate (the block is in Priming).
+                self.setpoint = applied as f64;
+            }
         }
 
         // Step 4: fill at t_j, with the ratio this block renders with.
@@ -1765,33 +1910,30 @@ impl SlotClock {
         };
         self.fill = fill;
 
-        // Step 5: re-buffer predicate.
-        let rebuffer = change.rose
-            && self.locked_once
-            && match inp.state {
-                StreamState::Streaming => {
-                    fill.is_some_and(|f| f - (burst_frames(observed, fs_in) as f64) < w_low as f64)
-                }
-                StreamState::Concealing => true,
-                _ => false,
-            };
+        // Step 5: re-buffer request (§5.5.2; c11f29 D4): Concealing only,
+        // after the first lock, when the setpoint is at least 1 ms below
+        // the target.
+        let refill_frames =
+            f64::from(fs_in.saturating_mul(REBUFFER_MIN_MS).saturating_add(500) / 1000);
+        let rebuffer = self.locked_once
+            && inp.state == StreamState::Concealing
+            && self.applied as f64 - self.setpoint >= refill_frames;
 
         let r_y = render.rate();
         let d_hat = (self.snap.r / f64::from(fs_in)) / (r_y / f64::from(self.fs_out)) - 1.0;
         let (s_w, s_y) = (self.snap.sigma_r, render.sigma_r());
         self.blk = Scratch {
-            state: inp.state,
             tb_s: f64::from(inp.b) / f64::from(self.fs_out),
             arrival_ok,
             render_ok,
             w_hat,
             y_off,
-            change,
+            changed,
             d_hat,
             sigma: (s_w * s_w + s_y * s_y).sqrt(),
         };
         PreBlock {
-            target_frames: self.target.frames(),
+            target_frames: self.applied,
             fill_frames: fill,
             clocks_ready: arrival_ok && render_ok,
             rebuffer,
@@ -1800,11 +1942,11 @@ impl SlotClock {
     }
 
     /// §5.5 step 7 for one slot, after `PlcCore::block` and the
-    /// start-of-Streaming skip: start-of-Streaming modes, target-change
-    /// effects (re-acquire, pending re-acquire and its cancel), the freeze
-    /// rules and the PI update. It leaves the `δ` for the **next** block
-    /// ([`Self::delta`]; held when frozen); that block's `ρ` comes from
-    /// its own [`Self::pre_block`] (§5.5, one-block `δ` lag).
+    /// start-of-Streaming skip: start-of-Streaming modes and setpoint, the
+    /// pre-lock target-change restart, the freeze rules, the setpoint ramp
+    /// and the PI update. It leaves the `δ` for the **next** block
+    /// ([`Self::delta`]; held when frozen); that block's `ρ` comes from its
+    /// own [`Self::pre_block`] (§5.5, one-block `δ` lag).
     pub fn post_block(&mut self, out: &PostBlockInput) {
         let blk = self.blk;
         if out.cause == Some(Cause::Primed) {
@@ -1815,24 +1957,11 @@ impl SlotClock {
             || !blk.arrival_ok
             || !blk.render_ok;
 
-        // Target-change effects, by the state at the target update. A
-        // re-buffer (done, or its fade still latched) has none.
-        if blk.change.changed {
-            if !self.locked_once {
-                self.pi.target_moved();
-            } else if !out.rebuffered
-                && !out.rebuffer_fade_latched
-                && matches!(blk.state, StreamState::Streaming | StreamState::Concealing)
-            {
-                if frozen {
-                    self.pending_reacquire = true;
-                } else {
-                    self.apply_reacquire();
-                }
-            }
-        }
-        if matches!(out.after, StreamState::Priming | StreamState::Idle) {
-            self.pending_reacquire = false;
+        // A target change before the first lock restarts the hold and the
+        // error average (§5.6.3). After it a change has no loop effect: the
+        // setpoint follows the target (c11f29 D5).
+        if blk.changed && !self.locked_once {
+            self.pi.target_moved();
         }
 
         // Fill at the position the block rendered from, with step 4's ρ.
@@ -1842,15 +1971,18 @@ impl SlotClock {
         }
 
         if !frozen && let Some(f) = self.fill {
-            // A re-acquire left pending by an earlier frozen or Concealing
-            // block is not applied while a re-buffer fade is latched: the
-            // fade ends in Priming, which cancels it (§5.6.3).
-            if self.pending_reacquire && !out.rebuffer_fade_latched {
-                self.pending_reacquire = false;
-                self.apply_reacquire();
+            let target = self.applied as f64;
+            if self.locked_once {
+                let step = f64::from(self.fs_in) * SETPOINT_RATE * blk.tb_s;
+                self.setpoint = if self.setpoint < target {
+                    (self.setpoint + step).min(target)
+                } else {
+                    (self.setpoint - step).max(target)
+                };
+            } else {
+                self.setpoint = target;
             }
-            let fill_ms = f / f64::from(self.fs_in.max(1)) * 1000.0;
-            let e = fill_ms - self.target_ms();
+            let e = self.frames_to_ms(f) - self.frames_to_ms(self.setpoint);
             if self.pi.update(e, blk.tb_s, blk.d_hat, blk.sigma) {
                 self.locked_once = true;
             }
@@ -1862,7 +1994,7 @@ impl SlotClock {
     }
 
     fn start_streaming(&mut self) {
-        self.pending_reacquire = false;
+        self.setpoint = self.applied as f64;
         if !self.streamed {
             self.streamed = true;
             self.pi.start(Mode::Acquisition, 0.0);
@@ -1872,14 +2004,6 @@ impl SlotClock {
             let trim = self.pi.delta();
             self.pi.start(Mode::Acquisition, trim);
         }
-    }
-
-    fn apply_reacquire(&mut self) {
-        if self.pi.mode() == Mode::Tracking {
-            self.pi.reacquire();
-            self.reacquires = self.reacquires.wrapping_add(1);
-        }
-        self.pi.target_moved();
     }
 }
 

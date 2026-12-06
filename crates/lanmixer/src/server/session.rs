@@ -24,10 +24,18 @@
 //! monotonic ms clock since server start, wrapping `u32`, the same clock as
 //! the `stalled_since` tags and [`ControlSlots`](lanmixer_dsp::slot::ControlSlots); `random_u32` is the source
 //! of `session_id` (the OS CSPRNG in the runtime, §4.A.4). The per-slot
-//! `capture_block_frames` hint word (Gate 1 decision 4) goes to a
-//! [`HintSink`], normally [`CaptureHints`]; it is stored with `Release`
-//! *before* the slot is admitted, so the network thread, which loads it
-//! when its snapshot shows a new generation, sees the new session's value.
+//! `capture_block_frames` hint word (Gate 1 decision 4) and the burst seed
+//! (c11f29 D9, from the [`BurstMemory`]) go to a [`HintSink`], normally
+//! [`CaptureHints`]; they are stored with `Release` *before* the slot is
+//! admitted, so the network thread, which loads them when its snapshot
+//! shows a new generation, sees the new session's values.
+//!
+//! Burst memory (SPEC §5.6.5, c11f29 D8): the manager keeps the last
+//! `observed_burst` of every client name it has seen
+//! ([`SessionManager::note_telemetry`], about once a second, and at
+//! session end). A reading counts only once the session's render part has
+//! been in Streaming or Concealing: before the first datagram of a
+//! generation the burst word can still hold the previous session's value.
 //!
 //! Interpretations that the SPEC now states (§3.2, §4.A.4-§4.A.6):
 //!
@@ -73,8 +81,12 @@ use lanmixer_protocol::control::{
 };
 use tracing::{debug, info, warn};
 
+use super::burst_memory::{BurstMemory, burst_ms_to_ns};
 use super::mixer_state::MixerState;
+use super::telemetry::TelemetrySample;
 use crate::config::ServerConfig;
+use lanmixer_dsp::plc::StreamState;
+use lanmixer_dsp::telemetry::RenderSample;
 
 /// Hello deadline from accept (§4.A.5, §4.A.6), ms.
 pub const HELLO_DEADLINE_MS: u32 = 2_000;
@@ -113,20 +125,24 @@ pub trait SessionEnv {
 }
 
 /// Receiver of the per-slot `capture_block_frames` hint (Gate 1
-/// decision 4). Called on the control thread before `admit`.
+/// decision 4) and burst seed (c11f29 D9). Called on the control thread
+/// before `admit`.
 pub trait HintSink {
-    /// Stores slot `index`'s hint word with `Release` ordering.
-    fn store_hint(&self, index: usize, capture_block_frames: u32);
+    /// Stores slot `index`'s hint word and burst seed (ns, 0 for none)
+    /// with `Release` ordering.
+    fn store_hint(&self, index: usize, capture_block_frames: u32, burst_seed_ns: u32);
 }
 
-/// The runtime-level hint array: one `AtomicU32` per slot holding the
-/// session's `capture_block_frames`. The control thread stores (Release)
-/// before `admit`; the network thread loads (Acquire) when a snapshot shows
-/// a new generation and passes the value to
-/// `ArrivalClock::set_capture_block_frames`.
+/// The runtime-level hint array: per slot, one `AtomicU32` holding the
+/// session's `capture_block_frames` and one holding its burst seed, ns. The
+/// control thread stores (Release) before `admit`; the network thread loads
+/// (Acquire) when a snapshot shows a new generation and passes the values
+/// to `ArrivalClock::set_capture_block_frames` and
+/// `ArrivalClock::set_burst_seed`.
 #[derive(Debug, Default)]
 pub struct CaptureHints {
     words: [AtomicU32; MAX_CLIENTS],
+    seeds: [AtomicU32; MAX_CLIENTS],
 }
 
 impl CaptureHints {
@@ -143,10 +159,22 @@ impl CaptureHints {
             .get(index)
             .map_or(0, |w| w.load(Ordering::Acquire))
     }
+
+    /// Loads slot `index`'s burst seed, ns (`Acquire`); 0 for none or an
+    /// index out of range.
+    #[must_use]
+    pub fn load_seed(&self, index: usize) -> u32 {
+        self.seeds
+            .get(index)
+            .map_or(0, |w| w.load(Ordering::Acquire))
+    }
 }
 
 impl HintSink for CaptureHints {
-    fn store_hint(&self, index: usize, capture_block_frames: u32) {
+    fn store_hint(&self, index: usize, capture_block_frames: u32, burst_seed_ns: u32) {
+        if let Some(w) = self.seeds.get(index) {
+            w.store(burst_seed_ns, Ordering::Release);
+        }
         if let Some(w) = self.words.get(index) {
             w.store(capture_block_frames, Ordering::Release);
         }
@@ -154,14 +182,14 @@ impl HintSink for CaptureHints {
 }
 
 impl<T: HintSink + ?Sized> HintSink for Arc<T> {
-    fn store_hint(&self, index: usize, capture_block_frames: u32) {
-        (**self).store_hint(index, capture_block_frames);
+    fn store_hint(&self, index: usize, capture_block_frames: u32, burst_seed_ns: u32) {
+        (**self).store_hint(index, capture_block_frames, burst_seed_ns);
     }
 }
 
 impl<T: HintSink + ?Sized> HintSink for &T {
-    fn store_hint(&self, index: usize, capture_block_frames: u32) {
-        (**self).store_hint(index, capture_block_frames);
+    fn store_hint(&self, index: usize, capture_block_frames: u32, burst_seed_ns: u32) {
+        (**self).store_hint(index, capture_block_frames, burst_seed_ns);
     }
 }
 
@@ -337,6 +365,10 @@ pub struct SessionManager<E, H = Arc<CaptureHints>> {
     next_conn: u64,
     actions: Vec<Action>,
     shutting_down: bool,
+    bursts: BurstMemory,
+    /// Per slot: the generation whose render part has been seen in
+    /// Streaming or Concealing, so its `burst_ms` belongs to it.
+    burst_valid: [u32; MAX_CLIENTS],
 }
 
 impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
@@ -356,7 +388,90 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
             next_conn: 0,
             actions: Vec::new(),
             shutting_down: false,
+            bursts: BurstMemory::new(),
+            burst_valid: [0; MAX_CLIENTS],
         }
+    }
+
+    /// The burst memory (SPEC §5.6.5).
+    #[must_use]
+    pub fn burst_memory(&self) -> &BurstMemory {
+        &self.bursts
+    }
+
+    /// Updates the burst memory from a telemetry sample (the control
+    /// thread's 1 Hz reading): for every live session whose render part is
+    /// in `sample`, tagged with its generation, and has been in Streaming
+    /// or Concealing, its name's entry takes the part's `burst_ms`.
+    pub fn note_telemetry(&mut self, sample: &TelemetrySample) {
+        let live: Vec<(u16, u32, String)> = self
+            .conns
+            .values()
+            .filter_map(|c| match &c.phase {
+                Phase::Session(s) => Some((s.client_id, s.generation, s.client_name.clone())),
+                _ => None,
+            })
+            .collect();
+        for (id, generation, name) in live {
+            let render = sample
+                .slot(id)
+                .filter(|t| t.generation == generation)
+                .and_then(|t| t.render);
+            self.remember(usize::from(id), generation, &name, render);
+        }
+    }
+
+    /// Updates `name`'s burst memory entry from `render`, a render part of
+    /// slot `index` tagged with `generation`, once that generation has
+    /// streamed.
+    fn remember(
+        &mut self,
+        index: usize,
+        generation: u32,
+        name: &str,
+        render: Option<RenderSample>,
+    ) {
+        let Some(r) = render else {
+            return;
+        };
+        let Some(valid) = self.burst_valid.get_mut(index) else {
+            return;
+        };
+        if matches!(
+            r.state,
+            Some(StreamState::Streaming | StreamState::Concealing)
+        ) {
+            *valid = generation;
+        }
+        if *valid != generation {
+            return;
+        }
+        let names: Vec<String> = self
+            .conns
+            .values()
+            .filter_map(|c| match &c.phase {
+                Phase::Session(s) => Some(s.client_name.clone()),
+                _ => None,
+            })
+            .collect();
+        let _ = self.bursts.update(name, burst_ms_to_ns(r.burst_ms), |n| {
+            names.iter().any(|x| x == n)
+        });
+    }
+
+    /// The session `s` ends: its last render part goes into the burst
+    /// memory. Call it before the slot is released (or right after a stall
+    /// release; the generation is unchanged until the slot is admitted
+    /// again).
+    fn remember_at_end(&mut self, s: &SessionInfo) {
+        let index = usize::from(s.client_id);
+        let render = self.mixer.slots().render_telemetry(index).filter(|_| {
+            self.mixer
+                .slots()
+                .status(index)
+                .is_some_and(|st| st.generation == s.generation)
+        });
+        self.remember(index, s.generation, &s.client_name, render);
     }
 
     /// The mixer (for the control API and the 1 Hz telemetry summary).
@@ -521,7 +636,13 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
                     client_id = index,
                     "data-plane stall: releasing"
                 );
-                self.conns.remove(&id);
+                if let Some(Conn {
+                    phase: Phase::Session(s),
+                    ..
+                }) = self.conns.remove(&id)
+                {
+                    self.remember_at_end(&s);
+                }
                 self.goodbye(
                     id,
                     GoodbyeReason::Timeout,
@@ -825,8 +946,11 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
             return Flow::Closed;
         };
 
-        // Activate (§4.A.5 step 3, §5.3.4). Hint first (decision 4).
-        self.hints.store_hint(index, hello.capture_block_frames);
+        // Activate (§4.A.5 step 3, §5.3.4). Hint and burst seed first
+        // (decision 4; c11f29 D9).
+        let seed = self.bursts.lookup(&hello.client_name).unwrap_or(0);
+        self.hints
+            .store_hint(index, hello.capture_block_frames, seed);
         let defaults = self
             .config
             .client_defaults
@@ -869,7 +993,7 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
                 "admit chose another slot"
             );
             self.hints
-                .store_hint(admitted.index, hello.capture_block_frames);
+                .store_hint(admitted.index, hello.capture_block_frames, seed);
         }
         let client_id = u16::try_from(admitted.index).unwrap_or(u16::MAX);
         let session = SessionInfo {
@@ -880,6 +1004,13 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
             client_uuid: hello.client_uuid,
             client_name: hello.client_name,
         };
+        if seed > 0 {
+            debug!(
+                client_id,
+                seed_ns = seed,
+                "burst seed from the burst memory"
+            );
+        }
         let welcome = ControlMessage::ServerWelcome(ServerWelcome {
             protocol_version: PROTOCOL_VERSION,
             client_id,
@@ -1009,6 +1140,7 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
     }
 
     fn release(&mut self, s: &SessionInfo, now: u32) {
+        self.remember_at_end(s);
         if let Err(e) = self
             .mixer
             .slots_mut()

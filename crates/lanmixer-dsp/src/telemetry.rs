@@ -12,13 +12,13 @@
 //! | Cell | Writer | Words |
 //! | :--- | :--- | :--- |
 //! | [`IngestTelemetryCell`] | network ([`IngestTelemetryPublisher`]) | head (generation, bits 31-0), then the 7 [`IngestCounters`] in field order |
-//! | [`RenderTelemetryCell`] | render ([`RenderTelemetryPublisher`]) | head (generation 31-0, stream state 39-32, flags 47-40), 5 counters (`underrun`, `rebuffers`, `reacquires`, `pending_overflow`, `render_faults`), 3 `f64::to_bits` gauges (`fill_ms`, `target_ms`, `delta_ppm`) |
+//! | [`RenderTelemetryCell`] | render ([`RenderTelemetryPublisher`]) | head (generation 31-0, stream state 39-32, flags 47-40), 5 counters (`underrun`, `rebuffers`, `reacquires`, `pending_overflow`, `render_faults`), 5 `f64::to_bits` gauges (`fill_ms`, `target_ms`, `delta_ppm`, `setpoint_ms`, `burst_ms`) |
 //!
 //! The render head's state byte is 0 for none, else 1 + the [`StreamState`]
 //! variant index (Priming, Streaming, Concealing, Stalled, Idle). Flag bit 0
 //! (`fill_valid`) says the `fill_ms` gauge holds a value; bit 1 (`gate_off`)
 //! says the slot's gate was Off for the block, and the reader reports no
-//! stream state.
+//! stream state; bit 2 is the `target_capped` gauge.
 //!
 //! Each cell is a seqlock built from atomics only, the
 //! [`ClockShared`](crate::clock::ClockShared) pattern: the writer bumps the
@@ -93,6 +93,8 @@ use crate::slot::SlotShared;
 const INGEST_COUNTERS: usize = 7;
 /// Number of render counters in a [`RenderTelemetryCell`].
 const RENDER_COUNTERS: usize = 5;
+/// Number of `f64` gauges in a [`RenderTelemetryCell`].
+const RENDER_GAUGES: usize = 5;
 
 /// Telemetry cell reader retries after the first attempt (story 8fb7d1).
 ///
@@ -109,6 +111,7 @@ pub const TELEMETRY_READ_RETRIES: usize = 16_384;
 
 const FLAG_FILL_VALID: u64 = 1;
 const FLAG_GATE_OFF: u64 = 2;
+const FLAG_TARGET_CAPPED: u64 = 4;
 
 // ---------------------------------------------------------------------------
 // Seqlock
@@ -199,11 +202,11 @@ impl<const N: usize> SeqCell<N> {
 pub struct IngestTelemetryCell(SeqCell<{ 1 + INGEST_COUNTERS }>);
 
 /// The render thread's per-slot telemetry cell: head word (generation,
-/// stream state, flags), five counters and three gauges. See the module
+/// stream state, flags), five counters and five gauges. See the module
 /// docs.
 #[derive(Debug, Default)]
 #[repr(align(128))]
-pub struct RenderTelemetryCell(SeqCell<{ 1 + RENDER_COUNTERS + 3 }>);
+pub struct RenderTelemetryCell(SeqCell<{ 1 + RENDER_COUNTERS + RENDER_GAUGES }>);
 
 impl IngestTelemetryCell {
     /// Reader: the counters if the cell is consistent and tagged with
@@ -293,6 +296,9 @@ const fn pack_render_head(generation: u32, gate_off: bool, s: &RenderSample) -> 
     if gate_off {
         flags |= FLAG_GATE_OFF;
     }
+    if s.target_capped {
+        flags |= FLAG_TARGET_CAPPED;
+    }
     (flags << 40) | (state << 32) | generation as u64
 }
 
@@ -301,7 +307,7 @@ fn encode_render(
     gate_off: bool,
     s: &RenderSample,
     c: &[u64; RENDER_COUNTERS],
-) -> [u64; 1 + RENDER_COUNTERS + 3] {
+) -> [u64; 1 + RENDER_COUNTERS + RENDER_GAUGES] {
     let [a, b, d, e, f] = *c;
     [
         pack_render_head(generation, gate_off, s),
@@ -313,6 +319,8 @@ fn encode_render(
         s.fill_ms.unwrap_or(0.0).to_bits(),
         s.target_ms.to_bits(),
         s.delta_ppm.to_bits(),
+        s.setpoint_ms.to_bits(),
+        s.burst_ms.to_bits(),
     ]
 }
 
@@ -326,7 +334,10 @@ fn render_raw(s: &RenderSample) -> [u64; RENDER_COUNTERS] {
     ]
 }
 
-fn decode_render(w: &[u64; 1 + RENDER_COUNTERS + 3], generation: u32) -> Option<RenderSample> {
+fn decode_render(
+    w: &[u64; 1 + RENDER_COUNTERS + RENDER_GAUGES],
+    generation: u32,
+) -> Option<RenderSample> {
     let [
         head,
         underrun,
@@ -337,6 +348,8 @@ fn decode_render(w: &[u64; 1 + RENDER_COUNTERS + 3], generation: u32) -> Option<
         fill,
         target,
         delta,
+        setpoint,
+        burst,
     ] = *w;
     if head as u32 != generation {
         return None;
@@ -357,6 +370,9 @@ fn decode_render(w: &[u64; 1 + RENDER_COUNTERS + 3], generation: u32) -> Option<
         fill_ms: (flags & FLAG_FILL_VALID != 0).then_some(f64::from_bits(fill)),
         target_ms: f64::from_bits(target),
         delta_ppm: f64::from_bits(delta),
+        setpoint_ms: f64::from_bits(setpoint),
+        burst_ms: f64::from_bits(burst),
+        target_capped: flags & FLAG_TARGET_CAPPED != 0,
     })
 }
 
@@ -441,7 +457,8 @@ pub struct RenderSample {
     pub underrun: u64,
     /// Re-buffers (§5.5.2); not counted as `underrun`.
     pub rebuffers: u64,
-    /// Returns of the clock loop from tracking to acquisition (§5.6.3).
+    /// Returns of the clock loop from tracking to acquisition (§5.6.3); 0
+    /// since c11f29 (the clock no longer re-acquires).
     pub reacquires: u64,
     /// Pending-list drops or replacements (§5.5.3).
     pub pending_overflow: u64,
@@ -453,10 +470,17 @@ pub struct RenderSample {
     /// Filtered fill (§5.6.2) at the read position the block rendered
     /// from, ms; `None` while a DLL has no point.
     pub fill_ms: Option<f64>,
-    /// Buffer target, ms.
+    /// Buffer target, ms: the applied `target_frames` (after the
+    /// `max_target_ms` cap).
     pub target_ms: f64,
     /// Trim `δ`, ppm.
     pub delta_ppm: f64,
+    /// PI setpoint (§5.6.3), ms.
+    pub setpoint_ms: f64,
+    /// `observed_burst_ms` the render thread loaded (§5.6.4).
+    pub burst_ms: f64,
+    /// The applied target is below the uncapped one (`max_target_ms`).
+    pub target_capped: bool,
 }
 
 /// The render thread's writer for one slot's [`RenderTelemetryCell`]. One
@@ -482,8 +506,8 @@ impl RenderTelemetryPublisher {
     /// [`RenderGate::bound`](crate::slot::RenderGate::bound)). `gate_off`
     /// is true when the gate returned `Off` this block; the reader then
     /// reports no stream state. Call it once per slot per block, after the
-    /// gate, rebind and park handling. Wait-free: twelve atomic stores and
-    /// a fence; no allocation, lock, log or panic.
+    /// gate, rebind and park handling. Wait-free: fourteen atomic stores
+    /// and a fence; no allocation, lock, log or panic.
     pub fn publish(&mut self, generation: u32, gate_off: bool, sample: &RenderSample) {
         let d = self.baseline.delta(generation, &render_raw(sample));
         self.shared

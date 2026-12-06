@@ -188,6 +188,17 @@ pub struct PipeTrace {
     pub reps: Vec<BlockReport>,
     /// Ring index of frame_index 0.
     pub w0: u64,
+    /// Concealment gaps after the first frame at full level: `(block
+    /// time of the first frame below full level, ns, length in frames)`
+    /// (c11f29).
+    pub gaps: Vec<(u64, u64)>,
+    /// Largest per-frame change of the concealment level over the run
+    /// (TH-14 holds at ≤ 1).
+    pub level_step_max: u32,
+    /// Runs of at least 1 ms of exact zeros on the left output channel
+    /// after the first frame at full level: `(block time, ns, length in
+    /// frames)` (c11f29).
+    pub zero_runs: Vec<(u64, u64)>,
 }
 
 /// The limiter ceiling, linear (TH-13 bound).
@@ -233,6 +244,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         render,
         MixerConfig {
             fs_out: FS_OUT,
+            max_target_ms: cfg.max_target_ms,
             ..MixerConfig::default()
         },
     );
@@ -259,6 +271,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
     let mut ing = SlotIngest::new(fp, ep);
     let mut arrival = ArrivalClock::new();
     arrival.set_capture_block_frames(cfg.capture);
+    arrival.set_burst_seed(cfg.burst_seed_ns);
     let ks = KernelSet::with_rates(FS_OUT, &[cfg.fs_in]);
     let old = assert_no_alloc(|| mixer.on_device_open(FS_OUT, 2, ks));
     assert!(old.is_none());
@@ -285,6 +298,9 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             ren_rate_peak_ppm: 0.0,
             arr_at_bound_ns: None,
             ren_at_bound_ns: None,
+            holds: Vec::new(),
+            last_burst: (0, 0),
+            w_low: 0,
         },
         losses: Vec::new(),
         after_loss_ns: None,
@@ -306,7 +322,17 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         gr: Vec::new(),
         reps: Vec::new(),
         w0: 0,
+        gaps: Vec::new(),
+        level_step_max: 0,
+        zero_runs: Vec::new(),
     };
+    // c11f29 gap tracking: the previous level, whether full level was
+    // reached, the open gap and the open zero run.
+    let mut last_level: Option<u32> = None;
+    let mut audible = false;
+    let mut open_gap: Option<(u64, u64)> = None;
+    let mut open_zero: Option<(u64, u64)> = None;
+    let zero_min = u64::from(FS_OUT / 1000);
 
     let mut out = vec![0.0f32; b * 2];
     let mut samples = [0.0f32; MAX_DGRAM as usize * 2];
@@ -420,6 +446,9 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         let tel = ren.telemetry();
         let raw_margin = (rep.before == StreamState::Streaming && !fsp0)
             .then_some(rep.w as f64 - (r0 as f64 + phi0) - rep.rho * b as f64);
+        let w_low = ren.plc().w_low(cfg.render, rep.h) as f64;
+        let raw_above_wlow = (rep.before == StreamState::Streaming && !fsp0)
+            .then_some(rep.w as f64 - (r0 as f64 + phi0) - w_low);
         // Mirrors `SlotClock::post_block`'s update condition, as
         // `clock_sim` does: the fill is defined exactly when both DLLs
         // have a point.
@@ -427,7 +456,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             && !ren.plc().final_segment_pending()
             && clock.fill_ms().is_some();
         let delta = clock.delta();
-        let fill_err_ms = clock.fill_ms().map(|f| f - clock.target_ms());
+        let fill_err_ms = clock.fill_ms().map(|f| f - clock.setpoint_ms());
         let e_f_ms = clock.pi().filtered_error();
         if !(delta.is_finite() && e_f_ms.is_finite() && fill_err_ms.is_none_or(f64::is_finite)) {
             pt.tr.finite = false;
@@ -446,8 +475,12 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             e_f_ms,
             target_frames: clock.target_frames(),
             target_ms: clock.target_ms(),
+            setpoint_frames: clock.setpoint_frames(),
+            setpoint_ms: clock.setpoint_ms(),
+            target_capped: clock.target_capped(),
             pi_updated,
             raw_margin,
+            raw_above_wlow,
             reacquires: clock.reacquires(),
             rho_in: clock.rho(),
             rho_plan: rep.rho,
@@ -457,6 +490,31 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         });
         let gr = mixer.master().gain_reduction_db();
         pt.gr_max = pt.gr_max.max(gr);
+
+        // ---- c11f29: concealment gaps, level steps and zero runs.
+        let full = rep.fade_len;
+        for (k, &lv) in mixer.last_levels().iter().take(b).enumerate() {
+            if let Some(p) = last_level {
+                pt.level_step_max = pt.level_step_max.max(lv.abs_diff(p));
+            }
+            last_level = Some(lv);
+            if lv >= full {
+                audible = true;
+                if let Some(g) = open_gap.take() {
+                    pt.gaps.push(g);
+                }
+            } else if audible {
+                open_gap.get_or_insert((t_w, 0)).1 += 1;
+            }
+            let x = out[2 * k];
+            if audible && x == 0.0 {
+                open_zero.get_or_insert((t_w, 0)).1 += 1;
+            } else if let Some(z) = open_zero.take()
+                && z.1 >= zero_min
+            {
+                pt.zero_runs.push(z);
+            }
+        }
 
         // ---- output: TH-13, TH-14 (DC), recording.
         for x in &out {
@@ -519,6 +577,8 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         }
         j += 1;
     }
+    pt.gaps.extend(open_gap);
+    pt.zero_runs.extend(open_zero.filter(|z| z.1 >= zero_min));
     let ren = mixer.renderer(0).expect("slot 0");
     let tel = ren.telemetry();
     pt.underrun = tel.underrun;
@@ -527,6 +587,8 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
     pt.render_faults = tel.render_faults;
     pt.counters = ing.counters();
     pt.tr.counters = pt.counters;
+    pt.tr.holds.clone_from(&timing.client.applied);
+    pt.tr.last_burst = shared.clock().load_burst();
     pt.tr.lost_frames = pt.losses.iter().map(|l| u64::from(l.frames)).sum();
     pt.written = ing.write_index() - w0.unwrap_or(0);
     pt.w0 = w0.unwrap_or(0);

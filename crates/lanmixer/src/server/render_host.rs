@@ -177,6 +177,7 @@ pub fn mixer_config(cfg: &ServerConfig) -> MixerConfig {
     MixerConfig {
         fs_out,
         target_latency_ms: cfg.target_latency_ms,
+        max_target_ms: cfg.max_target_ms,
         ceiling_db: cfg.limiter_ceiling_db as f32,
         master_gain_db: cfg.master_gain_db as f32,
     }

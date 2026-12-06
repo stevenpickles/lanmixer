@@ -87,6 +87,33 @@ pub enum Event {
     Reset { at_s: f64 },
 }
 
+/// One network hold (c11f29): from the arrival of the last datagram
+/// delivered before the first datagram at or after `at_s` that starts a new
+/// burst (at least 0.5 ms after the previous one), every datagram that
+/// would arrive within `gap_ns` is delayed to the end of the hold, in
+/// order. The first datagram after the hold therefore arrives exactly
+/// `gap_ns` after the last one before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hold {
+    pub at_s: f64,
+    pub gap_ns: u64,
+}
+
+/// A hold as it was applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppliedHold {
+    /// Index into `Config::holds`.
+    pub index: usize,
+    /// Arrival of the last datagram before the hold, ns.
+    pub from_ns: u64,
+    /// End of the hold (arrival of the first datagram after it), ns.
+    pub to_ns: u64,
+}
+
+/// Datagrams closer than this belong to the same burst (as the arrival
+/// DLL's merge, §5.6.2): a hold starts only between bursts.
+const HOLD_BURST_GAP_NS: u64 = 500_000;
+
 /// One run.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -106,6 +133,13 @@ pub struct Config {
     /// it): the first render block is at this plus a uniform draw over one
     /// render period. It changes no RNG draw.
     pub render_start_s: f64,
+    /// Network holds, in time order (c11f29); empty for none. They change
+    /// no RNG draw of the client or the render clock.
+    pub holds: Vec<Hold>,
+    /// Burst seed of the generation, ns (§5.6.4; c11f29 D9); 0 for none.
+    pub burst_seed_ns: u32,
+    /// `server.max_target_ms` (§3.3; c11f29 D7); `None` for no cap.
+    pub max_target_ms: Option<f64>,
 }
 
 impl Config {
@@ -171,6 +205,14 @@ pub struct Client {
     /// Frames carried by lost datagrams.
     lost_frames: u64,
     pending: VecDeque<Dgram>,
+    holds: Vec<Hold>,
+    hold_next: usize,
+    hold_end: Option<u64>,
+    /// The front of `pending` has had the holds applied.
+    front_ready: bool,
+    last_delivered: Option<u64>,
+    /// The holds as applied.
+    pub applied: Vec<AppliedHold>,
 }
 
 impl Client {
@@ -302,19 +344,56 @@ impl Client {
         }
     }
 
-    /// The next datagram to arrive (generating capture blocks as needed).
+    /// The next datagram to arrive (generating capture blocks as needed),
+    /// with the holds applied.
     pub fn peek(&mut self) -> Dgram {
-        loop {
-            if let Some(d) = self.pending.front() {
-                return *d;
-            }
+        while self.pending.is_empty() {
             self.next_block();
+        }
+        if !self.front_ready {
+            self.front_ready = true;
+            self.apply_holds();
+        }
+        self.pending.front().copied().expect("a datagram")
+    }
+
+    /// Applies an active hold, or starts the next one, on the front
+    /// datagram.
+    fn apply_holds(&mut self) {
+        let Some(d) = self.pending.front_mut() else {
+            return;
+        };
+        if let Some(end) = self.hold_end {
+            if d.t_ns < end {
+                d.t_ns = end;
+                return;
+            }
+            self.hold_end = None;
+        }
+        let (Some(h), Some(last)) = (self.holds.get(self.hold_next), self.last_delivered) else {
+            return;
+        };
+        if d.t_ns >= to_ns(h.at_s) && d.t_ns.saturating_sub(last) >= HOLD_BURST_GAP_NS {
+            let end = last + h.gap_ns;
+            if end > d.t_ns {
+                self.applied.push(AppliedHold {
+                    index: self.hold_next,
+                    from_ns: last,
+                    to_ns: end,
+                });
+                self.hold_end = Some(end);
+                d.t_ns = end;
+            }
+            self.hold_next += 1;
         }
     }
 
     /// Removes the datagram [`Self::peek`] returned.
     pub fn pop(&mut self) {
-        self.pending.pop_front();
+        if let Some(d) = self.pending.pop_front() {
+            self.last_delivered = Some(d.t_ns);
+        }
+        self.front_ready = false;
     }
 }
 
@@ -362,6 +441,12 @@ impl Timing {
             loss_seen: false,
             lost_frames: 0,
             pending: VecDeque::new(),
+            holds: cfg.holds.clone(),
+            hold_next: 0,
+            hold_end: None,
+            front_ready: false,
+            last_delivered: None,
+            applied: Vec::new(),
         };
         Self {
             client,
@@ -403,18 +488,27 @@ pub struct Blk {
     pub delta: f64,
     pub tracking: bool,
     pub locked_once: bool,
-    /// `fill_ms() − target_ms()` after `post_block`.
+    /// `fill_ms() − setpoint_ms()` after `post_block` (TH-10 is measured
+    /// against the setpoint, §5.11; c11f29).
     pub fill_err_ms: Option<f64>,
     /// `pi().filtered_error()`, ms.
     pub e_f_ms: f64,
     pub target_frames: u64,
     pub target_ms: f64,
+    /// The PI setpoint, frames and ms (§5.6.3).
+    pub setpoint_frames: f64,
+    pub setpoint_ms: f64,
+    /// The applied target is below the uncapped one.
+    pub target_capped: bool,
     /// The loop updated in this block (Streaming, no final segment
     /// pending, both DLLs with a point).
     pub pi_updated: bool,
     /// `W − (R + φ) − ρ·B`, input frames, at a Streaming block start with
     /// no final segment pending (TH-11).
     pub raw_margin: Option<f64>,
+    /// `W − (R + φ) − W_low`, input frames, at the same blocks: the raw
+    /// fill above the low watermark.
+    pub raw_above_wlow: Option<f64>,
     pub reacquires: u64,
     /// `BlockInput::rho`.
     pub rho_in: f64,
@@ -491,6 +585,12 @@ pub struct Trace {
     /// its bound (`DLL_RATE_BOUND`), ns.
     pub arr_at_bound_ns: Option<u64>,
     pub ren_at_bound_ns: Option<u64>,
+    /// The holds as applied.
+    pub holds: Vec<AppliedHold>,
+    /// The burst word published last (`observed_burst`, `period`), ns.
+    pub last_burst: (u32, u32),
+    /// `W_low`, input frames, at the run's rates.
+    pub w_low: u64,
 }
 
 /// Records the classification of each accepted datagram, then forwards to
@@ -529,6 +629,7 @@ pub fn run(cfg: &Config) -> Trace {
     let clock = ClockShared::new();
     let mut arrival = ArrivalClock::new();
     arrival.set_capture_block_frames(cfg.capture);
+    arrival.set_burst_seed(cfg.burst_seed_ns);
     let slot_snap = SlotSnapshot {
         state: SlotState::Active,
         generation: GENERATION,
@@ -539,7 +640,7 @@ pub fn run(cfg: &Config) -> Trace {
         epoch: 0,
     };
     let mut render = RenderDll::new(FS_OUT);
-    let mut slot = SlotClock::new(FS_OUT, None);
+    let mut slot = SlotClock::new(FS_OUT, None).with_max_target_ms(cfg.max_target_ms);
     let mut plc = PlcCore::new(FS_OUT);
 
     let mut tr = Trace {
@@ -561,6 +662,9 @@ pub fn run(cfg: &Config) -> Trace {
         ren_rate_peak_ppm: 0.0,
         arr_at_bound_ns: None,
         ren_at_bound_ns: None,
+        holds: Vec::new(),
+        last_burst: (0, 0),
+        w_low: 0,
     };
 
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
@@ -704,6 +808,9 @@ pub fn run(cfg: &Config) -> Trace {
         });
         let raw_margin = (state0 == StreamState::Streaming && !fsp0)
             .then(|| w as f64 - (r0 as f64 + phi0) - plan.rho * f64::from(b));
+        let w_low = plc.w_low(b, H);
+        let raw_above_wlow = (state0 == StreamState::Streaming && !fsp0)
+            .then_some(w as f64 - (r0 as f64 + phi0) - w_low as f64);
         if let Some(s) = plan.discard_to {
             read = s.to;
             phi = s.phi;
@@ -727,7 +834,6 @@ pub fn run(cfg: &Config) -> Trace {
             r: read,
             phi,
             final_segment_pending: plc.final_segment_pending(),
-            rebuffer_fade_latched: plc.rebuffer_fade_latched(),
         });
         // Mirrors `SlotClock::post_block`'s update condition (clock.rs,
         // `frozen = out.after != Streaming || out.final_segment_pending ||
@@ -772,7 +878,7 @@ pub fn run(cfg: &Config) -> Trace {
         }
 
         let delta = slot.delta();
-        let fill_err_ms = slot.fill_ms().map(|f| f - slot.target_ms());
+        let fill_err_ms = slot.fill_ms().map(|f| f - slot.setpoint_ms());
         let e_f_ms = slot.pi().filtered_error();
         if !(delta.is_finite()
             && pre.rho.is_finite()
@@ -795,8 +901,12 @@ pub fn run(cfg: &Config) -> Trace {
             e_f_ms,
             target_frames: slot.target_frames(),
             target_ms: slot.target_ms(),
+            setpoint_frames: slot.setpoint_frames(),
+            setpoint_ms: slot.setpoint_ms(),
+            target_capped: slot.target_capped(),
             pi_updated,
             raw_margin,
+            raw_above_wlow,
             reacquires: slot.reacquires(),
             rho_in: pre.rho,
             rho_plan: plan.rho,
@@ -817,5 +927,8 @@ pub fn run(cfg: &Config) -> Trace {
     tr.counters = ing.counters();
     tr.lost_frames = timing.client.lost_frames;
     tr.last_action = arrival.last_timeline_action();
+    tr.holds.clone_from(&timing.client.applied);
+    tr.last_burst = clock.load_burst();
+    tr.w_low = plc.w_low(b, H);
     tr
 }

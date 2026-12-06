@@ -411,6 +411,9 @@ fn rebuffer_from_streaming_fades_keeps_r_and_resumes_in_tracking() {
     rig.run_ms(1500);
     assert!(rig.ren.clock().locked_once());
     rig.burst_override = Some((10_000_000, 1_000_000));
+    // c11f29: a rise in Streaming no longer re-buffers through the
+    // clock; the PLC path is requested through the test hook.
+    rig.ren.request_rebuffer();
     assert!(rig.run_until(10, |r, _| r.cause == Some(Cause::Rebuffer)));
     let j = rig.blocks.len() - 1;
     let jb = rig.blocks[j];
@@ -433,6 +436,9 @@ fn final_segment_after_a_rebuffer_plays_the_tail() {
     let mut rig = Rig::new(Config::default());
     rig.run_ms(1500);
     rig.burst_override = Some((10_000_000, 1_000_000));
+    // c11f29: a rise in Streaming no longer re-buffers through the
+    // clock; the PLC path is requested through the test hook.
+    rig.ren.request_rebuffer();
     assert!(rig.run_until(10, |r, _| r.cause == Some(Cause::Rebuffer)));
     let j = rig.blocks.len() - 1;
     let (r_kept, phi_kept) = rig.ren.position();
@@ -569,6 +575,9 @@ fn primed_exit_with_a_final_segment_pending_takes_no_skip() {
     let mut rig = Rig::new(Config::default());
     rig.run_ms(1500);
     rig.burst_override = Some((10_000_000, 1_000_000));
+    // c11f29: a rise in Streaming no longer re-buffers through the
+    // clock; the PLC path is requested through the test hook.
+    rig.ren.request_rebuffer();
     assert!(rig.run_until(10, |r, _| r.cause == Some(Cause::Rebuffer)));
     let mut primed = None;
     for _ in 0..20 {
@@ -607,10 +616,11 @@ fn primed_exit_with_a_final_segment_pending_takes_no_skip() {
 }
 
 #[test]
-fn target_fall_after_lock_reacquires() {
+fn target_fall_after_lock_ramps_the_setpoint_without_reacquire() {
     // A large observed burst before the lock holds the target up; once the
-    // burst word drops, the target falls after the 20 s hold (§5.6.4), a
-    // target change in Streaming after the first lock: a re-acquire.
+    // burst word drops, the target falls after the 20 s hold (§5.6.4). The
+    // loop stays in tracking and the setpoint follows the target at
+    // 0.05 ms/s (§5.6.3; c11f29 D5): no re-acquire.
     let mut rig = Rig::new(Config::default());
     rig.burst_override = Some((15_000_000, 15_000_000));
     rig.run_ms(2000);
@@ -620,7 +630,16 @@ fn target_fall_after_lock_reacquires() {
     rig.run_ms(22_000);
     let t = rig.ren.telemetry();
     assert!(t.target_ms < high - 5.0, "{high} -> {}", t.target_ms);
-    assert_eq!((t.reacquires, t.rebuffers, t.underrun), (1, 0, 0), "{t:?}");
+    assert_eq!((t.reacquires, t.rebuffers, t.underrun), (0, 0, 0), "{t:?}");
+    assert_eq!(rig.ren.clock().mode(), Mode::Tracking);
+    // The setpoint is still well above the new target and falling.
+    assert!(t.setpoint_ms > t.target_ms + 5.0, "{t:?}");
+    rig.run_ms(1000);
+    let u = rig.ren.telemetry();
+    assert!(
+        u.setpoint_ms < t.setpoint_ms && t.setpoint_ms - u.setpoint_ms <= 0.0501,
+        "{t:?} {u:?}"
+    );
     rig.check_levels();
     rig.check_ring_probe();
     assert_eq!(rig.faults(), 0);
