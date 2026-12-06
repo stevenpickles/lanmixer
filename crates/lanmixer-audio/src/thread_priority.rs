@@ -156,12 +156,16 @@ mod tests {
 
     #[test]
     fn elevate_reports_a_state_and_reverts() {
-        let (guard, first) = elevate_current_thread();
-        check(first);
-        drop(guard);
-        let (guard, second) = elevate_current_thread();
-        check(second);
-        drop(guard);
+        // Block scopes end each guard (it has no Drop off Windows, so
+        // `drop(guard)` would trip clippy::drop_non_drop there).
+        {
+            let (_guard, first) = elevate_current_thread();
+            check(first);
+        }
+        {
+            let (_guard, second) = elevate_current_thread();
+            check(second);
+        }
         // Elevate again on a fresh thread too: the guard is per thread.
         let other = std::thread::spawn(|| {
             let (_g, p) = elevate_current_thread();
