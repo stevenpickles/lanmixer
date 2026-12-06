@@ -969,6 +969,7 @@ mod tests {
                 output_device: "default".to_owned(),
                 output_backend: OutputBackend::Wav,
                 target_latency_ms: None,
+                max_target_ms: None,
                 max_clients: 1,
                 master_gain_db: 0.0,
                 limiter_ceiling_db: -0.3,

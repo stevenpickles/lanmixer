@@ -93,6 +93,7 @@ fn server_config(wav: &Path, max_clients: u8, (control_port, audio_port): Ports)
             output_device: "default".to_owned(),
             output_backend: OutputBackend::Wav,
             target_latency_ms: Some(50.0),
+            max_target_ms: None,
             max_clients,
             master_gain_db: 0.0,
             limiter_ceiling_db: -0.3,

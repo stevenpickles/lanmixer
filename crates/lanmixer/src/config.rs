@@ -208,6 +208,9 @@ pub struct ServerConfig {
     pub output_backend: OutputBackend,
     /// `server.target_latency_ms` (floor, optional).
     pub target_latency_ms: Option<f64>,
+    /// `server.max_target_ms` (cap on the adaptive target, optional; SPEC
+    /// §3.3, §5.6.4).
+    pub max_target_ms: Option<f64>,
     /// `server.max_clients`.
     pub max_clients: u8,
     /// `server.master_gain_db`.
@@ -708,10 +711,18 @@ impl Config {
             Role::Server => (server_reader, client_reader, had_server),
             Role::Client => (client_reader, server_reader, had_client),
         };
-        if other_reader.is_some() {
+        if let Some(r) = &other_reader {
             e.push(format!(
                 "{other_name}: not allowed when role = \"{this_name}\""
             ));
+            // Name each key too, so a server-only key such as
+            // `server.max_target_ms` in a client config is named.
+            for key in r.table.keys() {
+                e.push(format!(
+                    "{}: only valid when role = \"{other_name}\"",
+                    r.key_path(key)
+                ));
+            }
         }
         if own_reader.is_none() && !had_own {
             e.push(format!(
@@ -893,6 +904,21 @@ fn read_server(
     } else {
         Some(None)
     };
+    let present = r.has("max_target_ms");
+    let mut max_target_ms = if present {
+        r.float("max_target_ms", 10.0, 120.0, e).map(Some)
+    } else {
+        Some(None)
+    };
+    if let (Some(Some(cap)), Some(Some(floor))) = (max_target_ms, target_latency_ms)
+        && cap < floor
+    {
+        e.push(format!(
+            "{}: {cap:?} is below server.target_latency_ms ({floor:?})",
+            r.key_path("max_target_ms")
+        ));
+        max_target_ms = None;
+    }
 
     let present = r.has("max_clients");
     let max_clients = with_default(present, r.int("max_clients", 1, 16, e), 8);
@@ -999,6 +1025,7 @@ fn read_server(
         output_device: output_device?,
         output_backend: output_backend?,
         target_latency_ms: target_latency_ms?,
+        max_target_ms: max_target_ms?,
         max_clients: u8::try_from(max_clients?).ok()?,
         master_gain_db: master_gain_db?,
         limiter_ceiling_db: limiter_ceiling_db?,
@@ -1354,6 +1381,37 @@ mod tests {
         assert!(has(&e, "network.mdns_enabled: only valid"));
         let e = errs("[network]\nbind_ip = \"10.0.0.1\"\n");
         assert!(has(&e, "role: required"));
+        // c11f29: a server-only key under role = "client" is named.
+        let e = errs(
+            "role = \"client\"\n[network]\nbind_ip = \"10.0.0.1\"\nserver_addr = \"auto\"\n[client]\nname = \"a\"\n[server]\nmax_target_ms = 30.0\n",
+        );
+        assert!(has(&e, "server: not allowed"), "{e:?}");
+        assert!(
+            has(
+                &e,
+                "server.max_target_ms: only valid when role = \"server\""
+            ),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn max_target_ms_is_optional_and_not_below_the_floor() {
+        let c = Config::parse(&server_with("")).unwrap();
+        assert_eq!(c.server.unwrap().max_target_ms, None);
+        let c = Config::parse(&server_with("max_target_ms = 30.0")).unwrap();
+        assert_eq!(c.server.unwrap().max_target_ms, Some(30.0));
+        // Equal to the floor is accepted; below it is an error naming the key.
+        let c = Config::parse(&server_with("target_latency_ms = 20\nmax_target_ms = 20")).unwrap();
+        assert_eq!(c.server.unwrap().max_target_ms, Some(20.0));
+        let e = errs(&server_with("target_latency_ms = 20.5\nmax_target_ms = 20"));
+        assert!(
+            has(
+                &e,
+                "server.max_target_ms: 20.0 is below server.target_latency_ms (20.5)"
+            ),
+            "{e:?}"
+        );
     }
 
     #[test]
@@ -1378,6 +1436,8 @@ mod tests {
         for bad in [
             "target_latency_ms = 1.9",
             "target_latency_ms = 50.1",
+            "max_target_ms = 9.99",
+            "max_target_ms = 120.01",
             "max_clients = 0",
             "max_clients = 17",
             "master_gain_db = -60.1",
@@ -1392,6 +1452,8 @@ mod tests {
         for ok in [
             "target_latency_ms = 2.0",
             "target_latency_ms = 50",
+            "max_target_ms = 10.0",
+            "max_target_ms = 120",
             "max_clients = 16",
             "master_gain_db = 6",
             "master_gain_db = -60",
@@ -1604,7 +1666,12 @@ mod tests {
     fn int_for_float_and_nan_inf() {
         Config::parse(&server_with("master_gain_db = 3\ntarget_latency_ms = 10")).unwrap();
         for bad in ["nan", "inf", "-inf", "+nan"] {
-            for key in ["master_gain_db", "limiter_ceiling_db", "target_latency_ms"] {
+            for key in [
+                "master_gain_db",
+                "limiter_ceiling_db",
+                "target_latency_ms",
+                "max_target_ms",
+            ] {
                 let e = errs(&server_with(&format!("{key} = {bad}")));
                 assert!(has(&e, &format!("server.{key}:")), "{key}={bad}: {e:?}");
             }

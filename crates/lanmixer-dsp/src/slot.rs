@@ -893,6 +893,20 @@ impl ControlSlots {
         ))
     }
 
+    /// The render part of slot `index`'s telemetry alone (SPEC §5.12),
+    /// tagged against the slot's current generation: `None` for an index
+    /// out of range, a never-used slot, or as [`Self::telemetry`]. Unlike
+    /// that call it does not touch the meters, so a second reader (the
+    /// burst memory at session end, c11f29) does not take a meter reading.
+    #[must_use]
+    pub fn render_telemetry(&self, index: usize) -> Option<RenderSample> {
+        let slot = self.slots.get(index)?;
+        if slot.generation == 0 {
+            return None;
+        }
+        slot.shared.render_telemetry().read(slot.generation)
+    }
+
     /// Table-global telemetry: `malformed`, `unknown_session` and the
     /// largest bus limiter gain reduction since the previous call (which
     /// this call clears, so there should be one caller).

@@ -95,6 +95,51 @@ fn invalid_config_exits_2_with_all_errors() {
     assert!(out(&o).is_empty());
 }
 
+/// c11f29: `server.max_target_ms` through `--validate-config`. The wav
+/// backend keeps the check OS-independent (no platform check fails).
+#[test]
+fn max_target_ms_validation() {
+    let d = scratch("max_target");
+    let server = |extra: &str| {
+        format!(
+            "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\n[server]\n\
+             output_backend = \"wav\"\n{extra}\n[server.wav]\npath = \"out.wav\"\n"
+        )
+    };
+    let check = |name: &str, text: &str| {
+        let f = d.join(format!("{name}.toml"));
+        std::fs::write(&f, text).unwrap();
+        run(&d, &["--validate-config", "--config", f.to_str().unwrap()])
+    };
+    for (name, v) in [("lo", "10.0"), ("hi", "120.0")] {
+        let o = check(name, &server(&format!("max_target_ms = {v}")));
+        assert_eq!(o.status.code(), Some(0), "{v}: {}", err(&o));
+        assert_eq!(out(&o).trim(), "ok");
+    }
+    for (name, extra) in [
+        ("below", "max_target_ms = 9.9"),
+        ("above", "max_target_ms = 120.1"),
+        ("nan", "max_target_ms = nan"),
+        ("inf", "max_target_ms = inf"),
+        ("floor", "target_latency_ms = 30.0\nmax_target_ms = 20.0"),
+    ] {
+        let o = check(name, &server(extra));
+        assert_eq!(o.status.code(), Some(2), "{extra}");
+        assert!(
+            err(&o).contains("server.max_target_ms"),
+            "{extra}: {}",
+            err(&o)
+        );
+    }
+    let o = check(
+        "client",
+        "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"127.0.0.1:5\"\n\
+         [client]\nname = \"a\"\n[server]\nmax_target_ms = 30.0\n",
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("server.max_target_ms"), "{}", err(&o));
+}
+
 #[test]
 fn missing_config_file_exits_2() {
     let d = scratch("missing");

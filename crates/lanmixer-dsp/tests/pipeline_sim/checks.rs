@@ -489,3 +489,75 @@ pub fn tone_isolation(pc: &PipeConfig, pt: &PipeTrace) -> Isolation {
         fixed: measure(&fixed),
     }
 }
+
+// ------------------------------------------------------------ c11f29 no gap
+
+/// The c11f29 "no output gap" run: the "A trace" holds at +21 ppm through
+/// the real pipeline with a 997 Hz tone on both channels.
+pub fn no_gap_cell(seed: u64) -> PipeConfig {
+    PipeConfig {
+        sim: crate::holds::hold_config(crate::holds::HoldRun::ATrace, 21.0, seed),
+        impair: Impair::None,
+        signal: Signal::Tones {
+            l_hz: F_TH1,
+            r_hz: F_TH1,
+            amp: tone_amp(),
+        },
+        strip_gain_db: TONE_STRIP_DB,
+        record: false,
+    }
+}
+
+/// From t = 35 s no frame below full concealment level and no zero run of
+/// 1 ms or more; before, at most one gap, shorter than 100 ms
+/// (*provisional*); `render_faults == 0`; TH-14 over the whole run.
+pub fn check_no_gap(pt: &PipeTrace) -> RunResult {
+    let settled = (crate::holds::SETTLED_S * 1e9) as u64;
+    let ms = |frames: u64| frames as f64 / f64::from(FS_OUT) * 1000.0;
+    let late_gaps: Vec<&(u64, u64)> = pt.gaps.iter().filter(|g| g.0 >= settled).collect();
+    let early_gaps: Vec<&(u64, u64)> = pt.gaps.iter().filter(|g| g.0 < settled).collect();
+    let late_zero: Vec<&(u64, u64)> = pt.zero_runs.iter().filter(|z| z.0 >= settled).collect();
+    let longest_early = early_gaps.iter().map(|g| ms(g.1)).fold(0.0, f64::max);
+    let mut c = vec![
+        Check::eq("gaps from 35 s", late_gaps.len() as f64, 0.0),
+        Check::eq("zero runs >= 1 ms from 35 s", late_zero.len() as f64, 0.0),
+        Check::le("gaps before 35 s", early_gaps.len() as f64, 1.0).no_margin(),
+        Check::le("gap before 35 s (ms)", longest_early, 100.0).prov(),
+        Check::eq("render_faults", pt.render_faults as f64, 0.0),
+        Check::le("TH-14 level step", f64::from(pt.level_step_max), 1.0).no_margin(),
+        Check::eq("reacquires", pt.reacquires as f64, 0.0),
+        Check::yes("finite output", pt.out_finite),
+    ];
+    c.push(Check::le("TH-13 |out|", pt.out_peak, harness::ceiling()).no_margin());
+    let mut r = scenarios::result(
+        &pt.tr.cfg,
+        pt.tr.cfg.name.clone(),
+        scenarios::Stats::default(),
+        c,
+    );
+    let fmt = |v: &[&(u64, u64)]| {
+        if v.is_empty() {
+            "none".to_string()
+        } else {
+            v.iter()
+                .map(|g| format!("{:.3}s {:.2}ms", g.0 as f64 / 1e9, ms(g.1)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    };
+    r.info = vec![
+        ("gaps before 35 s", fmt(&early_gaps)),
+        ("gaps from 35 s", fmt(&late_gaps)),
+        (
+            "zero runs >= 1 ms",
+            fmt(&pt.zero_runs.iter().collect::<Vec<_>>()),
+        ),
+        (
+            "underrun/rebuffers",
+            format!("{}/{}", pt.underrun, pt.rebuffers),
+        ),
+        ("render_faults", pt.render_faults.to_string()),
+        ("max level step", pt.level_step_max.to_string()),
+    ];
+    r
+}

@@ -32,8 +32,7 @@
 //!    block-start position and `(R', φ')` the one after `discard_to`.
 //!    Then position the ASRC (below) for the block.
 //! 7. [`SlotClock::post_block`] with the position the block renders from
-//!    and [`PlcCore::final_segment_pending`] /
-//!    [`PlcCore::rebuffer_fade_latched`] read after the block.
+//!    and [`PlcCore::final_segment_pending`] read after the block.
 //! 8. **Render** `render_frames` ASRC frames with `plan.rho` and gain
 //!    `min(plan level, gap levels, fault ramp) / F`, then the silent
 //!    frames; apply `discard_after`; store `restart_request`; count.
@@ -515,7 +514,8 @@ pub struct SlotTelemetry {
     pub underrun: u64,
     /// Re-buffers (§5.5.2).
     pub rebuffers: u64,
-    /// Returns of the clock loop from tracking to acquisition.
+    /// Returns of the clock loop from tracking to acquisition (0 since
+    /// c11f29: the clock no longer re-acquires).
     pub reacquires: u64,
     /// Pending-list drops: `PlcCore` overflow plus dropped Gaps.
     pub pending_overflow: u64,
@@ -527,10 +527,16 @@ pub struct SlotTelemetry {
     /// Filtered fill (§5.6.2, at the read position the block rendered
     /// from), ms; `None` while either DLL has no point.
     pub fill_ms: Option<f64>,
-    /// `target_frames` in ms of `fs_in`.
+    /// The applied `target_frames` in ms of `fs_in`.
     pub target_ms: f64,
     /// Trim `δ`, ppm.
     pub delta_ppm: f64,
+    /// The PI setpoint, ms of `fs_in` (§5.6.3).
+    pub setpoint_ms: f64,
+    /// `observed_burst_ms` as the clock loaded it in the last block.
+    pub burst_ms: f64,
+    /// The applied target is below the uncapped one (`max_target_ms`).
+    pub target_capped: bool,
 }
 
 impl From<SlotTelemetry> for RenderSample {
@@ -548,6 +554,9 @@ impl From<SlotTelemetry> for RenderSample {
             fill_ms: t.fill_ms,
             target_ms: t.target_ms,
             delta_ppm: t.delta_ppm,
+            setpoint_ms: t.setpoint_ms,
+            burst_ms: t.burst_ms,
+            target_capped: t.target_capped,
         }
     }
 }
@@ -656,6 +665,9 @@ pub struct SlotRenderer {
     held: Option<IngestEvent>,
     /// A release is in progress: output frame of its zero frame.
     release_zero: Option<u64>,
+    /// [`Self::request_rebuffer`]: the next rendered block requests a
+    /// re-buffer.
+    forced_rebuffer: bool,
 }
 
 impl SlotRenderer {
@@ -701,7 +713,27 @@ impl SlotRenderer {
             synced: false,
             held: None,
             release_zero: None,
+            forced_rebuffer: false,
         }
+    }
+
+    /// The same renderer with the `server.max_target_ms` cap on its clock
+    /// (§3.3, §5.6.4); `None` applies no cap.
+    #[must_use]
+    pub fn with_max_target_ms(mut self, max_target_ms: Option<f64>) -> Self {
+        self.clock = self.clock.with_max_target_ms(max_target_ms);
+        self
+    }
+
+    /// Test hook (c11f29 D12): the next block that reaches step 5 passes a
+    /// re-buffer request to `PlcCore`, whatever the clock asks for. Since
+    /// c11f29 the clock never requests a re-buffer in Streaming, but the
+    /// PLC's handling of one stays (SPEC §5.5.2), and the renderer-level
+    /// tests of it (TH-14 across the fade, the final segment after it) use
+    /// this hook. The PLC applies its own conditions (state, pending list).
+    /// Not used by the server.
+    pub fn request_rebuffer(&mut self) {
+        self.forced_rebuffer = true;
     }
 
     /// The generation the renderer is bound to; `None` while parked.
@@ -850,6 +882,9 @@ impl SlotRenderer {
             fill_ms: self.clock.fill_ms(),
             target_ms: self.clock.target_ms(),
             delta_ppm: self.clock.delta_ppm(),
+            setpoint_ms: self.clock.setpoint_ms(),
+            burst_ms: self.clock.burst_ms(),
+            target_capped: self.clock.target_capped(),
         }
     }
 
@@ -1043,7 +1078,7 @@ impl SlotRenderer {
             target_frames: pre.target_frames.max(w_low),
             h,
             clocks_ready: pre.clocks_ready,
-            rebuffer: pre.rebuffer,
+            rebuffer: pre.rebuffer || std::mem::take(&mut self.forced_rebuffer),
         });
 
         // 6. Discards, start-of-Streaming skip, ASRC position.
@@ -1083,7 +1118,6 @@ impl SlotRenderer {
             r: self.r,
             phi: self.phi,
             final_segment_pending: self.plc.final_segment_pending(),
-            rebuffer_fade_latched: self.plc.rebuffer_fade_latched(),
         });
 
         // 8. Render.
@@ -1790,6 +1824,9 @@ mod tests {
         assert!(h.fp.push_zeros(48));
         h.w += 48;
         h.shared.publish_burst(10_000_000, 1_000_000);
+        // c11f29: the clock no longer requests a Streaming re-buffer on a
+        // rise; the PLC path is driven through the test hook.
+        h.ren.request_rebuffer();
         let rep = h.block(480 - pre - 48);
         assert_eq!(rep.cause, Some(Cause::Rebuffer));
         assert_eq!(rep.r, rj);

@@ -11,6 +11,7 @@ dscp_ef = true                  # best effort; Windows needs a QoS policy
 output_device = "USB DAC"       # "default", or exact/substring friendly name
 output_backend = "wasapi"
 # target_latency_ms = 10.0      # optional floor (2.0-50.0); no default, adaptive if absent
+# max_target_ms = 60.0          # optional cap (10.0-120.0); no default, uncapped if absent
 max_clients = 8                 # 1-16 pre-allocated slots
 master_gain_db = 0.0
 limiter_ceiling_db = -0.3       # dBFS
