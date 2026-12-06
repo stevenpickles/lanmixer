@@ -1,11 +1,12 @@
 ---
 title: "Skeleton two-client gate missed once on Windows CI after c11f29"
-status: "ready"
-rank: 530
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-06T18:11:33Z"
-updated_at: "2026-12-06T20:24:38Z"
+updated_at: "2026-12-06T20:26:08Z"
 ---
 ## Requirements
 
