@@ -2750,7 +2750,16 @@ only).
 * **Lifetime.** Entries have no time expiry. The table lives as long as
   the server process: there is no state file, and a server restart
   forgets every entry, so the first hold after a restart may cost one
-  dropout (a state file is a separate, later story).
+  dropout (a state file is a separate, later story). An entry falls only
+  through a session of that name that outlasts the window: the burst seed
+  counts in `observed_burst_ms` for the session's first 600 s of active
+  time (§5.6.4), so a shorter session writes back at least its own seed,
+  and a name whose sessions are all shorter keeps its value (at most
+  50 ms, and the applied target never above `max_target_ms`). Once a
+  session has 600 s of active time without an interval that long, the
+  entry follows the lower value within about a second. This follows from
+  "no time expiry" (D8) and the seed (D9) and is accepted (story
+  `ac9c71`); a server restart clears it.
 * **Use at admission** (§4.A.5 step 3). The burst seed of §5.6.4 is the
   entry of the hello's `client_name`, or 0 when there is none. It is
   stored with the hint word (Release) before the slot is admitted, and
@@ -3771,7 +3780,7 @@ update.
 | Setpoint rate (**PROVISIONAL**; story `c11f29` D5) | The PI setpoint moves towards the target by at most 0.05 ms/s (`fs_in × 5·10⁻⁵` frames per second of blocks with a PI update); the loop never re-acquires after the first lock. **`c11f29` "holds then quiet" (40 runs):** a 20.4 ms fall ramps in 382–408 s, `δ − d` peaks at 59.6–62.2 ppm (bound ±80 ppm), `|e_f|` ≤ 0.172 ms against the setpoint (bound 0.5 ms), TH-8 at the 8 ppm/s slew limit (bound 10 ppm/s); the last 60 s meet the steady TH-7 limits | §5.6.3 |
 | Setpoint-ramp window for TH-7 (**PROVISIONAL**; story `c11f29`) | while `setpoint_frames ≠ target_frames` and 30 s of render time after: `|δ − d| ≤ 80 ppm`, not in the TH-7 rms; TH-8 to TH-12 unchanged. Measured as in the setpoint-rate row; the burst-step run 60.1–63.8 ppm | §5.11 |
 | `max_target_ms` (human decision 2026-12-06; story `c11f29` D7) | optional, 10.0–120.0 ms, not below `target_latency_ms`; the applied target is `min(uncapped, max(cap, period floor))`. **`c11f29` "capped" (30 ms, 40 runs):** applied target ≤ 30.00 ms in every block; underruns only in clusters with `G` ≥ 20.0 ms, each after the first cluster resumed by the debt-covered rule with TH-15 recovery ≤ 0.01 s and `|δ − d|` ≤ 1.5 ppm in the 30 s after it; one re-buffer (or none) per run, in the first cluster | §3.3, §5.6.4 |
-| Burst memory (human decisions 2026-12-06; story `c11f29` D8, D9) | a fixed 64-entry table keyed by `client_name`, the last `observed_burst_ms` (≤ 50 ms) per name, updated about once a second and at session end, least recently updated entry without a live session replaced, no time expiry, no state file; applied at admission as the burst seed (one interval in the cleared window). **`c11f29` "reconnect" (40 runs):** with the seed (26.3 ms) session 2 has no underrun, re-buffer or re-acquire, locks in 3.0–5.6 s; without it 1 to 5 underruns. The seeded pre-lock target is 47.02 ms (`required_frames` 1777 + the 10 ms head), inside the run's band of 46.5–47.5 ms (a Gate 1 correction by the human on 2026-12-06: the earlier 43.5–45.5 ms band was the A trace's, while 47.02 ms is the D9 arithmetic for the 26.3 ms seed) | §5.6.5 |
+| Burst memory (human decisions 2026-12-06; story `c11f29` D8, D9) | a fixed 64-entry table keyed by `client_name`, the last `observed_burst_ms` (≤ 50 ms) per name, updated about once a second and at session end, least recently updated entry without a live session replaced, no time expiry (an entry falls only through a session of that name with 600 s of active time, so shorter sessions keep at least their seed: accepted, story `ac9c71`), no state file; applied at admission as the burst seed (one interval in the cleared window). **`c11f29` "reconnect" (40 runs):** with the seed (26.3 ms) session 2 has no underrun, re-buffer or re-acquire, locks in 3.0–5.6 s; without it 1 to 5 underruns. The seeded pre-lock target is 47.02 ms (`required_frames` 1777 + the 10 ms head), inside the run's band of 46.5–47.5 ms (a Gate 1 correction by the human on 2026-12-06: the earlier 43.5–45.5 ms band was the A trace's, while 47.02 ms is the D9 arithmetic for the 26.3 ms seed) | §5.6.5 |
 | "No output gap" run (**PROVISIONAL** bound; story `c11f29`) | at most one concealment gap before t = 35 s, shorter than 100 ms. **`c11f29` (seed 1, +21 ppm):** one gap of 36.96 ms at 30.01 s (the first hold's underrun and the re-buffer), none after; TH-14 level step ≤ 1/F; `render_faults == 0` | §7 M1 |
 | Held period floor of the cap (**PROVISIONAL**; story `c11f29` Gate 2) | the `max_target_ms` cap uses a period floor that rises at once and falls only past `round(fs_in / 1000)` frames (1 ms), reset on a new generation or `fs_in` change. **`c11f29` "capped 20 ms (below the floor)" (A trace, `max_target_ms = 20`, ±21 ppm, 20 seeds):** applied target 22.71–22.79 ms (the held floor), 1 to 3 target changes after the first Primed block, lock 3.13–5.77 s in 40 of 40 (TH-6: 15 s) | §5.6.4 |
 

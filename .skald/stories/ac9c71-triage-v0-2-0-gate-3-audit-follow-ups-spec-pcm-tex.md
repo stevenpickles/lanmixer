@@ -1,12 +1,12 @@
 ---
 title: "Triage: v0.2.0 Gate 3 audit follow-ups (burst-seed decay, comments)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T18:38:08Z"
-updated_at: "2026-12-06T23:38:46Z"
+updated_at: "2026-12-06T23:44:08Z"
 ---
 ## Requirements
 
@@ -28,12 +28,12 @@ Out of scope: any change to the seed, the window or the burst memory's update ru
 
 ## Acceptance
 
-- [ ] SPEC §5.6.5 "Lifetime" states when an entry falls (only through a session with 600 s of active time), that shorter sessions write back at least their seed, the bounds (50 ms, `max_target_ms`), and that this is accepted; the Appendix B.1 "Burst memory" row has the matching clause naming `ac9c71`
-- [ ] The existing tests that pin the mechanism pass unchanged and are named in the handoff note: `burst_seed_counts_as_one_window_interval_only` (`crates/lanmixer-dsp/src/clock/tests.rs`: the seed holds `observed` for 600 s of active time, then it falls) and `admission_seeds_from_the_burst_memory_by_name` (`crates/lanmixer/src/server/session_tests.rs`)
-- [ ] The doc comment of `remember` (`session.rs`) mentions the seed
-- [ ] `win_common.rs`: the `Ctx` doc no longer claims an allocation-free error path without qualification, and the `friendly_name` SAFETY comment says `PropVariantClear` runs twice (explicit, then in `Drop` on an empty variant); the handoff note says what was checked in `windows` 0.101.0
-- [ ] `git diff --stat` shows only `docs/SPEC.md`, `crates/lanmixer/src/server/session.rs`, `crates/lanmixer-audio/src/win_common.rs` and this story file; no code line changes outside comments
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` pass
+- [x] SPEC §5.6.5 "Lifetime" states when an entry falls (only through a session with 600 s of active time), that shorter sessions write back at least their seed, the bounds (50 ms, `max_target_ms`), and that this is accepted; the Appendix B.1 "Burst memory" row has the matching clause naming `ac9c71`
+- [x] The existing tests that pin the mechanism pass unchanged and are named in the handoff note: `burst_seed_counts_as_one_window_interval_only` (`crates/lanmixer-dsp/src/clock/tests.rs`: the seed holds `observed` for 600 s of active time, then it falls) and `admission_seeds_from_the_burst_memory_by_name` (`crates/lanmixer/src/server/session_tests.rs`)
+- [x] The doc comment of `remember` (`session.rs`) mentions the seed
+- [x] `win_common.rs`: the `Ctx` doc no longer claims an allocation-free error path without qualification, and the `friendly_name` SAFETY comment says `PropVariantClear` runs twice (explicit, then in `Drop` on an empty variant); the handoff note says what was checked in `windows` 0.101.0
+- [x] `git diff --stat` shows only `docs/SPEC.md`, `crates/lanmixer/src/server/session.rs`, `crates/lanmixer-audio/src/win_common.rs` and this story file; no code line changes outside comments
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` pass
 
 ## [fable] 2026-12-06 20:22 UTC · decision
 06af49 (WASAPI device invalidation recovery) Gate 1, 2026-12-06: two of the four items moved to 06af49 and were removed from the requirements here. (1) SPEC §6.1 PCM text against the float-only `wasapi_core.rs`: 06af49 R4 aligns SPEC §6.1 and §5.10 with float-only; implementing integer PCM is the backlog story 8e4b9c (Integer PCM (16/24/32-bit) WASAPI render mix formats), which carries a question for the human. (2) The reopen in `crates/lanmixer/src/server/runtime.rs` blocking the host thread for up to the 10 s open timeout: 06af49 R1 (non-blocking begin/poll reopen). What stays here: the burst-seed decay decision (SPEC §5.6.5) and the two `win_common.rs` comments. The title was shortened to match. Note for the worker here: 06af49 also edits `win_common.rs` (`active_endpoints`), so rebase on it if it merges first.
@@ -52,3 +52,9 @@ D1. Burst-seed decay: the self-sustaining seed is intended behaviour and is docu
 D2. Comments: both audit findings are correct as stated; the fixes are wording only. The explicit `PropVariantClear` stays because its result is checked.
 
 D3. No new test: the mechanism is already pinned on both sides (window expiry of the seed in `clock/tests.rs`, seeding at admission in `session_tests.rs`), and the write-back is the plain `remember` path. The acceptance restricts the diff to comments and SPEC.
+
+## [sonnet-worker] 2026-12-06 23:44 UTC · handoff
+Files changed: docs/SPEC.md (5.6.5 Lifetime bullet; Appendix B.1 Burst memory row names ac9c71), crates/lanmixer/src/server/session.rs (remember doc comment mentions the seed), crates/lanmixer-audio/src/win_common.rs (Ctx doc, friendly_name SAFETY comment), this story file. Comments and SPEC only.
+Pinning tests, unchanged and passing: burst_seed_counts_as_one_window_interval_only (lanmixer-dsp clock/tests.rs) and admission_seeds_from_the_burst_memory_by_name (lanmixer server/session_tests.rs).
+Checked in windows 0.101.0 (windows-result 0.101.0 error.rs): Error holds a NonZeroI32 code plus, unless windows_slim_errors, an optional IErrorInfo COM pointer taken with GetErrorInfo (ErrorInfo::from_thread); dropping the Error releases it. So the Ctx error path is not strictly allocation/COM-free; reworded accordingly. PROPVARIANT has `impl Drop` calling PropVariantClear (extensions/Win32/System/StructuredStorage.rs:32), so friendly_name clears twice; second is a no-op.
+Results: cargo fmt --check, clippy -D warnings, doc with -D warnings, test --workspace all pass (slow, other build running). Nothing unmet.

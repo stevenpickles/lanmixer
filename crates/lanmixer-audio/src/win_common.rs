@@ -59,8 +59,12 @@ pub(crate) fn os_error(call: &'static str, e: &windows::core::Error) -> OsError 
 }
 
 /// Adds the call name to a `windows` result: `.ctx("IAudioClient::Start")`.
-/// Allocation-free on both paths (the error keeps only the HRESULT), so it
-/// is usable on the audio thread.
+/// The success path is allocation-free. On the error path the returned
+/// [`OsError`] is `Copy` and keeps only the call name and the HRESULT, but
+/// the `windows::core::Error` it is built from (windows 0.101.0) also holds
+/// an `IErrorInfo` object when the thread had one, and dropping that error
+/// releases it. An error ends the audio loop anyway (the stream faults), so
+/// the error path is not part of the steady-state real-time path.
 pub(crate) trait Ctx<T> {
     /// The result with its error as an [`OsError`] for `call`.
     fn ctx(self, call: &'static str) -> Result<T, OsError>;
@@ -349,7 +353,10 @@ fn friendly_name(device: &IMMDevice) -> Result<String, OsError> {
     // SAFETY: read-only property store of a live device. `pv` is a
     // PROPVARIANT that GetValue initialized; PropVariantToStringAlloc reads
     // it and returns a task-allocated string (freed by `take_pwstr`), and
-    // PropVariantClear releases what `pv` owns, once.
+    // PropVariantClear releases what `pv` owns. It runs twice: once
+    // explicitly below (its result is checked) and once more when `pv` is
+    // dropped (the `windows` crate's `PROPVARIANT` clears itself in `Drop`);
+    // the second call sees an empty variant and does nothing.
     unsafe {
         let store = device
             .OpenPropertyStore(STGM_READ)

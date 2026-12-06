@@ -423,7 +423,8 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
 
     /// Updates `name`'s burst memory entry from `render`, a render part of
     /// slot `index` tagged with `generation`, once that generation has
-    /// streamed.
+    /// streamed. The reading includes the session's own burst seed until the
+    /// seed leaves the 600 s window (SPEC §5.6.5).
     fn remember(
         &mut self,
         index: usize,
