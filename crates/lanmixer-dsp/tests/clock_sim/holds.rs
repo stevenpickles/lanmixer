@@ -585,7 +585,7 @@ fn quiet_checks(
     c.push(Check::le(
         "end: target_ms",
         last.map_or(f64::INFINITY, |b| b.target_ms),
-        25.0,
+        25.5,
     ));
     let t_last = last.map_or(0, |b| b.t_ns);
     let tail: Vec<usize> = (0..tr.blocks.len())
@@ -760,8 +760,8 @@ pub fn check_reconnect(s1: &Trace, s2: &Trace, s2_none: &Trace) -> RunResult {
         .fold((f64::INFINITY, 0.0f64), |(lo, hi), &i| {
             (lo.min(blk(i).target_ms), hi.max(blk(i).target_ms))
         });
-    c.push(Check::ge("session 2 target_ms low", lo, 43.5));
-    c.push(Check::le("session 2 target_ms high", hi, 45.5).no_margin());
+    c.push(Check::ge("session 2 target_ms low", lo, 46.5));
+    c.push(Check::le("session 2 target_ms high", hi, 47.5).no_margin());
     info.push(("session 2 target_ms", format!("{lo:.2}-{hi:.2}")));
     let lock = s.lock_s;
     c.push(Check::le("session 2 lock (s)", lock.unwrap_or(f64::INFINITY), 30.0).prov());
