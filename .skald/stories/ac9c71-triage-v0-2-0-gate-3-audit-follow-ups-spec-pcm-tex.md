@@ -1,12 +1,12 @@
 ---
 title: "Triage: v0.2.0 Gate 3 audit follow-ups (burst-seed decay, comments)"
-status: "review"
-rank: 10
+status: "done"
+rank: 30
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T18:38:08Z"
-updated_at: "2026-12-06T23:44:08Z"
+updated_at: "2026-12-06T23:46:29Z"
 ---
 ## Requirements
 
@@ -58,3 +58,6 @@ Files changed: docs/SPEC.md (5.6.5 Lifetime bullet; Appendix B.1 Burst memory ro
 Pinning tests, unchanged and passing: burst_seed_counts_as_one_window_interval_only (lanmixer-dsp clock/tests.rs) and admission_seeds_from_the_burst_memory_by_name (lanmixer server/session_tests.rs).
 Checked in windows 0.101.0 (windows-result 0.101.0 error.rs): Error holds a NonZeroI32 code plus, unless windows_slim_errors, an optional IErrorInfo COM pointer taken with GetErrorInfo (ErrorInfo::from_thread); dropping the Error releases it. So the Ctx error path is not strictly allocation/COM-free; reworded accordingly. PROPVARIANT has `impl Drop` calling PropVariantClear (extensions/Win32/System/StructuredStorage.rs:32), so friendly_name clears twice; second is a no-op.
 Results: cargo fmt --check, clippy -D warnings, doc with -D warnings, test --workspace all pass (slow, other build running). Nothing unmet.
+
+## [fable] 2026-12-06 23:46 UTC · decision
+Gate 2 (fresh Fable, PR #101, 2026-12-06): APPROVE. SPEC §5.6.5 Lifetime and the B.1 row match `clock.rs` (seed recorded as one window interval at active time 0, capped 50 ms; 600 s window) and `session.rs` `remember` (write-back of the window maximum; single `burst.clear()` site; duplicate live names refused). Both pinning tests exist and assert the behaviour. The `win_common.rs` comments are accurate for windows/windows-core/windows-result 0.101.0 (Error holds an optional IErrorInfo; PROPVARIANT's Drop calls PropVariantClear). Two non-blocking wording nits were applied by the orchestrator in the PR instead of a triage story: §5.6.5 now says the cap applies when `max_target_ms` is set (as in §5.6.4), and the `Ctx` doc notes that taking the error info calls `GetErrorInfo`.

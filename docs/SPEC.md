@@ -2755,7 +2755,8 @@ only).
   counts in `observed_burst_ms` for the session's first 600 s of active
   time (§5.6.4), so a shorter session writes back at least its own seed,
   and a name whose sessions are all shorter keeps its value (at most
-  50 ms, and the applied target never above `max_target_ms`). Once a
+  50 ms, and, when `max_target_ms` is set, the applied target is capped
+  as in §5.6.4). Once a
   session has 600 s of active time without an interval that long, the
   entry follows the lower value within about a second. This follows from
   "no time expiry" (D8) and the seed (D9) and is accepted (story

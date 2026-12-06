@@ -62,8 +62,8 @@ pub(crate) fn os_error(call: &'static str, e: &windows::core::Error) -> OsError 
 /// The success path is allocation-free. On the error path the returned
 /// [`OsError`] is `Copy` and keeps only the call name and the HRESULT, but
 /// the `windows::core::Error` it is built from (windows 0.101.0) also holds
-/// an `IErrorInfo` object when the thread had one, and dropping that error
-/// releases it. An error ends the audio loop anyway (the stream faults), so
+/// an `IErrorInfo` object when the thread had one (taking it calls
+/// `GetErrorInfo`), and dropping that error releases it. An error ends the audio loop anyway (the stream faults), so
 /// the error path is not part of the steady-state real-time path.
 pub(crate) trait Ctx<T> {
     /// The result with its error as an [`OsError`] for `call`.
