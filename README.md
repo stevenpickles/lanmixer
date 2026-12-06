@@ -60,7 +60,8 @@ capture_mode = "loopback"
 capture_device = "default"
 ```
 
-Ctrl-C stops either side cleanly. The server prints a telemetry line every
+The client's own speakers keep playing; mute them if you only want the
+sound from the server. Ctrl-C stops either side cleanly. The server prints a telemetry line every
 second. See [docs/SPEC.md](docs/SPEC.md) section 3 for every setting.
 
 ### Roadmap
@@ -99,9 +100,9 @@ second. See [docs/SPEC.md](docs/SPEC.md) section 3 for every setting.
 | macOS | Client | macOS 14.2 or later |
 | Linux | Client | PipeWire 0.3 |
 
-The server runs on Windows only. Clients will capture system audio with
-WASAPI loopback (Windows, 0.2.0), a PipeWire virtual sink (Linux, 0.3.0)
-or a CoreAudio process tap (macOS, 0.4.0).
+The server runs on Windows only. Clients capture system audio with WASAPI
+loopback (Windows, since 0.2.0); a PipeWire virtual sink (Linux, 0.3.0) and
+a CoreAudio process tap (macOS, 0.4.0) are planned.
 
 ## Security
 
