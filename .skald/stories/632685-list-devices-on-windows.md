@@ -5,16 +5,144 @@ rank: 300
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: ["9e8f77"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-04T15:56:28Z"
+updated_at: "2026-12-06T20:23:12Z"
 ---
 ## Requirements
 
-List render/capture endpoints with ids, names, mix formats and periods.
+`lanmixer --list-devices` on Windows prints the audio endpoints that the
+role's device key can select, with what a user needs to write the config
+and to read a format or period problem. Rewritten at Gate 1 (2026-12-06,
+Fable); the decisions are in the Gate 1 note.
 
-Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
+State on `dev` (v0.2.0): the flag exists (`Cli::list_devices`,
+`crates/lanmixer/src/config.rs`); `execute()` loads and validates the
+config, runs the platform check, then prints the M1 stub `not supported on
+this platform/backend` (SPEC §3.1). `crates/lanmixer-audio/src/win_common.rs`
+already has `ComApartment::init_mta`, `device_enumerator`,
+`active_endpoints` (id, friendly name, default console flag), `activate`,
+`MixFormat::of` / `raw()`, and the `GetSharedModeEnginePeriod` call inside
+`init_shared_event`. Nothing new is needed from the OS.
 
-> Coarse story: split and pass Gate 1 (Fable feature review, docs/PLAN.md §3) at claim time, before a worker is spawned.
+### What is listed
+
+1. On Windows both roles select a **render** endpoint
+   (`server.output_device`, SPEC §3.3 and §6.1; `client.capture_device` is
+   the render endpoint to loopback, §6.2). So the listing is the active
+   render endpoints (`eRender`, `DEVICE_STATE_ACTIVE`), in enumeration
+   order. Capture endpoints (microphones) are not listed: no key selects
+   one.
+2. The behaviour by config, after the existing load, validation and
+   platform check (unchanged; exit 2 on their errors):
+
+   | Config | Output |
+   | :--- | :--- |
+   | server, `output_backend = "wasapi"` (Windows) | the listing, headed `render endpoints (server.output_device):` |
+   | client, `capture_mode` `"auto"` or `"loopback"` (Windows) | the listing, headed `render endpoints (client.capture_device, loopback):` |
+   | server `output_backend = "wav"`, client `capture_mode = "mock"` (any OS) | one line: `no audio devices: <key> = "<value>" uses no device`, exit 0 |
+   | any other backend that passes the platform check (Linux `pipewire_sink`, macOS `process_tap`) | the stub line, unchanged, exit 0 (stories of M3/M4 replace it) |
+
+3. Per endpoint, on stdout (two-space indents; `*` marks the default
+   console endpoint, a space otherwise):
+
+   ```
+   render endpoints (server.output_device):
+   * Speakers (Mesh Card)
+       id: {0.0.0.00000000}.{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
+       mix format: 48000 Hz, 2 ch, 32-bit float
+       engine period (frames): default 480 (10.000 ms), fundamental 1, min 336 (7.000 ms), max 480 (10.000 ms)
+     Realtek Digital Output (Realtek(R) Audio)
+       id: ...
+       mix format: 48000 Hz, 2 ch, 16-bit PCM
+       engine period (frames): default 480 (10.000 ms), fundamental 480, min 480 (10.000 ms), max 480 (10.000 ms)
+   ```
+
+   * The name line is the friendly name exactly as the config matches it
+     (`match_endpoint`), with nothing after it.
+   * `mix format`: `nSamplesPerSec`, `nChannels`, then `<bits>-bit float`
+     or `<bits>-bit PCM`; when the extensible valid bits differ from the
+     container bits, `<valid>-bit PCM in <bits>-bit`; an encoding that is
+     neither prints `format tag 0x<hex>`. For more than 2 channels append
+     `, mask 0x<hex>` when the format is extensible.
+   * `engine period`: `IAudioClient3::GetSharedModeEnginePeriod` for the
+     mix format (the four values of SPEC §6.1's table; ms to 3 decimals at
+     the mix rate). If `IAudioClient3` cannot be activated, print
+     `device period: default <frames> (<ms> ms) (IAudioClient3 unavailable)`
+     from `IAudioClient::GetDevicePeriod`.
+   * A failure on one endpoint (activate, format or period) prints
+     `<field>: unavailable (<OsError text>)` on that field's line and the
+     listing continues. No endpoint: `  (none)` under the heading.
+   * Nothing is opened or initialized: no `Initialize*`, no stream, no
+     MMCSS. The listing must not change the engine period or interrupt
+     playing audio.
+4. Exit codes (SPEC §3.1): 0 when the enumeration ran (also with no
+   endpoint, and with per-endpoint failures); 1 with `error: <text>` on
+   stderr when COM initialization or the enumeration itself fails (for
+   example no audio service); 2 as today for config, platform and usage
+   errors. `--list-devices` still conflicts with `--validate-config`.
+
+### Where
+
+* `crates/lanmixer-audio`: a public, platform-independent description of
+  one endpoint (name, id, default flag, format fields or error text,
+  periods or error text) and its text formatter in `wasapi_core.rs`
+  (no `unsafe`, unit-tested on every OS); a public Windows-only function
+  that returns the list, in `win_common.rs` or a small new `win_devices.rs`
+  (`pub`, `#[cfg(target_os = "windows")]`). It creates its own
+  `ComApartment` and runs on the calling thread.
+* The `GetSharedModeEnginePeriod` call is moved out of `init_shared_event`
+  into one helper that both callers use, so the story adds no new kind of
+  FFI call; every `unsafe` block keeps a `SAFETY` comment
+  (`clippy::undocumented_unsafe_blocks`). `init_shared_event`'s behaviour
+  must not change.
+* `crates/lanmixer/src/config.rs` (`execute`): replace the stub branch
+  with the table of item 2. No new CLI flag and no new config key.
+* Not real-time code: allocation and blocking are fine here; nothing on a
+  render or capture thread changes (PLAN §6 item 11).
+* Security (PLAN §6 item 15): read-only local enumeration; the output
+  holds device names and endpoint ids only.
+
+### Documents
+
+* SPEC §3.1: replace the `--list-devices` row's stub sentence and add the
+  output format, the per-config table and the exit codes (a short
+  subsection after the flag table). SPEC §7 M2 scope already names the
+  flag.
+* README: one sentence where the config is described (run
+  `lanmixer --list-devices --config <file>` to see the names
+  `output_device` / `capture_device` accept).
+* Add a `## Changelog` section to this story (user-visible change).
+
+### Out of scope
+
+Linux and macOS listings (M3/M4), capture endpoints, inactive or unplugged
+endpoints, a "usable by lanmixer" verdict, JSON output, running without a
+config file. File a story if one of these turns out to be needed.
+
+Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md §3.1,
+§3.3, §6.1, §6.2.
 
 ## Acceptance
 
-- [ ] Output matches Sound settings on A and C
+- [ ] Formatter unit tests in `lanmixer-audio` (run on every CI OS): float and PCM formats, valid bits below container bits, more than 2 channels with a mask, an unknown tag, the `IAudioClient3`-unavailable period line, a per-field `unavailable (...)` line, the default marker, and the empty list (`(none)`)
+- [ ] `crates/lanmixer/tests/config_cli.rs`: `--list-devices` with `output_backend = "wav"` and with `capture_mode = "mock"` prints the `no audio devices: ...` line and exits 0 on every OS; a bad config still exits 2; the conflict with `--validate-config` still exits 2
+- [ ] Windows CI test (not ignored): with `config/client.example.toml` and with `config/server.example.toml` the command exits 0 with the heading as its first stdout line, or exits 1 with `error:` on stderr when the runner has no audio service (as `open_unknown_device_fails_promptly` allows); it never prints the old stub on Windows. Off Windows the stub test stays for the backends that still print it
+- [ ] `init_shared_event` unchanged in behaviour: the existing `lanmixer-audio` tests pass and, on A, `cargo test -p lanmixer-audio -- --ignored wasapi_hw_default_endpoint_renders_silence` passes
+- [ ] hw:win-a (agent-run, read-only, merge gate): on A, for the server example and the client example, the names and the `*` default of the listing equal an independent source read in the same minute: the active render endpoints from `Get-PnpDevice -Class AudioEndpoint -Status OK` (instance ids containing `{0.0.0.00000000}`) and the default from Sound settings' backing data or the S1 probe (`spikes/s1-wasapi-probe`); the mix format and the four period values of every endpoint equal the S1 probe's report for it. The DAC ("Mesh Card") line is quoted in the handoff note with the two listings and the reference output
+- [ ] hw:win-a: the listing run while a `lanmixer` server is rendering to the DAC (or while the hw render test runs) does not stop that stream and does not change its period (telemetry or test output quoted)
+- [ ] SPEC §3.1 and README updated as in Requirements; `## Changelog` section added
+- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo doc` with `-D warnings` pass on Windows; CI green on windows-latest and ubuntu-latest
+
+## [fable] 2026-12-06 20:23 UTC · decision
+Gate 1 (Fable, 2026-12-06): APPROVED for kickoff with the rewritten Requirements and Acceptance. Not split: one worker, one PR.
+
+Checked against SPEC and `dev` at 5aa5268 (v0.2.0): SPEC §3.1 only says "list the audio devices relevant to the role" and that M1 ships a stub; no output format existed. `win_common.rs` already enumerates (`active_endpoints`), reads the mix format (`MixFormat`) and calls `GetSharedModeEnginePeriod` (inside `init_shared_event`).
+
+Decisions:
+1. Render endpoints only, for both roles. The old text said "render/capture endpoints", but on Windows `client.capture_device` selects the render endpoint to loopback (SPEC §3.3, §6.2) and no key selects a capture endpoint, so listing microphones would mislead.
+2. The output format is fixed in the story and goes into SPEC §3.1 (names exactly as `match_endpoint` sees them, `*` for the default, id, mix format, the four engine periods). Per-endpoint failures do not abort the listing.
+3. The config is still loaded and validated first (the role decides what is relevant; the existing test relies on it). Test backends (`wav`, `mock`) print a "no audio devices" line; Linux/macOS keep the stub until M3/M4.
+4. Exit 1 when the enumeration itself fails, so CI runners without an audio service are a defined case.
+5. The listing must not initialize a stream (no engine-period change, no interruption): the period query needs only `Activate` and `GetMixFormat`.
+6. `model:sonnet` kept although the code sits beside WASAPI FFI: the one FFI call needed already exists and is moved into a shared helper; no new kind of `unsafe`. Gate 2 must still read that refactor (the render and capture open paths use it).
+7. "Output matches Sound settings on A and C" is replaced by an agent-runnable, read-only comparison on A against two independent sources (PnP endpoint list and the S1 probe); that is the merge gate. The C check is moved to 7793e1 (Hardware verification: C → A 1 h soak), which is already blocked by this story and needs C anyway; no new story. Nothing here needs a human.
+8. Out of scope items are listed in the story; none is filed as a story now (none is required by SPEC §7 M2).

@@ -5,7 +5,7 @@ rank: 350
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "owner:human", "release:0.2.1"]
 blocked_by: ["06af49", "1a0079", "632685", "fc1f21"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-04T15:56:29Z"
+updated_at: "2026-12-06T20:23:12Z"
 ---
 ## Requirements
 
@@ -19,3 +19,4 @@ Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exis
 - [ ] Silence handling verified
 - [ ] DAC unplug/replug recovery verified
 - [ ] Measured added latency recorded
+- [ ] hw:win-c (moved here from 632685 at its Gate 1, C being unavailable until about 2026-12-12; agent-run, read-only): on C, `lanmixer --list-devices` with the client config lists the same render endpoint names and default as `Get-PnpDevice -Class AudioEndpoint -Status OK` / Sound settings, and each endpoint's mix format and engine periods equal the S1 probe's (`spikes/s1-wasapi-probe`, expected 480 / 480 / 480 / 480 at 48 kHz per SPEC §6.1); output recorded in the hardware report. A mismatch is filed as a bug story against 632685's code
