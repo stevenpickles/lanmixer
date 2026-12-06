@@ -15,10 +15,11 @@
 //!
 //! `unsafe` code lives in [`denormals`] and in the Windows FFI modules: the
 //! private `win_common` (COM, events, MMCSS, endpoints, shared-mode
-//! initialization) and `win_playback` (the WASAPI render stream). The
-//! platform-independent part of the WASAPI backends (format rules, endpoint
-//! matching, the render loop) is the private, `unsafe`-free `wasapi_core`,
-//! compiled and tested on every OS.
+//! initialization), `win_playback` (the WASAPI render stream) and
+//! `win_capture` (the WASAPI loopback capture and its silent keepalive).
+//! The platform-independent part of the WASAPI backends (format rules, the
+//! capture downmix, endpoint matching, the render and capture loops) is the
+//! private, `unsafe`-free `wasapi_core`, compiled and tested on every OS.
 //!
 //! The OS backends (WASAPI, CoreAudio, PipeWire) implement the two stream
 //! traits. The [`mock`] module implements them without any OS dependency,
@@ -235,8 +236,19 @@ pub trait AudioCapture: DeviceInfo {
     ///
     /// # Errors
     ///
-    /// A backend error while shutting down. The stream is stopped anyway.
+    /// A backend error while shutting down, or the device error that
+    /// stopped a faulted stream (see [`is_faulted`](Self::is_faulted)). The
+    /// stream is stopped anyway.
     fn stop(&mut self) -> Result<(), AudioError>;
+
+    /// True once the stream has failed by itself because of a device error
+    /// (for WASAPI loopback: any failed call in the capture loop or in its
+    /// keepalive render stream). The owner should call
+    /// [`stop`](Self::stop), which returns the error. Cheap: an atomic
+    /// load. The default is false (streams that cannot fault).
+    fn is_faulted(&self) -> bool {
+        false
+    }
 }
 
 /// A playback stream that pulls blocks from a [`PlaybackCallback`].

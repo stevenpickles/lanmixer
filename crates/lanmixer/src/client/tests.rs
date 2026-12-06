@@ -1259,3 +1259,120 @@ fn welcome_with_udp_port_0_is_a_protocol_error() {
     assert!(server.udp_datagrams().is_empty());
     client.stop().expect("stop");
 }
+
+// ---------------------------------------------------------------------------
+// CLI role: capture backend selection and capture faults (story 534d97)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn capture_mode_selects_the_backend_per_os() {
+    use super::{Backend, capture_backend};
+    use crate::config::CaptureMode;
+    assert_eq!(capture_backend(CaptureMode::Mock), Backend::Mock);
+    if cfg!(windows) {
+        assert_eq!(capture_backend(CaptureMode::Loopback), Backend::Loopback);
+        assert_eq!(capture_backend(CaptureMode::Auto), Backend::Loopback);
+    } else {
+        assert_eq!(
+            capture_backend(CaptureMode::Loopback),
+            Backend::Missing("loopback")
+        );
+        assert_eq!(capture_backend(CaptureMode::Auto), Backend::Missing("auto"));
+    }
+    assert_eq!(
+        capture_backend(CaptureMode::ProcessTap),
+        Backend::Missing("process_tap")
+    );
+    assert_eq!(
+        capture_backend(CaptureMode::PipewireSink),
+        Backend::Missing("pipewire_sink")
+    );
+}
+
+/// A capture stream that faults shortly after start, like a WASAPI
+/// loopback whose device was invalidated: `is_faulted` turns true and
+/// `stop` returns the device error.
+struct FaultingCapture {
+    started: Option<Instant>,
+}
+
+impl lanmixer_audio::DeviceInfo for FaultingCapture {
+    fn name(&self) -> &str {
+        "faulting"
+    }
+    fn id(&self) -> &str {
+        "faulting"
+    }
+    fn is_default(&self) -> bool {
+        false
+    }
+}
+
+impl lanmixer_audio::AudioCapture for FaultingCapture {
+    fn format(&self) -> lanmixer_audio::StreamFormat {
+        lanmixer_audio::StreamFormat {
+            sample_rate: FS,
+            channels: CH,
+        }
+    }
+    fn period_frames(&self) -> u32 {
+        480
+    }
+    fn start(
+        &mut self,
+        callback: lanmixer_audio::CaptureCallback,
+    ) -> Result<(), lanmixer_audio::AudioError> {
+        drop(callback);
+        self.started = Some(Instant::now());
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), lanmixer_audio::AudioError> {
+        if self.is_faulted() {
+            Err(lanmixer_audio::AudioError::Os {
+                call: "IAudioCaptureClient::GetNextPacketSize",
+                code: 0x8889_0004_u32 as i32,
+                message: "AUDCLNT_E_DEVICE_INVALIDATED".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    }
+    fn is_faulted(&self) -> bool {
+        self.started
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(200))
+    }
+}
+
+#[test]
+fn a_capture_fault_stops_the_client_with_exit_1_naming_the_device_key() {
+    let stop = AtomicBool::new(false);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let params = ClientParams {
+        bind_ip: Ipv4Addr::LOCALHOST,
+        server: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+        name: "fault".to_owned(),
+        packet_duration_ms: 1,
+        reconnect_backoff_ms: 100,
+        client_uuid: None,
+    };
+    let mut err = Vec::new();
+    let t = Instant::now();
+    let code = super::run_client(
+        params,
+        Box::new(FaultingCapture { started: None }),
+        &stop,
+        &mut err,
+    );
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.starts_with("error: client.capture_device: capture failed: "),
+        "{err}"
+    );
+    assert!(err.contains("AUDCLNT_E_DEVICE_INVALIDATED"), "{err}");
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}

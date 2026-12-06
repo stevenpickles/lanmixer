@@ -14,6 +14,7 @@
 //! | [`Mmcss`] | MMCSS "Pro Audio" registration, reverted on drop |
 //! | [`MixFormat`] | the `GetMixFormat` allocation, freed on drop, read as a [`RawFormat`] |
 //! | [`select_endpoint`] | an active endpoint by `"default"` or friendly name |
+//! | [`endpoint_by_id`] | an endpoint by ID (the keepalive's second stream) |
 //! | [`init_shared_event`] | the SPEC §6.1 period chain for an event-driven shared stream (D6) |
 //! | [`AbortOnPanic`] | aborts the process if the backend thread unwinds |
 //! | [`os_error`], [`Ctx`] | HRESULT failures as [`OsError`] / [`AudioError`] |
@@ -41,7 +42,7 @@ use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
     WaitForSingleObject,
 };
-use windows::core::{HRESULT, Interface, PWSTR, w};
+use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::AudioError;
 use crate::wasapi_core::{
@@ -436,6 +437,17 @@ pub(crate) fn select_endpoint(
     Ok(all.swap_remove(index))
 }
 
+/// The endpoint with ID `id` (`IMMDeviceEnumerator::GetDevice`), for a
+/// second stream on an endpoint another thread selected (the loopback
+/// keepalive). Read-only.
+pub(crate) fn endpoint_by_id(en: &IMMDeviceEnumerator, id: &str) -> Result<IMMDevice, OsError> {
+    let wide = HSTRING::from(id);
+    // SAFETY: `wide` is a NUL-terminated UTF-16 copy of `id` that outlives
+    // the call; GetDevice only reads it and returns a new, reference-counted
+    // interface.
+    unsafe { en.GetDevice(PCWSTR(wide.as_ptr())) }.ctx("IMMDeviceEnumerator::GetDevice")
+}
+
 /// An initialized (not started) event-driven shared-mode stream.
 pub(crate) struct SharedStream {
     /// The client (`IAudioClient3` cast to `IAudioClient` on the
@@ -449,7 +461,9 @@ pub(crate) struct SharedStream {
     pub path: InitPath,
 }
 
-fn activate<T: Interface>(device: &IMMDevice, call: &'static str) -> Result<T, OsError> {
+/// `IMMDevice::Activate` for interface `T` (`IAudioClient`,
+/// `IAudioClient3`).
+pub(crate) fn activate<T: Interface>(device: &IMMDevice, call: &'static str) -> Result<T, OsError> {
     // SAFETY: `device` is a live interface; Activate creates a new,
     // reference-counted interface of type T (its IID comes from T).
     unsafe { device.Activate::<T>(CLSCTX_ALL, None) }.ctx(call)
@@ -525,7 +539,7 @@ pub(crate) fn init_shared_event(
 }
 
 /// `IAudioClient3::GetCurrentSharedModeEnginePeriod`, frames.
-fn current_engine_period(c3: &IAudioClient3) -> Result<u32, OsError> {
+pub(crate) fn current_engine_period(c3: &IAudioClient3) -> Result<u32, OsError> {
     let mut p: *mut WAVEFORMATEX = std::ptr::null_mut();
     let mut frames = 0u32;
     // SAFETY: live client; both out pointers are live, writable locals. The
