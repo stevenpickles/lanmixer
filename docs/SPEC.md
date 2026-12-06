@@ -275,8 +275,52 @@ backends in `win_common`, `win_playback` (story `9e27ae`) and
 | :--- | :--- |
 | `--config <path>` | Use this file. If it is missing or unreadable, the program exits with an error. |
 | `--validate-config` | Load and validate the config, print `ok` or the errors, then exit. |
-| `--list-devices` | List the audio devices relevant to the role, then exit. M1 ships a stub that prints "not supported on this platform/backend". |
+| `--list-devices` | List the audio devices the role's device key can select, then exit (see "`--list-devices` output" below). Windows lists render endpoints; Linux and macOS still print "not supported on this platform/backend". |
 | `--version`, `--help` | Standard `clap` behaviour. |
+
+#### `--list-devices` output
+
+The config is loaded, validated and platform-checked first (exit 2 on its
+errors), because the role decides what is relevant.
+
+| Config | Output |
+| :--- | :--- |
+| server, `output_backend = "wasapi"` (Windows) | the listing, headed `render endpoints (server.output_device):` |
+| client, `capture_mode` `"auto"` or `"loopback"` (Windows) | the listing, headed `render endpoints (client.capture_device, loopback):` |
+| server `output_backend = "wav"`, client `capture_mode = "mock"` (any OS) | one line: `no audio devices: <key> = "<value>" uses no device` |
+| any other backend that passes the platform check (Linux `pipewire_sink`, macOS `process_tap`, and a Linux or macOS client on `auto`) | `not supported on this platform/backend` |
+
+On Windows both roles select a render endpoint (`client.capture_device`
+is the render endpoint to loop back, §6.2), so the listing is the active
+render endpoints in enumeration order; capture endpoints are not listed.
+Per endpoint, on stdout (`*` marks the default console endpoint):
+
+```
+render endpoints (server.output_device):
+* Speakers (Mesh Card)
+    id: {0.0.0.00000000}.{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
+    mix format: 48000 Hz, 2 ch, 32-bit float
+    engine period (frames): default 480 (10.000 ms), fundamental 1, min 336 (7.000 ms), max 480 (10.000 ms)
+```
+
+* The name line is the friendly name exactly as the config matches it.
+* `mix format`: rate, channels, then `<bits>-bit float` or `<bits>-bit PCM`
+  (`<valid>-bit PCM in <bits>-bit` when the valid bits are fewer; `format
+  tag 0x<hex>` for another encoding); above 2 channels `, mask 0x<hex>`
+  when the format is extensible.
+* `engine period`: `IAudioClient3::GetSharedModeEnginePeriod` for the mix
+  format, the four values of §6.1's table, ms at the mix rate. Without
+  `IAudioClient3`: `device period: default <frames> (<ms>) (IAudioClient3
+  unavailable)` from `IAudioClient::GetDevicePeriod`.
+* A failure on one endpoint prints `<field>: unavailable (<error>)` on that
+  field's line and the listing continues; no endpoint prints `(none)`.
+* Nothing is initialized: no stream, no engine-period change, no
+  interruption of playing audio.
+
+Exit codes: 0 when the enumeration ran (also with no endpoint or with
+per-endpoint failures); 1 with `error: <text>` on stderr when COM
+initialization or the enumeration itself fails; 2 for config, platform and
+usage errors. `--list-devices` conflicts with `--validate-config`.
 
 Lookup when `--config` is absent: `./lanmixer.toml`, then the OS config
 directory: `%APPDATA%\lanmixer\lanmixer.toml` on Windows,
