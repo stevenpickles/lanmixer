@@ -3,9 +3,9 @@ title: "FormatUpdate and sample-rate change handling"
 status: "ready"
 rank: 330
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
-blocked_by: ["1655a2", "c2320d"]
+blocked_by: ["c2320d"]
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-05T14:38:29Z"
+updated_at: "2026-12-06T20:21:36Z"
 ---
 ## Requirements
 

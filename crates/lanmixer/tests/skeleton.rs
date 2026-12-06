@@ -79,10 +79,12 @@ const LIMIT_TWO_CLIENTS: Duration = Duration::from_secs(300);
 /// (TCP control, UDP audio); 0 lets the OS choose.
 type Ports = (u16, u16);
 
+/// `dscp_ef = true`: the skeleton runs the marking path on every OS
+/// (story 1655a2; on Windows the mark has no effect without a QoS policy).
 fn network() -> Network {
     Network {
         bind_ip: Ipv4Addr::LOCALHOST,
-        dscp_ef: false,
+        dscp_ef: true,
     }
 }
 
@@ -173,6 +175,7 @@ fn start_client(server: SocketAddrV4, name: &str, mock: &MockCaptureParams) -> C
         name: name.to_owned(),
         packet_duration_ms: 1,
         reconnect_backoff_ms: 200,
+        dscp_ef: true,
         client_uuid: None,
     };
     let capture = MockCapture::new(mock, &Pacing::WallClock).expect("mock capture");

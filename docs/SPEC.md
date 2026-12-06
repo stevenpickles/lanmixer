@@ -215,6 +215,8 @@ lanmixer/
     │       ├── denormals.rs      # FTZ/DAZ for the calling thread (§5.2)
     │       ├── mock.rs           # seeded oscillator, drift/jitter, virtual clock,
     │       │                     # WAV-file playback sink (§3.6)
+    │       ├── thread_priority.rs# all OSes, no unsafe: elevate the calling thread
+    │       │                     # (Windows: MMCSS "Pro Audio"), guard reverts (§5.1)
     │       ├── wasapi_core.rs    # all OSes, no unsafe: WASAPI format rules, endpoint
     │       │                     # matching, capture downmix (§4.C), render and
     │       │                     # capture loops over device traits (§6.1, §6.2)
@@ -228,8 +230,9 @@ lanmixer/
     ├── lanmixer/                 # lib + bin
     │   ├── src/
     │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
-    │   │   ├── lib.rs            # declares config, server, client
+    │   │   ├── lib.rs            # declares config, dscp, server, client
     │   │   ├── config.rs         # TOML schema + validation (§3)
+    │   │   ├── dscp.rs           # DSCP EF marking of the control and audio sockets (§4.D)
     │   │   ├── server/
     │   │   │   ├── mod.rs        # declares the server modules
     │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
@@ -275,8 +278,52 @@ backends in `win_common`, `win_playback` (story `9e27ae`) and
 | :--- | :--- |
 | `--config <path>` | Use this file. If it is missing or unreadable, the program exits with an error. |
 | `--validate-config` | Load and validate the config, print `ok` or the errors, then exit. |
-| `--list-devices` | List the audio devices relevant to the role, then exit. M1 ships a stub that prints "not supported on this platform/backend". |
+| `--list-devices` | List the audio devices the role's device key can select, then exit (see "`--list-devices` output" below). Windows lists render endpoints; Linux and macOS still print "not supported on this platform/backend". |
 | `--version`, `--help` | Standard `clap` behaviour. |
+
+#### `--list-devices` output
+
+The config is loaded, validated and platform-checked first (exit 2 on its
+errors), because the role decides what is relevant.
+
+| Config | Output |
+| :--- | :--- |
+| server, `output_backend = "wasapi"` (Windows) | the listing, headed `render endpoints (server.output_device):` |
+| client, `capture_mode` `"auto"` or `"loopback"` (Windows) | the listing, headed `render endpoints (client.capture_device, loopback):` |
+| server `output_backend = "wav"`, client `capture_mode = "mock"` (any OS) | one line: `no audio devices: <key> = "<value>" uses no device` |
+| any other backend that passes the platform check (Linux `pipewire_sink`, macOS `process_tap`, and a Linux or macOS client on `auto`) | `not supported on this platform/backend` |
+
+On Windows both roles select a render endpoint (`client.capture_device`
+is the render endpoint to loop back, §6.2), so the listing is the active
+render endpoints in enumeration order; capture endpoints are not listed.
+Per endpoint, on stdout (`*` marks the default console endpoint):
+
+```
+render endpoints (server.output_device):
+* Speakers (Mesh Card)
+    id: {0.0.0.00000000}.{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
+    mix format: 48000 Hz, 2 ch, 32-bit float
+    engine period (frames): default 480 (10.000 ms), fundamental 1, min 336 (7.000 ms), max 480 (10.000 ms)
+```
+
+* The name line is the friendly name exactly as the config matches it.
+* `mix format`: rate, channels, then `<bits>-bit float` or `<bits>-bit PCM`
+  (`<valid>-bit PCM in <bits>-bit` when the valid bits are fewer; `format
+  tag 0x<hex>` for another encoding); above 2 channels `, mask 0x<hex>`
+  when the format is extensible.
+* `engine period`: `IAudioClient3::GetSharedModeEnginePeriod` for the mix
+  format, the four values of §6.1's table, ms at the mix rate. Without
+  `IAudioClient3`: `device period: default <frames> (<ms>) (IAudioClient3
+  unavailable)` from `IAudioClient::GetDevicePeriod`.
+* A failure on one endpoint prints `<field>: unavailable (<error>)` on that
+  field's line and the listing continues; no endpoint prints `(none)`.
+* Nothing is initialized: no stream, no engine-period change, no
+  interruption of playing audio.
+
+Exit codes: 0 when the enumeration ran (also with no endpoint or with
+per-endpoint failures); 1 with `error: <text>` on stderr when COM
+initialization or the enumeration itself fails; 2 for config, platform and
+usage errors. `--list-devices` conflicts with `--validate-config`.
 
 Lookup when `--config` is absent: `./lanmixer.toml`, then the OS config
 directory: `%APPDATA%\lanmixer\lanmixer.toml` on Windows,
@@ -983,11 +1030,23 @@ every 5 s without connecting.
   `dscp_ef = true`. This is best effort. **Windows ignores `IP_TOS`
   without a QoS policy** (Group Policy "Policy-based QoS"), which the
   user documentation states. A failure to set the option is logged once
-  at `warn` and is never fatal.
+  per process at `warn` (one latch for all sockets) and is never fatal.
+  Marked sockets: the server's TCP listener and UDP socket (before
+  `bind`), every accepted control stream (marked explicitly, not left to
+  inheritance from the listener), and the client's TCP control socket
+  (before `connect`, so the SYN carries it) and UDP audio socket. The
+  server's wake socket is local only and is not marked. With
+  `dscp_ef = false` the option is not touched. The server's
+  `server listening` line and the client's `session started` line carry
+  `dscp_ef=on|off|failed`; `on` means the option call succeeded, not that
+  the wire carries the mark.
 * Server UDP socket: bound to `bind_ip:audio_port`. It SHOULD request
   `SO_RCVBUF` ≥ 1 MiB. One **network receive thread** serves all slots.
   It is in the latency path and runs at elevated priority (Windows: MMCSS
-  task "Pro Audio"; failure is logged and not fatal). It uses a blocking
+  task "Pro Audio"; failure is logged and not fatal). The thread never
+  logs: it elevates itself before its loop and hands the outcome to the
+  host thread, which logs it on the `server listening` line
+  (`net_priority=ok|unsupported|failed`, a failure also as one `warn`). It uses a blocking
   receive without a timeout (on Windows a receive timeout can lose data).
   The server sends a wake datagram to the socket every **5 ms**, so the
   thread services stall timers and slot commands even when no traffic
@@ -1044,7 +1103,11 @@ capture event loops on clients, and the client sender thread. On them:
 * Thread priority: Windows audio threads register with MMCSS
   `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
   Other platforms use the audio API's own real-time thread where it has
-  one.
+  one. The server's network receive thread and the client's sender thread
+  are not audio-API threads: they elevate themselves through
+  `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). A
+  failure is logged and not fatal. On Linux and macOS this is
+  unsupported until stories 907c1a and 7fcbfa.
 * The no-alloc harness (`lanmixer-testkit::no_alloc`) MUST cover the codec,
   ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
   paths. Review still checks for locks and syscalls, which the harness
@@ -1317,8 +1380,9 @@ renderer's park, an instant silent cut).
 **Output device loss:** while the render thread has no device (§6.1), it
 runs a 10 ms service loop. In each pass it processes acks and events,
 discards all available frames in every slot, and keeps every Active slot
-in Priming. When a device is (re)opened, any slot still in Streaming or
-Concealing re-primes (§5.6.2, device (re)open).
+in Priming. Reopen attempts run every 1 s alongside the loop and never
+pause it (§6.1). When a device is (re)opened, any slot still in Streaming
+or Concealing re-primes (§5.6.2, device (re)open).
 
 ### 5.4 Stream ingest (amendment 7)
 
@@ -2875,9 +2939,9 @@ The render thread renders in the **device mix format** (§6.1):
   `SPEAKER_FRONT_LEFT` and bus R to `SPEAKER_FRONT_RIGHT`. If the format
   has no channel mask, channels 0 and 1 are used. **All other device
   channels get silence.** On a 1-channel device, output `(L + R) / 2`.
-* Sample conversion: f32 is written as is. For b-bit integer PCM, the
-  sample is `clamp(round(x · 2^(b−1)), −2^(b−1), 2^(b−1) − 1)`, with no
-  dither in v1.
+* Sample conversion: none. The device mix format is 32-bit float
+  (§6.1), and f32 is written as is. Integer PCM mix formats are not
+  supported in v1.
 
 ### 5.11 Numeric thresholds (PLAN §6)
 
@@ -3186,20 +3250,37 @@ counter and gauge above under its name.
   API behaviour and is not measured by S1. If `IAudioClient3` is
   unavailable, fall back to `IAudioClient::Initialize`, shared,
   event-driven, at the default period. Exclusive mode is not used.
-* Render in the **device mix format** from `GetMixFormat`. That format may
-  have more than 2 channels and may be `WAVEFORMATEXTENSIBLE` (float, or
-  16/24/32-bit PCM). Map it as in §5.10. If the mix format rate is outside
-  §4.C, report an error and retry.
+* Render in the **device mix format** from `GetMixFormat`. It may have
+  more than 2 channels and may be `WAVEFORMATEXTENSIBLE`, but it MUST be
+  32-bit float, with no channel mask or a mask that has front left and
+  front right. Map it as in §5.10. An integer PCM mix format is refused
+  at open like a rate outside §4.C: the open reports an error, and on a
+  reopen the host stays without a device and retries. (In shared mode
+  the mix format is the audio engine's, 32-bit float on every endpoint
+  measured.)
+* `output_device = "default"` selects the default console render
+  endpoint. Only `E_NOTFOUND` from `GetDefaultAudioEndpoint` means there
+  is none (a device-not-found error that lists the active endpoints); any
+  other failure of that call is reported as an OS error naming it.
 * The render thread uses MMCSS "Pro Audio" (§5.1), sets FTZ/DAZ (§5.2),
   and waits on its event with a bounded timeout (2 × period).
 * A device period above `floor(0.040 × fs_out)` frames (40 ms) is
   rejected at open: the host stays without a device (the service loop,
   §5.3.4). This keeps the ring fits of §5.6.4 (Appendix B.1).
 * `AUDCLNT_E_DEVICE_INVALIDATED` (unplug, power cycle, or a format change
-  in Sound settings): release the device, enter the no-device service loop
-  (§5.3.4), and reopen every 1 s or on an `IMMNotificationClient`
-  callback. Client sessions stay connected. When the device is back,
-  `fs_out` and the ASRC ratios are recomputed and the slots re-prime.
+  in Sound settings), or any other failed call in the render loop:
+  release the device, enter the no-device service loop (§5.3.4), and
+  attempt a reopen every 1 s, the first 1 s after the loss. An attempt
+  does not pause the 10 ms service loop: the open is begun on its own
+  thread and polled once per pass, at most one attempt is pending, and an
+  attempt that has not finished in 10 s fails. Client sessions stay
+  connected. When the device is back, `fs_out` and the ASRC ratios are
+  recomputed and the slots re-prime. A failed attempt is logged when its
+  error differs from the previous attempt's, else at most once per 60 s
+  with the number of attempts since the last line; the reopen line gives
+  the failed attempts and how long the device was away. Reopening on an
+  `IMMNotificationClient` callback, and following a change of the default
+  endpoint, is not implemented yet (story `e89c32`).
 * Every COM HRESULT is checked. COM objects and MMCSS registration are
   released in `Drop`.
 * **Measured engine periods** (S1: `f69926` on hw:win-a, `9ccfe2` on
@@ -3312,9 +3393,14 @@ counter and gauge above under its name.
   the callback), then wakes the sender without blocking.
 * If the ring is full, the callback drops frames and adds the count to an
   atomic. The sender applies the §4.B.4 discontinuity rules.
-* The **sender thread** runs at elevated priority. It drains all available
-  frames as one block, applies the packetizer (§4.B.6), and sends with
-  `sendto` to `<server control IP>:udp_port`.
+* The **sender thread** runs at elevated priority (Windows: MMCSS "Pro
+  Audio" through `lanmixer_audio::thread_priority`, set once per session
+  before the loop; other OSes unsupported until 907c1a and 7fcbfa). It
+  hands the outcome to the session thread, which logs it on the
+  `session started` line (`sender_priority=ok|unsupported|failed`); a
+  failure is a `warn` once per process and is not fatal. It drains all
+  available frames as one block, applies the packetizer (§4.B.6), and
+  sends with `sendto` to `<server control IP>:udp_port`.
 * **Wake on capture.** The sender MUST be woken by the capture path (the
   non-blocking wake above) and send as soon as it wakes. A bounded wait
   with a timeout is allowed as a safety net. Timed polling is not enough,

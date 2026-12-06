@@ -588,8 +588,9 @@ mod tests {
     impl Loop {
         fn start(mut ingest: NetIngest) -> Self {
             let socket =
-                crate::server::runtime::bind_udp(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
-                    .expect("bind");
+                crate::server::runtime::bind_udp(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), false)
+                    .expect("bind")
+                    .0;
             let audio = v4(socket.local_addr().expect("addr"));
             let waker = Waker::new(audio).expect("waker");
             let stop = Arc::new(AtomicBool::new(false));
