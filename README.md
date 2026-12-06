@@ -64,6 +64,12 @@ The client's own speakers keep playing; mute them if you only want the
 sound from the server. Ctrl-C stops either side cleanly. The server prints a telemetry line every
 second. See [docs/SPEC.md](docs/SPEC.md) section 3 for every setting.
 
+`network.dscp_ef` (on by default) asks for DSCP EF priority marking on the
+control and audio traffic. On Windows it only has an effect when a
+Policy-based QoS policy matches `lanmixer.exe` (Group Policy, or
+`New-NetQosPolicy` in an elevated PowerShell); without one, Windows sends
+the packets unmarked and lanmixer works the same.
+
 ### Roadmap
 
 | Release | Adds |

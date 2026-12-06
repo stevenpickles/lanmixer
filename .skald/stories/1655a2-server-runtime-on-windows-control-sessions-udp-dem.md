@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T20:22:39Z"
+updated_at: "2026-12-06T20:33:24Z"
 ---
 ## Requirements
 
@@ -87,6 +87,10 @@ Pre-merge smoke on A (agent-run, no human step, release build of the branch; rep
 - [ ] S2: during S1, `(Get-Process lanmixer).Threads | Select Id,BasePriority,CurrentPriority` sampled 10 times 1 s apart: the server has at least 2 threads at priority 16 or higher (render and network), the client at least 1 (sender). The same sample on the v0.2.0 binary is recorded as the baseline (expected 1 and 0)
 - [ ] S3: during S1, capture at least 100 audio datagrams and the control packets with Npcap (it is installed with `AdminOnly=0` and loopback support; no Wireshark, so use a scratch script over `C:\Windows\System32\Npcap\wpcap.dll`, not committed). Record the TOS byte seen for UDP and TCP with `dscp_ef = true` and with `dscp_ef = false`. Without a QoS policy SPEC §4.D predicts `0x00`; either value passes, the recorded value and the absence of a warning are the result. No network setting is changed
 - [ ] S4: during a second 2 min run, flood the audio port for 10 s with junk datagrams from a scratch script on A (one socket, as fast as it sends). Pass: the server keeps printing a telemetry line at least every 2 s, the client's session is not dropped, `malformed` or `unknown_session` rises, and both exit 0 afterwards. Record the underruns during the flood and the same numbers for the v0.2.0 binary
+
+## Changelog
+
+On Windows the server's network receive thread and each client's sender thread now run at Pro Audio priority (MMCSS), like the audio threads. `network.dscp_ef` is now applied: the control and audio sockets are marked DSCP EF when it is on (the default); on Windows the mark only reaches the network when a Policy-based QoS policy matches `lanmixer.exe`. The server's `server listening` line and the client's `session started` line show the outcome.
 
 ## [claude] 2026-12-04 15:57 UTC · decision
 Fast-path 0.2.0 (2026-12-04, see 9e27ae): the WASAPI server wiring moved into 9e27ae. This story keeps the network hardening (source-IP check for UDP, elevated network thread priority, DSCP best effort) and is now release 0.2.1. "Binds only bind_ip" is already met by 0a9415.

@@ -7,10 +7,18 @@
 //! | :--- | :--- | :--- |
 //! | host (the caller of [`Server::run`]; `main` in the CLI) | [`RenderHost`]: open, 10 ms service passes and the 1 s reopen while no device is open, device loss, shutdown | 10 ms |
 //! | `lanmixer-control` | the TCP listener and connections, [`SessionManager`] over [`MixerState`], the slot polls, the 1 Hz telemetry summary | 5 ms tick |
-//! | `lanmixer-net` | the UDP socket, every slot's ingest, arrival clock and ingest telemetry publisher, the global drop counters | blocking receive; poll pass at most every 5 ms |
+//! | `lanmixer-net` | the UDP socket, every slot's ingest, arrival clock and ingest telemetry publisher, the global drop counters; elevated priority (`lanmixer_audio::thread_priority`, Windows: MMCSS "Pro Audio") | blocking receive; poll pass at most every 5 ms |
 //! | `lanmixer-wake` | the socket that wakes the network thread's receive ([`net::Waker`]) | 5 ms |
 //! | WAV driver (inside `WavSink`) | the render callback (`Mixer::process`) | `block_frames` |
 //! | `lanmixer-wasapi-render` (inside `WasapiPlayback`, Windows) | all COM work and the render callback (`Mixer::process`), MMCSS "Pro Audio" | the device period |
+//!
+//! Only `lanmixer-net` is elevated besides the WASAPI render thread; the
+//! wake, control and host threads run at normal priority (Gate 1 decision
+//! D6 of story 1655a2). The network thread elevates itself before its loop
+//! and hands the outcome to the host, which [`Server::bind`] waits for (at
+//! most [`PRIORITY_REPORT_WAIT`]) and logs on the `server listening` line
+//! as `net_priority=ok|unsupported|failed` (a failure also as one `warn`,
+//! never fatal); [`RuntimeStats::net_priority`] keeps it.
 //!
 //! Logging (`tracing`) happens on the host and control threads only, never
 //! on the network thread or in the render callback. A panic on a runtime
@@ -33,7 +41,9 @@
 //! `monotonic_ns()` is primed first (decision 5). Then the slot table is
 //! built and split, the TCP listener and the UDP socket are bound to
 //! `network.bind_ip` only (`socket2`; `SO_RCVBUF` 1 MiB requested on the
-//! UDP socket), the output device is opened, and the control and network
+//! UDP socket; both marked DSCP EF before `bind` when `network.dscp_ef`,
+//! see [`crate::dscp`], and so is every accepted stream), the output
+//! device is opened, and the control and network
 //! threads start. Any failure is a [`StartError`] naming the config key
 //! (exit code 1 in the CLI).
 //!
@@ -67,11 +77,12 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lanmixer_audio::mock::{Pacing, WavSink, WavSinkParams};
+use lanmixer_audio::thread_priority::{self, Priority};
 use lanmixer_audio::{AudioError, AudioPlayback, monotonic_ns};
 use lanmixer_dsp::slot::SlotTable;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
@@ -84,6 +95,7 @@ use super::render_host::RenderHost;
 use super::session::{CaptureHints, SessionConfig, SessionManager};
 use super::telemetry::TelemetrySample;
 use crate::config::{Config, OutputBackend, ServerConfig};
+use crate::dscp::{self, Dscp};
 
 /// Host tick: a service pass while no device is open.
 pub const HOST_TICK: Duration = Duration::from_millis(10);
@@ -94,6 +106,10 @@ pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
 pub const WAKE_CHECK_AFTER: Duration = Duration::from_millis(100);
 /// Requested UDP receive buffer (SPEC §4.D).
 pub const UDP_RCVBUF: usize = 1 << 20;
+/// How long [`Server::bind`] waits for the network thread's priority
+/// outcome. The thread reports before its loop, so this bound only matters
+/// if it never starts.
+pub const PRIORITY_REPORT_WAIT: Duration = Duration::from_secs(2);
 /// TCP listen backlog.
 const LISTEN_BACKLOG: i32 = 16;
 
@@ -220,6 +236,10 @@ pub struct RuntimeStats {
     /// had returned [`WAKE_CHECK_AFTER`] after [`Server::run`] began
     /// (module docs, "Wake check"). Latched.
     pub wake_check_failed: bool,
+    /// The network thread's priority outcome (SPEC §4.D), reported to the
+    /// host before its loop starts. `None` if it did not report within
+    /// [`PRIORITY_REPORT_WAIT`].
+    pub net_priority: Option<Priority>,
 }
 
 /// State shared by the runtime threads and the handles.
@@ -239,6 +259,8 @@ struct Shared {
     service_passes: AtomicU64,
     device_opens: AtomicU64,
     wake_check_failed: AtomicBool,
+    /// The network thread's priority outcome, set once by the host.
+    net_priority: OnceLock<Priority>,
     telemetry: Arc<Mutex<Option<TelemetrySample>>>,
     control_addr: SocketAddrV4,
     audio_addr: SocketAddrV4,
@@ -254,6 +276,7 @@ impl Shared {
             service_passes: self.service_passes.load(Ordering::Relaxed),
             device_opens: self.device_opens.load(Ordering::Relaxed),
             wake_check_failed: self.wake_check_failed.load(Ordering::Relaxed),
+            net_priority: self.net_priority.get().copied(),
         }
     }
 }
@@ -323,7 +346,11 @@ fn spawn<T: Send + 'static>(
         .map_err(StartError::Spawn)
 }
 
-fn bind_tcp(addr: SocketAddrV4) -> Result<TcpListener, StartError> {
+/// Binds the control listener; marks it DSCP EF first when `dscp_ef`.
+pub(crate) fn bind_tcp(
+    addr: SocketAddrV4,
+    dscp_ef: bool,
+) -> Result<(TcpListener, Dscp), StartError> {
     let err = |source| StartError::Bind {
         key: "network.control_port",
         addr,
@@ -334,13 +361,15 @@ fn bind_tcp(addr: SocketAddrV4) -> Result<TcpListener, StartError> {
     // TIME_WAIT. Not on Windows, where it would allow port stealing.
     #[cfg(not(windows))]
     socket.set_reuse_address(true).map_err(err)?;
+    let dscp = dscp::mark(&socket, "server TCP listener", dscp_ef);
     socket.bind(&SockAddr::from(addr)).map_err(err)?;
     socket.listen(LISTEN_BACKLOG).map_err(err)?;
     socket.set_nonblocking(true).map_err(err)?;
-    Ok(socket.into())
+    Ok((socket.into(), dscp))
 }
 
-fn bind_udp(addr: SocketAddrV4) -> Result<UdpSocket, StartError> {
+/// Binds the audio socket; marks it DSCP EF first when `dscp_ef`.
+pub(crate) fn bind_udp(addr: SocketAddrV4, dscp_ef: bool) -> Result<(UdpSocket, Dscp), StartError> {
     let err = |source| StartError::Bind {
         key: "network.audio_port",
         addr,
@@ -358,9 +387,10 @@ fn bind_udp(addr: SocketAddrV4) -> Result<UdpSocket, StartError> {
         Ok(_) => {}
         Err(e) => warn!(error = %e, "network.audio_port: SO_RCVBUF not readable"),
     }
+    let dscp = dscp::mark(&socket, "server UDP", dscp_ef);
     socket.bind(&SockAddr::from(addr)).map_err(err)?;
     // No receive timeout (module docs of `net`).
-    Ok(socket.into())
+    Ok((socket.into(), dscp))
 }
 
 fn local_v4(addr: std::io::Result<SocketAddr>, fallback: SocketAddrV4) -> SocketAddrV4 {
@@ -481,8 +511,9 @@ impl Server {
             let _ = control_slots.set_meter_reader(i, r);
         }
 
-        let listener = bind_tcp(SocketAddrV4::new(ip, cfg.control_port))?;
-        let udp = bind_udp(SocketAddrV4::new(ip, cfg.audio_port))?;
+        let dscp_ef = config.network.dscp_ef;
+        let (listener, dscp_tcp) = bind_tcp(SocketAddrV4::new(ip, cfg.control_port), dscp_ef)?;
+        let (udp, dscp_udp) = bind_udp(SocketAddrV4::new(ip, cfg.audio_port), dscp_ef)?;
         let control_addr = local_v4(
             listener.local_addr(),
             SocketAddrV4::new(ip, cfg.control_port),
@@ -524,6 +555,7 @@ impl Server {
             service_passes: AtomicU64::new(0),
             device_opens: AtomicU64::new(1),
             wake_check_failed: AtomicBool::new(false),
+            net_priority: OnceLock::new(),
             telemetry: Arc::new(Mutex::new(None)),
             control_addr,
             audio_addr,
@@ -553,15 +585,34 @@ impl Server {
         let wake_source = shared.waker.source();
         // On a spawn failure, `server` drops: its threads and the device
         // stop with it.
+        let (priority_tx, priority_rx) = std::sync::mpsc::sync_channel(1);
         server.net = Some(spawn("lanmixer-net", move || {
+            // Before the loop: elevate, hand the outcome to the host (this
+            // thread never logs), hold the guard until `run` returns.
+            let (_priority, outcome) = thread_priority::elevate_current_thread();
+            let _ = priority_tx.send(outcome);
+            drop(priority_tx);
             net::run(&udp, &mut ingest, wake_source, &s.net_stop, &s.net);
         })?);
+        let net_priority = match priority_rx.recv_timeout(PRIORITY_REPORT_WAIT) {
+            Ok(p) => {
+                let _ = shared.net_priority.set(p);
+                if let Priority::Failed(e) = p {
+                    warn!(error = %e, "network thread priority not elevated; continuing");
+                }
+                p.label()
+            }
+            Err(_) => {
+                warn!("the network thread did not report its priority; continuing");
+                "failed"
+            }
+        };
         let s = Arc::clone(&shared);
         server.wake_timer = Some(spawn("lanmixer-wake", move || {
             net::run_wake_timer(&s.waker, &s.wake_done);
         })?);
         let s = Arc::clone(&shared);
-        let control = Control::new(listener, mgr, Arc::clone(&shared.telemetry));
+        let control = Control::new(listener, mgr, Arc::clone(&shared.telemetry), dscp_ef);
         match spawn("lanmixer-control", move || control.run(&s.stop.0)) {
             Ok(h) => server.control = Some(h),
             Err(e) => {
@@ -573,6 +624,8 @@ impl Server {
             control = %control_addr,
             audio = %audio_addr,
             fs_out = fs,
+            net_priority,
+            dscp_ef = dscp_tcp.and(dscp_udp).label(),
             "server listening"
         );
         if cfg.mdns_enabled {

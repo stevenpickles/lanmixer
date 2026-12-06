@@ -407,6 +407,28 @@ fn binds_only_bind_ip_and_reports_addresses() {
     stop(h);
 }
 
+/// Story 1655a2 R2: the network thread reports its priority outcome to
+/// the host before its loop, and the server still shuts down cleanly.
+#[test]
+fn net_thread_priority_is_reported() {
+    use lanmixer_audio::thread_priority::Priority;
+    let (h, _) = start("net-priority", 2);
+    let p = h
+        .stats()
+        .net_priority
+        .expect("reported before start returned");
+    if cfg!(windows) {
+        // CI runners may have no MMCSS service (Gate 1 decision D3).
+        assert!(
+            matches!(p, Priority::Elevated | Priority::Failed(_)),
+            "{p:?}"
+        );
+    } else {
+        assert_eq!(p, Priority::Unsupported);
+    }
+    stop(h);
+}
+
 #[test]
 fn bind_failures_name_the_key() {
     let wav = scratch("bind_fail").join("out.wav");

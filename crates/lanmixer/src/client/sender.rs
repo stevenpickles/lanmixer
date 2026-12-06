@@ -32,6 +32,13 @@
 //! allocated at start, the loop does not allocate, lock or log. Its one
 //! blocking call besides `send_to` is a bounded `park_timeout`, the safety
 //! net §6.5 allows; the capture callback's `unpark` is the real wake.
+//!
+//! Before the loop the thread elevates itself with
+//! [`thread_priority::elevate_current_thread`] (Windows: MMCSS "Pro Audio";
+//! other OSes: unsupported until stories 907c1a and 7fcbfa) and holds the
+//! guard until it ends. It does not log the outcome: it hands it to the
+//! session thread, which [`spawn_sender`] returns it to
+//! ([`SenderThread::priority`]). A failure is not fatal.
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -40,6 +47,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use lanmixer_audio::thread_priority::{self, Priority};
 use lanmixer_protocol::packet::{
     FLAG_END_OF_STREAM, FLAG_RESET_STREAM, Header, MAX_DATAGRAM_LEN, Packetizer, encode,
 };
@@ -50,6 +58,11 @@ use super::capture::CaptureConsumer;
 /// Safety-net park timeout of the sender loop. The capture callback's
 /// unpark is the real wake (§6.5); this only bounds a missed wake.
 pub const SAFETY_PARK: Duration = Duration::from_millis(20);
+
+/// How long [`spawn_sender`] waits for the thread's priority outcome. The
+/// thread reports before its loop, so this bound only matters if it never
+/// starts.
+pub const PRIORITY_REPORT_WAIT: Duration = Duration::from_secs(2);
 
 /// Number of EOS marker copies (SPEC §4.B.4 case 3).
 const EOS_MARKER_COPIES: usize = 3;
@@ -286,9 +299,16 @@ pub enum SenderMode {
 pub struct SenderThread {
     mode: Arc<AtomicU8>,
     handle: JoinHandle<CaptureConsumer>,
+    priority: Option<Priority>,
 }
 
 impl SenderThread {
+    /// The thread's priority outcome, or `None` if it did not report
+    /// within [`PRIORITY_REPORT_WAIT`].
+    pub fn priority(&self) -> Option<Priority> {
+        self.priority
+    }
+
     /// The thread handle, for the capture callback's wake registration.
     pub fn thread(&self) -> &thread::Thread {
         self.handle.thread()
@@ -306,10 +326,12 @@ impl SenderThread {
     }
 }
 
-/// Starts the sender thread for one session. It first discards stale ring
-/// content, then sends until told to finish. Between pumps it parks for at
-/// most `safety_park` ([`SAFETY_PARK`] in the runtime); the capture
-/// callback's unpark is the real wake.
+/// Starts the sender thread for one session. It first elevates itself and
+/// reports the outcome (returned in [`SenderThread::priority`] before this
+/// function returns), discards stale ring content, then sends until told
+/// to finish. Between pumps it parks for at most `safety_park`
+/// ([`SAFETY_PARK`] in the runtime); the capture callback's unpark is the
+/// real wake.
 ///
 /// # Errors
 ///
@@ -325,9 +347,13 @@ pub fn spawn_sender(
     let mode = Arc::new(AtomicU8::new(SenderMode::Run as u8));
     let thread_mode = Arc::clone(&mode);
     let mut core = SenderCore::new(params, ring.capacity_samples(), stats);
+    let (priority_tx, priority_rx) = std::sync::mpsc::sync_channel(1);
     let handle = thread::Builder::new()
         .name("lanmixer-sender".to_owned())
         .spawn(move || {
+            let (_priority, outcome) = thread_priority::elevate_current_thread();
+            let _ = priority_tx.send(outcome);
+            drop(priority_tx);
             core.discard_stale(&mut ring);
             loop {
                 let m = thread_mode.load(Ordering::Acquire);
@@ -343,5 +369,10 @@ pub fn spawn_sender(
             }
             ring
         })?;
-    Ok(SenderThread { mode, handle })
+    let priority = priority_rx.recv_timeout(PRIORITY_REPORT_WAIT).ok();
+    Ok(SenderThread {
+        mode,
+        handle,
+        priority,
+    })
 }

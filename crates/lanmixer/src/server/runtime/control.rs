@@ -49,6 +49,7 @@ use lanmixer_dsp::ingest::tag_ms;
 use lanmixer_dsp::slot::MAX_CLIENTS;
 use tracing::{debug, info, warn};
 
+use crate::dscp::{self, Dscp};
 use crate::server::session::{
     Action, CaptureHints, ConnId, MAX_AWAIT_HELLO, SessionEnv, SessionManager,
 };
@@ -108,6 +109,14 @@ impl SessionEnv for RuntimeEnv {
     }
 }
 
+/// Sets up an accepted control stream: non-blocking (an error closes it),
+/// `TCP_NODELAY`, and DSCP EF when `dscp_ef` (best effort, [`crate::dscp`]).
+pub(crate) fn prepare_accepted(stream: &TcpStream, dscp_ef: bool) -> std::io::Result<Dscp> {
+    stream.set_nonblocking(true)?;
+    let _ = stream.set_nodelay(true);
+    Ok(dscp::mark(stream, "server TCP accepted", dscp_ef))
+}
+
 /// One connection's socket and out-buffer.
 #[derive(Debug)]
 struct Io {
@@ -135,6 +144,8 @@ pub struct Control {
     conns: BTreeMap<ConnId, Io>,
     telemetry: Arc<Mutex<Option<TelemetrySample>>>,
     buf: Box<[u8]>,
+    /// `network.dscp_ef`: mark every accepted stream.
+    dscp_ef: bool,
 }
 
 impl std::fmt::Debug for Control {
@@ -146,12 +157,14 @@ impl std::fmt::Debug for Control {
 }
 
 impl Control {
-    /// The thread state over a non-blocking `listener`.
+    /// The thread state over a non-blocking `listener`. With `dscp_ef`,
+    /// every accepted stream is marked DSCP EF explicitly ([`crate::dscp`]).
     #[must_use]
     pub fn new(
         listener: TcpListener,
         mgr: SessionManager<RuntimeEnv, Arc<CaptureHints>>,
         telemetry: Arc<Mutex<Option<TelemetrySample>>>,
+        dscp_ef: bool,
     ) -> Self {
         Self {
             listener,
@@ -159,6 +172,7 @@ impl Control {
             conns: BTreeMap::new(),
             telemetry,
             buf: vec![0u8; READ_CAP_PER_TICK].into_boxed_slice(),
+            dscp_ef,
         }
     }
 
@@ -240,11 +254,10 @@ impl Control {
                 // AwaitHello cap: closed at once, no goodbye (§4.A.6).
                 continue;
             };
-            if stream.set_nonblocking(true).is_err() {
+            if prepare_accepted(&stream, self.dscp_ef).is_err() {
                 self.mgr.on_closed(id);
                 continue;
             }
-            let _ = stream.set_nodelay(true);
             self.conns.insert(
                 id,
                 Io {
@@ -428,7 +441,7 @@ mod tests {
             let env = RuntimeEnv::new(Arc::new(AtomicU32::new(48_000)));
             let mgr = SessionManager::new(MixerState::new(control), cfg, env, Arc::default());
             Self {
-                ctl: Control::new(listener, mgr, Arc::default()),
+                ctl: Control::new(listener, mgr, Arc::default(), false),
                 _slots: (net, render),
             }
         }

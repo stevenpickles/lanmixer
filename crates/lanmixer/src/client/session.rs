@@ -12,8 +12,10 @@
 //!    without a `goodbye` for the same reason. A `protocol_version` other
 //!    than 1 gets `goodbye version_mismatch`.
 //! 3. On welcome: opens the UDP socket (`bind_ip:0`), starts the session's
-//!    sender thread (which discards stale ring content), registers it as
-//!    the capture callback's wake target, and pings every
+//!    sender thread (which elevates itself and discards stale ring
+//!    content), logs `session started` with `sender_priority` and
+//!    `dscp_ef`, registers the sender as the capture callback's wake
+//!    target, and pings every
 //!    `heartbeat_interval_ms`, the first ping right away. No `pong` for
 //!    3 × the interval since the last one (or since the welcome) ends the
 //!    session with `goodbye timeout`.
@@ -30,6 +32,14 @@
 //! The control socket is non-blocking and every wait on it is a 2 ms sleep.
 //! It has no `SO_RCVTIMEO`: on Windows a receive whose timeout expires while
 //! data arrives can fail with `WSA_IO_PENDING` (997) and lose that data.
+//!
+//! With `network.dscp_ef = true` both sockets are marked DSCP EF before
+//! use (the TCP socket before its connect, so the SYN carries it; see
+//! [`crate::dscp`]). `dscp_ef=on|off|failed` on the `session started` line
+//! covers both.
+//!
+//! A sender priority that is not elevated is logged at `warn` once per
+//! process, not once per reconnect, and is never fatal.
 //!
 //! Logging uses `tracing`; this is a control thread, not an audio thread
 //! (Gate 1 decision 11).
@@ -49,6 +59,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lanmixer_audio::monotonic_ns;
+use lanmixer_audio::thread_priority::Priority;
 use lanmixer_protocol::control::{
     ClientHello, ControlMessage, FrameDecoder, Goodbye, GoodbyeReason, MAX_PAYLOAD, Ping,
     ProtocolError, ServerWelcome, Versioned, encode_frame,
@@ -60,6 +71,7 @@ use tracing::{error, info, warn};
 use super::ClientStats;
 use super::capture::{CaptureConsumer, WakeRegistrar};
 use super::sender::{SenderMode, StreamParams, UdpSink, spawn_sender};
+use crate::dscp::{self, Dscp};
 
 /// Connect timeout (SPEC §4.A.5 client step 1, §4.A.6).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -153,6 +165,8 @@ pub struct SessionConfig {
     pub hello: ClientHello,
     /// `client.reconnect_backoff_ms`.
     pub reconnect_backoff_ms: u32,
+    /// `network.dscp_ef`.
+    pub dscp_ef: bool,
     /// The sender's safety-net park timeout ([`SAFETY_PARK`](super::sender::SAFETY_PARK) in the
     /// runtime). Tests raise it to prove the capture wake drives the sender.
     pub sender_safety_park: Duration,
@@ -208,7 +222,7 @@ fn attempt(
     stats: &Arc<ClientStats>,
     stop: &AtomicBool,
 ) -> AttemptEnd {
-    let mut conn = match Conn::connect(cfg.bind_ip, cfg.server) {
+    let (mut conn, dscp_tcp) = match Conn::connect(cfg.bind_ip, cfg.server, cfg.dscp_ef) {
         Ok(c) => c,
         Err(e) => {
             warn!(server = %cfg.server, error = %e, "control connect failed");
@@ -224,15 +238,7 @@ fn attempt(
         Err(end) => return end,
     };
     stats.sessions.fetch_add(1, Ordering::Relaxed);
-    info!(
-        client_id = welcome.client_id,
-        session_id = welcome.session_id,
-        udp_port = welcome.udp_port,
-        server_sample_rate = welcome.server_sample_rate,
-        heartbeat_interval_ms = welcome.heartbeat_interval_ms,
-        "session started"
-    );
-    let end = run_session(conn, &welcome, cfg, ring, wake, stats, stop);
+    let end = run_session(conn, &welcome, dscp_tcp, cfg, ring, wake, stats, stop);
     info!(
         session_id = welcome.session_id,
         datagrams_sent = stats.datagrams_sent.load(Ordering::Relaxed),
@@ -323,9 +329,14 @@ fn await_welcome(mut conn: Conn, stop: &AtomicBool) -> Result<(Conn, ServerWelco
     }
 }
 
+/// Latch of the sender-priority warning: once per process.
+static SENDER_PRIORITY_WARNED: AtomicBool = AtomicBool::new(false);
+
+#[allow(clippy::too_many_arguments)]
 fn run_session(
     mut conn: Conn,
     w: &ServerWelcome,
+    dscp_tcp: Dscp,
     cfg: &SessionConfig,
     ring: &mut Option<CaptureConsumer>,
     wake: &mut WakeRegistrar,
@@ -352,7 +363,7 @@ fn run_session(
             return AttemptEnd::Fatal;
         }
     };
-    let socket = match open_udp(cfg.bind_ip) {
+    let (socket, dscp_udp) = match open_udp(cfg.bind_ip, cfg.dscp_ef) {
         Ok(s) => s,
         Err(e) => {
             error!(bind_ip = %cfg.bind_ip, error = %e, "network.bind_ip: cannot open the audio socket");
@@ -383,6 +394,28 @@ fn run_session(
             return AttemptEnd::Fatal;
         }
     };
+    let priority = sender.priority();
+    stats
+        .sender_priority
+        .store(priority.map_or(0, Priority::to_bits), Ordering::Relaxed);
+    info!(
+        client_id = w.client_id,
+        session_id = w.session_id,
+        udp_port = w.udp_port,
+        server_sample_rate = w.server_sample_rate,
+        heartbeat_interval_ms = w.heartbeat_interval_ms,
+        sender_priority = priority.map_or("failed", Priority::label),
+        dscp_ef = dscp_tcp.and(dscp_udp).label(),
+        "session started"
+    );
+    match priority {
+        Some(Priority::Elevated | Priority::Unsupported) => {}
+        _ if !dscp::first_time(&SENDER_PRIORITY_WARNED) => {}
+        Some(Priority::Failed(e)) => {
+            warn!(error = %e, "sender thread priority not elevated; continuing (logged once)");
+        }
+        None => warn!("the sender thread did not report its priority; continuing (logged once)"),
+    }
     if !wake.register(sender.thread().clone()) {
         warn!("capture wake mailbox full; the sender relies on its safety timeout");
     }
@@ -493,11 +526,12 @@ fn log_server_goodbye(g: &Goodbye) {
 }
 
 /// Opens the audio socket on `bind_ip:0` (socket2 for creation, then std;
-/// Gate 1 decision 3).
-fn open_udp(bind_ip: Ipv4Addr) -> io::Result<UdpSocket> {
+/// Gate 1 decision 3), marked DSCP EF when `dscp_ef`.
+pub(crate) fn open_udp(bind_ip: Ipv4Addr, dscp_ef: bool) -> io::Result<(UdpSocket, Dscp)> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    let dscp = dscp::mark(&s, "client UDP", dscp_ef);
     s.bind(&SockAddr::from(SocketAddrV4::new(bind_ip, 0)))?;
-    Ok(s.into())
+    Ok((s.into(), dscp))
 }
 
 /// Result of one [`Conn::poll`].
@@ -512,8 +546,8 @@ enum Recv {
 
 /// A control connection: non-blocking socket and the incremental frame
 /// decoder.
-struct Conn {
-    stream: TcpStream,
+pub(crate) struct Conn {
+    pub(crate) stream: TcpStream,
     decoder: FrameDecoder,
     buf: Box<[u8]>,
     start: usize,
@@ -521,13 +555,20 @@ struct Conn {
 }
 
 impl Conn {
-    fn connect(bind_ip: Ipv4Addr, server: SocketAddrV4) -> io::Result<Self> {
+    /// Connects from `bind_ip:0`, marked DSCP EF before the connect (so
+    /// the SYN carries it) when `dscp_ef`.
+    pub(crate) fn connect(
+        bind_ip: Ipv4Addr,
+        server: SocketAddrV4,
+        dscp_ef: bool,
+    ) -> io::Result<(Self, Dscp)> {
         let s = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
         s.bind(&SockAddr::from(SocketAddrV4::new(bind_ip, 0)))?;
+        let dscp = dscp::mark(&s, "client TCP", dscp_ef);
         s.connect_timeout(&SockAddr::from(server), CONNECT_TIMEOUT)?;
         let stream: TcpStream = s.into();
         stream.set_nodelay(true)?;
-        Self::new(stream)
+        Ok((Self::new(stream)?, dscp))
     }
 
     fn new(stream: TcpStream) -> io::Result<Self> {
