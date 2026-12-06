@@ -1,11 +1,12 @@
 ---
 title: "Network thread priority (MMCSS) and DSCP EF marking, server and client"
-status: "ready"
-rank: 310
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
+assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T20:22:02Z"
+updated_at: "2026-12-06T20:22:39Z"
 ---
 ## Requirements
 
