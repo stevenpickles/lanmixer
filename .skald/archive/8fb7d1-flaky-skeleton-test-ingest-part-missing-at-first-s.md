@@ -5,8 +5,9 @@ rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.0"]
 blocked_by: []
 assignee: "opus-worker"
+released: "0.2.0"
 created_at: "2026-12-04T15:03:28Z"
-updated_at: "2026-12-04T18:24:03Z"
+updated_at: "2026-12-06T18:28:00Z"
 ---
 ## Requirements
 

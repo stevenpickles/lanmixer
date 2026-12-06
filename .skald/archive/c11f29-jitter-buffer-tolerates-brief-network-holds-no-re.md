@@ -5,8 +5,9 @@ rank: 50
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.0"]
 blocked_by: []
 assignee: "opus-worker"
+released: "0.2.0"
 created_at: "2026-12-06T14:46:52Z"
-updated_at: "2026-12-06T16:27:45Z"
+updated_at: "2026-12-06T18:28:00Z"
 ---
 ## Requirements
 

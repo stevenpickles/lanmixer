@@ -5,38 +5,64 @@ Windows host, which mixes the streams and plays them through a single
 output device such as a USB DAC. It is written in Rust and licensed under
 the MIT license.
 
-**Status: pre-alpha (0.1.0, foundation release).** 0.1.0 is a git tag
-with no binaries; build it from source. It contains the whole audio
-pipeline, tested end to end, but **no real sound-card input or output
-yet**:
+**Status: pre-alpha (0.2.0).** The first release you can listen to, on
+Windows only:
 
-* The server receives client streams over UDP, recovers each client's
-  clock, resamples, mixes and limits them, and writes the mix to a **WAV
-  file**.
-* Clients send a **generated test tone** instead of captured system audio.
+* **Server:** plays the mix on a Windows sound device (WASAPI shared mode,
+  `output_backend = "wasapi"`), so the host's own applications keep playing
+  through the same device.
+* **Client:** captures what plays on a Windows machine (WASAPI loopback,
+  `capture_mode = "loopback"`) and streams it to the server as raw 32-bit
+  float PCM over UDP.
+* The server recovers each client's clock, resamples, mixes and limits the
+  streams, and rides through brief network holds by growing that client's
+  buffer.
 
-So 0.1.0 shows that several clients can stream to a server and be mixed
-into one clock domain without glitches, but it is not yet something you can
-listen to live. It is verified on Windows; Linux runs in CI. macOS runs
-in a nightly CI job only, which does not pass yet.
+0.2.0 is verified on two Windows 11 machines over wired Ethernet. Linux runs
+in CI; macOS runs in a nightly CI job only, which does not pass yet. Download
+`lanmixer-v0.2.0-x86_64-pc-windows-msvc.zip` from the GitHub release (check it
+against `SHA256SUMS`; it is not signed), or build from source. Known issues
+are listed in [CHANGELOG.md](CHANGELOG.md).
 
-### What 0.1.0 includes
+### Quick start (Windows)
 
-* One `lanmixer` executable: `lanmixer --config <file.toml>` runs as server
-  or client, chosen by the `role` key. The configuration is validated;
-  unknown keys are errors.
-* Network protocol: a TCP control channel (hello, welcome, ping, goodbye)
-  and a UDP audio channel carrying raw 32-bit float PCM, with fuzz tests
-  for both decoders.
-* Server: session handling with reconnect, per-client jitter buffers, clock
-  recovery and asynchronous sample-rate conversion, a per-client channel
-  strip (gain, mute, pan, meter), master bus with a soft limiter, and a
-  1 Hz telemetry line. Ctrl-C shuts down cleanly and finalizes the WAV.
-* Client: capture-to-sender path, heartbeat and reconnect with backoff,
-  clean stop.
-* Tests: an end-to-end test with a server and two clients at different
-  sample rates (including clients drifting ±100 ppm), and closed-loop clock
-  and pipeline simulations, all in CI.
+One `lanmixer` executable runs as server or client, chosen by the `role` key:
+`lanmixer --config <file.toml>`. Unknown keys are errors, and
+`lanmixer --validate-config --config <file.toml>` checks a file. On the
+server machine (allow TCP 55101 and UDP 55100 through the firewall):
+
+```toml
+role = "server"
+
+[network]
+bind_ip = "192.168.1.10"   # the server's LAN address
+control_port = 55101
+audio_port = 55100
+mdns_enabled = false
+
+[server]
+output_backend = "wasapi"
+output_device = "default"  # or part of the device's name
+```
+
+On each client machine:
+
+```toml
+role = "client"
+
+[network]
+bind_ip = "192.168.1.20"            # this machine's LAN address
+server_addr = "192.168.1.10:55101"
+
+[client]
+name = "living-room-pc"
+capture_mode = "loopback"
+capture_device = "default"
+```
+
+The client's own speakers keep playing; mute them if you only want the
+sound from the server. Ctrl-C stops either side cleanly. The server prints a telemetry line every
+second. See [docs/SPEC.md](docs/SPEC.md) section 3 for every setting.
 
 ### Roadmap
 
@@ -74,9 +100,9 @@ in a nightly CI job only, which does not pass yet.
 | macOS | Client | macOS 14.2 or later |
 | Linux | Client | PipeWire 0.3 |
 
-The server runs on Windows only. Clients will capture system audio with
-WASAPI loopback (Windows, 0.2.0), a PipeWire virtual sink (Linux, 0.3.0)
-or a CoreAudio process tap (macOS, 0.4.0).
+The server runs on Windows only. Clients capture system audio with WASAPI
+loopback (Windows, since 0.2.0); a PipeWire virtual sink (Linux, 0.3.0) and
+a CoreAudio process tap (macOS, 0.4.0) are planned.
 
 ## Security
 
