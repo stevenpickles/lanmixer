@@ -788,6 +788,68 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
     stop(h);
 }
 
+/// 06af49: a streaming session survives a device loss and the reopen. The
+/// same session (client id and generation, no goodbye) is Streaming again
+/// within 5 s of the loss, in a sample read after the reopen.
+#[test]
+fn a_session_survives_device_loss_and_reopen() {
+    let (h, _wav) = start("loss_session", 1);
+    let to = h.audio_addr();
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (mut c, w) = admitted(h.control_addr(), UUID_A, "loss-c");
+    let id = w.client_id;
+    let done = AtomicBool::new(false);
+    let (generation, after) = std::thread::scope(|s| {
+        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+        let end = SetOnDrop(&done);
+        let streaming = |s: &TelemetrySample| {
+            let t = s.slot(id)?;
+            (t.render?.state == Some(StreamState::Streaming)).then_some(t.generation)
+        };
+        let generation = poll_samples(&h, &mut c, Duration::from_secs(10), |s| streaming(&s))
+            .expect("streaming before the loss");
+        let t = Instant::now();
+        h.report_device_lost();
+        let mut reopened_ns = None;
+        let back = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
+            if reopened_ns.is_none() && h.stats().device_opens == 2 {
+                reopened_ns = Some(monotonic_ns());
+            }
+            let r = reopened_ns?;
+            (s.at_ns > r).then(|| streaming(&s)).flatten()
+        });
+        let after = t.elapsed();
+        drop(end);
+        sender.join().unwrap();
+        assert_eq!(
+            back,
+            Some(generation),
+            "not Streaming again after {after:?}"
+        );
+        (generation, after)
+    });
+    eprintln!("generation {generation} Streaming again {after:?} after the loss");
+    assert!(after < Duration::from_secs(5), "{after:?}");
+    let st = h.stats();
+    assert_eq!(st.device_opens, 2);
+    assert!(st.service_passes > 0);
+    // No goodbye reached the client: only pongs are waiting.
+    c.stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    while let Some(m) = c.recv() {
+        assert!(
+            !matches!(m, ControlMessage::Goodbye(_)),
+            "the session was ended: {m:?}"
+        );
+    }
+    c.stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    goodbye(c, &w);
+    stop(h);
+}
+
 /// Datagrams over the 1500 B receive buffer count as `malformed` (§4.B.3)
 /// and do not slow the loop (Windows reports them as `WSAEMSGSIZE`).
 #[test]
