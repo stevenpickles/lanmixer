@@ -13,6 +13,8 @@ Found in the 1655a2 (Network thread priority (MMCSS) and DSCP EF marking) smoke 
 
 Find the cause: an arrival hold on A (scheduler, timer, the other load) or a jitter-buffer rule (compare dcf2fb (Hold before the first lock on an unseeded session), which covers holds before the first lock). Logs: the 1655a2 smoke context note has the run tags and numbers.
 
+- From the 1655a2 Gate 2 (2026-12-06): a 10 s junk-datagram flood (about 100k/s) on the audio port provokes one rebuffer in about 2 of 3 runs, on both v0.2.0 and the 1655a2 binary (all inside the flood window). The two 1655a2 S1 holds were larger (25.4, 32.7 ms) than the v0.2.0 one (19.7 ms): compare hold sizes on an idle A.
+
 ## Acceptance
 
 - [ ] Reproduced or ruled out on an idle A with the Mesh Card, and the cause recorded

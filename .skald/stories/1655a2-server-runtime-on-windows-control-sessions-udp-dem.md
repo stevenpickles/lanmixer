@@ -1,12 +1,12 @@
 ---
 title: "Network thread priority (MMCSS) and DSCP EF marking, server and client"
-status: "review"
+status: "done"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T21:12:03Z"
+updated_at: "2026-12-06T21:41:07Z"
 ---
 ## Requirements
 
@@ -79,7 +79,7 @@ Code and tests (CI, Windows and Linux):
 - [x] On Windows the same code path runs in the existing integration tests with `dscp_ef = true` in at least one of them (skeleton or server_runtime) and passes
 - [x] The DSCP failure warning is latched once per process and the sender-priority warning once per process (unit test of the latch, or shown in the diff)
 - [x] SPEC §2, §4.D, §5.1, §6.5, the two module docs and the README are updated as in R5; the story has a `## Changelog` section
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI is green on the PR
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI is green on the PR
 
 Pre-merge smoke on A (agent-run, no human step, release build of the branch; report as a `--kind handoff` note using `docs/hw-report-template.md`):
 
@@ -192,3 +192,8 @@ Smoke (context note above; device Realtek, not the Mesh Card, by the human's dec
 Unmet / for Gate 2:
 - Acceptance 11: CI not run yet (orchestrator pushes).
 - Acceptance 12 (S1): everything holds except the strict `underrun=0` after 10 s: 1 underrun + 1 rebuffer per 5 min in both runs; the v0.2.0 binary gives the same on this setup. Filed 36c322. Mesh Card re-run deferred (human decision).
+
+## [fable] 2026-12-06 21:40 UTC · decision
+Gate 2 (Fable) on PR #99. Round 1 at 36794ed: CHANGES REQUIRED, one blocking finding: clippy drop_non_drop failed `check (ubuntu-latest)` in test `elevate_reports_a_state_and_reverts`, so the Linux Test and Doc steps never ran. Fixed in 5df2adb (block scopes, no allow). Round 2 (fresh context) at 5df2adb: APPROVE; all ten CI checks green, and the new tests (thread_priority, dscp_ef_sets_tos, dscp_ef_false_leaves_tos_alone, sender_priority_is_reported, net_thread_priority_is_reported) ran and passed on Linux.
+Judgements: (a) S1's one underrun + one rebuffer per 5 min run is pre-existing (v0.2.0 shows the same on this setup; lost/late/overrun/render_faults 0; nothing added to net::run or the sender loop) and is accepted with story 36c322; item 12 stays unticked with this deviation. Hold sizes were larger on the new binary in 2 samples vs 1 (25.4 and 32.7 vs 19.7 ms): not evidence, but 36c322 should compare on an idle A. (b) S4 flood: pass in all six runs (malformed equals datagrams sent, telemetry gap <= 1.005 s, session kept); the flood provokes a rebuffer in about 2 of 3 runs on both binaries (pre-existing; added to 36c322). Verified S2 (2/1 threads at priority 24 vs 1/0 for v0.2.0) and S3 (0xB8 on audio UDP and TCP incl. SYN/SYN-ACK with dscp_ef=true; wake 0x00; false -> 0x00) from the logs.
+Non-blocking findings in one triage story.
