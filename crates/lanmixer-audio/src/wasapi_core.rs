@@ -52,7 +52,7 @@ pub(crate) const MAX_CHANNELS: u16 = 32;
 
 /// The `WAVEFORMATEXTENSIBLE` tail of a [`RawFormat`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Extensible {
+pub struct Extensible {
     /// `Samples.wValidBitsPerSample`.
     pub valid_bits: u16,
     /// `dwChannelMask` (0: no mask).
@@ -63,7 +63,7 @@ pub(crate) struct Extensible {
 
 /// The fields of a device format, copied out of the OS struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RawFormat {
+pub struct RawFormat {
     /// `wFormatTag`.
     pub tag: u16,
     /// `nChannels`.
@@ -77,8 +77,8 @@ pub(crate) struct RawFormat {
     /// `cbSize`.
     pub cb_size: u16,
     /// The extensible tail: present only when `tag` is
-    /// [`WAVE_FORMAT_EXTENSIBLE`] and `cb_size` is at least
-    /// [`EXTENSIBLE_CB_SIZE`].
+    /// `WAVE_FORMAT_EXTENSIBLE` and `cb_size` is at least
+    /// 22 (`EXTENSIBLE_CB_SIZE`).
     pub ext: Option<Extensible>,
 }
 
@@ -432,6 +432,152 @@ impl fmt::Display for OsError {
         }
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------------------
+// Endpoint listing (`--list-devices`, story 632685)
+// ---------------------------------------------------------------------------
+
+/// The engine periods of an endpoint, as `--list-devices` shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodInfo {
+    /// `IAudioClient3::GetSharedModeEnginePeriod` for the mix format
+    /// (SPEC §6.1's table), frames.
+    Engine {
+        /// The mix rate the frame counts refer to, Hz.
+        rate: u32,
+        /// Default period.
+        default: u32,
+        /// Fundamental period.
+        fundamental: u32,
+        /// Minimum period.
+        min: u32,
+        /// Maximum period.
+        max: u32,
+    },
+    /// `IAudioClient3` could not be activated: the default device period
+    /// of `IAudioClient::GetDevicePeriod`, frames.
+    Device {
+        /// The mix rate the frame count refers to, Hz.
+        rate: u32,
+        /// Default device period.
+        default: u32,
+    },
+}
+
+/// One active endpoint as `--list-devices` reports it. A field that could
+/// not be read holds the error text instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointInfo {
+    /// The friendly name, as `server.output_device` matches it.
+    pub name: String,
+    /// The endpoint ID.
+    pub id: String,
+    /// It is the default console endpoint.
+    pub is_default: bool,
+    /// The shared-mode mix format, or the error text.
+    pub format: Result<RawFormat, String>,
+    /// The engine periods, or the error text.
+    pub period: Result<PeriodInfo, String>,
+}
+
+/// Milliseconds of `frames` at `rate`, three decimals.
+fn frames_ms(frames: u32, rate: u32) -> String {
+    if rate == 0 {
+        return "? ms".to_owned();
+    }
+    // Thousandths of a millisecond, rounded to nearest.
+    let micro = (u64::from(frames) * 1_000_000 + u64::from(rate) / 2) / u64::from(rate);
+    format!("{}.{:03} ms", micro / 1000, micro % 1000)
+}
+
+/// `48000 Hz, 2 ch, 32-bit float` (see [`format_listing`]).
+fn mix_format_text(f: &RawFormat) -> String {
+    let mut s = format!("{} Hz, {} ch, ", f.rate, f.channels);
+    match (f.encoding(), f.ext) {
+        (Encoding::Float, _) => s.push_str(&format!("{}-bit float", f.bits)),
+        (Encoding::Pcm, Some(x)) if x.valid_bits != f.bits => {
+            s.push_str(&format!("{}-bit PCM in {}-bit", x.valid_bits, f.bits));
+        }
+        (Encoding::Pcm, _) => s.push_str(&format!("{}-bit PCM", f.bits)),
+        (Encoding::Unknown, _) => s.push_str(&format!("format tag 0x{:X}", f.tag)),
+    }
+    if f.channels > 2
+        && let Some(x) = f.ext
+    {
+        s.push_str(&format!(", mask 0x{:X}", x.channel_mask));
+    }
+    s
+}
+
+fn period_text(p: &PeriodInfo) -> String {
+    match *p {
+        PeriodInfo::Engine {
+            rate,
+            default,
+            fundamental,
+            min,
+            max,
+        } => format!(
+            "engine period (frames): default {default} ({}), fundamental {fundamental}, min {min} ({}), max {max} ({})",
+            frames_ms(default, rate),
+            frames_ms(min, rate),
+            frames_ms(max, rate),
+        ),
+        PeriodInfo::Device { rate, default } => format!(
+            "device period: default {default} ({}) (IAudioClient3 unavailable)",
+            frames_ms(default, rate)
+        ),
+    }
+}
+
+/// The `--list-devices` text for `endpoints` under `heading` (SPEC §3.1):
+/// the heading line, then per endpoint a name line (`*` marks the default
+/// console endpoint) and indented id, mix format and period lines; `(none)`
+/// when the list is empty. Every line ends with a newline.
+pub fn format_listing(heading: &str, endpoints: &[EndpointInfo]) -> String {
+    let mut out = format!(
+        "{heading}
+"
+    );
+    if endpoints.is_empty() {
+        out.push_str(
+            "  (none)
+",
+        );
+    }
+    for e in endpoints {
+        let mark = if e.is_default { '*' } else { ' ' };
+        out.push_str(&format!(
+            "{mark} {}
+    id: {}
+",
+            e.name, e.id
+        ));
+        match &e.format {
+            Ok(f) => out.push_str(&format!(
+                "    mix format: {}
+",
+                mix_format_text(f)
+            )),
+            Err(m) => out.push_str(&format!(
+                "    mix format: unavailable ({m})
+"
+            )),
+        }
+        match &e.period {
+            Ok(p) => out.push_str(&format!(
+                "    {}
+",
+                period_text(p)
+            )),
+            Err(m) => out.push_str(&format!(
+                "    engine period (frames): unavailable ({m})
+"
+            )),
+        }
+    }
+    out
 }
 
 /// The device side of the render loop: one shared-mode, event-driven
@@ -2087,5 +2233,192 @@ mod capture_tests {
         // during the timeout); the wake that saw the stop completes.
         assert_eq!(calls, 4);
         assert_eq!(dev.steps.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    fn fmt(tag: u16, channels: u16, bits: u16, ext: Option<Extensible>) -> RawFormat {
+        RawFormat {
+            tag,
+            channels,
+            rate: 48_000,
+            bits,
+            block_align: channels * bits / 8,
+            cb_size: if ext.is_some() { 22 } else { 0 },
+            ext,
+        }
+    }
+
+    fn engine() -> PeriodInfo {
+        PeriodInfo::Engine {
+            rate: 48_000,
+            default: 480,
+            fundamental: 1,
+            min: 336,
+            max: 480,
+        }
+    }
+
+    fn ep(name: &str, is_default: bool, format: RawFormat, period: PeriodInfo) -> EndpointInfo {
+        EndpointInfo {
+            name: name.to_owned(),
+            id: format!("{{0.0.0.00000000}}.{{{name}}}"),
+            is_default,
+            format: Ok(format),
+            period: Ok(period),
+        }
+    }
+
+    #[test]
+    fn float_and_pcm_with_default_marker() {
+        let list = [
+            ep(
+                "Speakers (Mesh Card)",
+                true,
+                fmt(WAVE_FORMAT_IEEE_FLOAT, 2, 32, None),
+                engine(),
+            ),
+            ep(
+                "Realtek Digital Output (Realtek(R) Audio)",
+                false,
+                fmt(WAVE_FORMAT_PCM, 2, 16, None),
+                PeriodInfo::Engine {
+                    rate: 48_000,
+                    default: 480,
+                    fundamental: 480,
+                    min: 480,
+                    max: 480,
+                },
+            ),
+        ];
+        let text = format_listing("render endpoints (server.output_device):", &list);
+        let expected = "render endpoints (server.output_device):\n\
+* Speakers (Mesh Card)\n\
+\x20   id: {0.0.0.00000000}.{Speakers (Mesh Card)}\n\
+\x20   mix format: 48000 Hz, 2 ch, 32-bit float\n\
+\x20   engine period (frames): default 480 (10.000 ms), fundamental 1, min 336 (7.000 ms), max 480 (10.000 ms)\n\
+\x20 Realtek Digital Output (Realtek(R) Audio)\n\
+\x20   id: {0.0.0.00000000}.{Realtek Digital Output (Realtek(R) Audio)}\n\
+\x20   mix format: 48000 Hz, 2 ch, 16-bit PCM\n\
+\x20   engine period (frames): default 480 (10.000 ms), fundamental 480, min 480 (10.000 ms), max 480 (10.000 ms)\n";
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn valid_bits_below_container_bits() {
+        let x = Extensible {
+            valid_bits: 24,
+            channel_mask: 3,
+            sub_format: SUBTYPE_PCM,
+        };
+        let f = fmt(WAVE_FORMAT_EXTENSIBLE, 2, 32, Some(x));
+        assert_eq!(mix_format_text(&f), "48000 Hz, 2 ch, 24-bit PCM in 32-bit");
+        // Equal valid bits: plain.
+        let x = Extensible {
+            valid_bits: 24,
+            ..x
+        };
+        let f = fmt(WAVE_FORMAT_EXTENSIBLE, 2, 24, Some(x));
+        assert_eq!(mix_format_text(&f), "48000 Hz, 2 ch, 24-bit PCM");
+    }
+
+    #[test]
+    fn extensible_float() {
+        let x = Extensible {
+            valid_bits: 32,
+            channel_mask: 3,
+            sub_format: SUBTYPE_IEEE_FLOAT,
+        };
+        let f = fmt(WAVE_FORMAT_EXTENSIBLE, 2, 32, Some(x));
+        assert_eq!(mix_format_text(&f), "48000 Hz, 2 ch, 32-bit float");
+    }
+
+    #[test]
+    fn more_than_two_channels_show_the_mask() {
+        let x = Extensible {
+            valid_bits: 32,
+            channel_mask: 0x63F,
+            sub_format: SUBTYPE_IEEE_FLOAT,
+        };
+        let f = fmt(WAVE_FORMAT_EXTENSIBLE, 8, 32, Some(x));
+        assert_eq!(
+            mix_format_text(&f),
+            "48000 Hz, 8 ch, 32-bit float, mask 0x63F"
+        );
+        // Not extensible: no mask to show.
+        let f = fmt(WAVE_FORMAT_PCM, 4, 16, None);
+        assert_eq!(mix_format_text(&f), "48000 Hz, 4 ch, 16-bit PCM");
+    }
+
+    #[test]
+    fn unknown_tag() {
+        let f = fmt(0x0055, 2, 16, None);
+        assert_eq!(mix_format_text(&f), "48000 Hz, 2 ch, format tag 0x55");
+        let x = Extensible {
+            valid_bits: 16,
+            channel_mask: 3,
+            sub_format: 0x1234,
+        };
+        let f = fmt(WAVE_FORMAT_EXTENSIBLE, 2, 16, Some(x));
+        assert_eq!(mix_format_text(&f), "48000 Hz, 2 ch, format tag 0xFFFE");
+    }
+
+    #[test]
+    fn iaudioclient3_unavailable_period_line() {
+        let p = PeriodInfo::Device {
+            rate: 44_100,
+            default: 441,
+        };
+        assert_eq!(
+            period_text(&p),
+            "device period: default 441 (10.000 ms) (IAudioClient3 unavailable)"
+        );
+    }
+
+    #[test]
+    fn milliseconds_have_three_decimals() {
+        assert_eq!(frames_ms(480, 48_000), "10.000 ms");
+        assert_eq!(frames_ms(336, 48_000), "7.000 ms");
+        assert_eq!(frames_ms(128, 48_000), "2.667 ms");
+        assert_eq!(frames_ms(1, 44_100), "0.023 ms");
+        assert_eq!(frames_ms(5, 0), "? ms");
+    }
+
+    #[test]
+    fn per_field_failures_continue_the_listing() {
+        let bad = EndpointInfo {
+            name: "Broken".to_owned(),
+            id: "id1".to_owned(),
+            is_default: false,
+            format: Err("IAudioClient::GetMixFormat failed: HRESULT 0x88890004".to_owned()),
+            period: Err("IMMDevice::Activate(IAudioClient) failed: HRESULT 0x88890004".to_owned()),
+        };
+        let good = ep(
+            "Fine",
+            false,
+            fmt(WAVE_FORMAT_IEEE_FLOAT, 2, 32, None),
+            engine(),
+        );
+        let text = format_listing("h:", &[bad, good]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], "  Broken");
+        assert_eq!(
+            lines[3],
+            "    mix format: unavailable (IAudioClient::GetMixFormat failed: HRESULT 0x88890004)"
+        );
+        assert_eq!(
+            lines[4],
+            "    engine period (frames): unavailable (IMMDevice::Activate(IAudioClient) failed: HRESULT 0x88890004)"
+        );
+        assert_eq!(lines[5], "  Fine");
+        assert_eq!(lines.len(), 9);
+    }
+
+    #[test]
+    fn empty_list_prints_none() {
+        assert_eq!(format_listing("h:", &[]), "h:\n  (none)\n");
     }
 }
