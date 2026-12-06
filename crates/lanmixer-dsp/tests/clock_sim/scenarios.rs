@@ -635,7 +635,31 @@ pub fn check_matrix(d: Drift, tr: &Trace) -> RunResult {
     c.push(Check::eq("TH-12 overruns", f64::from(s.overruns_warm), 0.0));
     c.push(Check::eq("rebuffers", f64::from(s.rebuffers), 0.0));
     c.push(Check::eq("reacquires", s.reacquires as f64, 0.0));
+    c.push(Check::eq(
+        "post-lock target changes",
+        post_lock_target_changes(tr) as f64,
+        0.0,
+    ));
     result(&tr.cfg, d.name().into(), s, c)
+}
+
+/// Blocks after the first lock that start in Streaming or Concealing and
+/// change `target_frames` (c11f29 Gate 2). `reacquires` is 0 by
+/// construction since c11f29, so this is the check that no target change
+/// (the cause of a re-acquire before c11f29, and of a setpoint ramp since)
+/// happens in a run that should have none.
+pub fn post_lock_target_changes(tr: &Trace) -> usize {
+    tr.blocks
+        .windows(2)
+        .filter(|w| {
+            w[0].locked_once
+                && matches!(
+                    w[1].before,
+                    StreamState::Streaming | StreamState::Concealing
+                )
+                && w[1].target_frames != w[0].target_frames
+        })
+        .count()
 }
 
 fn mark(tr: &Trace, m: Mark) -> Option<&sim::MarkRec> {
@@ -862,6 +886,11 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                 resume.and_then(|m| m.action) == Some(TimelineAction::Rephase),
             ));
             c.push(Check::eq("reacquires", s.reacquires as f64, 0.0));
+            c.push(Check::eq(
+                "post-lock target changes",
+                post_lock_target_changes(tr) as f64,
+                0.0,
+            ));
             c.push(Check::eq("rebuffers", f64::from(s.rebuffers), 0.0));
             c.push(Check::eq("underruns", f64::from(s.underruns), 0.0));
             let resumed = primed_after(tr, rp_ns);
@@ -1007,6 +1036,11 @@ pub fn check_event(e: EventRun, tr: &Trace) -> RunResult {
                     want > 0 && action == Some(TimelineAction::Shift(want)),
                 ));
                 c.push(Check::eq("reacquires", s.reacquires as f64, 0.0));
+                c.push(Check::eq(
+                    "post-lock target changes",
+                    post_lock_target_changes(tr) as f64,
+                    0.0,
+                ));
             } else {
                 c.push(Check::yes(
                     "action Reinit",

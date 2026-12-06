@@ -302,6 +302,11 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
             ));
             c.push(Check::eq("rebuffers", m.rebuffers as f64, 0.0));
             c.push(Check::eq("reacquires", m.reacquires as f64, 0.0));
+            c.push(Check::eq(
+                "post-lock target changes",
+                scenarios::post_lock_target_changes(&pt.tr) as f64,
+                0.0,
+            ));
             c.push(Check::eq("lost", m.lost_counter as f64, 0.0));
         }
         Impair::None => unreachable!("not an impairment"),
@@ -390,6 +395,11 @@ pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
         Check::eq("limiter GR in window (dB)", f64::from(gr_window), 0.0),
         Check::eq("underruns in window", win_underruns as f64, 0.0),
         Check::eq("reacquires", reacquires as f64, 0.0),
+        Check::eq(
+            "post-lock target changes",
+            scenarios::post_lock_target_changes(tr) as f64,
+            0.0,
+        ),
         Check::eq("rebuffers", rebuffers as f64, 0.0),
         Check::eq("render_faults", pt.render_faults as f64, 0.0),
         Check::yes("harness: timing and rho = clock_sim", rho_equal),

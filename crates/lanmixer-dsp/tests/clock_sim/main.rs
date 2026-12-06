@@ -99,7 +99,12 @@ fn holds_capped() {
     holds_test(holds::HoldRun::Capped);
 }
 
-/// Full hold set: 20 seeds × 2 drifts × the five hold runs.
+#[test]
+fn holds_capped_below_the_floor() {
+    holds_test(holds::HoldRun::CappedLow);
+}
+
+/// Full hold set: 20 seeds × 2 drifts × the six hold runs.
 #[test]
 #[ignore = "full set: run in release by the clock-sim CI job"]
 fn full_holds() {

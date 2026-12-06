@@ -1572,6 +1572,28 @@ fn a_fall_ramps_the_setpoint_down_in_tracking() {
 }
 
 #[test]
+fn the_cap_floor_is_held_against_period_jitter() {
+    // Up at once; down only past 1 ms (48 frames at 48 kHz); 0 restarts.
+    assert_eq!(hold_cap_floor(0, 1000, 48_000), 1000);
+    assert_eq!(hold_cap_floor(1000, 1001, 48_000), 1001);
+    assert_eq!(hold_cap_floor(1000, 952, 48_000), 1000);
+    assert_eq!(hold_cap_floor(1000, 951, 48_000), 951);
+    // A cap below the period floor with a median period that jitters by
+    // a frame every block: the applied target holds.
+    let mut g = Rig::new();
+    g.clock = SlotClock::new(48_000, None).with_max_target_ms(Some(10.0));
+    g.prime();
+    let t0 = g.clock.target_frames();
+    for k in 0..400u32 {
+        let p = 10_000_000 - 100_000 * (k % 2);
+        g.shared.publish_burst(10_000_000, p);
+        g.stream(1);
+        assert_eq!(g.clock.target_frames(), t0, "block {k}");
+    }
+    assert!(g.clock.locked_once(), "the hold is not restarted");
+}
+
+#[test]
 fn the_cap_bounds_the_applied_target() {
     let capped = |ms: f64| {
         let mut g = Rig::new();

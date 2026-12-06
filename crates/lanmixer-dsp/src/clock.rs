@@ -1228,6 +1228,22 @@ impl Target {
     }
 }
 
+/// The held period floor of the cap (§5.6.4; c11f29 Gate 2): the floor
+/// follows `period_floor` up at once, but down only when it falls more than
+/// `round(fs_in / 1000)` frames (1 ms) below the held value, so the jitter
+/// of the median period does not move a target held at the floor every
+/// block. `held = 0` (a new generation or an `fs_in` change) takes
+/// `period_floor`.
+#[must_use]
+pub fn hold_cap_floor(held: u64, period_floor: u64, fs_in: u32) -> u64 {
+    let band = (u64::from(fs_in) + 500) / 1000;
+    if held == 0 || period_floor > held || period_floor + band < held {
+        period_floor
+    } else {
+        held
+    }
+}
+
 /// The applied target of §5.6.4 under `server.max_target_ms` (c11f29 D7):
 /// `min(uncapped, max(floor(max_target·fs_in), period_floor))`, where
 /// `period_floor = required_frames(period) + ceil(2 ms·fs_in)` is what the
@@ -1563,6 +1579,9 @@ pub struct SlotClock {
     applied: u64,
     /// The applied target is below the uncapped one.
     capped: bool,
+    /// The held period floor of the cap, frames (0: none yet; c11f29
+    /// Gate 2): see [`hold_cap_floor`].
+    cap_floor: u64,
     /// The PI setpoint, frames of `fs_in` (§5.6.3).
     setpoint: f64,
     /// `observed_burst` as loaded in the last block, ns.
@@ -1624,6 +1643,7 @@ impl SlotClock {
             target: Target::default(),
             applied: 0,
             capped: false,
+            cap_floor: 0,
             setpoint: 0.0,
             burst_ns: 0,
             pi: PiLoop::new(),
@@ -1788,6 +1808,7 @@ impl SlotClock {
         self.target = Target::default();
         self.applied = 0;
         self.capped = false;
+        self.cap_floor = 0;
         self.setpoint = 0.0;
         self.target_fs_in = 0;
         self.pi = PiLoop::new();
@@ -1835,6 +1856,7 @@ impl SlotClock {
             let rate_change = self.target_fs_in != 0 && self.target_fs_in != fs_in;
             if rate_change {
                 self.target = Target::default();
+                self.cap_floor = 0;
             }
             self.target_fs_in = fs_in;
             let req = |burst: u32| {
@@ -1855,7 +1877,8 @@ impl SlotClock {
             let applied = if self.max_target_ns.is_some() {
                 let period_floor =
                     req(period).saturating_add(frames_ceil(u128::from(MIN_HEAD_NS), fs_in));
-                capped_target(uncapped, self.max_target_ns, fs_in, period_floor)
+                self.cap_floor = hold_cap_floor(self.cap_floor, period_floor, fs_in);
+                capped_target(uncapped, self.max_target_ns, fs_in, self.cap_floor)
             } else {
                 uncapped
             };

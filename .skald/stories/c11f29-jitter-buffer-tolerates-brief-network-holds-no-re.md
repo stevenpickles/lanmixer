@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.0"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T14:46:52Z"
-updated_at: "2026-12-06T16:01:24Z"
+updated_at: "2026-12-06T16:15:39Z"
 ---
 ## Requirements
 
@@ -174,3 +174,6 @@ Human decision made directly in the orchestrator session (AskUserQuestion, 2026-
 
 ## [opus-worker] 2026-12-06 15:57 UTC · resolved
 Blocker resolved: the human corrected both bounds (decision note above, 2026-12-06): reconnect session 2 band 46.5-47.5 ms, holds-then-quiet end target <= 25.5 ms. Asserts, acceptance items and SPEC §7 M1 / Appendix B.1 updated. Rerun (release, seeds 1-20, both drifts): full_holds 200 of 200 pass; reconnect session 2 47.02 ms in 40/40; holds-then-quiet end target 23.83-25.10 ms (worst margin 1.6 %). full_matrix, full_events and long_outage_probe also pass.
+
+## [opus-worker] 2026-12-06 16:15 UTC · decision
+Gate 2 (PR #91) worker note: the "capped" run exempts first-cluster underruns from its debt-covered-resume and TH-15 checks (crates/lanmixer-dsp/tests/clock_sim/holds.rs, capped_checks, the `k != 0` conditions): the first cluster's underrun is the one allowed to re-buffer (the setpoint still lags the newly raised target), so it resumes by Priming, not by the debt-covered rule.

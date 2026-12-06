@@ -20,16 +20,16 @@
 //!    without `zero_from`, the start-of-Streaming skip ([`prime_skip`]);
 //!    refill the ASRC history when `refill_history`; `SlotClock::post_block`
 //!    with the position the block renders from and
-//!    [`PlcCore::final_segment_pending`] / [`PlcCore::rebuffer_fade_latched`]
-//!    read after the block; render `render_frames` ASRC output frames
+//!    [`PlcCore::final_segment_pending`] read after the block; render `render_frames` ASRC output frames
 //!    (inputs at or after `zero_from` read as zeros) multiplied by the
 //!    minimum of [`BlockPlan::level`] and its gap envelopes over `F`,
 //!    output `silent_frames` of silence, then `discard_after` (skip up to
 //!    that index if `R` is below it, `φ = 0`),
 //! 5. calls `StreamShared::request_restart` for `restart_request` and
-//!    counts `underrun` / `rebuffered`. The clock loop's start, freeze and
-//!    target-change rules key on `cause` and `rebuffered` (in
-//!    `SlotClock::post_block`), not on `before` / `after`.
+//!    counts `underrun` / `rebuffered`. The clock loop's start and freeze
+//!    rules key on `cause` and `after` (in `SlotClock::post_block`); a
+//!    target change has no loop effect after the first lock (c11f29), and
+//!    [`PlcCore::rebuffer_fade_latched`] is a probe for the PLC's own tests.
 //!
 //! On an output device (re)open the consumer calls
 //! [`PlcCore::on_device_open`] before the first block on the new device

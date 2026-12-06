@@ -137,10 +137,11 @@ accidents, stale sessions and resource exhaustion:
 * The burst memory (§5.6.5) is a fixed 64-entry table keyed by the
   validated `client_name`, kept on the control thread and never written
   to disk; names are compared as strings and never used to build a path.
-  A peer that uses a free name can raise only that name's next starting
-  target, by at most 50 ms of `observed_burst_ms` and never above
-  `server.max_target_ms` when it is set; replacement in a full table
-  never evicts a name with a live session.
+  A peer that uses a free name can change only that name's entry (raise
+  its next starting target by at most 50 ms of `observed_burst_ms`, never
+  above `server.max_target_ms` when it is set, or lower it); a full table
+  drops the least recently updated name without a live session, never a
+  live one.
 * PSK/HMAC authentication of control and audio is post-1.0 (story
   `fe8f85`). *Placeholder:* not specified in v1.
 
@@ -2289,9 +2290,10 @@ and makes the loop warble.
   loop's mode, gains or state: the loop stays in tracking from the first
   lock to the end of the generation (an output device (re)open excepted,
   which restarts it as "not yet locked"). Only the setpoint moves, at the
-  rate above, so the fill follows the target with a trim at most
-  50 ppm away from the drift (`d(fill_ms)/dt = 0.05` ms/s ⇔ `δ − d =
-  50 ppm`), well inside the tracking clamp. A rise that the ring cannot
+  rate above, so the fill follows the target with a trim about 50 ppm
+  away from the drift while it ramps (peaks of 60-64 ppm in simulation;
+  the §5.11 ramp window allows ±80 ppm) (`d(fill_ms)/dt = 0.05` ms/s ⇔
+  `δ − d = 50 ppm`), well inside the tracking clamp. A rise that the ring cannot
   wait for (an underrun while the setpoint is still well below the
   target) re-buffers from Concealing (§5.5.2). There is no re-acquire and
   no pending re-acquire: until story `c11f29` a change after the first
@@ -2605,7 +2607,13 @@ order). It skips the update while the stream is Idle, so `target_frames`,
   when `server.max_target_ms` (§3.3) is set, and the uncapped target
   otherwise. `period_floor` is what the typical burst period needs with
   the minimum head, so the cap never starves a steady stream whose period
-  alone needs more. The applied `target_frames` is what Priming (§5.3.4),
+  alone needs more. The cap uses a *held* period floor (story `c11f29`,
+  Gate 2): it follows `period_floor` up at once, but down only when
+  `period_floor` falls more than `round(fs_in / 1000)` frames (1 ms) below
+  it, and it restarts from `period_floor` on a new generation and on an
+  `fs_in` change; otherwise a cap below the floor would make the applied
+  target follow the jitter of the median period, changing it many times a
+  second and restarting the lock hold (§5.6.3). The applied `target_frames` is what Priming (§5.3.4),
   the PI setpoint (§5.6.3), the re-buffer test (§5.5.2) and telemetry
   (`target_ms`, §5.12) use; `target_capped` (§5.12) is true exactly when
   the applied target is below the uncapped one. At the cap, a hold
@@ -2688,10 +2696,14 @@ only).
   control thread. The network thread receives the seed as one `u32` word
   per slot, as it receives the hint; the render thread is not involved.
 * **Trust** (§1.3). On the trusted LAN a peer that uses a free name (or
-  the name of a client that is not connected) can only raise that name's
-  next starting target: by at most 50 ms of `observed_burst_ms`, and never
-  above `max_target_ms` when it is set. It cannot affect another name's
-  entry, the table size or the threads.
+  the name of a client that is not connected) can change only that name's
+  entry. It can raise that name's next starting target, by at most 50 ms
+  of `observed_burst_ms` and never above `max_target_ms` when it is set,
+  or lower the entry, which costs that client at most one dropout at its
+  next first hold. A peer that streams under 64 or more new names can
+  push out the entries of names with no live session, at the same cost.
+  It cannot evict the entry of a name with a live session, grow the table
+  or reach the real-time threads.
 
 ### 5.7 ASRC (amendment 6)
 
@@ -3670,6 +3682,7 @@ update.
 | `max_target_ms` (human decision 2026-12-06; story `c11f29` D7) | optional, 10.0–120.0 ms, not below `target_latency_ms`; the applied target is `min(uncapped, max(cap, period floor))`. **`c11f29` "capped" (30 ms, 40 runs):** applied target ≤ 30.00 ms in every block; underruns only in clusters with `G` ≥ 20.0 ms, each after the first cluster resumed by the debt-covered rule with TH-15 recovery ≤ 0.01 s and `|δ − d|` ≤ 1.5 ppm in the 30 s after it; one re-buffer (or none) per run, in the first cluster | §3.3, §5.6.4 |
 | Burst memory (human decisions 2026-12-06; story `c11f29` D8, D9) | a fixed 64-entry table keyed by `client_name`, the last `observed_burst_ms` (≤ 50 ms) per name, updated about once a second and at session end, least recently updated entry without a live session replaced, no time expiry, no state file; applied at admission as the burst seed (one interval in the cleared window). **`c11f29` "reconnect" (40 runs):** with the seed (26.3 ms) session 2 has no underrun, re-buffer or re-acquire, locks in 3.0–5.6 s; without it 1 to 5 underruns. The seeded pre-lock target is 47.02 ms (`required_frames` 1777 + the 10 ms head), inside the run's band of 46.5–47.5 ms (a Gate 1 correction by the human on 2026-12-06: the earlier 43.5–45.5 ms band was the A trace's, while 47.02 ms is the D9 arithmetic for the 26.3 ms seed) | §5.6.5 |
 | "No output gap" run (**PROVISIONAL** bound; story `c11f29`) | at most one concealment gap before t = 35 s, shorter than 100 ms. **`c11f29` (seed 1, +21 ppm):** one gap of 36.96 ms at 30.01 s (the first hold's underrun and the re-buffer), none after; TH-14 level step ≤ 1/F; `render_faults == 0` | §7 M1 |
+| Held period floor of the cap (**PROVISIONAL**; story `c11f29` Gate 2) | the `max_target_ms` cap uses a period floor that rises at once and falls only past `round(fs_in / 1000)` frames (1 ms), reset on a new generation or `fs_in` change. **`c11f29` "capped 20 ms (below the floor)" (A trace, `max_target_ms = 20`, ±21 ppm, 20 seeds):** applied target 22.71–22.79 ms (the held floor), 1 to 3 target changes after the first Primed block, lock 3.13–5.77 s in 40 of 40 (TH-6: 15 s) | §5.6.4 |
 
 ### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
 

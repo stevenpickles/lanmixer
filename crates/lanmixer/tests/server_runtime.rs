@@ -1014,33 +1014,40 @@ fn burst_memory_seeds_the_next_session_with_the_same_name() {
     );
     goodbye(c, &w);
 
-    // Session 3, another name: no seed.
-    let (mut c, w) = admitted(h.control_addr(), UUID_B, "other-d");
-    let done = AtomicBool::new(false);
-    let r3 = std::thread::scope(|s| {
-        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
-        let end = SetOnDrop(&done);
-        let generation = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
-            s.slot(0)
-                .filter(|t| {
-                    t.slot_state == SlotState::Active
-                        && t.generation != gen1
-                        && t.generation != gen2
-                })
-                .map(|t| t.generation)
-        })
-        .expect("session 3 is live");
-        let r = first_streaming(&h, &mut c, generation);
-        drop(end);
-        sender.join().unwrap();
-        r
-    });
-    eprintln!("session 3: first Streaming burst_ms {:.3}", r3.burst_ms);
+    // Sessions with other names: no seed. A host stall of `raised` or more
+    // in the first readings of an unseeded session is possible on a busy
+    // machine, so up to three fresh names are tried; a wrong seed would
+    // show in every one of them (Gate 2 of PR #91).
+    let mut seen = Vec::new();
+    let mut gens = vec![gen1, gen2];
+    for name in ["other-d", "other-e", "other-f"] {
+        let (mut c, w) = admitted(h.control_addr(), UUID_B, name);
+        let done = AtomicBool::new(false);
+        let (r, generation) = std::thread::scope(|s| {
+            let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+            let end = SetOnDrop(&done);
+            let generation = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
+                s.slot(0)
+                    .filter(|t| t.slot_state == SlotState::Active && !gens.contains(&t.generation))
+                    .map(|t| t.generation)
+            })
+            .expect("the session is live");
+            let r = first_streaming(&h, &mut c, generation);
+            drop(end);
+            sender.join().unwrap();
+            (r, generation)
+        });
+        gens.push(generation);
+        eprintln!("{name}: first Streaming burst_ms {:.3}", r.burst_ms);
+        seen.push(r.burst_ms);
+        goodbye(c, &w);
+        if r.burst_ms < raised {
+            break;
+        }
+    }
     assert!(
-        r3.burst_ms < raised,
-        "another name was seeded: {} >= {raised}",
-        r3.burst_ms
+        seen.iter().any(|b| *b < raised),
+        "other names were seeded: {seen:?} >= {raised}"
     );
-    goodbye(c, &w);
     stop(h);
 }

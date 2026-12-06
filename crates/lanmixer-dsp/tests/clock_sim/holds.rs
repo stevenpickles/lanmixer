@@ -52,15 +52,19 @@ pub enum HoldRun {
     Random,
     Reconnect,
     Capped,
+    /// The A trace with `max_target_ms = 20.0`, below A's period floor
+    /// (22.71 ms): the applied target is the held floor (c11f29 Gate 2).
+    CappedLow,
 }
 
 impl HoldRun {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ATrace,
         Self::Quiet,
         Self::Random,
         Self::Reconnect,
         Self::Capped,
+        Self::CappedLow,
     ];
 
     pub fn name(self) -> &'static str {
@@ -70,6 +74,7 @@ impl HoldRun {
             Self::Random => "random holds",
             Self::Reconnect => "reconnect",
             Self::Capped => "capped 30 ms",
+            Self::CappedLow => "capped 20 ms (below the floor)",
         }
     }
 }
@@ -133,7 +138,7 @@ pub fn hold_config(run: HoldRun, drift_ppm: f64, seed: u64) -> Config {
     let mut cfg = base(name, seed, drift_ppm, duration);
     let mut rng = hold_rng(&cfg);
     let clusters = match run {
-        HoldRun::ATrace | HoldRun::Capped | HoldRun::Reconnect => a_trace(19),
+        HoldRun::ATrace | HoldRun::Capped | HoldRun::CappedLow | HoldRun::Reconnect => a_trace(19),
         HoldRun::Quiet => a_trace(3),
         HoldRun::Random => (0..19)
             .map(|k| {
@@ -147,6 +152,9 @@ pub fn hold_config(run: HoldRun, drift_ppm: f64, seed: u64) -> Config {
     cfg.holds = cluster_holds(&clusters, &mut rng);
     if run == HoldRun::Capped {
         cfg.max_target_ms = Some(30.0);
+    }
+    if run == HoldRun::CappedLow {
+        cfg.max_target_ms = Some(20.0);
     }
     cfg
 }
@@ -482,6 +490,7 @@ pub fn check_hold(run: HoldRun, tr: &Trace) -> RunResult {
         }
         HoldRun::Quiet => quiet_checks(tr, &cls, &s, &map, fc, &mut c, &mut info),
         HoldRun::Capped => capped_checks(tr, &cls, &mut c, &mut info),
+        HoldRun::CappedLow => capped_low_checks(tr, &s, &mut c, &mut info),
         HoldRun::Reconnect => unreachable!("two sessions: check_reconnect"),
     }
     let r = report(tr, SETTLED_S);
@@ -724,6 +733,49 @@ fn capped_checks(
             lines.join("; ")
         },
     ));
+}
+
+/// Changes of the applied `target_frames` from the first Primed block on.
+fn changes_from_primed(tr: &Trace) -> usize {
+    let p = tr
+        .blocks
+        .iter()
+        .position(|b| b.cause == Some(Cause::Primed))
+        .unwrap_or(tr.blocks.len());
+    tr.blocks
+        .get(p..)
+        .unwrap_or(&[])
+        .windows(2)
+        .filter(|w| w[0].target_frames != w[1].target_frames)
+        .count()
+}
+
+/// The cap below the period floor (c11f29 Gate 2): the held floor keeps the
+/// applied target still, so the lock hold is not restarted by the jitter of
+/// the median period.
+fn capped_low_checks(
+    tr: &Trace,
+    s: &Stats,
+    c: &mut Vec<Check>,
+    info: &mut Vec<(&'static str, String)>,
+) {
+    c.push(Check::le(
+        "TH-6 lock (s)",
+        s.lock_s.unwrap_or(f64::INFINITY),
+        15.0,
+    ));
+    let n = changes_from_primed(tr);
+    c.push(Check::le("target changes from the first Primed block", n as f64, 5.0).no_margin());
+    let (lo, hi) = tr
+        .blocks
+        .iter()
+        .filter(|b| b.target_frames > 0)
+        .fold((f64::INFINITY, 0.0f64), |(lo, hi), b| {
+            (lo.min(b.target_ms), hi.max(b.target_ms))
+        });
+    info.push(("lock (s)", fmt_opt(s.lock_s, 2)));
+    info.push(("target changes", n.to_string()));
+    info.push(("target_ms", format!("{lo:.2}-{hi:.2}")));
 }
 
 /// The reconnect run: session 2 with the seed from session 1, and session
