@@ -158,17 +158,19 @@ jobs:
         with:
           persist-credentials: false
 
+      # cargo reads rust-toolchain.toml, so every cargo command below, the
+      # tool's build included, uses the repository's pinned toolchain.
+      - name: Install toolchain
+        run: rustup toolchain install
+
       # Exact version, built from source against the tool's own lock file
       # (cargo checks every registry checksum). The `cli` feature is what
       # builds the binary; without it cargo install installs nothing. Raise
-      # the version here and see CONTRIBUTING.md "Release process". Uses the
-      # runner's stable toolchain, not the repository's pinned one.
+      # the version here and see CONTRIBUTING.md "Release process". Built by
+      # the pinned toolchain (run from the checkout), the same compiler as
+      # every other job, so a runner image update cannot change or break it.
       - name: Install cargo-about
-        run: RUSTUP_TOOLCHAIN=stable cargo install --locked cargo-about --version =0.9.3 --features cli
-
-      # cargo about runs `cargo metadata`, which reads rust-toolchain.toml.
-      - name: Install toolchain
-        run: rustup toolchain install
+        run: cargo install --locked cargo-about --version =0.9.3 --features cli
 
       - name: Generate notices
         run: >-
@@ -176,11 +178,23 @@ jobs:
           -m crates/lanmixer/Cargo.toml -c about.toml
           -o THIRD-PARTY-NOTICES.txt about.hbs
 
+      # Some upstream licence texts have CRLF line endings; the zip's other
+      # text files are LF (.gitattributes eol=lf), so make this one LF too.
+      - name: Normalize line endings
+        run: sed -i 's/\r$//' THIRD-PARTY-NOTICES.txt
+
       - name: Check notices
         run: |
           set -euo pipefail
           f=THIRD-PARTY-NOTICES.txt
           test -s "$f"
+          # No CR bytes (grep -c exits 1 on a count of 0, so test the count).
+          cr=$'\r'
+          crs="$(grep -c "$cr" "$f" || true)"
+          if [ "$crs" != 0 ]; then
+            echo "::error::$f has $crs lines with a CR byte; expected LF only."
+            exit 1
+          fi
 
           # Crates in the notices: "name version" lines under "Used by:".
           awk '/^Used by:/ { u = 1; next } u && /^$/ { u = 0 } u { print $1, $2 }' "$f" \
