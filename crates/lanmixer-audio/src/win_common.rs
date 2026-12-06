@@ -47,7 +47,7 @@ use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
 use crate::AudioError;
 use crate::wasapi_core::{
     DEFAULT_DEVICE, EXTENSIBLE_CB_SIZE, EndpointError, Extensible, InitPath, OsError, RawFormat,
-    WAVE_FORMAT_EXTENSIBLE, hns_to_frames, match_endpoint,
+    WAVE_FORMAT_EXTENSIBLE, hns_to_frames, is_no_default_endpoint, match_endpoint,
 };
 
 /// The [`OsError`] of a failed `windows` call.
@@ -374,18 +374,30 @@ fn direction_word(flow: EDataFlow) -> &'static str {
 
 /// The active endpoints of `flow` (`eRender` or `eCapture`), with the
 /// default console endpoint marked. Read-only.
+///
+/// With `need_default` (the request is `"default"`), only `E_NOTFOUND`
+/// from the default lookup means "no default endpoint"
+/// ([`is_no_default_endpoint`]); any other failure of it is returned. Without
+/// it (a named request), a failed lookup only leaves no endpoint marked.
 pub(crate) fn active_endpoints(
     en: &IMMDeviceEnumerator,
     flow: EDataFlow,
+    need_default: bool,
 ) -> Result<Vec<Endpoint>, OsError> {
     // SAFETY: read-only enumeration on a live enumerator; the returned
     // collection and devices are reference-counted interfaces.
     let coll = unsafe { en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }
         .ctx("IMMDeviceEnumerator::EnumAudioEndpoints")?;
-    // SAFETY: as above. No default endpoint (E_NOTFOUND) is not an error
-    // for a listing.
+    // SAFETY: as above.
     let default_id = match unsafe { en.GetDefaultAudioEndpoint(flow, eConsole) } {
-        Ok(d) => Some(device_id(&d)?),
+        Ok(d) => match device_id(&d) {
+            Ok(id) => Some(id),
+            Err(e) if need_default => return Err(e),
+            Err(_) => None,
+        },
+        Err(e) if need_default && !is_no_default_endpoint(e.code().0) => {
+            return Err(os_error("IMMDeviceEnumerator::GetDefaultAudioEndpoint", &e));
+        }
         Err(_) => None,
     };
     // SAFETY: live collection.
@@ -412,14 +424,16 @@ pub(crate) fn active_endpoints(
 ///
 /// # Errors
 ///
-/// [`AudioError::DeviceNotFound`] listing the active endpoints, or the OS
-/// error of the enumeration.
+/// [`AudioError::DeviceNotFound`] listing the active endpoints (for
+/// [`DEFAULT_DEVICE`]: only when the default lookup says `E_NOTFOUND`), or
+/// [`AudioError::Os`] naming the failed call of the enumeration or of the
+/// default lookup.
 pub(crate) fn select_endpoint(
     en: &IMMDeviceEnumerator,
     flow: EDataFlow,
     request: &str,
 ) -> Result<Endpoint, AudioError> {
-    let mut all = active_endpoints(en, flow)?;
+    let mut all = active_endpoints(en, flow, request == DEFAULT_DEVICE)?;
     let names: Vec<String> = all.iter().map(|e| e.name.clone()).collect();
     let index = if request == DEFAULT_DEVICE {
         all.iter()

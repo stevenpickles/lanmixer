@@ -1354,8 +1354,9 @@ renderer's park, an instant silent cut).
 **Output device loss:** while the render thread has no device (§6.1), it
 runs a 10 ms service loop. In each pass it processes acks and events,
 discards all available frames in every slot, and keeps every Active slot
-in Priming. When a device is (re)opened, any slot still in Streaming or
-Concealing re-primes (§5.6.2, device (re)open).
+in Priming. Reopen attempts run every 1 s alongside the loop and never
+pause it (§6.1). When a device is (re)opened, any slot still in Streaming
+or Concealing re-primes (§5.6.2, device (re)open).
 
 ### 5.4 Stream ingest (amendment 7)
 
@@ -2912,9 +2913,9 @@ The render thread renders in the **device mix format** (§6.1):
   `SPEAKER_FRONT_LEFT` and bus R to `SPEAKER_FRONT_RIGHT`. If the format
   has no channel mask, channels 0 and 1 are used. **All other device
   channels get silence.** On a 1-channel device, output `(L + R) / 2`.
-* Sample conversion: f32 is written as is. For b-bit integer PCM, the
-  sample is `clamp(round(x · 2^(b−1)), −2^(b−1), 2^(b−1) − 1)`, with no
-  dither in v1.
+* Sample conversion: none. The device mix format is 32-bit float
+  (§6.1), and f32 is written as is. Integer PCM mix formats are not
+  supported in v1.
 
 ### 5.11 Numeric thresholds (PLAN §6)
 
@@ -3223,20 +3224,37 @@ counter and gauge above under its name.
   API behaviour and is not measured by S1. If `IAudioClient3` is
   unavailable, fall back to `IAudioClient::Initialize`, shared,
   event-driven, at the default period. Exclusive mode is not used.
-* Render in the **device mix format** from `GetMixFormat`. That format may
-  have more than 2 channels and may be `WAVEFORMATEXTENSIBLE` (float, or
-  16/24/32-bit PCM). Map it as in §5.10. If the mix format rate is outside
-  §4.C, report an error and retry.
+* Render in the **device mix format** from `GetMixFormat`. It may have
+  more than 2 channels and may be `WAVEFORMATEXTENSIBLE`, but it MUST be
+  32-bit float, with no channel mask or a mask that has front left and
+  front right. Map it as in §5.10. An integer PCM mix format is refused
+  at open like a rate outside §4.C: the open reports an error, and on a
+  reopen the host stays without a device and retries. (In shared mode
+  the mix format is the audio engine's, 32-bit float on every endpoint
+  measured.)
+* `output_device = "default"` selects the default console render
+  endpoint. Only `E_NOTFOUND` from `GetDefaultAudioEndpoint` means there
+  is none (a device-not-found error that lists the active endpoints); any
+  other failure of that call is reported as an OS error naming it.
 * The render thread uses MMCSS "Pro Audio" (§5.1), sets FTZ/DAZ (§5.2),
   and waits on its event with a bounded timeout (2 × period).
 * A device period above `floor(0.040 × fs_out)` frames (40 ms) is
   rejected at open: the host stays without a device (the service loop,
   §5.3.4). This keeps the ring fits of §5.6.4 (Appendix B.1).
 * `AUDCLNT_E_DEVICE_INVALIDATED` (unplug, power cycle, or a format change
-  in Sound settings): release the device, enter the no-device service loop
-  (§5.3.4), and reopen every 1 s or on an `IMMNotificationClient`
-  callback. Client sessions stay connected. When the device is back,
-  `fs_out` and the ASRC ratios are recomputed and the slots re-prime.
+  in Sound settings), or any other failed call in the render loop:
+  release the device, enter the no-device service loop (§5.3.4), and
+  attempt a reopen every 1 s, the first 1 s after the loss. An attempt
+  does not pause the 10 ms service loop: the open is begun on its own
+  thread and polled once per pass, at most one attempt is pending, and an
+  attempt that has not finished in 10 s fails. Client sessions stay
+  connected. When the device is back, `fs_out` and the ASRC ratios are
+  recomputed and the slots re-prime. A failed attempt is logged when its
+  error differs from the previous attempt's, else at most once per 60 s
+  with the number of attempts since the last line; the reopen line gives
+  the failed attempts and how long the device was away. Reopening on an
+  `IMMNotificationClient` callback, and following a change of the default
+  endpoint, is not implemented yet (story `e89c32`).
 * Every COM HRESULT is checked. COM objects and MMCSS registration are
   released in `Drop`.
 * **Measured engine periods** (S1: `f69926` on hw:win-a, `9ccfe2` on

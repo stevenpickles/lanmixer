@@ -7,6 +7,14 @@
 //! must be 32-bit float (Gate 1 decision D7), and returns it stopped.
 //! [`WasapiPlayback::open_info`] says what was opened, for the log.
 //!
+//! The open has two phases (story 06af49): [`WasapiPlayback::begin_open`]
+//! spawns the backend thread and returns a [`PendingOpen`] at once, and
+//! [`PendingOpen::poll`] checks, without blocking, whether the thread has
+//! reported; [`WasapiPlayback::open`] is the two with a wait. The server's
+//! host thread polls a reopen once per 10 ms tick, so a slow or failing
+//! open never pauses its service loop. A pending open times out
+//! [`OPEN_TIMEOUT`] after it began.
+//!
 //! # Threads (decision D3)
 //!
 //! Each stream has one backend thread, `lanmixer-wasapi-render`, that does
@@ -47,14 +55,17 @@
 //! Any failed call in the loop (for example `AUDCLNT_E_DEVICE_INVALIDATED`
 //! on unplug) ends the loop and sets the fault flag, which
 //! [`AudioPlayback::is_faulted`] reads. The owner then calls `stop`, which
-//! returns the error, and reopens. Device-change handling beyond that
-//! (`IMMNotificationClient`) is story 06af49.
+//! returns the error, and reopens (every 1 s, without blocking; see the
+//! server runtime). Reopening on device notifications and following the
+//! default endpoint (`IMMNotificationClient`) is story e89c32.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, channel, sync_channel,
+};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::E_POINTER;
 use windows::Win32::Media::Audio::{AUDCLNT_BUFFERFLAGS_SILENT, IAudioRenderClient, eRender};
@@ -70,9 +81,10 @@ use crate::{
     AudioError, AudioPlayback, DeviceInfo, PlaybackCallback, StreamFormat, denormals, monotonic_ns,
 };
 
-/// Longest wait in [`WasapiPlayback::open`] for the backend thread to open
-/// the device. A thread that takes longer is left to finish on its own; it
-/// releases everything when it finds `open` gone.
+/// Longest time from [`WasapiPlayback::begin_open`] until the open resolves
+/// (in [`WasapiPlayback::open`], [`PendingOpen::poll`] or
+/// [`PendingOpen::wait`]). A thread that takes longer is left to finish on
+/// its own; it releases everything when it finds the open gone.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Name of the backend thread.
@@ -167,7 +179,8 @@ impl Exit {
 impl WasapiPlayback {
     /// Opens the render endpoint `device` (`"default"` or a friendly name)
     /// in shared mode, stopped. Blocks until the backend thread has opened
-    /// it, at most [`OPEN_TIMEOUT`].
+    /// it, at most [`OPEN_TIMEOUT`]: [`WasapiPlayback::begin_open`], then
+    /// [`PendingOpen::wait`].
     ///
     /// # Errors
     ///
@@ -177,45 +190,38 @@ impl WasapiPlayback {
     /// [`AudioError::Io`] when the thread cannot be spawned or the open
     /// times out.
     pub fn open(device: &str) -> Result<Self, AudioError> {
+        Self::begin_open(device)?.wait()
+    }
+
+    /// Begins opening the render endpoint `device` without waiting (story
+    /// 06af49): spawns the backend thread and returns at once. The result
+    /// comes from [`PendingOpen::poll`] (or [`PendingOpen::wait`]).
+    ///
+    /// # Errors
+    ///
+    /// [`AudioError::Io`] when the thread cannot be spawned.
+    pub fn begin_open(device: &str) -> Result<PendingOpen, AudioError> {
         let stop = Arc::new(AtomicBool::new(false));
         let fault = Arc::new(AtomicBool::new(false));
         let (opened_tx, opened_rx) = sync_channel(1);
         let (commands_tx, commands_rx) = channel();
         let request = device.to_owned();
         let (s, f) = (Arc::clone(&stop), Arc::clone(&fault));
+        let began = Instant::now();
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || backend_thread(&request, &opened_tx, &commands_rx, &s, &f))?;
-        match opened_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(info)) => Ok(Self {
-                info,
-                commands: Some(commands_tx),
-                thread: Some(thread),
+        Ok(PendingOpen {
+            device: device.to_owned(),
+            began,
+            opened: opened_rx,
+            rest: Some(Rest {
+                commands: commands_tx,
+                thread,
                 stop,
                 fault,
-                phase: Phase::Open,
             }),
-            Ok(Err(e)) => {
-                drop(commands_tx);
-                let _ = thread.join();
-                Err(e)
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                // Not joined: the thread finds both channels closed and
-                // releases what it opened.
-                Err(AudioError::Io(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "opening render endpoint {device:?} did not finish in {} s",
-                        OPEN_TIMEOUT.as_secs()
-                    ),
-                )))
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                let _ = thread.join();
-                Err(thread_gone())
-            }
-        }
+        })
     }
 
     /// What was opened (device, format, period, buffer, MMCSS).
@@ -229,6 +235,111 @@ fn thread_gone() -> AudioError {
     AudioError::Io(std::io::Error::other(
         "the WASAPI render thread ended unexpectedly",
     ))
+}
+
+/// A render stream being opened by its backend thread
+/// ([`WasapiPlayback::begin_open`]). Dropping it while pending abandons the
+/// open without waiting: the thread finds both channels closed and
+/// releases what it opened.
+pub struct PendingOpen {
+    device: String,
+    began: Instant,
+    opened: Receiver<Result<OpenInfo, AudioError>>,
+    /// `None` once a result has been returned.
+    rest: Option<Rest>,
+}
+
+/// The parts of the stream that wait for the open.
+struct Rest {
+    commands: Sender<Command>,
+    thread: JoinHandle<Exit>,
+    stop: Arc<AtomicBool>,
+    fault: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for PendingOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingOpen")
+            .field("device", &self.device)
+            .field("began", &self.began)
+            .field("resolved", &self.rest.is_none())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingOpen {
+    /// Does not block: `None` while the open is pending, else the stream
+    /// (stopped) or the error, as from [`WasapiPlayback::open`]. Once
+    /// [`OPEN_TIMEOUT`] has passed since [`WasapiPlayback::begin_open`],
+    /// the open times out (the thread is left to release what it opened).
+    /// After a result has been returned, every later call returns
+    /// [`AudioError::Stopped`].
+    pub fn poll(&mut self) -> Option<Result<WasapiPlayback, AudioError>> {
+        if self.rest.is_none() {
+            return Some(Err(AudioError::Stopped));
+        }
+        let got = match self.opened.try_recv() {
+            Ok(r) => Ok(r),
+            Err(TryRecvError::Empty) if self.began.elapsed() < OPEN_TIMEOUT => return None,
+            Err(TryRecvError::Empty) => Err(RecvTimeoutError::Timeout),
+            Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+        };
+        Some(self.resolve(got))
+    }
+
+    /// Blocks until the open resolves, at most until [`OPEN_TIMEOUT`] after
+    /// [`WasapiPlayback::begin_open`].
+    ///
+    /// # Errors
+    ///
+    /// As [`WasapiPlayback::open`].
+    pub fn wait(mut self) -> Result<WasapiPlayback, AudioError> {
+        let left = OPEN_TIMEOUT.saturating_sub(self.began.elapsed());
+        let got = self.opened.recv_timeout(left);
+        self.resolve(got)
+    }
+
+    /// Turns what the backend thread reported into the stream or the error.
+    fn resolve(
+        &mut self,
+        got: Result<Result<OpenInfo, AudioError>, RecvTimeoutError>,
+    ) -> Result<WasapiPlayback, AudioError> {
+        let Some(rest) = self.rest.take() else {
+            return Err(AudioError::Stopped);
+        };
+        match got {
+            Ok(Ok(info)) => Ok(WasapiPlayback {
+                info,
+                commands: Some(rest.commands),
+                thread: Some(rest.thread),
+                stop: rest.stop,
+                fault: rest.fault,
+                phase: Phase::Open,
+            }),
+            Ok(Err(e)) => {
+                // The thread has reported its error and is returning.
+                drop(rest.commands);
+                let _ = rest.thread.join();
+                Err(e)
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // Not joined: the thread finds both channels closed and
+                // releases what it opened.
+                Err(AudioError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "opening render endpoint {:?} did not finish in {} s",
+                        self.device,
+                        OPEN_TIMEOUT.as_secs()
+                    ),
+                )))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = rest.thread.join();
+                Err(thread_gone())
+            }
+        }
+    }
 }
 
 impl DeviceInfo for WasapiPlayback {
@@ -570,6 +681,53 @@ mod tests {
             AudioError::Os { .. } => {}
             other => panic!("unexpected error: {other}"),
         }
+    }
+
+    /// The two-phase open (06af49): `begin_open` returns at once, and
+    /// `poll` yields the error within `OPEN_TIMEOUT` without blocking.
+    /// Runs in CI like the test above (no audio service there: an OS
+    /// error instead of `DeviceNotFound`).
+    #[test]
+    fn pending_open_of_an_unknown_device_fails_without_blocking() {
+        let t = Instant::now();
+        let mut pending = WasapiPlayback::begin_open(NO_SUCH_DEVICE).expect("spawn");
+        let began = t.elapsed();
+        assert!(
+            began < Duration::from_millis(50),
+            "begin_open took {began:?}"
+        );
+        let mut polls = 0u32;
+        let mut slowest = Duration::ZERO;
+        let result = loop {
+            let p = Instant::now();
+            let r = pending.poll();
+            slowest = slowest.max(p.elapsed());
+            polls += 1;
+            if let Some(r) = r {
+                break r;
+            }
+            assert!(t.elapsed() < OPEN_TIMEOUT + Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let elapsed = t.elapsed();
+        eprintln!("resolved after {elapsed:?}, {polls} polls, slowest poll {slowest:?}");
+        assert!(elapsed < OPEN_TIMEOUT, "took {elapsed:?}");
+        match result {
+            Err(AudioError::DeviceNotFound(m)) => assert!(m.contains(NO_SUCH_DEVICE), "{m}"),
+            Err(AudioError::Os { .. }) => {}
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("opened {NO_SUCH_DEVICE:?}"),
+        }
+        assert!(matches!(pending.poll(), Some(Err(AudioError::Stopped))));
+    }
+
+    /// A pending open dropped before it resolves does not block the drop.
+    #[test]
+    fn dropping_a_pending_open_does_not_wait() {
+        let pending = WasapiPlayback::begin_open(NO_SUCH_DEVICE).expect("spawn");
+        let t = Instant::now();
+        drop(pending);
+        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
     }
 
     // ---- hardware tests (hw:win-a): run by hand on A, never in CI ----
