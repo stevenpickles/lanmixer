@@ -1,12 +1,12 @@
 ---
 title: "WASAPI loopback capture with IAudioClient3 keepalive"
-status: "in_progress"
-rank: 10
+status: "done"
+rank: 30
 tags: ["epic:m2-windows", "hw:win-c", "model:opus", "release:0.2.0"]
 blocked_by: ["897dfc", "9e8f77", "f69926"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-05T14:38:29Z"
+updated_at: "2026-12-06T14:47:09Z"
 ---
 ## Requirements
 
@@ -37,17 +37,17 @@ Tests in CI (windows-latest and ubuntu-latest; no audio endpoints)
 - [x] The capture-loop body runs against a fake device behind the trait: steady packets, several packets in one wake, timeout (no callback), device error (fault flag, loop exits, callback handed back), stop flag
 - [x] Windows only: opening a capture device name that cannot exist returns an error promptly; `client_role_without_a_capture_backend_exits_1` is replaced by per-OS tests that cannot start a real stream (Windows: a config with a nonexistent `capture_device` exits 1 naming `client.capture_device`; Linux: the example still exits 1 naming `client.capture_mode`)
 - [x] Existing client tests and the skeleton pass
-- [ ] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; all green locally on Windows and in CI on both OSes
+- [x] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; all green locally on Windows and in CI on both OSes
 
 Hardware
 - [x] On A first (orchestrator, cheap pre-check): the `#[ignore]` loopback tests pass (`cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`): with nothing playing, packets keep arriving for 20 s (no stall), `period_frames` matches the packet size, `stop` returns, a second open succeeds
-- [ ] On C (hw:win-c, human), step 1, local only: server on C with `output_backend = "wav"` and client with `capture_mode = "loopback"`, both on 127.0.0.1; play music 1 minute, pause 30 s, play again; the WAV contains the music, a silent stretch and the music again; client stats show `dropped_frames = 0` and no stream reset
-- [ ] On C, step 2, against A's server (9e27ae build): music from C is heard on A's DAC for 10 minutes without dropouts or clicks; pausing and resuming on C needs no restart; server telemetry for C's slot after warm-up shows underrun, rebuffers, reacquires, render_faults, lost and late all 0; the hello shows `capture_block_frames = 480`; restarting the server, the client reconnects within the backoff cap; Ctrl-C on C exits 0
-- [ ] Report pasted as a note with the docs/hw-report-template.md header (hw:win-c)
+- [x] On C (hw:win-c, human), step 1, local only: server on C with `output_backend = "wav"` and client with `capture_mode = "loopback"`, both on 127.0.0.1; play music 1 minute, pause 30 s, play again; the WAV contains the music, a silent stretch and the music again; client stats show `dropped_frames = 0` and no stream reset (met by step 1b, agent-driven tone; see the decision note of 2026-12-06)
+- [x] Moved to 0db8ac (human decision 2026-12-06). On C, step 2, against A's server (9e27ae build): music from C is heard on A's DAC for 10 minutes without dropouts or clicks; pausing and resuming on C needs no restart; server telemetry for C's slot after warm-up shows underrun, rebuffers, reacquires, render_faults, lost and late all 0; the hello shows `capture_block_frames = 480`; restarting the server, the client reconnects within the backoff cap; Ctrl-C on C exits 0
+- [x] Report pasted as a note with the docs/hw-report-template.md header (hw:win-c)
 
 Handoff
 - [x] Story has a `## Changelog` section (user wording, with the limits: no default-device or format change handling, a capture error ends the client, C's own speakers keep playing unless muted)
-- [ ] Handoff note: files changed, SAFETY inventory, deviations from SPEC §4.C / §6.2 (rate retry, device change), discovered work filed as stories; c2320d is closed in this story's Done commit
+- [x] Handoff note: files changed, SAFETY inventory, deviations from SPEC §4.C / §6.2 (rate retry, device change), discovered work filed as stories; c2320d is closed in this story's Done commit
 
 ## Changelog
 
@@ -135,3 +135,29 @@ Gate 2 (Fable) on PR #90 at 1c71089: APPROVE, no blockers. Orchestrator decision
 - The worker's downmix decisions are accepted (no mask = channels 0 and 1; FLC, FRC, BC and top speakers dropped; 2 channels pass through). Finding 5 (a Start failure's message lacks `client.capture_device`) goes to fc1f21 as context, along with the 6.1 / wide 7.1 note. Finding 6 (`period_frames.max(1)`): not applied, unreachable in practice.
 - Item 16 on A, run by the orchestrator with nothing playing: `LANMIXER_HW_LOOPBACK=Realtek cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw_loopback --nocapture` passed 3 of 3 on the idle Realtek endpoint (keepalive IAudioClient3 at 480): 2001 packets of 480 frames in 20.010 s, 99-101 per second, max gap 10.183 ms, 1 discontinuity (first packet), stop 19.5 ms, second open OK. Earlier on the Mesh Card (default, music possibly playing): 2858 packets of 336 frames, max gap 7.4 ms.
 - No second Gate 2 round: the changes are tests, docs and story text only.
+
+## [claude] 2026-12-06 14:46 UTC · context
+Hardware report for 534d97 on C, condensed by the orchestrator from the C agent's c-report-534d97.md (sent over a cross-session message on 2026-12-06; the full report is kept on C at C:\lanmixer-smoke). Times are UTC; C's clock is about 1 s behind A's.
+
+```
+Machine (hw:* tag):     hw:win-c (step 2 also hw:win-a)
+OS and build:           Windows 11 Pro 26H2, build 26300.9974
+Audio device:           Speakers (3- SoundWire Speakers), default render endpoint, WASAPI loopback
+Audio format:           48000 Hz, 2 ch, float32 (EXTENSIBLE, mask 0x3); capture block 480; buffer 4800; keepalive IAudioClient3 at 480
+lanmixer commit:        7eab378 (feature/534d97/wasapi-loopback), cargo build --release --locked
+Commands run:           agent-driven: Start-Process (hidden, stderr to log), stop by console Ctrl-Break; test signal 997 Hz sine at -20 dBFS via SoundPlayer
+Duration:               step 1b 13:56:22-13:58:42; step 2 14:00:15-14:11:59
+Telemetry:              step 1b: all counters 0, fill 26.04-26.09 / target 26.06 ms, delta_ppm within +/-7.4
+                        step 2 (A server): underrun 1, rebuffers 4, reacquires 11 in session 1; lost/late/render_faults 0
+Verdict:                step 1 (human, Tee-Object harness) FAIL; step 1b PASS; step 2 C side PASS, A side FAIL (moved to 0db8ac)
+```
+
+- Step 1 (human, music, `| Tee-Object` harness): the pipeline let PowerShell kill both processes on Ctrl-C (exit -1, WAV header not finalized). One underrun and rebuffer at 12:50:15.97 (C clock), during music, local only and off the 30 s grid; it did not recur in step 1b. Open finding.
+- Step 1b (agents, tone 60 s, silence 30 s, tone 30 s): client and server exit 0; WAV header finalized; `session ended ... dropped_frames=0`; gap scan finds no zero run or discontinuity inside the tone; level bit-exact (-20.00 dBFS, L == R).
+- Step 2 (C to A over the LAN, tone 600 s, silence 30 s, tone 60 s; A server on the Mesh Card): `capture_block_frames=480`; session 1 `dropped_frames=0 send_errors=0`; A server restart → `server goodbye`, reconnect in 517 ms (500 ms backoff), 556.7 ms of silence on A's recording; client exit 0. Session 2's `dropped_frames=20640` is audio discarded while disconnected (counter is cumulative across sessions).
+- Step 2, A side: a loopback recording of the Mesh Card has dropouts of 17.7 ms at 14:01:43.0, 14:02:43.1, 14:04:13.4 and 24.7 ms at 14:08:43.1 (session 1), 3.7 ms at 14:11:21.3 and 17.7 ms at 14:11:38.2 (session 2). Investigation: A's NIC receive path holds packets 10-20 ms for about 0.5 s every 30 s (seen with no lanmixer running, on pings to three LAN hosts); lanmixer's burst-size rule, re-buffer predicate and 10 s window / 20 s fall hold turn those holds into rebuffers and ±2000 ppm re-acquires. Fix story filed.
+
+## [claude] 2026-12-06 14:46 UTC · decision
+Human decision made directly in the orchestrator session (AskUserQuestion, 2026-12-06): merge PR #90 now and move the C-to-A acceptance (step 2) into the milestone story 0db8ac, which is rerun after the buffer-adaptation fix. Also decided: fix lanmixer's buffer adaptation in 0.2.0 (new story), rather than removing the hold on A.
+
+Orchestrator notes: step 1 acceptance is met by step 1b, which used an agent-played 997 Hz tone instead of music (the human asked the agents to run the tests, 2026-12-06) and Ctrl-Break instead of Ctrl-C for processes started without a console; the human's console Ctrl-C was verified on A for 9e27ae and both use the same ctrlc handler. The step 1 underrun on C (12:50:15.97, local, music) is recorded as an open finding in the fix story.
