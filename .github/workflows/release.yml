@@ -5,8 +5,13 @@ name: Release
 # creates or moves tags. See "Release process" in CONTRIBUTING.md.
 #
 #   plan (validate) -> ci (ci.yml) -> build (v0.2.0+ only) -> release
+#   plan -> notices (v0.2.0+ only) -> build
 #
-# workflow_dispatch is a dry run: it runs plan, ci and build and never
+# notices (story 8e59a3) generates THIRD-PARTY-NOTICES.txt with cargo-about
+# in its own job, so the tool's code never runs in the job that builds
+# lanmixer.exe; build refuses to package without the file.
+#
+# workflow_dispatch is a dry run: it runs plan, ci, notices and build and never
 # publishes (the release job only runs for a push). In a dry run the
 # repository-state checks (main ancestry, Cargo version, CHANGELOG section)
 # only warn, because the dispatched ref is not a release commit.
@@ -142,9 +147,103 @@ jobs:
     needs: plan
     uses: ./.github/workflows/ci.yml
 
+  notices:
+    name: notices
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Exact version, built from source against the tool's own lock file
+      # (cargo checks every registry checksum). The `cli` feature is what
+      # builds the binary; without it cargo install installs nothing. Raise
+      # the version here and see CONTRIBUTING.md "Release process". Uses the
+      # runner's stable toolchain, not the repository's pinned one.
+      - name: Install cargo-about
+        run: RUSTUP_TOOLCHAIN=stable cargo install --locked cargo-about --version =0.9.3 --features cli
+
+      # cargo about runs `cargo metadata`, which reads rust-toolchain.toml.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - name: Generate notices
+        run: >-
+          cargo about generate --locked --fail
+          -m crates/lanmixer/Cargo.toml -c about.toml
+          -o THIRD-PARTY-NOTICES.txt about.hbs
+
+      - name: Check notices
+        run: |
+          set -euo pipefail
+          f=THIRD-PARTY-NOTICES.txt
+          test -s "$f"
+
+          # Crates in the notices: "name version" lines under "Used by:".
+          awk '/^Used by:/ { u = 1; next } u && /^$/ { u = 0 } u { print $1, $2 }' "$f" \
+            | sort -u > listed.txt
+
+          # Third-party crates in the normal dependency closure (registry
+          # crates print as "name vX.Y.Z", with "(proc-macro)" and "(*)"
+          # suffixes; workspace crates carry a path and are dropped).
+          cargo tree -p lanmixer --target x86_64-pc-windows-msvc -e normal --locked --prefix none \
+            | grep -E '^[^ ]+ v[^ ]+( \(proc-macro\))?( \(\*\))?$' \
+            | sed -E 's/^([^ ]+) v([^ ]+).*/\1 \2/' \
+            | sort -u > expected.txt
+
+          test -s expected.txt
+          grep -Fxq 'windows 0.101.0' expected.txt
+          missing="$(comm -23 expected.txt listed.txt)"
+          if [ -n "$missing" ]; then
+            echo "::error::Crates missing from $f:"
+            echo "$missing"
+            exit 1
+          fi
+
+          # cargo-about ignores features, so it may list a few more crates
+          # than cargo tree does; that is harmless. A dev-only crate is not.
+          if grep -q '^lanmixer' listed.txt; then
+            echo "::error::A workspace crate is listed in $f:"
+            grep '^lanmixer' listed.txt
+            exit 1
+          fi
+          extra="$(comm -13 expected.txt listed.txt)"
+          if [ -n "$extra" ]; then
+            echo "::warning::Listed but not in the cargo tree closure:"
+            echo "$extra"
+          fi
+
+          grep -Fq 'Permission is hereby granted, free of charge' "$f"
+          grep -Fq 'Licence: Unicode-3.0' "$f"
+          grep -Fq 'UNICODE LICENSE V3' "$f"
+          # cargo-about falls back to a generic licence text with
+          # placeholders when it cannot find a crate's own file.
+          if grep -nE '<year>|<copyright holders?>|\[year\]|\[fullname\]' "$f"; then
+            echo "::error::$f contains a generic licence text with placeholders; add a clarify entry to about.toml."
+            exit 1
+          fi
+          grep -Fq 'Copyright (c) Microsoft Corporation.' "$f"
+
+          count="$(wc -l < listed.txt)"
+          {
+            echo "### Third-party notices"
+            echo "- crates listed: $count"
+            echo "- size: $(wc -c < "$f") bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: notices
+          path: THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: build (x86_64-pc-windows-msvc)
-    needs: [plan, ci]
+    needs: [plan, ci, notices]
     if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -169,14 +268,35 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p lanmixer
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices
+          path: notices
+
       - name: Package
         shell: bash
         run: |
           set -euo pipefail
           name="lanmixer-v${VERSION}-${TARGET}"
           mkdir -p stage dist
-          cp target/release/lanmixer.exe LICENSE README.md stage/
+          test -s notices/THIRD-PARTY-NOTICES.txt
+          cp target/release/lanmixer.exe LICENSE README.md notices/THIRD-PARTY-NOTICES.txt stage/
           pwsh -NoProfile -Command "Compress-Archive -Path stage/* -DestinationPath 'dist/${name}.zip'"
+
+          # The zip must hold exactly these four files at the top level.
+          listing="$(pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; \$z = [IO.Compression.ZipFile]::OpenRead('dist/${name}.zip'); \$z.Entries | ForEach-Object { \$_.FullName }; \$z.Dispose()" | tr -d '\r' | LC_ALL=C sort)"
+          expected="$(printf '%s\n' LICENSE README.md THIRD-PARTY-NOTICES.txt lanmixer.exe | LC_ALL=C sort)"
+          {
+            echo "### Zip contents"
+            echo '```'
+            echo "$listing"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$listing" != "$expected" ]; then
+            echo "::error::Zip contents are not exactly the expected four files:"
+            echo "$listing"
+            exit 1
+          fi
           (cd dist && sha256sum "${name}.zip" > SHA256SUMS && cat SHA256SUMS && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -188,12 +308,13 @@ jobs:
 
   release:
     name: release
-    needs: [plan, ci, build]
-    # Only a tag push publishes; build is skipped for v0.1.*.
+    needs: [plan, ci, notices, build]
+    # Only a tag push publishes; notices and build are skipped for v0.1.*.
     if: >-
       github.event_name == 'push' && !cancelled()
       && needs.plan.result == 'success'
       && needs.ci.result == 'success'
+      && (needs.notices.result == 'success' || needs.notices.result == 'skipped')
       && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15

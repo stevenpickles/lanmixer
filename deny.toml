@@ -1,6 +1,8 @@
 [advisories]
 
 [licenses]
+# Keep in step with `accepted` in about.toml (same identifiers, same order;
+# story 8e59a3): change both files together.
 allow = [
     "MIT",
     "Apache-2.0",
