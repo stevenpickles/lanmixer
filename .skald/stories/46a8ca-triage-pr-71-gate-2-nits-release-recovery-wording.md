@@ -2,10 +2,10 @@
 title: "Triage: PR #71 Gate 2 nits (release recovery wording, temp-file trap)"
 status: "backlog"
 rank: 170
-tags: ["epic:m0-project", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-02T13:00:18Z"
-updated_at: "2026-12-02T20:49:35Z"
+updated_at: "2026-12-04T15:56:27Z"
 ---
 ## Requirements
 

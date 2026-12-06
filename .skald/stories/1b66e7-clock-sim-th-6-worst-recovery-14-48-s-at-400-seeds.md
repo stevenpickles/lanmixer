@@ -2,10 +2,10 @@
 title: "Clock sim: TH-6 worst lock time 14.48 s at 400 seeds (bound 15 s)"
 status: "backlog"
 rank: 220
-tags: ["epic:m1-core", "model:opus", "release:0.2.0"]
+tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T20:49:41Z"
-updated_at: "2026-12-02T21:03:08Z"
+updated_at: "2026-12-04T15:56:26Z"
 ---
 ## Requirements
 

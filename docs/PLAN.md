@@ -40,7 +40,12 @@ Fable review; that review's findings are folded in below.
   * `epic:` — `m0-project`, `spikes`, `m1-foundation`, `m2-windows`,
     `m3-linux`, `m4-macos`, `m5-ui`, `post-1.0`.
   * `release:` — M0 + spikes + M1 → `0.1.0` (tag only, no binaries),
-    M2 → `0.2.0`, M3 → `0.3.0`, M4 → `0.4.0`, M5 → `1.0.0`.
+    M2 → `0.2.0` and `0.2.1`, M3 → `0.3.0`, M4 → `0.4.0`, M5 → `1.0.0`.
+    `0.2.0` is the first part of M2 (human decision 2026-12-04, story
+    `9e27ae`): WASAPI playback on A and loopback capture on C, checked by
+    the human hearing C through A's DAC. `0.2.1` completes M2 and its
+    SPEC §7 exit gates (invalidation recovery, `--list-devices`, format
+    changes, latency tool, network hardening, 1 h soak).
   * `model:opus` / `model:sonnet` / `model:fable` / `owner:human` — who
     picks it up (`skald next --tag model:opus`).
   * `hw:win-a`, `hw:win-c`, `hw:linux-d`, `hw:mac-b` — needs a run on that
@@ -231,6 +236,11 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
     owner on 2026-12-01 (story 5380bb) as standard real-time audio
     practice and as SPEC §5.2 requires. The practical exposure is that
     compile-time folding of subnormals may differ from runtime results.
+    It is no longer the only `unsafe`: the WASAPI/COM FFI of the Windows
+    backends (`win_common`, `win_playback`, story 9e27ae; `win_capture`,
+    story 534d97) is the second
+    group, also in `lanmixer-audio`, every block with a `// SAFETY:`
+    comment.
 
 ### Numeric thresholds (for SPEC §5/§7)
 * **ASRC quality.** For a 997 Hz tone at −1 dBFS, THD+N must be ≤ −100 dB

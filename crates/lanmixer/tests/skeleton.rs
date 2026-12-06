@@ -25,12 +25,13 @@ use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
 use lanmixer_audio::mock::{BlockSizes, MockCapture, MockCaptureParams, Pacing};
 use lanmixer_audio::monotonic_ns;
-use lanmixer_dsp::ingest::{IngestCounters, SlotState};
+use lanmixer_dsp::ingest::SlotState;
 use lanmixer_dsp::plc::StreamState;
 use lanmixer_dsp::telemetry::{RenderSample, SlotTelemetrySnapshot};
 use lanmixer_testkit::analysis::{thd_n_db_excluding, to_f64, tone_frequency_hz, tone_level_db};
 
 mod common;
+use common::parts::{SampleSource, fresh_session, until_parts};
 use common::{
     FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch_in, wait_for,
 };
@@ -92,6 +93,7 @@ fn server_config(wav: &Path, max_clients: u8, (control_port, audio_port): Ports)
             output_device: "default".to_owned(),
             output_backend: OutputBackend::Wav,
             target_latency_ms: Some(50.0),
+            max_target_ms: None,
             max_clients,
             master_gain_db: 0.0,
             limiter_ceiling_db: -0.3,
@@ -219,7 +221,14 @@ impl<'a> Samples<'a> {
         })
     }
 
-    /// Waits until slot `id` is Active with a render part in Streaming.
+    /// The samples up to `limit` from now, as a [`SampleSource`].
+    fn within(&mut self, limit: Duration) -> Within<'_, 'a> {
+        Within(self, limit)
+    }
+
+    /// Waits until slot `id` is Active with a render part in Streaming. A
+    /// render part absent from one sample (SPEC §5.12) delays it by one
+    /// sample.
     fn streaming(&mut self, id: u16, limit: Duration) -> Option<SlotTelemetrySnapshot> {
         self.until(limit, |s| s.slot(id).copied().filter(is_streaming))
     }
@@ -247,6 +256,15 @@ impl<'a> Samples<'a> {
             let drops = (s.global.malformed, s.global.unknown_session);
             assert_eq!(drops, (0, 0), "{}", s.summary_line());
         }
+    }
+}
+
+/// [`Samples`] up to a time limit.
+struct Within<'s, 'a>(&'s mut Samples<'a>, Duration);
+
+impl SampleSource for Within<'_, '_> {
+    fn feed<T>(&mut self, f: impl FnMut(&TelemetrySample) -> Option<T>) -> Option<T> {
+        self.0.until(self.1, f)
     }
 }
 
@@ -326,6 +344,8 @@ fn unclean(a: &GateSample, b: &GateSample, drift: [f64; 2]) -> Option<&'static s
     None
 }
 
+/// A part absent from a sample (SPEC §5.12) makes its two pairs unclean,
+/// which delays the gate and never fails it by itself.
 fn unclean_slot(
     p: &SlotTelemetrySnapshot,
     q: &SlotTelemetrySnapshot,
@@ -424,10 +444,24 @@ fn gate(samples: &mut Samples, clients: [&Client; 2], drift: [f64; 2]) -> Option
     let mut runs: [Option<(RunKey, u64)>; 2] = [None; 2];
     let passed = samples.until(GATE_DEADLINE, |s| {
         for (id, run) in (0..2u16).zip(&mut runs) {
-            let key = s.slot(id).and_then(run_key);
+            let t = s.slot(id);
+            let key = t.and_then(run_key);
             *run = match (key, *run) {
                 (Some(k), Some((old, start))) if k == old => Some((k, start)),
                 (Some(k), _) => Some((k, s.at_ns)),
+                // A render part absent from one sample of the session (SPEC
+                // §5.12) neither ends the run nor continues it: the next
+                // sample with the part decides. The pairs with this sample
+                // are unclean anyway.
+                (None, Some((old, start)))
+                    if t.is_some_and(|t| {
+                        t.slot_state == SlotState::Active
+                            && t.generation == old.0
+                            && t.render.is_none()
+                    }) =>
+                {
+                    Some((old, start))
+                }
                 (None, _) => None,
             };
         }
@@ -550,34 +584,47 @@ fn mix(name: &str, drift: [f64; 2]) -> Result<(), (Duration, Duration)> {
     });
 
     // ---- the whole run
-    // A render part missing once a session has published one is a failure
-    // (no data is never a pass); each slot must have published one.
-    let mut published: [Option<u32>; 2] = [None; 2];
+    // Each slot must have published a render part. A part may be absent from
+    // one sample (SPEC §5.12), but a part absent from two consecutive
+    // samples of one session is a failure (no data is never a pass).
+    let mut published = [false; 2];
+    // Per slot: the generation and the absent parts (render, ingest) of the
+    // previous sample, if the slot was Active in it.
+    let mut previous: [Option<(u32, bool, bool)>; 2] = [None; 2];
     for s in &m.samples {
         let line = s.summary_line();
         assert_eq!(s.global.limiter_gr_db, 0.0, "{line}");
         assert_eq!(s.global.malformed, 0, "{line}");
         assert_eq!(s.global.unknown_session, 0, "{line}");
         for (id, t) in &s.slots {
+            let i = usize::from(*id);
+            let previous = previous.get_mut(i).expect("two slots");
             if t.slot_state != SlotState::Active {
+                *previous = None;
                 continue;
             }
-            let seen = published.get_mut(usize::from(*id)).expect("two slots");
-            match t.render {
-                Some(r) => {
-                    assert_eq!(r.render_faults, 0, "slot {id}: {line}");
-                    *seen = Some(t.generation);
-                }
-                None => assert_ne!(
-                    *seen,
-                    Some(t.generation),
-                    "slot {id}: the render part is missing: {line}"
-                ),
+            if let Some(r) = t.render {
+                assert_eq!(r.render_faults, 0, "slot {id}: {line}");
+                published[i] = true;
             }
+            let (render, ingest) = (t.render.is_none(), t.ingest.is_none());
+            if let Some((g, r, n)) = *previous
+                && g == t.generation
+            {
+                assert!(
+                    !(r && render),
+                    "slot {id}: the render part is absent from two consecutive samples: {line}"
+                );
+                assert!(
+                    !(n && ingest),
+                    "slot {id}: the ingest part is absent from two consecutive samples: {line}"
+                );
+            }
+            *previous = Some((t.generation, render, ingest));
         }
     }
     assert!(
-        published.iter().all(Option::is_some),
+        published.iter().all(|p| *p),
         "a slot never published a render part"
     );
     let x = read_wav(&wav);
@@ -802,7 +849,17 @@ fn stopped_clients_free_their_slots() {
     let placeholder = start_client(h.control_addr(), "placeholder", &mock_a());
     let first = samples.active(0, ACTIVE_WITHIN).expect("slot 0 Active");
     let b = start_client(h.control_addr(), "b", &mock_b());
-    let b_start = samples.streaming(1, ACTIVE_WITHIN).expect("B streams");
+    // A part absent from one sample (SPEC §5.12) is waited out, here and
+    // below; a part that is present and wrong fails at once.
+    let b_start = until_parts(
+        &mut samples.within(ACTIVE_WITHIN),
+        1,
+        |t| t.slot_state == SlotState::Active,
+        is_streaming,
+        |_| Ok(()),
+    )
+    .unwrap_or_else(|e| panic!("B streams: {e}"))
+    .1;
     let b_ingest = b_start.ingest.expect("B's ingest part");
     placeholder.stop().expect("placeholder stops");
     samples.free(0).expect("slot 0 Free within 2 s");
@@ -810,41 +867,57 @@ fn stopped_clients_free_their_slots() {
     let mut generations = vec![first];
     for cycle in 1..=3 {
         let a = start_client(h.control_addr(), "a", &mock_a());
-        let (mut render, mut ingest) = (None, None);
-        let up = samples.until(ACTIVE_WITHIN, |s| {
-            let t = s.slot(0).filter(|t| t.slot_state == SlotState::Active)?;
-            render = render.or(t.render);
-            ingest = ingest.or(t.ingest);
-            is_streaming(t).then_some(t.generation)
-        });
-        let generation = up.unwrap_or_else(|| panic!("cycle {cycle}: A did not stream"));
+        // Every reading of this session up to the first Streaming sample
+        // with both parts: no counter has moved yet.
+        let mut session = None;
+        let up = until_parts(
+            &mut samples.within(ACTIVE_WITHIN),
+            0,
+            |t| t.slot_state == SlotState::Active,
+            is_streaming,
+            |t| {
+                let g = *session.get_or_insert(t.generation);
+                if t.generation != g {
+                    return Err(format!("generation {} after {g}", t.generation));
+                }
+                fresh_session(t)
+            },
+        );
+        let up = up.unwrap_or_else(|e| panic!("cycle {cycle}: A's first readings: {e}"));
+        let generation = up.1.generation;
         assert!(
             !generations.contains(&generation),
             "cycle {cycle}: generation {generation} again ({generations:?})"
         );
         generations.push(generation);
-        // The first reading of this session.
-        let r = render.expect("a render part");
-        let counters = [
-            r.underrun,
-            r.rebuffers,
-            r.reacquires,
-            r.pending_overflow,
-            r.render_faults,
-        ];
-        assert_eq!(counters, [0; 5], "cycle {cycle}: render counters");
-        assert_eq!(
-            ingest,
-            Some(IngestCounters::default()),
-            "cycle {cycle}: ingest counters"
-        );
         a.stop().expect("A stops");
         samples
             .free(0)
             .unwrap_or_else(|| panic!("cycle {cycle}: slot 0 not Free within 2 s"));
     }
 
-    let b_end = *samples.log.last().and_then(|s| s.slot(1)).expect("slot 1");
+    let b_end = until_parts(
+        &mut samples.within(ACTIVE_WITHIN),
+        1,
+        |_| true,
+        |_| true,
+        |t| {
+            if (t.slot_state, t.generation) != (SlotState::Active, b_start.generation) {
+                return Err(format!(
+                    "B's slot is {:?} in generation {}, not Active in {}",
+                    t.slot_state, t.generation, b_start.generation
+                ));
+            }
+            match t.ingest {
+                Some(i) if i != b_ingest => {
+                    Err(format!("B's ingest counters {i:?}, expected {b_ingest:?}"))
+                }
+                _ => Ok(()),
+            }
+        },
+    )
+    .unwrap_or_else(|e| panic!("B's end: {e}"))
+    .1;
     assert_eq!(b_end.slot_state, SlotState::Active);
     assert_eq!(b_end.generation, b_start.generation, "B's generation");
     assert_eq!(b_end.ingest, Some(b_ingest), "B's ingest counters");

@@ -2,10 +2,10 @@
 title: "Latency measurement tool"
 status: "ready"
 rank: 340
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet", "release:0.2.0"]
+tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-01T15:06:56Z"
+updated_at: "2026-12-04T15:56:25Z"
 ---
 ## Requirements
 

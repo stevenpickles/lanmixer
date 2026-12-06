@@ -13,8 +13,9 @@
 //! | aarch64 | FPCR | FZ (bit 24; flushes inputs and outputs) |
 //! | other | none | [`enable`] does nothing, [`is_enabled`] is false |
 //!
-//! The registers are read and written with `core::arch::asm!`; this module
-//! holds the crate's only `unsafe` blocks.
+//! The registers are read and written with `core::arch::asm!` in `unsafe`
+//! blocks. The crate's other `unsafe` code is the Windows FFI
+//! (`win_common`, `win_playback`).
 //!
 //! # Deliberate deviation from Rust's floating-point model
 //!

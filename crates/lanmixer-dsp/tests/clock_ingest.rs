@@ -300,7 +300,6 @@ fn per_datagram_and_per_block_paths_do_not_allocate() {
                     r: read,
                     phi,
                     final_segment_pending: plc.final_segment_pending(),
-                    rebuffer_fade_latched: plc.rebuffer_fade_latched(),
                 });
                 let consumed = phi + plan.rho * f64::from(plan.render_frames);
                 read += consumed.floor() as u64;

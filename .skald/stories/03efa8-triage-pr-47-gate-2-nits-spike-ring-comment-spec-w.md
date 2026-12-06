@@ -2,10 +2,10 @@
 title: "Triage: PR #47 Gate 2 nits (spike ring comment, SPEC wrap)"
 status: "backlog"
 rank: 20
-tags: ["epic:m1-core", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-01T20:00:47Z"
-updated_at: "2026-12-02T20:49:32Z"
+updated_at: "2026-12-04T15:56:24Z"
 ---
 ## Requirements
 

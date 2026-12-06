@@ -2,10 +2,10 @@
 title: "render_faults and PLC dropped counters saturate instead of wrapping"
 status: "backlog"
 rank: 250
-tags: ["epic:m1-foundation", "release:0.2.0", "triage"]
+tags: ["epic:m1-foundation", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-03T03:26:19Z"
-updated_at: "2026-12-03T03:26:19Z"
+updated_at: "2026-12-04T15:56:31Z"
 ---
 ## Requirements
 

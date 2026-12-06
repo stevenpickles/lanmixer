@@ -55,6 +55,9 @@ fn sample(k: u64) -> RenderSample {
         fill_ms: Some(10.5),
         target_ms: 12.0,
         delta_ppm: -3.25,
+        setpoint_ms: 11.5,
+        burst_ms: 23.5,
+        target_capped: false,
     }
 }
 
@@ -101,10 +104,13 @@ fn render_head_round_trips_every_state_and_flag() {
     ];
     for state in states {
         for fill_ms in [None, Some(0.0), Some(-1.5), Some(42.25)] {
-            for gate_off in [false, true] {
+            for (gate_off, target_capped) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let s = RenderSample {
                     state,
                     fill_ms,
+                    target_capped,
                     ..sample(7)
                 };
                 let w = encode_render(0xDEAD_BEEF, gate_off, &s, &render_raw(&s));
@@ -149,11 +155,18 @@ fn injected_mid_write_state_reads_as_none_and_recovers() {
     let shared = n.get(0).expect("slot").shared();
 
     // A writer stuck mid-write (odd sequence, half the words new): the
-    // reader gives up after 1 + SEQLOCK_RETRIES attempts, for that part only.
+    // reader gives up after exactly 1 + TELEMETRY_READ_RETRIES attempts,
+    // without loading a word, for that part only.
     let ingest = &shared.ingest_telemetry().0;
     let s0 = ingest.seq.load(Ordering::Relaxed);
     ingest.seq.store(s0 + 1, Ordering::Relaxed);
     ingest.words[1].store(999, Ordering::Relaxed);
+    let (mut attempts, mut loads) = (0, 0);
+    let got = ingest.read_with(|| attempts += 1, |_| loads += 1);
+    assert_eq!(
+        (got, attempts, loads),
+        (None, 1 + TELEMETRY_READ_RETRIES, 0)
+    );
     assert_eq!(ingest.read(), None);
     let t = c.telemetry(0).expect("slot");
     assert_eq!(t.ingest, None);
@@ -210,26 +223,34 @@ fn a_write_during_a_read_forces_a_retry() {
     let cell = SeqCell::<9>::default();
     cell.write(&[1; 9]);
     let mut first = true;
-    let got = cell.read_with(|i| {
-        if first && i == 4 {
-            first = false;
-            cell.write(&[2; 9]);
-        }
-    });
-    assert_eq!(got, Some([2; 9]));
-
-    // A write in every attempt exhausts the retries.
-    let mut k = 2;
     let mut attempts = 0;
-    let got = cell.read_with(|i| {
-        if i == 0 {
-            attempts += 1;
-            k += 1;
-            cell.write(&[k; 9]);
-        }
-    });
+    let got = cell.read_with(
+        || attempts += 1,
+        |i| {
+            if first && i == 4 {
+                first = false;
+                cell.write(&[2; 9]);
+            }
+        },
+    );
+    assert_eq!((got, attempts), (Some([2; 9]), 2));
+
+    // A write in every attempt exhausts the retries: never a mixed set, and
+    // exactly 1 + TELEMETRY_READ_RETRIES attempts.
+    let mut k = 2;
+    let (mut attempts, mut writes) = (0, 0);
+    let got = cell.read_with(
+        || attempts += 1,
+        |i| {
+            if i == 0 {
+                writes += 1;
+                k += 1;
+                cell.write(&[k; 9]);
+            }
+        },
+    );
     assert_eq!(got, None);
-    assert_eq!(attempts, 1 + SEQLOCK_RETRIES);
+    assert_eq!((attempts, writes), (1 + TELEMETRY_READ_RETRIES, attempts));
 }
 
 #[test]
@@ -263,6 +284,9 @@ fn seqlock_two_threads_never_tear() {
                         fill_ms: (k % 3 != 0).then_some(x),
                         target_ms: x,
                         delta_ppm: -x,
+                        setpoint_ms: 2.0 * x,
+                        burst_ms: 3.0 * x,
+                        target_capped: k % 2 == 0,
                     },
                 );
             }
@@ -288,6 +312,12 @@ fn seqlock_two_threads_never_tear() {
                 );
                 if k != 0 {
                     assert_eq!((s.target_ms, s.delta_ppm), (x, -x), "torn at {k}");
+                    assert_eq!(
+                        (s.setpoint_ms, s.burst_ms),
+                        (2.0 * x, 3.0 * x),
+                        "torn at {k}"
+                    );
+                    assert_eq!(s.target_capped, k % 2 == 0, "torn at {k}");
                     assert_eq!(s.fill_ms, (k % 3 != 0).then_some(x), "torn at {k}");
                     let want = if k % 2 == 0 {
                         StreamState::Streaming

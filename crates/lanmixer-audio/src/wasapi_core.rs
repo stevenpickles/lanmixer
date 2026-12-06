@@ -1,0 +1,2091 @@
+//! Platform-independent logic of the WASAPI backends (SPEC §6.1, §6.2).
+//!
+//! Everything here is plain Rust with no `unsafe` and no `windows`
+//! dependency, so it compiles and is unit-tested on every OS:
+//!
+//! * [`RawFormat`] (the fields of a `WAVEFORMATEX` /
+//!   `WAVEFORMATEXTENSIBLE`, copied out of the OS struct) and
+//!   [`classify_render_format`], the 0.2.0 render format rule (Gate 1
+//!   decision D7).
+//! * [`match_endpoint`]: endpoint selection by friendly name.
+//! * Period arithmetic: [`hns_to_frames`], [`wait_timeout_ms`], and the
+//!   [`InitPath`] a shared stream was initialized with (decision D6).
+//! * [`OsError`]: a `Copy` record of a failed OS call, cheap enough for the
+//!   audio thread's error exit.
+//! * The render loop over the small [`RenderDevice`] trait:
+//!   [`render_wake`] (one wake) and [`run_render_loop`]. The WASAPI
+//!   implementations of the trait are in `win_playback` and (the silent
+//!   keepalive) `win_capture`; the tests below use a fake device.
+//! * Loopback capture (story 534d97): [`classify_capture_format`], the
+//!   SPEC §4.C [`Downmix`] and its [`Converter`], and the capture loop over
+//!   the [`CaptureDevice`] trait: [`capture_wake`] and
+//!   [`run_capture_loop`]. The WASAPI implementation is in `win_capture`;
+//!   the `capture_tests` below use a fake device.
+//!
+//! The FFI that feeds these functions lives in `win_common` (shared COM
+//! plumbing), `win_playback` (the render stream) and `win_capture` (the
+//! loopback and its keepalive), all `cfg(windows)`.
+
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use crate::{BlockInfo, StreamFormat};
+
+/// `WAVE_FORMAT_PCM`.
+pub(crate) const WAVE_FORMAT_PCM: u16 = 0x0001;
+/// `WAVE_FORMAT_IEEE_FLOAT`.
+pub(crate) const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
+/// `WAVE_FORMAT_EXTENSIBLE`.
+pub(crate) const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+/// `KSDATAFORMAT_SUBTYPE_PCM` as a `u128` (`GUID::to_u128` layout).
+pub(crate) const SUBTYPE_PCM: u128 = 0x0000_0001_0000_0010_8000_00aa_0038_9b71;
+/// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` as a `u128`.
+pub(crate) const SUBTYPE_IEEE_FLOAT: u128 = 0x0000_0003_0000_0010_8000_00aa_0038_9b71;
+/// `cbSize` of a complete `WAVEFORMATEXTENSIBLE` tail.
+pub(crate) const EXTENSIBLE_CB_SIZE: u16 = 22;
+/// `SPEAKER_FRONT_LEFT`.
+pub(crate) const SPEAKER_FRONT_LEFT: u32 = 0x1;
+/// `SPEAKER_FRONT_RIGHT`.
+pub(crate) const SPEAKER_FRONT_RIGHT: u32 = 0x2;
+/// Most device channels accepted (decision D7).
+pub(crate) const MAX_CHANNELS: u16 = 32;
+
+/// The `WAVEFORMATEXTENSIBLE` tail of a [`RawFormat`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Extensible {
+    /// `Samples.wValidBitsPerSample`.
+    pub valid_bits: u16,
+    /// `dwChannelMask` (0: no mask).
+    pub channel_mask: u32,
+    /// `SubFormat`, as `GUID::to_u128`.
+    pub sub_format: u128,
+}
+
+/// The fields of a device format, copied out of the OS struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RawFormat {
+    /// `wFormatTag`.
+    pub tag: u16,
+    /// `nChannels`.
+    pub channels: u16,
+    /// `nSamplesPerSec`.
+    pub rate: u32,
+    /// `wBitsPerSample`.
+    pub bits: u16,
+    /// `nBlockAlign`.
+    pub block_align: u16,
+    /// `cbSize`.
+    pub cb_size: u16,
+    /// The extensible tail: present only when `tag` is
+    /// [`WAVE_FORMAT_EXTENSIBLE`] and `cb_size` is at least
+    /// [`EXTENSIBLE_CB_SIZE`].
+    pub ext: Option<Extensible>,
+}
+
+/// The sample encoding of a [`RawFormat`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Float,
+    Pcm,
+    Unknown,
+}
+
+impl RawFormat {
+    fn encoding(&self) -> Encoding {
+        match (self.tag, self.ext) {
+            (WAVE_FORMAT_IEEE_FLOAT, _) => Encoding::Float,
+            (WAVE_FORMAT_PCM, _) => Encoding::Pcm,
+            (WAVE_FORMAT_EXTENSIBLE, Some(x)) if x.sub_format == SUBTYPE_IEEE_FLOAT => {
+                Encoding::Float
+            }
+            (WAVE_FORMAT_EXTENSIBLE, Some(x)) if x.sub_format == SUBTYPE_PCM => Encoding::Pcm,
+            _ => Encoding::Unknown,
+        }
+    }
+}
+
+impl fmt::Display for RawFormat {
+    /// For example `32-bit float, 48000 Hz, 2 channels, block align 8
+    /// (WAVE_FORMAT_EXTENSIBLE, channel mask 0x3)`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.encoding() {
+            Encoding::Float => write!(f, "{}-bit float", self.bits)?,
+            Encoding::Pcm => write!(f, "{}-bit integer PCM", self.bits)?,
+            Encoding::Unknown => write!(f, "{}-bit unknown encoding", self.bits)?,
+        }
+        write!(
+            f,
+            ", {} Hz, {} channels, block align {} (",
+            self.rate, self.channels, self.block_align
+        )?;
+        match self.tag {
+            WAVE_FORMAT_PCM => f.write_str("WAVE_FORMAT_PCM")?,
+            WAVE_FORMAT_IEEE_FLOAT => f.write_str("WAVE_FORMAT_IEEE_FLOAT")?,
+            WAVE_FORMAT_EXTENSIBLE => f.write_str("WAVE_FORMAT_EXTENSIBLE")?,
+            t => write!(f, "format tag 0x{t:04X}")?,
+        }
+        match self.ext {
+            Some(x) => {
+                if x.sub_format != SUBTYPE_PCM && x.sub_format != SUBTYPE_IEEE_FLOAT {
+                    write!(f, ", subformat {:032x}", x.sub_format)?;
+                }
+                if x.valid_bits != self.bits {
+                    write!(f, ", {} valid bits", x.valid_bits)?;
+                }
+                write!(f, ", channel mask 0x{:X})", x.channel_mask)
+            }
+            None if self.tag == WAVE_FORMAT_EXTENSIBLE => {
+                write!(f, ", cbSize {} is too short)", self.cb_size)
+            }
+            None => f.write_str(")"),
+        }
+    }
+}
+
+/// Why [`classify_render_format`] refused a format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormatProblem {
+    /// `WAVE_FORMAT_EXTENSIBLE` whose `cbSize` is below 22.
+    TruncatedExtensible,
+    /// Integer PCM (16/24/32-bit PCM output is story 06af49, 0.2.1).
+    IntegerPcm,
+    /// Neither float nor PCM.
+    UnknownEncoding,
+    /// Float, but not 32 bits per sample.
+    FloatBits,
+    /// Fewer than 1 or more than 32 channels.
+    Channels,
+    /// `nBlockAlign` is not 4 × channels.
+    BlockAlign,
+    /// Two or more channels with a mask that lacks front left or front
+    /// right.
+    ChannelMask,
+}
+
+impl fmt::Display for FormatProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TruncatedExtensible => "the WAVE_FORMAT_EXTENSIBLE header is truncated",
+            Self::IntegerPcm => {
+                "integer PCM device formats are not supported yet (only 32-bit float)"
+            }
+            Self::UnknownEncoding => "only 32-bit float is supported",
+            Self::FloatBits => "only 32-bit float is supported",
+            Self::Channels => "the channel count must be 1 to 32",
+            Self::BlockAlign => "the block align must be 4 bytes per channel",
+            Self::ChannelMask => "the channel mask must contain both front left and front right",
+        })
+    }
+}
+
+/// A device format that [`classify_render_format`] refused. Its text
+/// states the format found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FormatError {
+    /// The format found.
+    pub found: RawFormat,
+    /// What is wrong with it.
+    pub problem: FormatProblem,
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unsupported device mix format {}: {}",
+            self.found, self.problem
+        )
+    }
+}
+
+/// The 0.2.0 render format rule (decision D7): 32-bit float
+/// (`WAVE_FORMAT_IEEE_FLOAT`, or `WAVE_FORMAT_EXTENSIBLE` with the float
+/// subformat), block align 4 × channels, 1 to 32 channels, and for two or
+/// more channels either no channel mask or one with both front left and
+/// front right. Channels appear in mask-bit order, so FL and FR are then
+/// channels 0 and 1, which the SPEC §5.10 output mapping writes; every
+/// other channel gets silence.
+///
+/// The rate is not checked here: the render host checks it against SPEC
+/// §4.C.
+pub(crate) fn classify_render_format(raw: &RawFormat) -> Result<StreamFormat, FormatError> {
+    let fail = |problem| {
+        Err(FormatError {
+            found: *raw,
+            problem,
+        })
+    };
+    if raw.tag == WAVE_FORMAT_EXTENSIBLE && raw.ext.is_none() {
+        return fail(FormatProblem::TruncatedExtensible);
+    }
+    match raw.encoding() {
+        Encoding::Float => {}
+        Encoding::Pcm => return fail(FormatProblem::IntegerPcm),
+        Encoding::Unknown => return fail(FormatProblem::UnknownEncoding),
+    }
+    if raw.bits != 32 {
+        return fail(FormatProblem::FloatBits);
+    }
+    if raw.channels == 0 || raw.channels > MAX_CHANNELS {
+        return fail(FormatProblem::Channels);
+    }
+    if u32::from(raw.block_align) != 4 * u32::from(raw.channels) {
+        return fail(FormatProblem::BlockAlign);
+    }
+    let mask = raw.ext.map_or(0, |x| x.channel_mask);
+    let front = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    if raw.channels >= 2 && mask != 0 && mask & front != front {
+        return fail(FormatProblem::ChannelMask);
+    }
+    Ok(StreamFormat {
+        sample_rate: raw.rate,
+        channels: raw.channels,
+    })
+}
+
+/// The `output_device` value that selects the default endpoint.
+pub(crate) const DEFAULT_DEVICE: &str = "default";
+
+/// Why [`match_endpoint`] (or the default-endpoint lookup) found no
+/// unique endpoint. The text lists the active endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EndpointError {
+    /// `"render"` or `"capture"`.
+    pub direction: &'static str,
+    /// The requested name (`"default"` for the default endpoint).
+    pub request: String,
+    /// The names that matched, when more than one did.
+    pub ambiguous: Vec<String>,
+    /// The friendly names of every active endpoint of `direction`.
+    pub available: Vec<String>,
+}
+
+impl fmt::Display for EndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let d = self.direction;
+        if self.request == DEFAULT_DEVICE {
+            write!(f, "there is no default {d} endpoint")?;
+        } else if self.ambiguous.is_empty() {
+            write!(f, "no active {d} endpoint matches {:?}", self.request)?;
+        } else {
+            write!(
+                f,
+                "{:?} matches {} active {d} endpoints ({}); use more of the name",
+                self.request,
+                self.ambiguous.len(),
+                quoted_list(&self.ambiguous)
+            )?;
+        }
+        if self.available.is_empty() {
+            write!(f, "; there are no active {d} endpoints")
+        } else {
+            write!(
+                f,
+                "; active {d} endpoints: {}",
+                quoted_list(&self.available)
+            )
+        }
+    }
+}
+
+/// `"a", "b"`.
+fn quoted_list(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("{n:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Selects one of `names` (the friendly names of the active endpoints) for
+/// a requested name that is not [`DEFAULT_DEVICE`]: a case-insensitive
+/// exact match first, then a case-insensitive unique substring. Returns
+/// the index into `names`.
+///
+/// # Errors
+///
+/// [`EndpointError`] when nothing matches, or when more than one endpoint
+/// matches at the first rule that matches at all.
+pub(crate) fn match_endpoint(
+    direction: &'static str,
+    request: &str,
+    names: &[String],
+) -> Result<usize, EndpointError> {
+    let want = request.to_lowercase();
+    let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let exact: Vec<usize> = (0..names.len()).filter(|&i| lower[i] == want).collect();
+    let hits = if exact.is_empty() {
+        (0..names.len())
+            .filter(|&i| lower[i].contains(&want))
+            .collect()
+    } else {
+        exact
+    };
+    match hits.as_slice() {
+        [i] => Ok(*i),
+        _ => Err(EndpointError {
+            direction,
+            request: request.to_owned(),
+            ambiguous: hits.iter().map(|&i| names[i].clone()).collect(),
+            available: names.to_vec(),
+        }),
+    }
+}
+
+/// Frames in `hns` 100-ns units at `rate`, rounded to nearest.
+pub(crate) fn hns_to_frames(hns: i64, rate: u32) -> u32 {
+    let frames = (i128::from(hns) * i128::from(rate) + 5_000_000) / 10_000_000;
+    u32::try_from(frames.max(0)).unwrap_or(u32::MAX)
+}
+
+/// The render loop's bounded wait: 2 × period, rounded up to whole
+/// milliseconds (SPEC §6.1), at least 1 ms.
+pub(crate) fn wait_timeout_ms(period_frames: u32, rate: u32) -> u32 {
+    if rate == 0 {
+        return 1;
+    }
+    let ms = (2_000 * u64::from(period_frames)).div_ceil(u64::from(rate));
+    u32::try_from(ms).unwrap_or(u32::MAX).max(1)
+}
+
+/// How a shared-mode stream was initialized (decision D6, SPEC §6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InitPath {
+    /// `IAudioClient3::InitializeSharedAudioStream` at the engine minimum.
+    Minimum {
+        /// The minimum period, frames.
+        min: u32,
+    },
+    /// The minimum was refused with `AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`;
+    /// initialized at `GetCurrentSharedModeEnginePeriod`.
+    Locked {
+        /// The refused minimum, frames.
+        min: u32,
+        /// The engine's current period, frames.
+        current: u32,
+    },
+    /// `IAudioClient3` is unavailable: `IAudioClient::Initialize` at the
+    /// default device period.
+    Fallback {
+        /// The HRESULT of the failed `IAudioClient3` activation.
+        client3_error: i32,
+    },
+}
+
+impl fmt::Display for InitPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Minimum { min } => write!(f, "IAudioClient3 at the minimum period ({min})"),
+            Self::Locked { min, current } => write!(
+                f,
+                "IAudioClient3 at the current engine period ({current}; minimum {min} \
+                 refused: AUDCLNT_E_ENGINE_PERIODICITY_LOCKED)"
+            ),
+            Self::Fallback { client3_error } => write!(
+                f,
+                "IAudioClient at the default period (IAudioClient3 unavailable: \
+                 0x{client3_error:08X})"
+            ),
+        }
+    }
+}
+
+/// A failed OS call: the call's name and its HRESULT. `Copy` and
+/// allocation-free, so the audio thread can return it; the message text is
+/// looked up later, on the thread that reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OsError {
+    /// The failed call, for example `"IAudioClient::GetCurrentPadding"`.
+    pub call: &'static str,
+    /// Its HRESULT.
+    pub code: i32,
+}
+
+impl OsError {
+    /// The name of a well-known audio HRESULT, if `code` is one.
+    pub(crate) fn code_name(code: i32) -> Option<&'static str> {
+        // HRESULTs are conventionally written as u32 hex.
+        Some(match code as u32 {
+            0x8889_0004 => "AUDCLNT_E_DEVICE_INVALIDATED",
+            0x8889_000A => "AUDCLNT_E_DEVICE_IN_USE",
+            0x8889_0006 => "AUDCLNT_E_BUFFER_TOO_LARGE",
+            0x8889_0003 => "AUDCLNT_E_WRONG_ENDPOINT_TYPE",
+            0x8889_0010 => "AUDCLNT_E_SERVICE_NOT_RUNNING",
+            0x8889_0026 => "AUDCLNT_E_ENGINE_PERIODICITY_LOCKED",
+            0x8889_0008 => "AUDCLNT_E_UNSUPPORTED_FORMAT",
+            0x8889_0001 => "AUDCLNT_E_NOT_INITIALIZED",
+            0x8889_0002 => "AUDCLNT_E_ALREADY_INITIALIZED",
+            0x8007_0490 => "E_NOTFOUND",
+            0x8000_4002 => "E_NOINTERFACE",
+            0x8007_000E => "E_OUTOFMEMORY",
+            0x8000_4003 => "E_POINTER",
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for OsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} failed: HRESULT 0x{:08X}", self.call, self.code)?;
+        if let Some(name) = Self::code_name(self.code) {
+            write!(f, " ({name})")?;
+        }
+        Ok(())
+    }
+}
+
+/// The device side of the render loop: one shared-mode, event-driven
+/// render endpoint. The WASAPI implementation is in `win_playback`; tests
+/// use a fake.
+///
+/// Every method runs on the audio thread, between or around waits, and
+/// MUST NOT allocate, lock or log.
+pub(crate) trait RenderDevice {
+    /// A failed device call. Returned out of the loop, so it should be
+    /// cheap to construct ([`OsError`]).
+    type Error;
+
+    /// Waits for the device event up to `timeout_ms`. `Ok(true)` when
+    /// signalled, `Ok(false)` on timeout (not an error).
+    fn wait(&mut self, timeout_ms: u32) -> Result<bool, Self::Error>;
+
+    /// Frames queued in the device buffer (`GetCurrentPadding`).
+    fn padding(&mut self) -> Result<u32, Self::Error>;
+
+    /// Gets `frames` (more than 0) frames of the device buffer, hands them
+    /// to `fill` as interleaved `f32` (`frames × channels` samples), then
+    /// releases them as written.
+    fn write(&mut self, frames: u32, fill: &mut dyn FnMut(&mut [f32])) -> Result<(), Self::Error>;
+}
+
+/// Fixed parameters of the render loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LoopParams {
+    /// The device buffer size, frames (`GetBufferSize`).
+    pub buffer_frames: u32,
+    /// The bounded wait, ms ([`wait_timeout_ms`]).
+    pub timeout_ms: u32,
+}
+
+/// What one [`render_wake`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wake {
+    /// The wait timed out (not an error; the buffer is still topped up).
+    pub timed_out: bool,
+    /// Frames written (0: the buffer was full and the callback was not
+    /// called).
+    pub frames: u32,
+}
+
+/// One wake of the render loop (decision D5): wait for the event (bounded),
+/// read the time, then top the device buffer up to full with one callback
+/// writing directly into it. The block's [`BlockInfo::timestamp_ns`] is
+/// `now()` read right after the wait returned (SPEC §5.6.2, OI-3). With no
+/// space the callback is not called.
+///
+/// No allocation, lock or log: the closure passed to
+/// [`RenderDevice::write`] borrows from this frame.
+///
+/// # Errors
+///
+/// The first device error; nothing after it runs.
+pub(crate) fn render_wake<D: RenderDevice + ?Sized>(
+    dev: &mut D,
+    params: LoopParams,
+    now: &mut impl FnMut() -> u64,
+    callback: &mut (dyn FnMut(&mut [f32], &BlockInfo) + Send),
+) -> Result<Wake, D::Error> {
+    let signalled = dev.wait(params.timeout_ms)?;
+    let info = BlockInfo::new(now());
+    let padding = dev.padding()?;
+    let frames = params.buffer_frames.saturating_sub(padding);
+    if frames > 0 {
+        dev.write(frames, &mut |out: &mut [f32]| callback(out, &info))?;
+    }
+    Ok(Wake {
+        timed_out: !signalled,
+        frames,
+    })
+}
+
+/// The render loop: [`render_wake`] until `stop` is set. On a device error
+/// it sets `fault` and returns the error at once, without calling the
+/// callback again. The callback is borrowed, so it stays with the caller
+/// (the backend thread hands it back to the thread that calls `stop`).
+///
+/// # Errors
+///
+/// The device error that ended the loop.
+pub(crate) fn run_render_loop<D: RenderDevice + ?Sized>(
+    dev: &mut D,
+    params: LoopParams,
+    stop: &AtomicBool,
+    fault: &AtomicBool,
+    mut now: impl FnMut() -> u64,
+    callback: &mut (dyn FnMut(&mut [f32], &BlockInfo) + Send),
+) -> Result<(), D::Error> {
+    while !stop.load(Ordering::Acquire) {
+        if let Err(e) = render_wake(dev, params, &mut now, callback) {
+            fault.store(true, Ordering::Release);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Loopback capture (story 534d97)
+// ---------------------------------------------------------------------------
+
+/// The stream rates of SPEC §4.C (the same list as the packetizer's in
+/// `lanmixer-protocol`).
+pub(crate) const STREAM_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+
+/// `SPEAKER_FRONT_CENTER`.
+const SPEAKER_FRONT_CENTER: u32 = 0x4;
+/// `SPEAKER_BACK_LEFT`.
+const SPEAKER_BACK_LEFT: u32 = 0x10;
+/// `SPEAKER_BACK_RIGHT`.
+const SPEAKER_BACK_RIGHT: u32 = 0x20;
+/// `SPEAKER_SIDE_LEFT`.
+const SPEAKER_SIDE_LEFT: u32 = 0x200;
+/// `SPEAKER_SIDE_RIGHT`.
+const SPEAKER_SIDE_RIGHT: u32 = 0x400;
+/// The −3 dB coefficient of the SPEC §4.C downmix (0.7071).
+const MINUS_3_DB: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+/// Why [`classify_capture_format`] refused a loopback mix format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureFormatProblem {
+    /// The float32 / block-align / channel-count rule of
+    /// [`classify_render_format`] (the channel-mask rule does not apply:
+    /// the capture downmix reads the mask).
+    Format(FormatProblem),
+    /// The rate is not one of [`STREAM_RATES`].
+    Rate,
+}
+
+/// A loopback mix format that [`classify_capture_format`] refused. Its
+/// text states the format found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CaptureFormatError {
+    /// The format found.
+    pub found: RawFormat,
+    /// What is wrong with it.
+    pub problem: CaptureFormatProblem,
+}
+
+impl fmt::Display for CaptureFormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unsupported loopback mix format {}: ", self.found)?;
+        match self.problem {
+            CaptureFormatProblem::Format(p) => write!(f, "{p}"),
+            CaptureFormatProblem::Rate => write!(
+                f,
+                "the rate must be one of 44100, 48000, 88200, 96000, 176400 or 192000 Hz \
+                 (SPEC §4.C); change the endpoint's default format in Sound settings"
+            ),
+        }
+    }
+}
+
+/// The 0.2.0 loopback format rule (Gate 1 decisions D7, D10): 32-bit float
+/// with block align 4 × channels, 1 to 32 channels, at a SPEC §4.C rate.
+/// Returns the device format and the [`Downmix`] that turns it into the
+/// stream format (1 or 2 channels).
+pub(crate) fn classify_capture_format(
+    raw: &RawFormat,
+) -> Result<(StreamFormat, Downmix), CaptureFormatError> {
+    let fail = |problem| {
+        Err(CaptureFormatError {
+            found: *raw,
+            problem,
+        })
+    };
+    // The render rule minus its channel-mask check.
+    let mut unmasked = *raw;
+    if let Some(x) = unmasked.ext.as_mut() {
+        x.channel_mask = 0;
+    }
+    if let Err(e) = classify_render_format(&unmasked) {
+        return fail(CaptureFormatProblem::Format(e.problem));
+    }
+    if !STREAM_RATES.contains(&raw.rate) {
+        return fail(CaptureFormatProblem::Rate);
+    }
+    let mask = raw.ext.map_or(0, |x| x.channel_mask);
+    let downmix = Downmix::new(raw.channels, mask);
+    Ok((
+        StreamFormat {
+            sample_rate: raw.rate,
+            channels: downmix.out_channels(),
+        },
+        downmix,
+    ))
+}
+
+/// How the loopback's device channels become the stream's 1 or 2 channels
+/// (SPEC §4.C, decision D7).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Downmix {
+    /// 1 or 2 device channels, delivered as they are (channel 0 left,
+    /// channel 1 right).
+    PassThrough {
+        /// The device (and stream) channel count, 1 or 2.
+        channels: u16,
+    },
+    /// More than 2 device channels: one `[left, right]` gain per device
+    /// channel, from the channel mask. Allocated at open.
+    Stereo {
+        /// Gains, one entry per device channel.
+        gains: Vec<[f32; 2]>,
+    },
+}
+
+impl Downmix {
+    /// The downmix for `channels` device channels with `mask`
+    /// (`dwChannelMask`, 0 for none).
+    ///
+    /// * 1 or 2 channels: pass-through.
+    /// * More: device channel *i* is the speaker of the *i*-th set bit of
+    ///   the mask (the `WAVEFORMATEXTENSIBLE` order), and
+    ///   `L = FL + 0.7071·FC + 0.7071·SL + 0.7071·BL`,
+    ///   `R = FR + 0.7071·FC + 0.7071·SR + 0.7071·BR`. Every other speaker
+    ///   (LFE included) and every channel beyond the mask's bits is
+    ///   dropped; there is no normalization.
+    /// * More than 2 channels and no mask: channels 0 and 1 are taken as
+    ///   front left and right (as the render side's output mapping does)
+    ///   and the rest are dropped.
+    pub(crate) fn new(channels: u16, mask: u32) -> Self {
+        if channels <= 2 {
+            return Self::PassThrough {
+                channels: channels.max(1),
+            };
+        }
+        let mut gains = vec![[0.0f32; 2]; usize::from(channels)];
+        if mask == 0 {
+            if let Some(g) = gains.get_mut(0) {
+                *g = [1.0, 0.0];
+            }
+            if let Some(g) = gains.get_mut(1) {
+                *g = [0.0, 1.0];
+            }
+            return Self::Stereo { gains };
+        }
+        let speakers = (0..32u32).map(|b| 1u32 << b).filter(|bit| mask & bit != 0);
+        for (g, speaker) in gains.iter_mut().zip(speakers) {
+            *g = match speaker {
+                SPEAKER_FRONT_LEFT => [1.0, 0.0],
+                SPEAKER_FRONT_RIGHT => [0.0, 1.0],
+                SPEAKER_FRONT_CENTER => [MINUS_3_DB, MINUS_3_DB],
+                SPEAKER_SIDE_LEFT | SPEAKER_BACK_LEFT => [MINUS_3_DB, 0.0],
+                SPEAKER_SIDE_RIGHT | SPEAKER_BACK_RIGHT => [0.0, MINUS_3_DB],
+                _ => [0.0, 0.0],
+            };
+        }
+        Self::Stereo { gains }
+    }
+
+    /// Device channels per frame.
+    pub(crate) fn in_channels(&self) -> usize {
+        match self {
+            Self::PassThrough { channels } => usize::from(*channels),
+            Self::Stereo { gains } => gains.len(),
+        }
+    }
+
+    /// Stream channels per frame: 1 or 2.
+    pub(crate) fn out_channels(&self) -> u16 {
+        match self {
+            Self::PassThrough { channels } => *channels,
+            Self::Stereo { .. } => 2,
+        }
+    }
+}
+
+/// One loopback packet as `IAudioCaptureClient::GetBuffer` returned it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Packet<'a> {
+    /// Frames in the packet.
+    pub frames: u32,
+    /// `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY` was set.
+    pub discontinuity: bool,
+    /// The samples, `frames × device channels` interleaved `f32`; `None`
+    /// when the packet is flagged `AUDCLNT_BUFFERFLAGS_SILENT` (the data
+    /// pointer is then not read).
+    pub data: Option<&'a [f32]>,
+}
+
+/// The device side of the capture loop: one event-driven shared-mode
+/// loopback stream. The WASAPI implementation is in `win_capture`; tests
+/// use a fake.
+///
+/// Every method runs on the audio thread and MUST NOT allocate, lock or
+/// log.
+pub(crate) trait CaptureDevice {
+    /// A failed device call ([`OsError`] for WASAPI).
+    type Error;
+
+    /// Waits for the device event up to `timeout_ms`. `Ok(true)` when
+    /// signalled, `Ok(false)` on timeout (not an error).
+    fn wait(&mut self, timeout_ms: u32) -> Result<bool, Self::Error>;
+
+    /// Frames in the next packet, 0 when none is queued
+    /// (`GetNextPacketSize`).
+    fn next_packet_frames(&mut self) -> Result<u32, Self::Error>;
+
+    /// Gets the next packet (`GetBuffer`), hands it to `f`, then releases
+    /// it (`ReleaseBuffer`). The packet's data is valid only inside `f`.
+    fn read(&mut self, f: &mut dyn FnMut(Packet<'_>)) -> Result<(), Self::Error>;
+}
+
+/// Turns packets into callback blocks: pass-through, silence or downmix.
+/// Its scratch buffer is allocated once, at open.
+#[derive(Debug)]
+pub(crate) struct Converter {
+    downmix: Downmix,
+    /// Stream channels per frame.
+    out_channels: usize,
+    /// `scratch_frames × out_channels` samples.
+    scratch: Vec<f32>,
+    scratch_frames: usize,
+}
+
+impl Converter {
+    /// A converter for `downmix` whose scratch holds `max_frames` frames
+    /// (the loopback buffer size). Longer packets are delivered in
+    /// `max_frames` pieces, which cannot happen with a real loopback
+    /// stream (a packet never exceeds the buffer).
+    pub(crate) fn new(downmix: Downmix, max_frames: u32) -> Self {
+        let out_channels = usize::from(downmix.out_channels());
+        let scratch_frames = usize::try_from(max_frames.max(1)).unwrap_or(1);
+        Self {
+            downmix,
+            out_channels,
+            scratch: vec![0.0; scratch_frames * out_channels],
+            scratch_frames,
+        }
+    }
+
+    /// Delivers one packet to `callback` with block metadata `info`: one
+    /// call per packet (more only for a packet longer than the scratch),
+    /// never with an empty slice. A packet of 0 frames, or whose data holds
+    /// no whole frame, gives no call. No allocation, lock or log.
+    pub(crate) fn deliver(
+        &mut self,
+        packet: &Packet<'_>,
+        info: &BlockInfo,
+        callback: &mut (dyn FnMut(&[f32], &BlockInfo) + Send),
+    ) {
+        let in_ch = self.downmix.in_channels();
+        let out_ch = self.out_channels;
+        let frames = usize::try_from(packet.frames).unwrap_or(usize::MAX);
+        match (packet.data, &self.downmix) {
+            (None, _) => {
+                // SILENT: zeros, at most a scratch-full per call.
+                let mut left = frames;
+                while left > 0 {
+                    let n = left.min(self.scratch_frames);
+                    if let Some(block) = self.scratch.get_mut(..n * out_ch) {
+                        block.fill(0.0);
+                        callback(block, info);
+                    }
+                    left -= n;
+                }
+            }
+            (Some(data), Downmix::PassThrough { .. }) => {
+                let whole = (data.len() / in_ch).min(frames);
+                if let Some(block) = data.get(..whole * in_ch)
+                    && !block.is_empty()
+                {
+                    callback(block, info);
+                }
+            }
+            (Some(data), Downmix::Stereo { gains }) => {
+                let whole = (data.len() / in_ch).min(frames);
+                let src = data.get(..whole * in_ch).unwrap_or(&[]);
+                for piece in src.chunks(self.scratch_frames * in_ch) {
+                    let n = piece.len() / in_ch;
+                    let Some(block) = self.scratch.get_mut(..n * out_ch) else {
+                        continue;
+                    };
+                    for (inp, out) in piece.chunks_exact(in_ch).zip(block.as_chunks_mut::<2>().0) {
+                        let (mut l, mut r) = (0.0f32, 0.0f32);
+                        for (s, g) in inp.iter().zip(gains.iter()) {
+                            l += s * g[0];
+                            r += s * g[1];
+                        }
+                        *out = [l, r];
+                    }
+                    if !block.is_empty() {
+                        callback(block, info);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The most packets one wake drains. A safety bound against a device that
+/// keeps reporting packets; at the measured 10 ms packets a wake drains one
+/// or two. Packets left over are drained at the next wake.
+pub(crate) const MAX_PACKETS_PER_WAKE: u32 = 256;
+
+/// What one [`capture_wake`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CaptureWake {
+    /// The wait timed out: nothing was read or sent.
+    pub timed_out: bool,
+    /// Packets read.
+    pub packets: u32,
+    /// Frames read.
+    pub frames: u64,
+}
+
+/// One wake of the capture loop (decision D9): wait for the event
+/// (bounded); on a timeout do nothing else (no timer-clocked fallback);
+/// otherwise read the time once and drain the packets until
+/// `GetNextPacketSize` is 0 (at most [`MAX_PACKETS_PER_WAKE`]), one callback
+/// per packet, all stamped with the wake time (SPEC §5.6.2, OI-3).
+/// `DATA_DISCONTINUITY` only increments `discontinuities`.
+///
+/// # Errors
+///
+/// The first device error; nothing after it runs.
+pub(crate) fn capture_wake<D: CaptureDevice + ?Sized>(
+    dev: &mut D,
+    timeout_ms: u32,
+    now: &mut impl FnMut() -> u64,
+    conv: &mut Converter,
+    discontinuities: &AtomicU64,
+    callback: &mut (dyn FnMut(&[f32], &BlockInfo) + Send),
+) -> Result<CaptureWake, D::Error> {
+    let mut wake = CaptureWake {
+        timed_out: false,
+        packets: 0,
+        frames: 0,
+    };
+    if !dev.wait(timeout_ms)? {
+        wake.timed_out = true;
+        return Ok(wake);
+    }
+    let info = BlockInfo::new(now());
+    while wake.packets < MAX_PACKETS_PER_WAKE {
+        if dev.next_packet_frames()? == 0 {
+            break;
+        }
+        dev.read(&mut |p: Packet<'_>| {
+            if p.discontinuity {
+                discontinuities.fetch_add(1, Ordering::Relaxed);
+            }
+            wake.frames = wake.frames.saturating_add(u64::from(p.frames));
+            conv.deliver(&p, &info, callback);
+        })?;
+        wake.packets += 1;
+    }
+    Ok(wake)
+}
+
+/// The capture loop: [`capture_wake`] until `stop` is set. On a device
+/// error it sets `fault` and returns the error at once. The callback is
+/// borrowed and stays with the caller.
+///
+/// # Errors
+///
+/// The device error that ended the loop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the loop's inputs; a struct would only rename them"
+)]
+pub(crate) fn run_capture_loop<D: CaptureDevice + ?Sized>(
+    dev: &mut D,
+    timeout_ms: u32,
+    stop: &AtomicBool,
+    fault: &AtomicBool,
+    discontinuities: &AtomicU64,
+    mut now: impl FnMut() -> u64,
+    conv: &mut Converter,
+    callback: &mut (dyn FnMut(&[f32], &BlockInfo) + Send),
+) -> Result<(), D::Error> {
+    while !stop.load(Ordering::Acquire) {
+        if let Err(e) = capture_wake(dev, timeout_ms, &mut now, conv, discontinuities, callback) {
+            fault.store(true, Ordering::Release);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lanmixer_testkit::no_alloc::assert_no_alloc;
+    use std::collections::VecDeque;
+
+    fn float(channels: u16) -> RawFormat {
+        RawFormat {
+            tag: WAVE_FORMAT_IEEE_FLOAT,
+            channels,
+            rate: 48_000,
+            bits: 32,
+            block_align: 4 * channels,
+            cb_size: 0,
+            ext: None,
+        }
+    }
+
+    fn extensible(sub_format: u128, bits: u16, channels: u16, mask: u32) -> RawFormat {
+        RawFormat {
+            tag: WAVE_FORMAT_EXTENSIBLE,
+            channels,
+            rate: 48_000,
+            bits,
+            block_align: bits / 8 * channels,
+            cb_size: EXTENSIBLE_CB_SIZE,
+            ext: Some(Extensible {
+                valid_bits: bits,
+                channel_mask: mask,
+                sub_format,
+            }),
+        }
+    }
+
+    fn problem(raw: &RawFormat) -> FormatProblem {
+        classify_render_format(raw).unwrap_err().problem
+    }
+
+    #[test]
+    fn float_formats_are_accepted() {
+        let f = classify_render_format(&float(2)).unwrap();
+        assert_eq!(
+            f,
+            StreamFormat {
+                sample_rate: 48_000,
+                channels: 2
+            }
+        );
+        let x = classify_render_format(&extensible(SUBTYPE_IEEE_FLOAT, 32, 2, 0x3)).unwrap();
+        assert_eq!(x.channels, 2);
+        // 7.1 with FL and FR: accepted, channels 0 and 1 are front L/R.
+        assert_eq!(
+            classify_render_format(&extensible(SUBTYPE_IEEE_FLOAT, 32, 8, 0x63F))
+                .unwrap()
+                .channels,
+            8
+        );
+        // Mono with any mask, and multichannel with no mask.
+        classify_render_format(&extensible(SUBTYPE_IEEE_FLOAT, 32, 1, 0x4)).unwrap();
+        classify_render_format(&extensible(SUBTYPE_IEEE_FLOAT, 32, 6, 0)).unwrap();
+        classify_render_format(&float(1)).unwrap();
+        classify_render_format(&float(32)).unwrap();
+    }
+
+    #[test]
+    fn pcm_formats_are_refused_with_the_found_format() {
+        for bits in [16u16, 24, 32] {
+            let mut pcm = float(2);
+            pcm.tag = WAVE_FORMAT_PCM;
+            pcm.bits = bits;
+            pcm.block_align = bits / 8 * 2;
+            let e = classify_render_format(&pcm).unwrap_err();
+            assert_eq!(e.problem, FormatProblem::IntegerPcm);
+            let text = e.to_string();
+            assert!(text.contains(&format!("{bits}-bit integer PCM")), "{text}");
+            assert!(text.contains("48000 Hz, 2 channels"), "{text}");
+            assert!(text.contains("WAVE_FORMAT_PCM"), "{text}");
+
+            let x = extensible(SUBTYPE_PCM, bits, 2, 0x3);
+            let e = classify_render_format(&x).unwrap_err();
+            assert_eq!(e.problem, FormatProblem::IntegerPcm);
+            let text = e.to_string();
+            assert!(text.contains("WAVE_FORMAT_EXTENSIBLE"), "{text}");
+            assert!(text.contains("channel mask 0x3"), "{text}");
+        }
+    }
+
+    #[test]
+    fn malformed_formats_are_refused() {
+        let mut f = float(2);
+        f.bits = 64;
+        f.block_align = 16;
+        assert_eq!(problem(&f), FormatProblem::FloatBits);
+
+        let mut f = float(2);
+        f.block_align = 12;
+        assert_eq!(problem(&f), FormatProblem::BlockAlign);
+        assert!(
+            classify_render_format(&f)
+                .unwrap_err()
+                .to_string()
+                .contains("block align 12"),
+        );
+
+        assert_eq!(problem(&float(0)), FormatProblem::Channels);
+        assert_eq!(problem(&float(33)), FormatProblem::Channels);
+
+        let mut f = extensible(SUBTYPE_IEEE_FLOAT, 32, 2, 0x3);
+        f.ext = None;
+        f.cb_size = 0;
+        assert_eq!(problem(&f), FormatProblem::TruncatedExtensible);
+        assert!(
+            classify_render_format(&f)
+                .unwrap_err()
+                .to_string()
+                .contains("cbSize 0")
+        );
+
+        let unknown = extensible(0x1234, 32, 2, 0x3);
+        assert_eq!(problem(&unknown), FormatProblem::UnknownEncoding);
+        let mut tag = float(2);
+        tag.tag = 0x0055;
+        assert_eq!(problem(&tag), FormatProblem::UnknownEncoding);
+        assert!(
+            classify_render_format(&tag)
+                .unwrap_err()
+                .to_string()
+                .contains("format tag 0x0055")
+        );
+    }
+
+    #[test]
+    fn channel_mask_rule() {
+        // Two or more channels: FL and FR both required when a mask is set.
+        assert_eq!(
+            problem(&extensible(SUBTYPE_IEEE_FLOAT, 32, 2, 0x1 | 0x4)),
+            FormatProblem::ChannelMask
+        );
+        assert_eq!(
+            problem(&extensible(SUBTYPE_IEEE_FLOAT, 32, 2, 0x2 | 0x4)),
+            FormatProblem::ChannelMask
+        );
+        assert_eq!(
+            problem(&extensible(SUBTYPE_IEEE_FLOAT, 32, 4, 0x30)),
+            FormatProblem::ChannelMask
+        );
+        classify_render_format(&extensible(SUBTYPE_IEEE_FLOAT, 32, 4, 0x33)).unwrap();
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn endpoint_matching() {
+        let all = names(&[
+            "Speakers (USB DAC)",
+            "Speakers (Realtek(R) Audio)",
+            "Headphones (USB DAC)",
+            "dac",
+        ]);
+        // Exact, case-insensitive, beats substrings.
+        assert_eq!(match_endpoint("render", "DAC", &all), Ok(3));
+        assert_eq!(match_endpoint("render", "speakers (usb dac)", &all), Ok(0));
+        // Unique substring.
+        assert_eq!(match_endpoint("render", "realtek", &all), Ok(1));
+        assert_eq!(match_endpoint("render", "HEADPHONES", &all), Ok(2));
+
+        // Ambiguous substring: both names in the error, and every endpoint.
+        let e = match_endpoint("render", "usb", &all).unwrap_err();
+        assert_eq!(
+            e.ambiguous,
+            names(&["Speakers (USB DAC)", "Headphones (USB DAC)"])
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("\"usb\" matches 2 active render endpoints"),
+            "{text}"
+        );
+        assert!(text.contains("\"Speakers (Realtek(R) Audio)\""), "{text}");
+
+        // Ambiguous exact (two identical devices).
+        let twins = names(&["DAC", "dac"]);
+        assert!(match_endpoint("render", "Dac", &twins).is_err());
+
+        // No match: the error lists the active endpoints.
+        let e = match_endpoint("render", "nothing", &all).unwrap_err();
+        assert!(e.ambiguous.is_empty());
+        let text = e.to_string();
+        assert!(
+            text.starts_with("no active render endpoint matches \"nothing\""),
+            "{text}"
+        );
+        for n in &all {
+            assert!(text.contains(&format!("{n:?}")), "{text}");
+        }
+
+        // No endpoints at all.
+        let e = match_endpoint("render", "x", &[]).unwrap_err();
+        assert!(
+            e.to_string()
+                .ends_with("there are no active render endpoints"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn default_endpoint_error_text() {
+        let e = EndpointError {
+            direction: "render",
+            request: DEFAULT_DEVICE.to_owned(),
+            ambiguous: Vec::new(),
+            available: names(&["A"]),
+        };
+        assert_eq!(
+            e.to_string(),
+            "there is no default render endpoint; active render endpoints: \"A\""
+        );
+    }
+
+    #[test]
+    fn period_arithmetic() {
+        assert_eq!(hns_to_frames(100_000, 48_000), 480);
+        assert_eq!(hns_to_frames(70_000, 48_000), 336);
+        assert_eq!(hns_to_frames(101_587, 44_100), 448);
+        assert_eq!(hns_to_frames(-5, 48_000), 0);
+        assert_eq!(wait_timeout_ms(336, 48_000), 14);
+        assert_eq!(wait_timeout_ms(480, 48_000), 20);
+        assert_eq!(wait_timeout_ms(441, 44_100), 20);
+        assert_eq!(wait_timeout_ms(1, 192_000), 1);
+        assert_eq!(wait_timeout_ms(480, 0), 1);
+    }
+
+    #[test]
+    fn os_error_text() {
+        let e = OsError {
+            call: "IAudioClient::GetCurrentPadding",
+            code: 0x8889_0004_u32 as i32,
+        };
+        assert_eq!(
+            e.to_string(),
+            "IAudioClient::GetCurrentPadding failed: HRESULT 0x88890004 \
+             (AUDCLNT_E_DEVICE_INVALIDATED)"
+        );
+        let e = OsError {
+            call: "X",
+            code: 0x8000_FFFF_u32 as i32,
+        };
+        assert_eq!(e.to_string(), "X failed: HRESULT 0x8000FFFF");
+        assert!(
+            InitPath::Locked {
+                min: 336,
+                current: 480
+            }
+            .to_string()
+            .contains("PERIODICITY_LOCKED")
+        );
+    }
+
+    /// One scripted device step.
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// The wait returns (signalled or not), then `GetCurrentPadding`
+        /// returns this.
+        Wake { signalled: bool, padding: u32 },
+        /// The wait fails.
+        WaitError,
+        /// The wait succeeds and the padding call fails.
+        PaddingError,
+        /// The wait and padding succeed and the buffer write fails.
+        WriteError { padding: u32 },
+    }
+
+    /// A fake render endpoint: scripted steps, a preallocated buffer.
+    struct Fake {
+        steps: VecDeque<Step>,
+        channels: usize,
+        buffer: Vec<f32>,
+        /// Padding to report for the current step.
+        padding: Result<u32, ()>,
+        write_fails: bool,
+        waits: usize,
+        writes: usize,
+        last_written: u32,
+        /// Sets this flag on the given wait (1-based), to stop the loop.
+        stop_after: Option<(usize, &'static AtomicBool)>,
+    }
+
+    const CH: usize = 2;
+    const BUFFER: u32 = 738;
+
+    impl Fake {
+        fn new(steps: &[Step]) -> Self {
+            Self {
+                steps: steps.iter().copied().collect(),
+                channels: CH,
+                buffer: vec![f32::NAN; BUFFER as usize * CH],
+                padding: Ok(0),
+                write_fails: false,
+                waits: 0,
+                writes: 0,
+                last_written: 0,
+                stop_after: None,
+            }
+        }
+    }
+
+    impl RenderDevice for Fake {
+        type Error = OsError;
+
+        fn wait(&mut self, timeout_ms: u32) -> Result<bool, OsError> {
+            assert_eq!(timeout_ms, 14);
+            self.waits += 1;
+            if let Some((n, flag)) = self.stop_after
+                && self.waits >= n
+            {
+                flag.store(true, Ordering::Release);
+            }
+            let err = |call| OsError { call, code: -1 };
+            match self.steps.pop_front().expect("script ran out") {
+                Step::Wake { signalled, padding } => {
+                    self.padding = Ok(padding);
+                    self.write_fails = false;
+                    Ok(signalled)
+                }
+                Step::WaitError => Err(err("wait")),
+                Step::PaddingError => {
+                    self.padding = Err(());
+                    Ok(true)
+                }
+                Step::WriteError { padding } => {
+                    self.padding = Ok(padding);
+                    self.write_fails = true;
+                    Ok(true)
+                }
+            }
+        }
+
+        fn padding(&mut self) -> Result<u32, OsError> {
+            self.padding.map_err(|()| OsError {
+                call: "padding",
+                code: -2,
+            })
+        }
+
+        fn write(&mut self, frames: u32, fill: &mut dyn FnMut(&mut [f32])) -> Result<(), OsError> {
+            assert!(frames > 0, "write of 0 frames");
+            if self.write_fails {
+                return Err(OsError {
+                    call: "write",
+                    code: -3,
+                });
+            }
+            let n = frames as usize * self.channels;
+            fill(&mut self.buffer[..n]);
+            self.writes += 1;
+            self.last_written = frames;
+            Ok(())
+        }
+    }
+
+    const PARAMS: LoopParams = LoopParams {
+        buffer_frames: BUFFER,
+        timeout_ms: 14,
+    };
+
+    /// The callback's record, preallocated so the callback never allocates.
+    struct Record {
+        calls: usize,
+        lens: [usize; 16],
+        times: [u64; 16],
+    }
+
+    fn record() -> Record {
+        Record {
+            calls: 0,
+            lens: [0; 16],
+            times: [0; 16],
+        }
+    }
+
+    #[test]
+    fn normal_wakes_top_the_buffer_up_without_allocating() {
+        let mut dev = Fake::new(&[
+            Step::Wake {
+                signalled: true,
+                padding: 402,
+            },
+            Step::Wake {
+                signalled: true,
+                padding: 400,
+            },
+            Step::Wake {
+                signalled: true,
+                padding: 0,
+            },
+        ]);
+        let mut rec = record();
+        let mut clock = 1_000u64;
+        let mut now = || {
+            clock += 7_000_000;
+            clock
+        };
+        let mut cb = |out: &mut [f32], info: &BlockInfo| {
+            out.fill(0.25);
+            if let (Some(l), Some(t)) = (rec.lens.get_mut(rec.calls), rec.times.get_mut(rec.calls))
+            {
+                *l = out.len();
+                *t = info.timestamp_ns;
+            }
+            rec.calls += 1;
+        };
+        let wakes = assert_no_alloc(|| {
+            [
+                render_wake(&mut dev, PARAMS, &mut now, &mut cb),
+                render_wake(&mut dev, PARAMS, &mut now, &mut cb),
+                render_wake(&mut dev, PARAMS, &mut now, &mut cb),
+            ]
+        });
+        assert_eq!(
+            wakes.map(Result::unwrap),
+            [
+                Wake {
+                    timed_out: false,
+                    frames: 336
+                },
+                Wake {
+                    timed_out: false,
+                    frames: 338
+                },
+                Wake {
+                    timed_out: false,
+                    frames: BUFFER
+                },
+            ]
+        );
+        assert_eq!(rec.calls, 3);
+        assert_eq!(rec.lens[..3], [336 * CH, 338 * CH, BUFFER as usize * CH]);
+        // The time is read once per wake, right after the wait.
+        assert_eq!(rec.times[..3], [7_001_000, 14_001_000, 21_001_000]);
+        assert!(dev.buffer.iter().all(|&s| s == 0.25));
+    }
+
+    #[test]
+    fn timeout_is_not_an_error_and_zero_space_skips_the_callback() {
+        let mut dev = Fake::new(&[
+            Step::Wake {
+                signalled: false,
+                padding: 700,
+            },
+            Step::Wake {
+                signalled: true,
+                padding: BUFFER,
+            },
+            Step::Wake {
+                signalled: false,
+                padding: BUFFER + 5,
+            },
+        ]);
+        let mut calls = 0usize;
+        let mut cb = |out: &mut [f32], _: &BlockInfo| {
+            assert!(!out.is_empty());
+            out.fill(0.0);
+            calls += 1;
+        };
+        let mut now = || 5u64;
+        let w = assert_no_alloc(|| {
+            [
+                render_wake(&mut dev, PARAMS, &mut now, &mut cb),
+                render_wake(&mut dev, PARAMS, &mut now, &mut cb),
+                render_wake(&mut dev, PARAMS, &mut now, &mut cb),
+            ]
+        })
+        .map(Result::unwrap);
+        assert_eq!(
+            w,
+            [
+                Wake {
+                    timed_out: true,
+                    frames: 38
+                },
+                Wake {
+                    timed_out: false,
+                    frames: 0
+                },
+                Wake {
+                    timed_out: true,
+                    frames: 0
+                },
+            ]
+        );
+        assert_eq!(calls, 1, "no callback without space");
+        assert_eq!(dev.writes, 1);
+        assert_eq!(dev.last_written, 38);
+    }
+
+    /// Runs the loop over `steps` (each ends in an error) and checks the
+    /// fault flag, the error and that no callback ran after it.
+    fn run_to_error(steps: &[Step], call: &str) {
+        let mut dev = Fake::new(steps);
+        let stop = AtomicBool::new(false);
+        let fault = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let mut cb = |out: &mut [f32], _: &BlockInfo| {
+            out.fill(0.0);
+            calls += 1;
+        };
+        let callback: &mut (dyn FnMut(&mut [f32], &BlockInfo) + Send) = &mut cb;
+        let r =
+            assert_no_alloc(|| run_render_loop(&mut dev, PARAMS, &stop, &fault, || 1, callback));
+        assert_eq!(r.unwrap_err().call, call);
+        assert!(fault.load(Ordering::Acquire), "fault flag set");
+        assert!(dev.steps.is_empty(), "the loop exited at the error");
+        // The callback is still ours (borrowed, handed back).
+        cb(&mut [0.0; 2], &BlockInfo::new(0));
+        // One normal wake before the error rendered once; nothing after
+        // (plus the call just above).
+        assert_eq!(calls, steps.len());
+    }
+
+    #[test]
+    fn device_error_sets_the_fault_flag_and_ends_the_loop() {
+        let ok = Step::Wake {
+            signalled: true,
+            padding: 400,
+        };
+        run_to_error(&[ok, Step::WaitError], "wait");
+        run_to_error(&[ok, Step::PaddingError], "padding");
+        run_to_error(&[ok, Step::WriteError { padding: 10 }], "write");
+    }
+
+    #[test]
+    fn stop_flag_ends_the_loop_without_a_fault() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let ok = Step::Wake {
+            signalled: true,
+            padding: 400,
+        };
+        let mut dev = Fake::new(&[ok, ok, ok, ok]);
+        dev.stop_after = Some((3, &STOP));
+        let fault = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let mut cb = |out: &mut [f32], _: &BlockInfo| {
+            out.fill(0.0);
+            calls += 1;
+        };
+        let r = assert_no_alloc(|| run_render_loop(&mut dev, PARAMS, &STOP, &fault, || 1, &mut cb));
+        assert!(r.is_ok());
+        assert!(!fault.load(Ordering::Acquire));
+        // The wake that saw the stop request still completes; then the
+        // loop checks the flag and exits.
+        assert_eq!(dev.waits, 3);
+        assert_eq!(calls, 3);
+
+        // A stop requested before the loop starts: no wait at all.
+        let mut dev = Fake::new(&[]);
+        let mut silent = |out: &mut [f32], _: &BlockInfo| out.fill(0.0);
+        let r = run_render_loop(&mut dev, PARAMS, &STOP, &fault, || 1, &mut silent);
+        assert!(r.is_ok());
+        assert_eq!(dev.waits, 0);
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use lanmixer_testkit::no_alloc::assert_no_alloc;
+    use std::collections::VecDeque;
+
+    fn ext_float(channels: u16, mask: u32, rate: u32) -> RawFormat {
+        RawFormat {
+            tag: WAVE_FORMAT_EXTENSIBLE,
+            channels,
+            rate,
+            bits: 32,
+            block_align: 4 * channels,
+            cb_size: EXTENSIBLE_CB_SIZE,
+            ext: Some(Extensible {
+                valid_bits: 32,
+                channel_mask: mask,
+                sub_format: SUBTYPE_IEEE_FLOAT,
+            }),
+        }
+    }
+
+    const MASK_5_1_BACK: u32 = 0x3F; // FL FR FC LFE BL BR
+    const MASK_5_1_SIDE: u32 = 0x60F; // FL FR FC LFE SL SR
+    const MASK_7_1: u32 = 0x63F; // FL FR FC LFE BL BR SL SR
+
+    /// Collects every block into preallocated storage (no allocation in the
+    /// callback).
+    struct Sink {
+        samples: Vec<f32>,
+        len: usize,
+        calls: usize,
+        lens: [usize; 16],
+        times: [u64; 16],
+    }
+
+    impl Sink {
+        fn new() -> Self {
+            Self {
+                samples: vec![f32::NAN; 1 << 16],
+                len: 0,
+                calls: 0,
+                lens: [0; 16],
+                times: [0; 16],
+            }
+        }
+
+        fn push(&mut self, block: &[f32], info: &BlockInfo) {
+            assert!(!block.is_empty(), "empty block");
+            if let Some(dst) = self.samples.get_mut(self.len..self.len + block.len()) {
+                dst.copy_from_slice(block);
+            }
+            self.len += block.len();
+            if let (Some(l), Some(t)) = (
+                self.lens.get_mut(self.calls),
+                self.times.get_mut(self.calls),
+            ) {
+                *l = block.len();
+                *t = info.timestamp_ns;
+            }
+            self.calls += 1;
+        }
+
+        fn got(&self) -> &[f32] {
+            &self.samples[..self.len]
+        }
+    }
+
+    fn deliver_one(conv: &mut Converter, packet: &Packet<'_>, sink: &mut Sink) {
+        let info = BlockInfo::new(42);
+        let mut cb = |b: &[f32], i: &BlockInfo| sink.push(b, i);
+        assert_no_alloc(|| conv.deliver(packet, &info, &mut cb));
+    }
+
+    #[test]
+    fn capture_format_rule() {
+        let (f, d) = classify_capture_format(&ext_float(2, 0x3, 48_000)).unwrap();
+        assert_eq!(
+            f,
+            StreamFormat {
+                sample_rate: 48_000,
+                channels: 2
+            }
+        );
+        assert_eq!(d, Downmix::PassThrough { channels: 2 });
+        let (f, _) = classify_capture_format(&ext_float(1, 0x4, 44_100)).unwrap();
+        assert_eq!(f.channels, 1);
+        let (f, d) = classify_capture_format(&ext_float(6, MASK_5_1_BACK, 96_000)).unwrap();
+        assert_eq!(f.channels, 2);
+        assert_eq!(d.in_channels(), 6);
+        // A 2-channel mask without FL/FR is still accepted (pass-through).
+        classify_capture_format(&ext_float(2, 0x5, 48_000)).unwrap();
+
+        // Rate outside SPEC §4.C.
+        let e = classify_capture_format(&ext_float(2, 0x3, 32_000)).unwrap_err();
+        assert_eq!(e.problem, CaptureFormatProblem::Rate);
+        let text = e.to_string();
+        assert!(text.contains("32000 Hz"), "{text}");
+        assert!(text.contains("SPEC §4.C"), "{text}");
+
+        // Integer PCM: refused, naming the format.
+        let mut pcm = ext_float(2, 0x3, 48_000);
+        pcm.bits = 16;
+        pcm.block_align = 4;
+        if let Some(x) = pcm.ext.as_mut() {
+            x.sub_format = SUBTYPE_PCM;
+            x.valid_bits = 16;
+        }
+        let e = classify_capture_format(&pcm).unwrap_err();
+        assert_eq!(
+            e.problem,
+            CaptureFormatProblem::Format(FormatProblem::IntegerPcm)
+        );
+        assert!(e.to_string().contains("16-bit integer PCM"), "{e}");
+        assert!(e.to_string().contains("loopback mix format"), "{e}");
+    }
+
+    #[test]
+    fn downmix_stereo_pass_through_and_mono() {
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 480);
+        let data = [0.1f32, -0.2, 0.3, -0.4, 0.5, -0.6];
+        let mut sink = Sink::new();
+        let p = Packet {
+            frames: 3,
+            discontinuity: false,
+            data: Some(&data),
+        };
+        deliver_one(&mut conv, &p, &mut sink);
+        assert_eq!(sink.got(), data);
+        assert_eq!(sink.calls, 1);
+
+        let mut conv = Converter::new(Downmix::new(1, 0), 480);
+        let mono = [0.25f32, 0.5, -1.0];
+        let mut sink = Sink::new();
+        deliver_one(
+            &mut conv,
+            &Packet {
+                frames: 3,
+                discontinuity: false,
+                data: Some(&mono),
+            },
+            &mut sink,
+        );
+        assert_eq!(sink.got(), mono);
+    }
+
+    /// One frame with channel `i` = `vals[i]`, downmixed.
+    fn downmix_frame(channels: u16, mask: u32, vals: &[f32]) -> [f32; 2] {
+        let mut conv = Converter::new(Downmix::new(channels, mask), 16);
+        let mut sink = Sink::new();
+        deliver_one(
+            &mut conv,
+            &Packet {
+                frames: 1,
+                discontinuity: false,
+                data: Some(vals),
+            },
+            &mut sink,
+        );
+        assert_eq!(sink.calls, 1);
+        [sink.got()[0], sink.got()[1]]
+    }
+
+    fn close(a: [f32; 2], b: [f32; 2]) {
+        assert!(
+            (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6,
+            "{a:?} != {b:?}"
+        );
+    }
+
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+    #[test]
+    fn downmix_5_1_back() {
+        // FL FR FC LFE BL BR
+        let v = [1.0, 2.0, 4.0, 100.0, 8.0, 16.0];
+        close(
+            downmix_frame(6, MASK_5_1_BACK, &v),
+            [1.0 + K * 4.0 + K * 8.0, 2.0 + K * 4.0 + K * 16.0],
+        );
+    }
+
+    #[test]
+    fn downmix_5_1_side() {
+        // FL FR FC LFE SL SR
+        let v = [1.0, 2.0, 4.0, 100.0, 8.0, 16.0];
+        close(
+            downmix_frame(6, MASK_5_1_SIDE, &v),
+            [1.0 + K * 4.0 + K * 8.0, 2.0 + K * 4.0 + K * 16.0],
+        );
+    }
+
+    #[test]
+    fn downmix_7_1() {
+        // FL FR FC LFE BL BR SL SR; no normalization (values above 1 stay).
+        let v = [1.0, 2.0, 4.0, 100.0, 8.0, 16.0, 32.0, 64.0];
+        close(
+            downmix_frame(8, MASK_7_1, &v),
+            [
+                1.0 + K * 4.0 + K * 8.0 + K * 32.0,
+                2.0 + K * 4.0 + K * 16.0 + K * 64.0,
+            ],
+        );
+    }
+
+    #[test]
+    fn downmix_without_a_mask_takes_channels_0_and_1() {
+        let v = [1.0, 2.0, 4.0, 8.0];
+        close(downmix_frame(4, 0, &v), [1.0, 2.0]);
+        // Channels beyond the mask's bits are dropped too.
+        let v = [1.0, 2.0, 4.0, 8.0];
+        close(downmix_frame(4, 0x3, &v), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn downmix_drops_speakers_outside_the_spec_formula() {
+        // 6.1 (FL FR FC LFE BL BR BC, mask 0x13F): BC is outside the SPEC
+        // §4.C formula and is dropped like LFE.
+        let v = [1.0, 2.0, 4.0, 100.0, 8.0, 16.0, 50.0];
+        close(
+            downmix_frame(7, 0x13F, &v),
+            [1.0 + K * 4.0 + K * 8.0, 2.0 + K * 4.0 + K * 16.0],
+        );
+    }
+
+    #[test]
+    fn silent_packet_gives_zeros_without_reading_data() {
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 480);
+        let mut sink = Sink::new();
+        let p = Packet {
+            frames: 480,
+            discontinuity: false,
+            data: None,
+        };
+        deliver_one(&mut conv, &p, &mut sink);
+        assert_eq!(sink.calls, 1);
+        assert_eq!(sink.len, 960);
+        assert!(sink.got().iter().all(|&s| s == 0.0));
+
+        // Downmix: zeros in stereo.
+        let mut conv = Converter::new(Downmix::new(6, MASK_5_1_BACK), 480);
+        let mut sink = Sink::new();
+        deliver_one(&mut conv, &p, &mut sink);
+        assert_eq!(sink.len, 960);
+        assert!(sink.got().iter().all(|&s| s == 0.0));
+
+        // Zero frames: no call.
+        let mut sink = Sink::new();
+        let empty = Packet {
+            frames: 0,
+            discontinuity: false,
+            data: None,
+        };
+        deliver_one(&mut conv, &empty, &mut sink);
+        let none: [f32; 0] = [];
+        let empty_data = Packet {
+            frames: 0,
+            discontinuity: false,
+            data: Some(&none),
+        };
+        deliver_one(&mut conv, &empty_data, &mut sink);
+        assert_eq!(sink.calls, 0);
+    }
+
+    #[test]
+    fn short_and_long_packets() {
+        // Short: one frame.
+        let mut conv = Converter::new(Downmix::new(6, MASK_5_1_BACK), 4);
+        let mut sink = Sink::new();
+        let one = [1.0f32, 1.0, 0.0, 0.0, 0.0, 0.0];
+        deliver_one(
+            &mut conv,
+            &Packet {
+                frames: 1,
+                discontinuity: false,
+                data: Some(&one),
+            },
+            &mut sink,
+        );
+        assert_eq!(sink.got(), [1.0, 1.0]);
+
+        // Long: 10 frames through a 4-frame scratch: 4 + 4 + 2, in order,
+        // nothing lost.
+        let data: Vec<f32> = (0..60).map(|i| (i / 6) as f32).collect();
+        let mut sink = Sink::new();
+        deliver_one(
+            &mut conv,
+            &Packet {
+                frames: 10,
+                discontinuity: false,
+                data: Some(&data),
+            },
+            &mut sink,
+        );
+        assert_eq!(sink.calls, 3);
+        assert_eq!(sink.lens[..3], [8, 8, 4]);
+        let lefts: Vec<f32> = sink.got().as_chunks::<2>().0.iter().map(|f| f[0]).collect();
+        for (i, l) in lefts.iter().enumerate() {
+            let x = i as f32;
+            assert!((l - (x + 2.0 * K * x)).abs() < 1e-4, "frame {i}: {l}");
+        }
+        // Long silent packet: 4 + 4 + 2 frames of zeros.
+        let mut sink = Sink::new();
+        deliver_one(
+            &mut conv,
+            &Packet {
+                frames: 10,
+                discontinuity: false,
+                data: None,
+            },
+            &mut sink,
+        );
+        assert_eq!(sink.lens[..3], [8, 8, 4]);
+        // Pass-through of a long packet is one call (no copy).
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 4);
+        let data = [0.5f32; 20];
+        let mut sink = Sink::new();
+        deliver_one(
+            &mut conv,
+            &Packet {
+                frames: 10,
+                discontinuity: false,
+                data: Some(&data),
+            },
+            &mut sink,
+        );
+        assert_eq!(sink.calls, 1);
+        assert_eq!(sink.len, 20);
+        // A trailing partial frame is not delivered.
+        let odd = [0.5f32; 5];
+        let mut sink = Sink::new();
+        deliver_one(
+            &mut conv,
+            &Packet {
+                frames: 3,
+                discontinuity: false,
+                data: Some(&odd),
+            },
+            &mut sink,
+        );
+        assert_eq!(sink.len, 4);
+    }
+
+    // ---- the capture loop against a fake device ----
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// The wait is signalled and these packets are queued: (frames,
+        /// silent, discontinuity).
+        Packets(&'static [(u32, bool, bool)]),
+        /// The wait times out (packets may be queued; none must be read).
+        Timeout,
+        WaitError,
+        SizeError,
+        ReadError,
+    }
+
+    struct Fake {
+        steps: VecDeque<Step>,
+        queue: VecDeque<(u32, bool, bool)>,
+        data: Vec<f32>,
+        fail_size: bool,
+        fail_read: bool,
+        waits: usize,
+        reads: usize,
+        stop_after: Option<(usize, &'static AtomicBool)>,
+    }
+
+    impl Fake {
+        fn new(steps: &[Step]) -> Self {
+            Self {
+                steps: steps.iter().copied().collect(),
+                queue: VecDeque::with_capacity(64),
+                data: (0..4096).map(|i| i as f32).collect(),
+                fail_size: false,
+                fail_read: false,
+                waits: 0,
+                reads: 0,
+                stop_after: None,
+            }
+        }
+    }
+
+    fn err(call: &'static str) -> OsError {
+        OsError { call, code: -1 }
+    }
+
+    impl CaptureDevice for Fake {
+        type Error = OsError;
+
+        fn wait(&mut self, timeout_ms: u32) -> Result<bool, OsError> {
+            assert_eq!(timeout_ms, 20);
+            self.waits += 1;
+            if let Some((n, flag)) = self.stop_after
+                && self.waits >= n
+            {
+                flag.store(true, Ordering::Release);
+            }
+            match self.steps.pop_front().expect("script ran out") {
+                Step::Packets(p) => {
+                    self.queue.extend(p.iter().copied());
+                    Ok(true)
+                }
+                Step::Timeout => {
+                    self.queue.push_back((480, false, false));
+                    Ok(false)
+                }
+                Step::WaitError => Err(err("wait")),
+                Step::SizeError => {
+                    self.fail_size = true;
+                    Ok(true)
+                }
+                Step::ReadError => {
+                    self.queue.push_back((480, false, false));
+                    self.fail_read = true;
+                    Ok(true)
+                }
+            }
+        }
+
+        fn next_packet_frames(&mut self) -> Result<u32, OsError> {
+            if self.fail_size {
+                return Err(err("size"));
+            }
+            Ok(self.queue.front().map_or(0, |p| p.0))
+        }
+
+        fn read(&mut self, f: &mut dyn FnMut(Packet<'_>)) -> Result<(), OsError> {
+            if self.fail_read {
+                return Err(err("read"));
+            }
+            let (frames, silent, discontinuity) = self.queue.pop_front().expect("no packet");
+            self.reads += 1;
+            let data = if silent {
+                None
+            } else {
+                Some(&self.data[..frames as usize * 2])
+            };
+            f(Packet {
+                frames,
+                discontinuity,
+                data,
+            });
+            Ok(())
+        }
+    }
+
+    const TIMEOUT: u32 = 20;
+
+    #[test]
+    fn steady_and_multi_packet_wakes() {
+        let mut dev = Fake::new(&[
+            Step::Packets(&[(480, false, true)]),
+            Step::Packets(&[(480, false, false)]),
+            Step::Packets(&[(480, false, false), (336, true, false), (100, false, false)]),
+            Step::Packets(&[]),
+        ]);
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 2048);
+        let disc = AtomicU64::new(0);
+        let mut sink = Sink::new();
+        let mut clock = 0u64;
+        let mut now = || {
+            clock += 10_000_000;
+            clock
+        };
+        let mut cb = |b: &[f32], i: &BlockInfo| sink.push(b, i);
+        let wakes = assert_no_alloc(|| {
+            [
+                capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb),
+                capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb),
+                capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb),
+                capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb),
+            ]
+        })
+        .map(Result::unwrap);
+        assert_eq!(
+            wakes.map(|w| (w.timed_out, w.packets, w.frames)),
+            [
+                (false, 1, 480),
+                (false, 1, 480),
+                (false, 3, 916),
+                (false, 0, 0)
+            ]
+        );
+        assert_eq!(sink.calls, 5, "one callback per packet");
+        assert_eq!(sink.lens[..5], [960, 960, 960, 672, 200]);
+        // One timestamp per wake, shared by its packets.
+        assert_eq!(
+            sink.times[..5],
+            [10_000_000, 20_000_000, 30_000_000, 30_000_000, 30_000_000]
+        );
+        // The discontinuity is counted; the data is delivered normally
+        // (no gap, no reset: the frame count is unchanged).
+        assert_eq!(disc.load(Ordering::Relaxed), 1);
+        // The silent packet arrived as zeros.
+        let silent = &sink.got()[2880..2880 + 672];
+        assert!(silent.iter().all(|&s| s == 0.0));
+        assert_eq!(sink.got()[0..4], [0.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_wake_drains_at_most_max_packets_and_the_next_wake_takes_the_rest() {
+        static MANY: [(u32, bool, bool); 300] = [(1, false, false); 300];
+        let mut dev = Fake::new(&[Step::Packets(&MANY), Step::Packets(&[])]);
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 2048);
+        let disc = AtomicU64::new(0);
+        let mut calls = 0u32;
+        let mut cb = |_: &[f32], _: &BlockInfo| calls += 1;
+        let mut now = || 1u64;
+        let w = capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb).unwrap();
+        assert_eq!(u64::from(w.packets), u64::from(MAX_PACKETS_PER_WAKE));
+        assert_eq!(w.frames, u64::from(MAX_PACKETS_PER_WAKE));
+        let w = capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb).unwrap();
+        assert_eq!((w.packets, w.frames), (300 - MAX_PACKETS_PER_WAKE, 44));
+        assert_eq!(calls, 300, "nothing lost, nothing duplicated");
+    }
+
+    #[test]
+    fn timeout_sends_nothing() {
+        let mut dev = Fake::new(&[Step::Timeout, Step::Packets(&[])]);
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 2048);
+        let disc = AtomicU64::new(0);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let mut cb = |_: &[f32], _: &BlockInfo| {
+            calls.fetch_add(1, Ordering::Relaxed);
+        };
+        let mut now = || 1u64;
+        let w = assert_no_alloc(|| {
+            capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb)
+        })
+        .unwrap();
+        assert!(w.timed_out);
+        assert_eq!((w.packets, w.frames), (0, 0));
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "no callback on a timeout");
+        assert_eq!(dev.reads, 0, "nothing read on a timeout");
+        // The packet queued meanwhile is read at the next signalled wake.
+        let w = capture_wake(&mut dev, TIMEOUT, &mut now, &mut conv, &disc, &mut cb).unwrap();
+        assert_eq!((w.timed_out, w.packets), (false, 1));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    fn run_to_error(steps: &[Step], call: &str, expected_calls: usize) {
+        let mut dev = Fake::new(steps);
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 2048);
+        let stop = AtomicBool::new(false);
+        let fault = AtomicBool::new(false);
+        let disc = AtomicU64::new(0);
+        let mut calls = 0usize;
+        let mut cb = |_: &[f32], _: &BlockInfo| calls += 1;
+        let callback: &mut (dyn FnMut(&[f32], &BlockInfo) + Send) = &mut cb;
+        let r = assert_no_alloc(|| {
+            run_capture_loop(
+                &mut dev,
+                TIMEOUT,
+                &stop,
+                &fault,
+                &disc,
+                || 1,
+                &mut conv,
+                callback,
+            )
+        });
+        assert_eq!(r.unwrap_err().call, call);
+        assert!(fault.load(Ordering::Acquire), "fault flag set");
+        assert!(dev.steps.is_empty(), "the loop exited at the error");
+        // The callback is handed back (still usable by the caller).
+        cb(&[0.0, 0.0], &BlockInfo::new(0));
+        assert_eq!(calls, expected_calls + 1);
+    }
+
+    #[test]
+    fn device_error_sets_the_fault_flag_and_ends_the_loop() {
+        let ok = Step::Packets(&[(480, false, false)]);
+        run_to_error(&[ok, Step::WaitError], "wait", 1);
+        run_to_error(&[ok, Step::SizeError], "size", 1);
+        run_to_error(&[ok, Step::ReadError], "read", 1);
+    }
+
+    #[test]
+    fn stop_flag_ends_the_loop_without_a_fault() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let ok = Step::Packets(&[(480, false, false)]);
+        let mut dev = Fake::new(&[ok, Step::Timeout, ok, ok, ok]);
+        dev.stop_after = Some((4, &STOP));
+        let mut conv = Converter::new(Downmix::new(2, 0x3), 2048);
+        let fault = AtomicBool::new(false);
+        let disc = AtomicU64::new(0);
+        let mut calls = 0usize;
+        let mut cb = |_: &[f32], _: &BlockInfo| calls += 1;
+        let r = assert_no_alloc(|| {
+            run_capture_loop(
+                &mut dev,
+                TIMEOUT,
+                &STOP,
+                &fault,
+                &disc,
+                || 1,
+                &mut conv,
+                &mut cb,
+            )
+        });
+        assert!(r.is_ok());
+        assert!(!fault.load(Ordering::Acquire));
+        assert_eq!(dev.waits, 4);
+        // Wakes 1, 3 and 4 delivered (3 also drains the packet queued
+        // during the timeout); the wake that saw the stop completes.
+        assert_eq!(calls, 4);
+        assert_eq!(dev.steps.len(), 1);
+    }
+}

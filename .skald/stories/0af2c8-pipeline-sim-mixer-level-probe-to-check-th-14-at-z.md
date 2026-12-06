@@ -2,10 +2,10 @@
 title: "Pipeline sim: Mixer level probe to check TH-14 at zeroed-history frames"
 status: "backlog"
 rank: 160
-tags: ["epic:m1-foundation", "model:opus", "release:0.2.0"]
+tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T12:32:51Z"
-updated_at: "2026-12-02T20:49:33Z"
+updated_at: "2026-12-04T15:56:25Z"
 ---
 ## Requirements
 

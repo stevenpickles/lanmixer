@@ -13,10 +13,14 @@
 //!   report-only long-outage probe.
 //! * Manual start-up sweeps (400 seeds; render start offsets): the
 //!   `clock_sim_startup` target (story 139eac), outside this CI job.
+//! * Hold runs (story c11f29, `holds.rs`): seed 1 of each run at +21 and
+//!   −21 ppm in the default run; seeds 1 to 20 in the full set
+//!   (`full_holds`).
 //!
 //! Each run's seed is `seed ^ FNV-1a(scenario name)`. Results are printed
 //! as fixed-width tables under `--nocapture`.
 
+mod holds;
 mod report;
 mod rng;
 mod scenarios;
@@ -50,6 +54,73 @@ fn events(e: EventRun, seeds: &[u64], parallel: bool) -> Vec<RunResult> {
         .map(|&s| scenarios::event_config(e, s))
         .collect();
     run_all(&cfgs, parallel, |cfg| check_event(e, &sim::run(cfg)))
+}
+
+fn holds_runs(run: holds::HoldRun, seeds: &[u64], parallel: bool) -> Vec<RunResult> {
+    let cells: Vec<(f64, u64)> = holds::DRIFTS
+        .iter()
+        .flat_map(|&d| seeds.iter().map(move |&s| (d, s)))
+        .collect();
+    run_all(&cells, parallel, |&(d, s)| holds::run_hold(run, d, s))
+}
+
+fn holds_test(run: holds::HoldRun) {
+    let rs = holds_runs(run, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    report::event_table(run.name(), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+#[test]
+fn holds_a_trace() {
+    holds_test(holds::HoldRun::ATrace);
+}
+
+#[test]
+fn holds_then_quiet() {
+    holds_test(holds::HoldRun::Quiet);
+}
+
+#[test]
+fn holds_random() {
+    holds_test(holds::HoldRun::Random);
+}
+
+#[test]
+fn holds_reconnect() {
+    holds_test(holds::HoldRun::Reconnect);
+}
+
+#[test]
+fn holds_capped() {
+    holds_test(holds::HoldRun::Capped);
+}
+
+#[test]
+fn holds_capped_below_the_floor() {
+    holds_test(holds::HoldRun::CappedLow);
+}
+
+/// Full hold set: 20 seeds × 2 drifts × the six hold runs.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_holds() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(holds::HoldRun, Vec<RunResult>)> = holds::HoldRun::ALL
+        .iter()
+        .map(|&r| (r, holds_runs(r, &seeds, true)))
+        .collect();
+    let mut out = String::new();
+    for (r, rs) in &all {
+        report::event_table(r.name(), rs, &mut out);
+    }
+    let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
 }
 
 /// Panics with the failing checks of `results`.

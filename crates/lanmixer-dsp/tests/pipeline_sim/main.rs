@@ -12,7 +12,9 @@
 //!
 //! * Default run (`cargo test`, debug): seed 1 of the loss-free control
 //!   (48 kHz +100 ppm, 480/480), one run of each impairment kind and one
-//!   tone run, plus the determinism check.
+//!   tone run, plus the determinism check, and seed 1 of the c11f29
+//!   "no output gap" run (the "A trace" holds at +21 ppm, 600 s, a
+//!   997 Hz tone).
 //! * Release set (`#[ignore]`, the `pipeline-sim` CI job):
 //!   `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim --
 //!   --ignored --nocapture release_set`: the control over seeds 1 to 3 and
@@ -27,6 +29,9 @@
 //! " impairment")`. Results are printed as fixed-width tables under
 //! `--nocapture`.
 
+#[allow(dead_code)]
+#[path = "../clock_sim/holds.rs"]
+mod holds;
 #[allow(dead_code)]
 #[path = "../clock_sim/report.rs"]
 mod report;
@@ -264,6 +269,23 @@ fn injection_default() {
 #[test]
 fn tones_default() {
     tone_test(&[Drift::Plus100], &[1], false);
+}
+
+/// c11f29: the "A trace" holds at +21 ppm through the real pipeline: no
+/// concealment gap from t = 35 s on, at most one before.
+#[test]
+fn holds_no_output_gap() {
+    let pt = harness::run(&checks::no_gap_cell(1));
+    let r = checks::check_no_gap(&pt);
+    let mut out = String::new();
+    report::event_table(
+        "no output gap (A trace +21ppm, 997 Hz)",
+        std::slice::from_ref(&r),
+        &mut out,
+    );
+    report::failures_and_margins(&[&r], &mut out);
+    println!("{out}");
+    assert_passed(&[&r]);
 }
 
 fn determinism_report() -> String {

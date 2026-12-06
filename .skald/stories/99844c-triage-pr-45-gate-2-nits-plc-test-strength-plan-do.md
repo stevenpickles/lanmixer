@@ -2,10 +2,10 @@
 title: "Triage: PR #45 Gate 2 nits (PLC test strength, plan docs)"
 status: "backlog"
 rank: 10
-tags: ["epic:m1-core", "model:sonnet", "release:0.2.0", "triage"]
+tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-01T19:31:34Z"
-updated_at: "2026-12-02T20:49:37Z"
+updated_at: "2026-12-04T15:56:31Z"
 ---
 ## Requirements
 

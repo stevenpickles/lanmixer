@@ -1,1 +1,717 @@
-//! Windows WASAPI playback backend.
+//! Windows WASAPI playback backend: event-driven shared-mode render (SPEC
+//! §6.1, story 9e27ae).
+//!
+//! [`WasapiPlayback::open`] opens the render endpoint named by
+//! `server.output_device` (`"default"`, or a friendly name: exact, then
+//! unique substring, both case-insensitive) in the device mix format, which
+//! must be 32-bit float (Gate 1 decision D7), and returns it stopped.
+//! [`WasapiPlayback::open_info`] says what was opened, for the log.
+//!
+//! # Threads (decision D3)
+//!
+//! Each stream has one backend thread, `lanmixer-wasapi-render`, that does
+//! all COM work: `CoInitializeEx(MTA)`, every interface created, used and
+//! released, `CoUninitialize` last. Nothing COM crosses threads, so there
+//! is no `unsafe impl Send`. The thread:
+//!
+//! 1. opens the stream (endpoint, the period chain of decision D6,
+//!    `SetEventHandle`, `GetBufferSize`), prefills the whole buffer with
+//!    silence, registers MMCSS "Pro Audio" and sets FTZ/DAZ, then reports
+//!    the [`OpenInfo`] (or the error) to `open`;
+//! 2. waits for `start`'s callback, calls `IAudioClient::Start` and runs
+//!    the render loop;
+//! 3. after the loop: `IAudioClient::Stop`, then releases everything,
+//!    reverts MMCSS and uninitializes COM, and returns the callback to the
+//!    thread that joins it.
+//!
+//! A panic on the thread aborts the process (an abort-on-panic guard).
+//!
+//! # The render loop (decisions D5, OI-3)
+//!
+//! Per wake: a bounded wait on the event (2 × period), `monotonic_ns()`
+//! read at once as the block's [`BlockInfo::timestamp_ns`](crate::BlockInfo::timestamp_ns), then
+//! `GetCurrentPadding`, and the free space (`buffer − padding` frames) is
+//! handed to the callback as one block written directly into the device
+//! buffer (zeroed first), so the buffer is kept full. No space: no
+//! callback. A timeout is not an error (the buffer is still topped up).
+//! Between waits the loop does not allocate, lock or log; the pure loop is
+//! `wasapi_core::run_render_loop`.
+//!
+//! # Stop and faults (decision D4)
+//!
+//! `stop` sets an atomic stop flag, which the loop checks after every wake,
+//! and joins the thread, so it returns within about two periods; no lock
+//! is taken around callbacks. The callback comes back through the join and
+//! is dropped on the thread that called `stop` (or dropped the stream).
+//!
+//! Any failed call in the loop (for example `AUDCLNT_E_DEVICE_INVALIDATED`
+//! on unplug) ends the loop and sets the fault flag, which
+//! [`AudioPlayback::is_faulted`] reads. The owner then calls `stop`, which
+//! returns the error, and reopens. Device-change handling beyond that
+//! (`IMMNotificationClient`) is story 06af49.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use windows::Win32::Foundation::E_POINTER;
+use windows::Win32::Media::Audio::{AUDCLNT_BUFFERFLAGS_SILENT, IAudioRenderClient, eRender};
+
+use crate::wasapi_core::{
+    LoopParams, OsError, RenderDevice, classify_render_format, run_render_loop, wait_timeout_ms,
+};
+use crate::win_common::{
+    AbortOnPanic, ComApartment, Ctx, Event, Mmcss, SharedStream, device_enumerator,
+    init_shared_event, select_endpoint,
+};
+use crate::{
+    AudioError, AudioPlayback, DeviceInfo, PlaybackCallback, StreamFormat, denormals, monotonic_ns,
+};
+
+/// Longest wait in [`WasapiPlayback::open`] for the backend thread to open
+/// the device. A thread that takes longer is left to finish on its own; it
+/// releases everything when it finds `open` gone.
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Name of the backend thread.
+const THREAD_NAME: &str = "lanmixer-wasapi-render";
+
+/// What [`WasapiPlayback::open`] opened, for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OpenInfo {
+    /// The endpoint's friendly name.
+    pub name: String,
+    /// The endpoint ID.
+    pub id: String,
+    /// The endpoint is the default console render endpoint.
+    pub is_default: bool,
+    /// The rate and channel count the callback renders.
+    pub format: StreamFormat,
+    /// The device mix format, described (for example `32-bit float, 48000
+    /// Hz, 2 channels, block align 8 (WAVE_FORMAT_EXTENSIBLE, channel mask
+    /// 0x3)`).
+    pub mix_format: String,
+    /// The initialized period, frames.
+    pub period_frames: u32,
+    /// The device buffer, frames (`GetBufferSize`).
+    pub buffer_frames: u32,
+    /// How the stream was initialized (decision D6).
+    pub init: String,
+    /// MMCSS "Pro Audio" registration of the render thread: `Ok`, or the
+    /// error (not fatal).
+    pub mmcss: Result<(), String>,
+}
+
+/// A WASAPI shared-mode render stream. See the [module docs](self).
+pub struct WasapiPlayback {
+    info: OpenInfo,
+    /// The backend thread's command channel; `None` once started or
+    /// stopped.
+    commands: Option<Sender<Command>>,
+    /// `None` once stopped.
+    thread: Option<JoinHandle<Exit>>,
+    stop: Arc<AtomicBool>,
+    fault: Arc<AtomicBool>,
+    phase: Phase,
+}
+
+impl std::fmt::Debug for WasapiPlayback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WasapiPlayback")
+            .field("info", &self.info)
+            .field("phase", &self.phase)
+            .field("faulted", &self.is_faulted())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Open,
+    Running,
+    Stopped,
+}
+
+/// A command to the backend thread. Dropping the sender without one closes
+/// the stream.
+enum Command {
+    Start {
+        callback: PlaybackCallback,
+        reply: SyncSender<StartReply>,
+    },
+}
+
+/// `Err` hands the callback back so it is dropped on the caller's thread.
+type StartReply = Result<(), (PlaybackCallback, AudioError)>;
+
+/// What the backend thread returns through its join.
+struct Exit {
+    /// The callback, to be dropped by the joining thread.
+    callback: Option<PlaybackCallback>,
+    /// The error that ended the loop, or of `IAudioClient::Stop`.
+    result: Result<(), OsError>,
+}
+
+impl Exit {
+    fn idle() -> Self {
+        Self {
+            callback: None,
+            result: Ok(()),
+        }
+    }
+}
+
+impl WasapiPlayback {
+    /// Opens the render endpoint `device` (`"default"` or a friendly name)
+    /// in shared mode, stopped. Blocks until the backend thread has opened
+    /// it, at most [`OPEN_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// [`AudioError::DeviceNotFound`] (listing the active render
+    /// endpoints), [`AudioError::UnsupportedFormat`] (stating the mix
+    /// format), [`AudioError::Os`] for a failed call, or
+    /// [`AudioError::Io`] when the thread cannot be spawned or the open
+    /// times out.
+    pub fn open(device: &str) -> Result<Self, AudioError> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let fault = Arc::new(AtomicBool::new(false));
+        let (opened_tx, opened_rx) = sync_channel(1);
+        let (commands_tx, commands_rx) = channel();
+        let request = device.to_owned();
+        let (s, f) = (Arc::clone(&stop), Arc::clone(&fault));
+        let thread = std::thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || backend_thread(&request, &opened_tx, &commands_rx, &s, &f))?;
+        match opened_rx.recv_timeout(OPEN_TIMEOUT) {
+            Ok(Ok(info)) => Ok(Self {
+                info,
+                commands: Some(commands_tx),
+                thread: Some(thread),
+                stop,
+                fault,
+                phase: Phase::Open,
+            }),
+            Ok(Err(e)) => {
+                drop(commands_tx);
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // Not joined: the thread finds both channels closed and
+                // releases what it opened.
+                Err(AudioError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "opening render endpoint {device:?} did not finish in {} s",
+                        OPEN_TIMEOUT.as_secs()
+                    ),
+                )))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = thread.join();
+                Err(thread_gone())
+            }
+        }
+    }
+
+    /// What was opened (device, format, period, buffer, MMCSS).
+    #[must_use]
+    pub fn open_info(&self) -> &OpenInfo {
+        &self.info
+    }
+}
+
+fn thread_gone() -> AudioError {
+    AudioError::Io(std::io::Error::other(
+        "the WASAPI render thread ended unexpectedly",
+    ))
+}
+
+impl DeviceInfo for WasapiPlayback {
+    fn name(&self) -> &str {
+        &self.info.name
+    }
+
+    fn id(&self) -> &str {
+        &self.info.id
+    }
+
+    fn is_default(&self) -> bool {
+        self.info.is_default
+    }
+}
+
+impl AudioPlayback for WasapiPlayback {
+    fn format(&self) -> StreamFormat {
+        self.info.format
+    }
+
+    fn period_frames(&self) -> u32 {
+        self.info.period_frames
+    }
+
+    fn start(&mut self, callback: PlaybackCallback) -> Result<(), AudioError> {
+        match self.phase {
+            Phase::Open => {}
+            Phase::Running => return Err(AudioError::AlreadyStarted),
+            Phase::Stopped => return Err(AudioError::Stopped),
+        }
+        let Some(commands) = self.commands.take() else {
+            return Err(AudioError::Stopped);
+        };
+        let (reply_tx, reply_rx) = sync_channel(1);
+        let sent = commands.send(Command::Start {
+            callback,
+            reply: reply_tx,
+        });
+        if let Err(unsent) = sent {
+            // The thread is gone; the callback comes back in the error
+            // and is dropped here.
+            drop(unsent);
+            let _ = self.stop();
+            return Err(thread_gone());
+        }
+        match reply_rx.recv() {
+            Ok(Ok(())) => {
+                self.phase = Phase::Running;
+                Ok(())
+            }
+            Ok(Err((callback, e))) => {
+                drop(callback);
+                let _ = self.stop();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = self.stop();
+                Err(thread_gone())
+            }
+        }
+    }
+
+    fn stop(&mut self) -> Result<(), AudioError> {
+        self.phase = Phase::Stopped;
+        self.stop.store(true, Ordering::Release);
+        // An unstarted thread sees the closed channel and closes.
+        self.commands = None;
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
+        match thread.join() {
+            Ok(exit) => {
+                // The callback is dropped here, on the stopping thread.
+                drop(exit.callback);
+                exit.result.map_err(AudioError::from)
+            }
+            // Unreachable: the thread aborts on panic.
+            Err(_) => Err(thread_gone()),
+        }
+    }
+
+    fn is_faulted(&self) -> bool {
+        self.fault.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for WasapiPlayback {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+/// An open (initialized, prefilled, not started) render stream. Every
+/// field lives and dies on the backend thread. Field order is drop order:
+/// the render client and the audio client are released before the event
+/// they signal is closed, and MMCSS is reverted last.
+struct RenderStream {
+    render: IAudioRenderClient,
+    shared: SharedStream,
+    event: Event,
+    _mmcss: Mmcss,
+    channels: usize,
+    params: LoopParams,
+}
+
+/// Opens the stream for `request` on the calling thread, which must have
+/// COM initialized ([`ComApartment`]) and becomes the render thread
+/// (MMCSS is registered on it).
+fn open_stream(request: &str) -> Result<(RenderStream, OpenInfo), AudioError> {
+    let en = device_enumerator()?;
+    let endpoint = select_endpoint(&en, eRender, request)?;
+    let check = |raw: &_| {
+        classify_render_format(raw)
+            .map(|_| ())
+            .map_err(|e| AudioError::UnsupportedFormat(e.to_string()))
+    };
+    let event = Event::new()?;
+    let shared = init_shared_event(&endpoint.device, 0, &check)?;
+    let raw = shared.format.raw();
+    let format =
+        classify_render_format(&raw).map_err(|e| AudioError::UnsupportedFormat(e.to_string()))?;
+    // SAFETY: live, initialized event-driven client; the handle stays
+    // valid until the client is released: `event` is declared before
+    // `shared` (error paths drop `shared` first) and RenderStream drops
+    // `shared` before `event`.
+    unsafe { shared.client.SetEventHandle(event.handle()) }.ctx("IAudioClient::SetEventHandle")?;
+    // SAFETY: live, initialized client; GetService returns a new
+    // reference-counted interface.
+    let render: IAudioRenderClient = unsafe { shared.client.GetService() }
+        .ctx("IAudioClient::GetService(IAudioRenderClient)")?;
+    // SAFETY: live, initialized client.
+    let buffer_frames =
+        unsafe { shared.client.GetBufferSize() }.ctx("IAudioClient::GetBufferSize")?;
+    // Prefill the whole buffer with silence (decision D5): the flag alone
+    // makes the engine treat the frames as silence; no sample is written.
+    // SAFETY: the stream is initialized and not started, so the whole
+    // buffer is free; the returned pointer is not used.
+    unsafe { render.GetBuffer(buffer_frames) }.ctx("IAudioRenderClient::GetBuffer(prefill)")?;
+    // SAFETY: releases exactly the frames just obtained.
+    unsafe { render.ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) }
+        .ctx("IAudioRenderClient::ReleaseBuffer(prefill)")?;
+    let (mmcss, mmcss_result) = Mmcss::pro_audio();
+    denormals::enable();
+    let info = OpenInfo {
+        name: endpoint.name,
+        id: endpoint.id,
+        is_default: endpoint.is_default,
+        format,
+        mix_format: raw.to_string(),
+        period_frames: shared.period_frames,
+        buffer_frames,
+        init: shared.path.to_string(),
+        mmcss: mmcss_result.map_err(|e| AudioError::from(e).to_string()),
+    };
+    let params = LoopParams {
+        buffer_frames,
+        timeout_ms: wait_timeout_ms(shared.period_frames, format.sample_rate),
+    };
+    let stream = RenderStream {
+        render,
+        shared,
+        event,
+        _mmcss: mmcss,
+        channels: usize::from(format.channels),
+        params,
+    };
+    Ok((stream, info))
+}
+
+/// The backend thread's body. See the module docs.
+fn backend_thread(
+    request: &str,
+    opened: &SyncSender<Result<OpenInfo, AudioError>>,
+    commands: &Receiver<Command>,
+    stop: &AtomicBool,
+    fault: &AtomicBool,
+) -> Exit {
+    let _abort = AbortOnPanic;
+    let com = match ComApartment::init_mta() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = opened.send(Err(e.into()));
+            return Exit::idle();
+        }
+    };
+    let exit = serve(request, opened, commands, stop, fault);
+    // Every interface was released inside `serve`.
+    drop(com);
+    exit
+}
+
+/// Open, wait for start, render, stop. Returns with every COM object
+/// released.
+fn serve(
+    request: &str,
+    opened: &SyncSender<Result<OpenInfo, AudioError>>,
+    commands: &Receiver<Command>,
+    stop: &AtomicBool,
+    fault: &AtomicBool,
+) -> Exit {
+    let (stream, info) = match open_stream(request) {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = opened.send(Err(e));
+            return Exit::idle();
+        }
+    };
+    if opened.send(Ok(info)).is_err() {
+        // `open` timed out and is gone.
+        return Exit::idle();
+    }
+    let Ok(Command::Start {
+        mut callback,
+        reply,
+    }) = commands.recv()
+    else {
+        // Closed without a start.
+        return Exit::idle();
+    };
+    // SAFETY: live, initialized, prefilled client; Start has no pointer
+    // arguments.
+    if let Err(e) = unsafe { stream.shared.client.Start() }.ctx("IAudioClient::Start") {
+        // `start` is waiting on the reply, so the callback goes back to
+        // its thread.
+        let _ = reply.send(Err((callback, e.into())));
+        return Exit::idle();
+    }
+    let _ = reply.send(Ok(()));
+    let mut device = Device { stream: &stream };
+    let result = run_render_loop(
+        &mut device,
+        stream.params,
+        stop,
+        fault,
+        monotonic_ns,
+        &mut *callback,
+    );
+    // SAFETY: live client; Stop has no pointer arguments and is valid on a
+    // running or stopped stream.
+    let stopped = unsafe { stream.shared.client.Stop() }.ctx("IAudioClient::Stop");
+    drop(stream);
+    Exit {
+        callback: Some(callback),
+        result: result.and(stopped.map(|_| ())),
+    }
+}
+
+/// The WASAPI side of the render loop.
+struct Device<'a> {
+    stream: &'a RenderStream,
+}
+
+impl RenderDevice for Device<'_> {
+    type Error = OsError;
+
+    #[inline]
+    fn wait(&mut self, timeout_ms: u32) -> Result<bool, OsError> {
+        self.stream.event.wait(timeout_ms)
+    }
+
+    #[inline]
+    fn padding(&mut self) -> Result<u32, OsError> {
+        // SAFETY: live, started client; no pointer arguments.
+        unsafe { self.stream.shared.client.GetCurrentPadding() }
+            .ctx("IAudioClient::GetCurrentPadding")
+    }
+
+    fn write(&mut self, frames: u32, fill: &mut dyn FnMut(&mut [f32])) -> Result<(), OsError> {
+        let render = &self.stream.render;
+        let samples = (frames as usize)
+            .checked_mul(self.stream.channels)
+            .ok_or(OsError {
+                call: "IAudioRenderClient::GetBuffer (size overflow)",
+                code: E_POINTER.0,
+            })?;
+        // SAFETY: live, started render client; `frames` is at most the free
+        // space (buffer − padding) the loop just read.
+        let data = unsafe { render.GetBuffer(frames) }.ctx("IAudioRenderClient::GetBuffer")?;
+        let data = data.cast::<f32>();
+        if data.is_null() || !data.is_aligned() {
+            // SAFETY: releases, as silence, exactly the frames obtained
+            // above, so the stream stays consistent before the error.
+            let _ = unsafe { render.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) };
+            return Err(OsError {
+                call: "IAudioRenderClient::GetBuffer (null or misaligned buffer)",
+                code: E_POINTER.0,
+            });
+        }
+        // SAFETY: GetBuffer succeeded for `frames` frames, so `data` points
+        // to frames × nBlockAlign writable bytes, owned by this stream
+        // until ReleaseBuffer. The mix format was checked at open: 32-bit
+        // float with nBlockAlign = 4 × channels, so that is exactly
+        // `samples` f32 values. `data` is non-null and f32-aligned (checked
+        // above). The memory is zeroed first, so every f32 is initialized,
+        // and no other reference to it exists. The slice is not used after
+        // `fill` returns, before ReleaseBuffer.
+        let out = unsafe {
+            std::ptr::write_bytes(data, 0, samples);
+            std::slice::from_raw_parts_mut(data, samples)
+        };
+        fill(out);
+        // SAFETY: releases exactly the frames obtained above, all written.
+        unsafe { render.ReleaseBuffer(frames, 0) }.ctx("IAudioRenderClient::ReleaseBuffer")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BlockInfo;
+    use crate::wasapi_core::render_wake;
+    use lanmixer_testkit::no_alloc::assert_no_alloc;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+    use std::time::Instant;
+
+    /// A name no endpoint has.
+    const NO_SUCH_DEVICE: &str = "lanmixer-test-no-such-endpoint-6d1f0c";
+
+    /// Runs in CI (no audio endpoints, maybe no audio service): an unknown
+    /// name is an error, promptly, with no hang and no panic. On a machine
+    /// with endpoints only the read-only enumeration runs.
+    #[test]
+    fn open_unknown_device_fails_promptly() {
+        let t = Instant::now();
+        let e = WasapiPlayback::open(NO_SUCH_DEVICE).unwrap_err();
+        let elapsed = t.elapsed();
+        assert!(elapsed < OPEN_TIMEOUT, "took {elapsed:?}");
+        let text = e.to_string();
+        eprintln!("open({NO_SUCH_DEVICE:?}) after {elapsed:?}: {text}");
+        assert!(!text.is_empty());
+        match e {
+            AudioError::DeviceNotFound(m) => {
+                assert!(m.contains(NO_SUCH_DEVICE), "{m}");
+                assert!(m.contains("render endpoint"), "{m}");
+            }
+            // No audio service on the runner: the enumeration fails.
+            AudioError::Os { .. } => {}
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    // ---- hardware tests (hw:win-a): run by hand on A, never in CI ----
+    //
+    //   set LANMIXER_HW_DAC=<a unique part of the DAC's friendly name>
+    //   cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw
+
+    /// One hardware test at a time (one device, timing checks).
+    static HW: Mutex<()> = Mutex::new(());
+
+    fn dac_name() -> String {
+        std::env::var("LANMIXER_HW_DAC")
+            .expect("set LANMIXER_HW_DAC to a unique part of the DAC's friendly name")
+    }
+
+    /// What the callback saw, without allocating or locking.
+    #[derive(Default)]
+    struct Seen {
+        calls: AtomicU64,
+        frames: AtomicU64,
+        first_ns: AtomicU64,
+        last_ns: AtomicU64,
+        backwards: AtomicBool,
+        bad_lengths: AtomicU64,
+    }
+
+    /// Opens `device`, renders silence for 5 s, checks the cadence and
+    /// timestamps, stops, and opens it once more.
+    fn render_silence(device: &str) {
+        let _one = HW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = WasapiPlayback::open(device).expect("open");
+        let info = s.open_info().clone();
+        eprintln!("opened: {info:#?}");
+        assert!(info.period_frames > 0);
+        assert!(info.buffer_frames >= info.period_frames);
+        let ch = usize::from(info.format.channels);
+        let seen = Arc::new(Seen::default());
+        let sn = Arc::clone(&seen);
+        s.start(Box::new(move |out: &mut [f32], b: &BlockInfo| {
+            out.fill(0.0);
+            if out.is_empty() || !out.len().is_multiple_of(ch) {
+                sn.bad_lengths.fetch_add(1, Ordering::Relaxed);
+            }
+            let t = b.timestamp_ns;
+            if sn.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                sn.first_ns.store(t, Ordering::Relaxed);
+            } else if t < sn.last_ns.load(Ordering::Relaxed) {
+                sn.backwards.store(true, Ordering::Relaxed);
+            }
+            sn.last_ns.store(t, Ordering::Relaxed);
+            sn.frames
+                .fetch_add((out.len() / ch) as u64, Ordering::Relaxed);
+        }))
+        .expect("start");
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!s.is_faulted(), "faulted while rendering");
+        let t = Instant::now();
+        s.stop().expect("stop");
+        let stop_took = t.elapsed();
+        let calls = seen.calls.load(Ordering::Relaxed);
+        let frames = seen.frames.load(Ordering::Relaxed);
+        let span_ns = seen.last_ns.load(Ordering::Relaxed) - seen.first_ns.load(Ordering::Relaxed);
+        let rate = f64::from(info.format.sample_rate);
+        let period_ns = f64::from(info.period_frames) / rate * 1e9;
+        let mean_ns = span_ns as f64 / (calls.max(2) - 1) as f64;
+        eprintln!(
+            "calls {calls}, frames {frames}, mean interval {:.3} ms (period {:.3} ms), stop {stop_took:?}",
+            mean_ns / 1e6,
+            period_ns / 1e6
+        );
+        assert!(
+            !seen.backwards.load(Ordering::Relaxed),
+            "timestamps went backwards"
+        );
+        assert_eq!(seen.bad_lengths.load(Ordering::Relaxed), 0);
+        assert!(calls > 100, "{calls} callbacks in 5 s");
+        assert!(
+            (mean_ns / period_ns - 1.0).abs() < 0.05,
+            "mean interval {mean_ns} ns vs period {period_ns} ns"
+        );
+        let expected = 5.0 * rate;
+        assert!(
+            (frames as f64 / expected - 1.0).abs() < 0.1,
+            "{frames} frames in 5 s at {rate} Hz"
+        );
+        assert!(
+            stop_took < Duration::from_secs_f64(2.0 * period_ns / 1e9 + 0.1),
+            "stop took {stop_took:?}"
+        );
+        s.stop().expect("second stop is a no-op");
+        drop(s);
+        let again = WasapiPlayback::open(device).expect("second open");
+        assert_eq!(again.open_info().id, info.id);
+    }
+
+    #[test]
+    #[ignore = "hw:win-a: needs the DAC (LANMIXER_HW_DAC) and a quiet machine"]
+    fn wasapi_hw_dac_by_name_renders_silence() {
+        render_silence(&dac_name());
+    }
+
+    #[test]
+    #[ignore = "hw:win-a: needs a default render endpoint and a quiet machine"]
+    fn wasapi_hw_default_endpoint_renders_silence() {
+        render_silence("default");
+    }
+
+    /// The per-wake path on the real device, driven on the test thread, is
+    /// allocation-free.
+    #[test]
+    #[ignore = "hw:win-a: needs the DAC (LANMIXER_HW_DAC) and a quiet machine"]
+    fn wasapi_hw_per_wake_path_does_not_allocate() {
+        let _one = HW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let com = ComApartment::init_mta().expect("COM");
+        let (stream, info) = open_stream(&dac_name()).expect("open");
+        eprintln!("opened: {info:#?}");
+        // SAFETY: live, initialized, prefilled client on this thread.
+        unsafe { stream.shared.client.Start() }.expect("Start");
+        let mut device = Device { stream: &stream };
+        let mut last = 0u64;
+        let mut backwards = false;
+        let mut cb = |out: &mut [f32], b: &BlockInfo| {
+            out.fill(0.0);
+            backwards |= b.timestamp_ns < last;
+            last = b.timestamp_ns;
+        };
+        let mut now = monotonic_ns;
+        // Warm-up outside the check (first wakes after Start).
+        for _ in 0..20 {
+            render_wake(&mut device, stream.params, &mut now, &mut cb).expect("wake");
+        }
+        let mut rendered = 0u64;
+        for _ in 0..500 {
+            let w = assert_no_alloc(|| render_wake(&mut device, stream.params, &mut now, &mut cb))
+                .expect("wake");
+            rendered += u64::from(w.frames);
+        }
+        // SAFETY: live client.
+        unsafe { stream.shared.client.Stop() }.expect("Stop");
+        drop(stream);
+        drop(com);
+        assert!(!backwards);
+        assert!(rendered > 0);
+    }
+}

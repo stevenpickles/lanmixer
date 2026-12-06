@@ -19,11 +19,13 @@ use super::mixer_state::MixerState;
 
 /// Formats one summary line: the global counters, then one group per slot
 /// that is not Free, in the order given. Each value uses its SPEC §5.12
-/// name; a part not yet published for the slot's generation reads
-/// `ingest=n/a` or `render=n/a`.
+/// name; an absent part reads `ingest=n/a` or `render=n/a`: not yet
+/// published for the slot's generation, or a read whose retries ran out
+/// while the writer was publishing (rare, SPEC §5.12). A part can be
+/// absent from one line and present in the next.
 ///
 /// ```text
-/// telemetry malformed=0 unknown_session=0 limiter_gr_db=0.00 clients=1 | client=0 gen=1 slot=active state=streaming fill_ms=10.50 target_ms=12.00 delta_ppm=-3.25 underrun=0 ...
+/// telemetry malformed=0 unknown_session=0 limiter_gr_db=0.00 clients=1 | client=0 gen=1 slot=active state=streaming fill_ms=10.50 target_ms=12.00 setpoint_ms=11.50 burst_ms=23.50 target_capped=false delta_ppm=-3.25 underrun=0 ...
 /// ```
 #[must_use]
 pub fn summary_line(global: &GlobalTelemetry, slots: &[(u16, SlotTelemetrySnapshot)]) -> String {
@@ -91,9 +93,12 @@ fn write_render(out: &mut String, r: &RenderSample) {
     }
     let _ = write!(
         out,
-        " target_ms={:.2} delta_ppm={:.2} underrun={} rebuffers={} reacquires={} \
-         pending_overflow={} render_faults={}",
+        " target_ms={:.2} setpoint_ms={:.2} burst_ms={:.2} target_capped={} delta_ppm={:.2} \
+         underrun={} rebuffers={} reacquires={} pending_overflow={} render_faults={}",
         r.target_ms,
+        r.setpoint_ms,
+        r.burst_ms,
+        r.target_capped,
         r.delta_ppm,
         r.underrun,
         r.rebuffers,
@@ -212,6 +217,9 @@ mod tests {
                 fill_ms: Some(10.5),
                 target_ms: 12.0,
                 delta_ppm: -3.25,
+                setpoint_ms: 11.5,
+                burst_ms: 23.5,
+                target_capped: true,
             }),
             meters: Some(MeterReading {
                 peak: [0.5, 1.0],
@@ -230,7 +238,7 @@ mod tests {
             line,
             "telemetry malformed=3 unknown_session=4 limiter_gr_db=1.50 clients=2 \
              | client=1 gen=2 slot=active state=streaming fill_ms=10.50 target_ms=12.00 \
-             delta_ppm=-3.25 underrun=8 rebuffers=9 reacquires=10 pending_overflow=11 \
+             setpoint_ms=11.50 burst_ms=23.50 target_capped=true delta_ppm=-3.25 underrun=8 rebuffers=9 reacquires=10 pending_overflow=11 \
              render_faults=12 wrong_epoch=1 lost=2 late=3 duplicate=4 timeline_reset=5 \
              overrun=6 event_overflow=7 peak_dbfs=-6.0/0.0 rms_dbfs=-12.0/-inf \
              | client=2 gen=5 slot=releasing render=n/a ingest=n/a"

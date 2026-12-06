@@ -245,6 +245,9 @@ fn th14_dc_across_scenarios() {
         let mut rig = dc_rig(Config::default());
         rig.run_ms(1500);
         rig.burst_override = Some((10_000_000, 1_000_000));
+        // c11f29: a rise in Streaming no longer re-buffers through the
+        // clock; the PLC path is requested through the test hook.
+        rig.ren.request_rebuffer();
         assert!(rig.run_until(10, |r, _| r.cause == Some(Cause::Rebuffer)));
         rig.eos_next(true);
         rig.run_ms(150);

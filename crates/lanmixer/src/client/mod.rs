@@ -3,7 +3,9 @@
 //! # Threads (Gate 1 decision 2)
 //!
 //! * **Capture driver**: the [`AudioCapture`] stream's own thread (for
-//!   `capture_mode = "mock"`, the wall-clock mock driver). Its callback is
+//!   `capture_mode = "mock"`, the wall-clock mock driver; for `"loopback"`,
+//!   and `"auto"` on Windows, the WASAPI loopback event loop, which also
+//!   runs a silent keepalive render thread). Its callback is
 //!   [`CaptureProducer::push_block`](capture::CaptureProducer::push_block):
 //!   copy into the SPSC capture ring, count drops, unpark the sender.
 //! * **Session thread** (`lanmixer-client-session`): TCP control session,
@@ -22,7 +24,8 @@
 //! joins. [`Client::stats`] reads the counters in [`ClientStats`].
 //!
 //! [`run_role`] is the CLI's client role: it builds the client from the
-//! validated config and runs until [`request_stop`] is called.
+//! validated config and runs until [`request_stop`] is called, or until the
+//! capture stream faults (exit 1 naming `client.capture_device`).
 
 pub mod capture;
 pub mod sender;
@@ -311,6 +314,14 @@ impl Client {
         self.stats.snapshot()
     }
 
+    /// True once the capture stream has failed by itself (a device error,
+    /// [`AudioCapture::is_faulted`]). The client keeps its session but sends
+    /// nothing more; the owner should [`stop`](Self::stop) it, which
+    /// returns the error.
+    pub fn capture_faulted(&self) -> bool {
+        self.capture.is_faulted()
+    }
+
     /// Stops cleanly: stops the capture (so no frame arrives after the
     /// final drain), then the session thread sends the remaining frames
     /// with `END_OF_STREAM`, sends `goodbye shutdown` and exits. Blocks
@@ -367,6 +378,12 @@ pub fn request_stop() {
 /// stop, 1 for a runtime failure (SPEC §3.1), with the key path in the
 /// message, including a fatal error on the session thread.
 ///
+/// The capture backend follows `client.capture_mode`: `"mock"` everywhere;
+/// `"loopback"`, and `"auto"`, on Windows open WASAPI loopback on
+/// `client.capture_device` (an open error, or a capture fault while
+/// running, exits 1 naming `client.capture_device`); every other mode
+/// exits 1 as not implemented yet.
+///
 /// Ctrl-C (or SIGTERM) calls [`request_stop`]. A stop left over from an
 /// earlier run in the same process (tests) is cleared first, *before* the
 /// handler is installed, so no Ctrl-C the handler sees can be lost. The
@@ -384,39 +401,44 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
             return 1;
         }
     };
-    let mode = match client.capture_mode {
-        CaptureMode::Mock => None,
-        CaptureMode::Auto => Some("auto"),
-        CaptureMode::Loopback => Some("loopback"),
-        CaptureMode::ProcessTap => Some("process_tap"),
-        CaptureMode::PipewireSink => Some("pipewire_sink"),
-    };
-    if let Some(mode) = mode {
-        let _ = writeln!(
-            err,
-            "error: client.capture_mode: \"{mode}\" capture is not implemented yet; use \"mock\""
-        );
-        return 1;
-    }
-    // Config validation fills `client.mock` (defaults included) whenever
-    // capture_mode is "mock".
-    let Some(mock) = &client.mock else {
-        let _ = writeln!(err, "error: client.mock: missing for capture_mode \"mock\"");
-        return 1;
-    };
-    let mock_params = MockCaptureParams {
-        sample_rate: mock.sample_rate,
-        channels: u16::from(mock.channels),
-        frequency_hz: mock.frequency_hz,
-        level_dbfs: mock.level_dbfs,
-        drift_ppm: mock.drift_ppm,
-        block_frames: mock.block_frames,
-        ..MockCaptureParams::default()
-    };
-    let capture = match MockCapture::new(&mock_params, &Pacing::WallClock) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = writeln!(err, "error: client.mock: {e}");
+    let capture: Box<dyn AudioCapture> = match capture_backend(client.capture_mode) {
+        Backend::Mock => {
+            // Config validation fills `client.mock` (defaults included)
+            // whenever capture_mode is "mock".
+            let Some(mock) = &client.mock else {
+                let _ = writeln!(err, "error: client.mock: missing for capture_mode \"mock\"");
+                return 1;
+            };
+            let mock_params = MockCaptureParams {
+                sample_rate: mock.sample_rate,
+                channels: u16::from(mock.channels),
+                frequency_hz: mock.frequency_hz,
+                level_dbfs: mock.level_dbfs,
+                drift_ppm: mock.drift_ppm,
+                block_frames: mock.block_frames,
+                ..MockCaptureParams::default()
+            };
+            match MockCapture::new(&mock_params, &Pacing::WallClock) {
+                Ok(c) => Box::new(c),
+                Err(e) => {
+                    let _ = writeln!(err, "error: client.mock: {e}");
+                    return 1;
+                }
+            }
+        }
+        Backend::Loopback => match open_loopback(&client.capture_device) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = writeln!(err, "error: client.capture_device: {e}");
+                return 1;
+            }
+        },
+        Backend::Missing(mode) => {
+            let _ = writeln!(
+                err,
+                "error: client.capture_mode: \"{mode}\" capture is not implemented yet on this \
+                 OS; use \"mock\""
+            );
             return 1;
         }
     };
@@ -424,7 +446,19 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
     if let Err(e) = ctrlc::set_handler(request_stop) {
         tracing::warn!(error = %e, "Ctrl-C handler not installed");
     }
-    let client = match Client::start(params, Box::new(capture)) {
+    run_client(params, capture, &STOP_REQUESTED, err)
+}
+
+/// Starts the client on `capture` and runs it until `stop_requested`, a
+/// fatal session error or a capture fault; returns the exit code. The
+/// body of [`run_role`] after the capture is open.
+fn run_client(
+    params: ClientParams,
+    capture: Box<dyn AudioCapture>,
+    stop_requested: &AtomicBool,
+    err: &mut dyn Write,
+) -> u8 {
+    let client = match Client::start(params, capture) {
         Ok(c) => c,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
@@ -432,14 +466,27 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
         }
     };
     let mut fatal = false;
-    while !STOP_REQUESTED.load(Ordering::Acquire) {
+    let mut capture_fault = false;
+    while !stop_requested.load(Ordering::Acquire) {
         if client.stats().session_fatal {
             fatal = true;
+            break;
+        }
+        if client.capture_faulted() {
+            capture_fault = true;
             break;
         }
         thread::sleep(Duration::from_millis(50));
     }
     match client.stop() {
+        Err(e) if capture_fault => {
+            let _ = writeln!(err, "error: client.capture_device: capture failed: {e}");
+            1
+        }
+        Ok(()) if capture_fault => {
+            let _ = writeln!(err, "error: client.capture_device: capture failed");
+            1
+        }
         Ok(()) if fatal => {
             let _ = writeln!(err, "error: client session thread failed (see log)");
             1
@@ -450,4 +497,66 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
             1
         }
     }
+}
+
+/// The capture backend a `client.capture_mode` selects on this OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    /// The SPEC §3.6 test source.
+    Mock,
+    /// WASAPI loopback (Windows: `"loopback"` and `"auto"`).
+    Loopback,
+    /// Not implemented yet on this OS (exit 1 naming the mode).
+    Missing(&'static str),
+}
+
+fn capture_backend(mode: CaptureMode) -> Backend {
+    let windows = cfg!(windows);
+    match mode {
+        CaptureMode::Mock => Backend::Mock,
+        CaptureMode::Loopback | CaptureMode::Auto if windows => Backend::Loopback,
+        CaptureMode::Loopback => Backend::Missing("loopback"),
+        CaptureMode::Auto => Backend::Missing("auto"),
+        CaptureMode::ProcessTap => Backend::Missing("process_tap"),
+        CaptureMode::PipewireSink => Backend::Missing("pipewire_sink"),
+    }
+}
+
+/// Opens WASAPI loopback capture on `device` (story 534d97) and logs what
+/// it opened.
+#[cfg(windows)]
+fn open_loopback(device: &str) -> Result<Box<dyn AudioCapture>, AudioError> {
+    use lanmixer_audio::win_capture::WasapiCapture;
+    let capture = WasapiCapture::open(device)?;
+    let i = capture.open_info();
+    let mmcss = |r: &Result<(), String>| match r {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => format!("failed: {e}"),
+    };
+    tracing::info!(
+        device = %i.name,
+        default = i.is_default,
+        fs_in = i.format.sample_rate,
+        channels = i.format.channels,
+        mix_format = %i.mix_format,
+        downmix = i.downmix,
+        capture_block_frames = i.period_frames,
+        buffer_frames = i.buffer_frames,
+        mmcss = %mmcss(&i.mmcss),
+        keepalive_period_frames = i.keepalive.period_frames,
+        keepalive_buffer_frames = i.keepalive.buffer_frames,
+        keepalive_init = %i.keepalive.init,
+        keepalive_mmcss = %mmcss(&i.keepalive.mmcss),
+        "capture opened (WASAPI loopback with silent keepalive)"
+    );
+    Ok(Box::new(capture))
+}
+
+/// [`capture_backend`] never selects loopback off Windows; the backstop.
+#[cfg(not(windows))]
+fn open_loopback(_device: &str) -> Result<Box<dyn AudioCapture>, AudioError> {
+    Err(AudioError::InvalidParameter {
+        name: "capture_mode",
+        message: "\"loopback\" is only supported on Windows".to_owned(),
+    })
 }

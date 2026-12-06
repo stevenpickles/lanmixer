@@ -1,0 +1,22 @@
+THIRD-PARTY NOTICES
+
+lanmixer.exe contains third-party software. This file lists the open source
+crates compiled into it and the licence text each one is used under.
+
+lanmixer.exe also contains the Rust standard library, which is licensed
+MIT OR Apache-2.0. See https://www.rust-lang.org/policies/licenses for the
+Rust licences.
+
+{{#each licenses}}
+================================================================================
+Licence: {{id}}
+{{name}}
+
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

@@ -268,9 +268,33 @@ history of `origin/main`, the `lanmixer` package version to equal the tag, and
 a non-empty `## X.Y.Z` section in `CHANGELOG.md`. Then the full `ci.yml` job
 set runs on the tagged commit. For `v0.1.*` the release is notes only. From
 `v0.2.0` a Windows build (`cargo build --release --locked`) produces
-`lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README) and
-`SHA256SUMS`; the release is created as a draft, the assets are uploaded, then
-it is published. Nothing is signed.
+`lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README,
+THIRD-PARTY-NOTICES.txt) and `SHA256SUMS`; the release is created as a draft,
+the assets are uploaded, then it is published. Nothing is signed.
+
+The notices file is made on every run by the `notices` job, which `build`
+needs; it is never committed. The job installs `cargo-about` with
+`cargo install --locked cargo-about --version =0.9.3 --features cli` (the
+`cli` feature is what builds the binary), then runs `cargo about generate`
+with `about.toml` and the plain-text template `about.hbs` over the locked
+dependency graph of the `lanmixer` package for `x86_64-pc-windows-msvc`. It
+fails the run if a licence is missing or not accepted, or if a crate from
+`cargo tree -p lanmixer -e normal` is not listed, and `build` refuses to
+package without the file, so a failure stops the release before anything is
+created. To raise the tool version, change `=0.9.3` in `release.yml`, run the
+generation locally and check the output. `accepted` in `about.toml` and
+`allow` in `deny.toml` are the same list and change together. The `windows*`
+crates need `clarify` entries in `about.toml` (their licence file is not found
+automatically); when their version is raised, generation fails if the file
+changed, and the checksum there is updated. To generate the
+file locally, install the tool as above and run `cargo about generate
+--locked --fail -m crates/lanmixer/Cargo.toml -c about.toml -o
+THIRD-PARTY-NOTICES.txt about.hbs` from the repository root.
+
+Before the PR from `release/vX.Y.Z` to `main` is merged, dry-run the workflow
+on that branch (`gh workflow run release.yml --ref release/vX.Y.Z -f
+version=X.Y.Z`; the run never publishes). Download the `dist` artifact: the
+zip must contain the four files, including `THIRD-PARTY-NOTICES.txt`.
 
 Verify a download (PowerShell), with the zip and `SHA256SUMS` in one folder:
 

@@ -57,8 +57,11 @@
 //! made consistent by the double read of `state_gen`. The two telemetry
 //! cells are seqlocks (the [`ClockShared`] pattern, see
 //! [`crate::telemetry`]): the writer never loops, and the reader returns
-//! `None` for a cell after [`SEQLOCK_RETRIES`](crate::clock::SEQLOCK_RETRIES)
-//! retries or when its generation tag differs from the slot's.
+//! `None` for a cell after
+//! [`TELEMETRY_READ_RETRIES`](crate::telemetry::TELEMETRY_READ_RETRIES)
+//! retries or when its generation tag differs from the slot's. That bound
+//! is the control thread's own; the render thread's clock reader keeps
+//! [`SEQLOCK_RETRIES`](crate::clock::SEQLOCK_RETRIES) (SPEC §5.6.2).
 //!
 //! * **Free -> Active** ([`ControlSlots::admit`]), in this order (SPEC
 //!   §5.3.4): (1) `stalled_since = 0` and `restart_request = 0`; (2)
@@ -888,6 +891,20 @@ impl ControlSlots {
             slot.generation,
             reading,
         ))
+    }
+
+    /// The render part of slot `index`'s telemetry alone (SPEC §5.12),
+    /// tagged against the slot's current generation: `None` for an index
+    /// out of range, a never-used slot, or as [`Self::telemetry`]. Unlike
+    /// that call it does not touch the meters, so a second reader (the
+    /// burst memory at session end, c11f29) does not take a meter reading.
+    #[must_use]
+    pub fn render_telemetry(&self, index: usize) -> Option<RenderSample> {
+        let slot = self.slots.get(index)?;
+        if slot.generation == 0 {
+            return None;
+        }
+        slot.shared.render_telemetry().read(slot.generation)
     }
 
     /// Table-global telemetry: `malformed`, `unknown_session` and the

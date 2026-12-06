@@ -95,6 +95,51 @@ fn invalid_config_exits_2_with_all_errors() {
     assert!(out(&o).is_empty());
 }
 
+/// c11f29: `server.max_target_ms` through `--validate-config`. The wav
+/// backend keeps the check OS-independent (no platform check fails).
+#[test]
+fn max_target_ms_validation() {
+    let d = scratch("max_target");
+    let server = |extra: &str| {
+        format!(
+            "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\n[server]\n\
+             output_backend = \"wav\"\n{extra}\n[server.wav]\npath = \"out.wav\"\n"
+        )
+    };
+    let check = |name: &str, text: &str| {
+        let f = d.join(format!("{name}.toml"));
+        std::fs::write(&f, text).unwrap();
+        run(&d, &["--validate-config", "--config", f.to_str().unwrap()])
+    };
+    for (name, v) in [("lo", "10.0"), ("hi", "120.0")] {
+        let o = check(name, &server(&format!("max_target_ms = {v}")));
+        assert_eq!(o.status.code(), Some(0), "{v}: {}", err(&o));
+        assert_eq!(out(&o).trim(), "ok");
+    }
+    for (name, extra) in [
+        ("below", "max_target_ms = 9.9"),
+        ("above", "max_target_ms = 120.1"),
+        ("nan", "max_target_ms = nan"),
+        ("inf", "max_target_ms = inf"),
+        ("floor", "target_latency_ms = 30.0\nmax_target_ms = 20.0"),
+    ] {
+        let o = check(name, &server(extra));
+        assert_eq!(o.status.code(), Some(2), "{extra}");
+        assert!(
+            err(&o).contains("server.max_target_ms"),
+            "{extra}: {}",
+            err(&o)
+        );
+    }
+    let o = check(
+        "client",
+        "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"127.0.0.1:5\"\n\
+         [client]\nname = \"a\"\n[server]\nmax_target_ms = 30.0\n",
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("server.max_target_ms"), "{}", err(&o));
+}
+
 #[test]
 fn missing_config_file_exits_2() {
     let d = scratch("missing");
@@ -147,14 +192,52 @@ fn list_devices_conflicts_with_validate_config() {
     assert_eq!(o.status.code(), Some(2));
 }
 
+/// Off Windows the example's `capture_mode = "auto"` has no capture
+/// backend yet (PipeWire and CoreAudio are later stories): exit 1 naming
+/// `client.capture_mode`.
+#[cfg(not(windows))]
 #[test]
 fn client_role_without_a_capture_backend_exits_1() {
-    // The example uses capture_mode = "auto"; only "mock" exists so far.
     let d = scratch("runtime");
     let c = example("client.example.toml");
     let o = run(&d, &["--config", c.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     assert!(err(&o).contains("client.capture_mode"), "{}", err(&o));
+}
+
+/// On Windows `capture_mode = "loopback"` (and `"auto"`) opens WASAPI
+/// loopback on `client.capture_device`; a name no endpoint has exits 1
+/// promptly naming `client.capture_device` (story 534d97; also on runners
+/// without an audio service). Only the read-only endpoint enumeration
+/// runs: no stream is started.
+#[cfg(windows)]
+#[test]
+fn client_loopback_unknown_device_exits_1_naming_the_key() {
+    let d = scratch("loopback_unknown");
+    for mode in ["loopback", "auto"] {
+        let f = d.join(format!("client-{mode}.toml"));
+        let text = format!(
+            "role = \"client\"
+[network]
+bind_ip = \"127.0.0.1\"
+server_addr = \"127.0.0.1:{}\"
+[client]
+name = \"c\"
+capture_mode = \"{mode}\"
+capture_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"
+",
+            free_port(false),
+        );
+        std::fs::write(&f, text).unwrap();
+        let t = std::time::Instant::now();
+        let o = run(&d, &["--config", f.to_str().unwrap()]);
+        let took = t.elapsed();
+        let e = err(&o);
+        assert_eq!(o.status.code(), Some(1), "{mode}: {e}");
+        assert!(e.contains("error: client.capture_device: "), "{mode}: {e}");
+        assert!(!e.contains("not implemented"), "{mode}: {e}");
+        assert!(took < std::time::Duration::from_secs(15), "took {took:?}");
+    }
 }
 
 #[test]
@@ -220,6 +303,40 @@ fn server_wav_open_failure_exits_1_naming_the_key() {
     let o = run(&d, &["--config", f.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert!(err(&o).contains("server.wav.path"), "{}", err(&o));
+}
+
+/// `output_backend = "wasapi"` with an `output_device` no endpoint has:
+/// the server exits 1 promptly and stderr names `server.output_device`
+/// (story 9e27ae; also on runners without an audio service). Only the
+/// read-only endpoint enumeration runs.
+#[cfg(windows)]
+#[test]
+fn server_wasapi_unknown_device_exits_1_naming_the_key() {
+    let d = scratch("wasapi_unknown");
+    let f = d.join("server.toml");
+    let text = format!(
+        "role = \"server\"
+[network]
+bind_ip = \"127.0.0.1\"
+control_port = {}
+         audio_port = {}
+mdns_enabled = false
+[server]
+output_backend = \"wasapi\"
+         output_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"
+",
+        free_port(false),
+        free_port(true),
+    );
+    std::fs::write(&f, text).unwrap();
+    let t = std::time::Instant::now();
+    let o = run(&d, &["--config", f.to_str().unwrap()]);
+    let took = t.elapsed();
+    let e = err(&o);
+    assert_eq!(o.status.code(), Some(1), "{e}");
+    assert!(e.contains("error: server.output_device: "), "{e}");
+    assert!(!e.contains("not implemented"), "{e}");
+    assert!(took < std::time::Duration::from_secs(15), "took {took:?}");
 }
 
 /// `lanmixer --config <server.toml>` runs until Ctrl-C, which finalizes

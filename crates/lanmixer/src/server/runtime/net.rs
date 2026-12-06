@@ -39,12 +39,14 @@
 //! [`SlotIngest::poll`] (the §5.12 publish contract), so a count made just
 //! before a rebind stays with the old session.
 //!
-//! Hint plumbing (Gate 1 decision 4): when a slot's snapshot shows a
-//! generation the thread has not seen yet, it loads the slot's
-//! `capture_block_frames` word from [`CaptureHints`] (stored by the control
-//! thread before `admit`) and hands it to
-//! [`ArrivalClock::set_capture_block_frames`], before `on_datagram` or
-//! `poll` runs.
+//! Hint plumbing (Gate 1 decision 4; c11f29 D9): when a slot's snapshot
+//! shows a generation the thread has not seen yet, it loads the slot's
+//! `capture_block_frames` word and burst seed from [`CaptureHints`] (stored
+//! by the control thread before `admit`) and hands them to
+//! [`ArrivalClock::set_capture_block_frames`] and
+//! [`ArrivalClock::set_burst_seed`], before `on_datagram` or `poll` runs.
+//! The first datagram of the generation records the seed in the cleared
+//! burst window.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -88,6 +90,7 @@ impl SlotNet {
     fn apply_hint(&mut self, snap: &SlotSnapshot, hints: &CaptureHints, index: usize) {
         if snap.state == SlotState::Active && snap.generation != self.hint_gen {
             self.arrival.set_capture_block_frames(hints.load(index));
+            self.arrival.set_burst_seed(hints.load_seed(index));
             self.hint_gen = snap.generation;
         }
     }
@@ -544,7 +547,7 @@ mod tests {
     #[test]
     fn hint_is_applied_when_a_new_generation_appears() {
         let (mut control, mut ingest, hints) = rig(1);
-        hints.store_hint(0, 480);
+        hints.store_hint(0, 480, 0);
         let g1 = admit(&mut control, 7);
         ingest.poll(0);
         assert_eq!(ingest.slots[0].hint_gen, g1);
@@ -555,7 +558,7 @@ mod tests {
 
         control.release(0, g1, 1).expect("release");
         let _ = control.poll_releases(200);
-        hints.store_hint(0, 96);
+        hints.store_hint(0, 96, 0);
         let g2 = admit(&mut control, 8);
         // The datagram path applies it too (no poll in between).
         ingest.on_datagram(&datagram(0, 8, 0, 0), PEER, 300 * MS);
