@@ -1,12 +1,12 @@
 ---
 title: "Release notices: Gate 2 follow-ups (line endings, CONTRIBUTING dry-run text, tool toolchain)"
-status: "review"
+status: "done"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T18:12:19Z"
-updated_at: "2026-12-06T20:29:16Z"
+updated_at: "2026-12-06T20:37:42Z"
 ---
 ## Requirements
 
@@ -67,9 +67,9 @@ actions stay pinned by commit.
 - [x] `release.yml`, job `notices`: "Install toolchain" runs before "Install cargo-about" and the install has no `RUSTUP_TOOLCHAIN=stable`; or, if 0.9.3 does not build on the pinned toolchain, `stable` is kept and the comment and the handoff note give the build error
 - [x] `git diff dev -- .github/workflows/release.yml` touches only the `notices` job and the header comment
 - [x] CONTRIBUTING "Release process" describes the dry run once, with the four jobs, both artifacts and the four-file zip, and no `--ref dev -f version=0.2.0` example; `grep -n "Dry run" CONTRIBUTING.md` shows no second, older description
-- [ ] Release dry run on the branch (the orchestrator runs it after pushing: `gh workflow run release.yml --ref feature/7b972d/notices-followups -f version=0.2.1`): `plan`, `ci`, `notices` and `build` succeed and `release` is skipped
-- [ ] From that run's artifacts (`gh run download <run> -n dist -n notices`): the zip lists exactly `LICENSE`, `README.md`, `THIRD-PARTY-NOTICES.txt`, `lanmixer.exe`; `sha256sum -c SHA256SUMS` passes; `THIRD-PARTY-NOTICES.txt` inside the zip has 0 CR bytes and is byte-identical to the `notices` artifact; it still lists `tracing-core` (both MIT blocks) and `windows 0.101.0`
-- [ ] The "Install cargo-about" step's log in that run shows the toolchain that built the tool (1.100.x when pinned)
+- [x] Release dry run on the branch (the orchestrator runs it after pushing: `gh workflow run release.yml --ref feature/7b972d/notices-followups -f version=0.2.1`): `plan`, `ci`, `notices` and `build` succeed and `release` is skipped
+- [x] From that run's artifacts (`gh run download <run> -n dist -n notices`): the zip lists exactly `LICENSE`, `README.md`, `THIRD-PARTY-NOTICES.txt`, `lanmixer.exe`; `sha256sum -c SHA256SUMS` passes; `THIRD-PARTY-NOTICES.txt` inside the zip has 0 CR bytes and is byte-identical to the `notices` artifact; it still lists `tracing-core` (both MIT blocks) and `windows 0.101.0`
+- [x] The "Install cargo-about" step's log in that run shows the toolchain that built the tool (1.100.x when pinned)
 
 ## [fable] 2026-12-06 20:25 UTC · decision
 Gate 1 (Fable, 2026-12-06): APPROVED for kickoff with the rewritten Requirements and Acceptance. Not split; workflow and docs only.
@@ -96,3 +96,7 @@ Unticked 5-7 (need the dry run: gh workflow run release.yml --ref feature/7b972d
 5. plan, ci, notices, build succeed; release skipped.
 6. gh run download <run> -n dist -n notices: zip lists exactly LICENSE, README.md, THIRD-PARTY-NOTICES.txt, lanmixer.exe; sha256sum -c SHA256SUMS passes; zip's notices file has 0 CR bytes (grep -c -U $'\r' on Windows; unzip -p | tr -cd '\r' | wc -c is portable) and is byte-identical to the notices artifact (cmp); still lists tracing-core (both MIT blocks) and windows 0.101.0.
 7. In the notices job log, step "Install cargo-about": look for the rustup line "overridden with `1.100-x86_64-unknown-linux-gnu`" and that rustc/cargo used is 1.100.x (the "Install toolchain" step output above it shows 1.100.x installed); no "stable" there. If it fails to build on Linux, that is a fallback case: restore RUSTUP_TOOLCHAIN=stable and document the error.
+
+## [fable] 2026-12-06 20:37 UTC · decision
+Gate 2 (Fable) on PR #96 at 7bc7a58: APPROVE, no blocking findings. Acceptance 5-7 verified against release dry run https://github.com/stevenpickles/lanmixer/actions/runs/47697966657: plan, ci, notices and build succeeded, release skipped; the zip holds exactly LICENSE, README.md, THIRD-PARTY-NOTICES.txt and lanmixer.exe and SHA256SUMS verifies; the notices file has 0 CR bytes, is byte-identical to the notices artifact (26968 bytes), lists tracing-core 0.1.36 under two blocks and windows 0.101.0; the notices job installed toolchain 1.100.1 via rust-toolchain.toml and built cargo-about 0.9.3 with it (no stable fallback).
+Non-blocking: `sed -i 's/\r$//'` strips only a trailing CR; a bare CR in a future upstream text would fail the CR check (fails closed, caught by the dry run). Filed as triage story (see below).
