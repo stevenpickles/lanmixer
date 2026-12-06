@@ -275,7 +275,8 @@ the assets are uploaded, then it is published. Nothing is signed.
 The notices file is made on every run by the `notices` job, which `build`
 needs; it is never committed. The job installs `cargo-about` with
 `cargo install --locked cargo-about --version =0.9.3 --features cli` (the
-`cli` feature is what builds the binary), then runs `cargo about generate`
+`cli` feature is what builds the binary; the repository's pinned toolchain
+builds it), then runs `cargo about generate`
 with `about.toml` and the plain-text template `about.hbs` over the locked
 dependency graph of the `lanmixer` package for `x86_64-pc-windows-msvc`. It
 fails the run if a licence is missing or not accepted, or if a crate from
@@ -289,12 +290,23 @@ automatically); when their version is raised, generation fails if the file
 changed, and the checksum there is updated. To generate the
 file locally, install the tool as above and run `cargo about generate
 --locked --fail -m crates/lanmixer/Cargo.toml -c about.toml -o
-THIRD-PARTY-NOTICES.txt about.hbs` from the repository root.
+THIRD-PARTY-NOTICES.txt about.hbs` from the repository root (the workflow
+then normalizes the file to LF line endings and fails if a CR byte is left;
+some upstream licence texts are CRLF).
 
 Before the PR from `release/vX.Y.Z` to `main` is merged, dry-run the workflow
-on that branch (`gh workflow run release.yml --ref release/vX.Y.Z -f
-version=X.Y.Z`; the run never publishes). Download the `dist` artifact: the
-zip must contain the four files, including `THIRD-PARTY-NOTICES.txt`.
+on that branch (never publishes):
+
+```sh
+gh workflow run release.yml --ref <branch> -f version=X.Y.Z
+```
+
+`plan`, `ci`, `notices` and `build` run and `release` is skipped. The
+repository-state checks (main ancestry, Cargo version, CHANGELOG section) only
+warn, because the ref is not a release commit. The run uploads the `notices`
+artifact (`THIRD-PARTY-NOTICES.txt`) and the `dist` artifact (the zip and
+`SHA256SUMS`); the zip must contain exactly the four files, including
+`THIRD-PARTY-NOTICES.txt`.
 
 Verify a download (PowerShell), with the zip and `SHA256SUMS` in one folder:
 
@@ -305,14 +317,6 @@ $want -eq $got
 ```
 
 or `sha256sum -c SHA256SUMS` on Linux or Git Bash.
-
-Dry run (never publishes; the repository-state checks only warn because the
-ref is not a release commit; the `v0.2.0+` build runs and uploads the zip and
-`SHA256SUMS` as the `dist` workflow artifact):
-
-```sh
-gh workflow run release.yml --ref dev -f version=0.2.0
-```
 
 ### Recovering from a failed release
 

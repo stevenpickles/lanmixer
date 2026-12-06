@@ -1,12 +1,12 @@
 ---
 title: "Release notices: Gate 2 follow-ups (line endings, CONTRIBUTING dry-run text, tool toolchain)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T18:12:19Z"
-updated_at: "2026-12-06T20:26:14Z"
+updated_at: "2026-12-06T20:29:16Z"
 ---
 ## Requirements
 
@@ -63,10 +63,10 @@ actions stay pinned by commit.
 
 ## Acceptance
 
-- [ ] `release.yml`, job `notices`: the file is normalized to LF after generation, and "Check notices" fails when `grep -c $'\r' THIRD-PARTY-NOTICES.txt` is not 0 (shown by a local run of the check's commands on a file with one CRLF line: non-zero exit, quoted in the handoff note)
-- [ ] `release.yml`, job `notices`: "Install toolchain" runs before "Install cargo-about" and the install has no `RUSTUP_TOOLCHAIN=stable`; or, if 0.9.3 does not build on the pinned toolchain, `stable` is kept and the comment and the handoff note give the build error
-- [ ] `git diff dev -- .github/workflows/release.yml` touches only the `notices` job and the header comment
-- [ ] CONTRIBUTING "Release process" describes the dry run once, with the four jobs, both artifacts and the four-file zip, and no `--ref dev -f version=0.2.0` example; `grep -n "Dry run" CONTRIBUTING.md` shows no second, older description
+- [x] `release.yml`, job `notices`: the file is normalized to LF after generation, and "Check notices" fails when `grep -c $'\r' THIRD-PARTY-NOTICES.txt` is not 0 (shown by a local run of the check's commands on a file with one CRLF line: non-zero exit, quoted in the handoff note)
+- [x] `release.yml`, job `notices`: "Install toolchain" runs before "Install cargo-about" and the install has no `RUSTUP_TOOLCHAIN=stable`; or, if 0.9.3 does not build on the pinned toolchain, `stable` is kept and the comment and the handoff note give the build error
+- [x] `git diff dev -- .github/workflows/release.yml` touches only the `notices` job and the header comment
+- [x] CONTRIBUTING "Release process" describes the dry run once, with the four jobs, both artifacts and the four-file zip, and no `--ref dev -f version=0.2.0` example; `grep -n "Dry run" CONTRIBUTING.md` shows no second, older description
 - [ ] Release dry run on the branch (the orchestrator runs it after pushing: `gh workflow run release.yml --ref feature/7b972d/notices-followups -f version=0.2.1`): `plan`, `ci`, `notices` and `build` succeed and `release` is skipped
 - [ ] From that run's artifacts (`gh run download <run> -n dist -n notices`): the zip lists exactly `LICENSE`, `README.md`, `THIRD-PARTY-NOTICES.txt`, `lanmixer.exe`; `sha256sum -c SHA256SUMS` passes; `THIRD-PARTY-NOTICES.txt` inside the zip has 0 CR bytes and is byte-identical to the `notices` artifact; it still lists `tracing-core` (both MIT blocks) and `windows 0.101.0`
 - [ ] The "Install cargo-about" step's log in that run shows the toolchain that built the tool (1.100.x when pinned)
@@ -83,3 +83,16 @@ Decisions on the four items:
 Verification is a release dry run on the branch plus checks on its artifacts; the orchestrator starts the run after pushing (the worker cannot push). The CR check's failure path is shown locally, since a dry run only shows the passing path.
 
 Nothing here needs the human.
+
+## [sonnet-worker] 2026-12-06 20:29 UTC · handoff
+Handoff (sonnet-worker). Files: .github/workflows/release.yml (job notices only), CONTRIBUTING.md (Release process). No Rust code; cargo fmt --check passes, clippy/test/doc not affected.
+
+1. Line endings: new step "Normalize line endings" (sed -i 's/\r$//') right after "Generate notices"; "Check notices" now fails when the CR line count is not 0. Local run of the check's commands (Git Bash grep needs -U to see CRs; Linux grep does not): file 'a\r\nb\n' -> "::error::N.txt has 1 lines with a CR byte; expected LF only." exit 1; LF file -> exit 0. Note: inside $( ) the pattern $'\r' misbehaved in this bash, so the step assigns cr=$'\r' first and greps "$cr".
+2. Toolchain: "Install toolchain" now precedes "Install cargo-about"; RUSTUP_TOOLCHAIN=stable removed. cargo-about 0.9.3 --features cli --locked built successfully locally from the repo dir under the pinned 1.100.1 toolchain (rustup said "default toolchain implicitly overridden with 1.100"), exit 0. So no fallback; stable not kept.
+3. Diff vs dev touches only the notices job (3 hunks; header comment needs no change).
+4. CONTRIBUTING: one dry-run paragraph (plan/ci/notices/build run, release skipped, notices + dist artifacts, four-file zip, --ref <branch> -f version=X.Y.Z); old "Dry run" paragraph removed; tool sentence mentions pinned toolchain; local-generation sentence notes LF normalization.
+
+Unticked 5-7 (need the dry run: gh workflow run release.yml --ref feature/7b972d/notices-followups -f version=0.2.1):
+5. plan, ci, notices, build succeed; release skipped.
+6. gh run download <run> -n dist -n notices: zip lists exactly LICENSE, README.md, THIRD-PARTY-NOTICES.txt, lanmixer.exe; sha256sum -c SHA256SUMS passes; zip's notices file has 0 CR bytes (grep -c -U $'\r' on Windows; unzip -p | tr -cd '\r' | wc -c is portable) and is byte-identical to the notices artifact (cmp); still lists tracing-core (both MIT blocks) and windows 0.101.0.
+7. In the notices job log, step "Install cargo-about": look for the rustup line "overridden with `1.100-x86_64-unknown-linux-gnu`" and that rustc/cargo used is 1.100.x (the "Install toolchain" step output above it shows 1.100.x installed); no "stable" there. If it fails to build on Linux, that is a fallback case: restore RUSTUP_TOOLCHAIN=stable and document the error.
