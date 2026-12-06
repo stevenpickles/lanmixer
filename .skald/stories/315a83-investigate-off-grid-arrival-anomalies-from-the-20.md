@@ -5,7 +5,7 @@ rank: 320
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c"]
 blocked_by: []
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-06T15:52:05Z"
+updated_at: "2026-12-06T17:31:14Z"
 ---
 ## Requirements
 
@@ -21,3 +21,6 @@ Evidence: the orchestrator scratchpad `milestone-a\` (server-a.prev.log, server-
 
 - [ ] Each of the three observations has a written cause (or "not reproducible" with what was tried) in a note
 - [ ] Any lanmixer defect found is filed as its own story with a reproduction
+
+## [claude] 2026-12-06 17:31 UTC · context
+From the 0db8ac run (2026-12-06, build 3982fa5): in the session after a client restart, A played silences of 3.7 + 108.7 ms at 16:52:36.28 and 3.7 + 122.7 ms at 16:53:19.42 (A clock), underrun +2 each, no re-buffer, burst_ms unchanged at 30.66 (the interval was not recorded as a burst, so it spanned a Gap, Reset or stall), fill and target 48.1 ms around them. No NIC capture ran then. A 15 min probe run with an Npcap capture on A (orchestrator scratchpad `probe\run3\`) saw no arrival gap above 40 ms and no such silence. Next time, run the capture (`probe\npcap_frames.py`, filter `udp and src host 192.168.1.30 and dst port 55100`) for the whole run, and log why an interval is invalid.
