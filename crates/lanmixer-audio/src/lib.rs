@@ -123,10 +123,13 @@ pub mod macos_capture;
 // Used only by the Windows backends; compiled and unit-tested everywhere.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod wasapi_core;
+pub use wasapi_core::{EndpointInfo, Extensible, PeriodInfo, RawFormat, format_listing};
 #[cfg(target_os = "windows")]
 pub mod win_capture;
 #[cfg(target_os = "windows")]
 mod win_common;
+#[cfg(target_os = "windows")]
+pub mod win_devices;
 #[cfg(target_os = "windows")]
 pub mod win_playback;
 

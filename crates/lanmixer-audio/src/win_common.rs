@@ -508,19 +508,7 @@ pub(crate) fn init_shared_event(
     };
     let format = MixFormat::of(&c3)?;
     check(&format.raw())?;
-    let (mut default, mut fundamental, mut min, mut max) = (0u32, 0u32, 0u32, 0u32);
-    // SAFETY: live client; `format` is a valid WAVEFORMATEX that outlives
-    // the call; the four out pointers are live, writable u32 locals.
-    unsafe {
-        c3.GetSharedModeEnginePeriod(
-            format.as_ptr(),
-            &raw mut default,
-            &raw mut fundamental,
-            &raw mut min,
-            &raw mut max,
-        )
-    }
-    .ctx("IAudioClient3::GetSharedModeEnginePeriod")?;
+    let (_default, _fundamental, min, _max) = shared_mode_engine_period(&c3, &format)?;
     // SAFETY: live, uninitialized client; shared mode only; `format` is
     // valid for the call; no session GUID.
     let first = unsafe { c3.InitializeSharedAudioStream(flags, min, format.as_ptr(), None) };
@@ -550,6 +538,28 @@ pub(crate) fn init_shared_event(
         period_frames,
         path,
     })
+}
+
+/// `IAudioClient3::GetSharedModeEnginePeriod` for `format`, frames:
+/// `(default, fundamental, min, max)`. Read-only: it initializes nothing.
+pub(crate) fn shared_mode_engine_period(
+    c3: &IAudioClient3,
+    format: &MixFormat,
+) -> Result<(u32, u32, u32, u32), OsError> {
+    let (mut default, mut fundamental, mut min, mut max) = (0u32, 0u32, 0u32, 0u32);
+    // SAFETY: live client; `format` is a valid WAVEFORMATEX that outlives
+    // the call; the four out pointers are live, writable u32 locals.
+    unsafe {
+        c3.GetSharedModeEnginePeriod(
+            format.as_ptr(),
+            &raw mut default,
+            &raw mut fundamental,
+            &raw mut min,
+            &raw mut max,
+        )
+    }
+    .ctx("IAudioClient3::GetSharedModeEnginePeriod")?;
+    Ok((default, fundamental, min, max))
 }
 
 /// `IAudioClient3::GetCurrentSharedModeEnginePeriod`, frames.

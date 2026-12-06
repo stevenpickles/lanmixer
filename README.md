@@ -62,7 +62,9 @@ capture_device = "default"
 
 The client's own speakers keep playing; mute them if you only want the
 sound from the server. Ctrl-C stops either side cleanly. The server prints a telemetry line every
-second. See [docs/SPEC.md](docs/SPEC.md) section 3 for every setting.
+second. On Windows, `lanmixer --list-devices --config <file>` lists the device
+names that `output_device` and `capture_device` accept. See
+[docs/SPEC.md](docs/SPEC.md) section 3 for every setting.
 
 ### Roadmap
 

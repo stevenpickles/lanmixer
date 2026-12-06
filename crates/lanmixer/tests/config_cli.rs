@@ -171,18 +171,108 @@ fn cwd_lookup_is_used() {
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
 }
 
+const STUB: &str = "not supported on this platform/backend";
+
+/// Test backends use no device on every OS (SPEC §3.1).
 #[test]
-fn list_devices_is_a_stub() {
-    let d = scratch("list");
+fn list_devices_with_test_backends_uses_no_device() {
+    let d = scratch("list_none");
+    let wav = d.join("wav.toml");
+    std::fs::write(
+        &wav,
+        "role = \"server\"
+[network]
+bind_ip = \"127.0.0.1\"
+[server]
+         output_backend = \"wav\"
+[server.wav]
+path = \"out.wav\"
+",
+    )
+    .unwrap();
+    let o = run(&d, &["--list-devices", "--config", wav.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        out(&o).trim(),
+        "no audio devices: server.output_backend = \"wav\" uses no device"
+    );
+    let mock = d.join("mock.toml");
+    std::fs::write(
+        &mock,
+        "role = \"client\"
+[network]
+bind_ip = \"127.0.0.1\"
+server_addr = \"127.0.0.1:5\"
+         [client]
+name = \"a\"
+capture_mode = \"mock\"
+[client.mock]
+",
+    )
+    .unwrap();
+    let o = run(&d, &["--list-devices", "--config", mock.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        out(&o).trim(),
+        "no audio devices: client.capture_mode = \"mock\" uses no device"
+    );
+}
+
+#[test]
+fn list_devices_still_validates_the_config_first() {
+    let d = scratch("list_bad");
+    let f = d.join("bad.toml");
+    std::fs::write(
+        &f,
+        "role = \"nope\"
+",
+    )
+    .unwrap();
+    let o = run(&d, &["--list-devices", "--config", f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(out(&o).is_empty());
+}
+
+/// Off Windows the client example (`auto`) still prints the stub: the
+/// PipeWire and CoreAudio listings are later stories.
+#[cfg(not(windows))]
+#[test]
+fn list_devices_prints_the_stub_off_windows() {
+    let d = scratch("list_stub");
     let c = example("client.example.toml");
     let o = run(&d, &["--list-devices", "--config", c.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    assert_eq!(out(&o).trim(), "not supported on this platform/backend");
-    // Still validates the config first.
-    let f = d.join("bad.toml");
-    std::fs::write(&f, "role = \"nope\"\n").unwrap();
-    let o = run(&d, &["--list-devices", "--config", f.to_str().unwrap()]);
-    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(out(&o).trim(), STUB);
+}
+
+/// Windows: the real listing, or exit 1 with `error:` when the runner has
+/// no audio service (as `open_unknown_device_fails_promptly` allows).
+#[cfg(windows)]
+#[test]
+fn list_devices_lists_render_endpoints_on_windows() {
+    for (name, example_file, heading) in [
+        (
+            "list_srv",
+            "server.example.toml",
+            "render endpoints (server.output_device):",
+        ),
+        (
+            "list_cli",
+            "client.example.toml",
+            "render endpoints (client.capture_device, loopback):",
+        ),
+    ] {
+        let d = scratch(name);
+        let c = example(example_file);
+        let o = run(&d, &["--list-devices", "--config", c.to_str().unwrap()]);
+        let stdout = out(&o);
+        assert_ne!(stdout.trim(), STUB, "{example_file}");
+        match o.status.code() {
+            Some(0) => assert_eq!(stdout.lines().next(), Some(heading), "{stdout}"),
+            Some(1) => assert!(err(&o).contains("error:"), "{}", err(&o)),
+            c => panic!("{example_file}: exit {c:?}: {}", err(&o)),
+        }
+    }
 }
 
 #[test]
