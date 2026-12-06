@@ -1,11 +1,11 @@
 ---
 title: "Integer PCM (16/24/32-bit) WASAPI render mix formats"
-status: "backlog"
-rank: 350
+status: "done"
+rank: 10
 tags: ["epic:m2-windows", "model:opus"]
 blocked_by: []
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-06T20:22:12Z"
+updated_at: "2026-12-06T20:24:59Z"
 ---
 ## Requirements
 
@@ -21,3 +21,10 @@ To be written at Gate 1, if the human keeps the story (see the question).
 
 ## [fable] 2026-12-06 20:22 UTC · question
 Drop integer PCM render formats from v1, or keep this story? Recommended: drop (close this story; SPEC §5.10/§6.1 then stay float-only as 06af49 (WASAPI device invalidation recovery) writes them). Reason: shared-mode `GetMixFormat` has been 32-bit float on every endpoint measured, so the integer path cannot be hardware-checked on A or C. Keeping it means a release tag and a Gate 1 for this story.
+
+## [claude] 2026-12-06 20:24 UTC · decision
+Dropped from v1 by the human, 2026-12-06. SPEC §6.1 and §5.10 are float-only (06af49).
+
+## [claude] 2026-12-06 20:24 UTC · decision
+Answers Q1 [fable] 2026-12-06 20:22 UTC · Drop integer PCM render formats from v1, or keep this story? Recommended: drop (close this story; SPEC §5.10/§6.1 then stay float-only as 06af49 (WASAPI device invalidation recovery) writes them). Reason: shared-mode `GetMixFormat` has been 32-bit float on every endpoint measured, so the integer path cannot be hardware-checked on A or C. Keeping it means a release tag and a Gate 1 for this story.
+Drop (human, 2026-12-06).

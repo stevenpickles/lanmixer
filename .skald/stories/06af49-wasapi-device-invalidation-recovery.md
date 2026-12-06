@@ -1,12 +1,12 @@
 ---
 title: "WASAPI device invalidation recovery"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T20:23:08Z"
+updated_at: "2026-12-06T20:40:11Z"
 ---
 ## Requirements
 
@@ -38,24 +38,28 @@ Add a `## Changelog` section before Review (user-visible: reopen no longer stall
 ## Acceptance
 
 Tests (CI, all OSes unless marked):
-- [ ] `a_pending_reopen_does_not_pause_the_service_loop` (`runtime.rs` tests): with a stub factory whose reopen stays pending for 500 ms, `service_passes` grows by at least 15 during those 500 ms, and `device_opens` becomes 2 afterwards
-- [ ] `reopen_attempts_do_not_overlap` (`runtime.rs` tests): with a reopen pending for 2.5 s, the stub counts exactly 1 begun attempt until it completes
-- [ ] `a_stop_during_a_pending_reopen_shuts_down_promptly` (`runtime.rs` tests): with a reopen that never completes, `Server::run` returns within 1 s of the stop signal
-- [ ] `reopen_failures_log_on_change_and_once_a_minute` (`runtime.rs` tests, the R2 helper): first failure logged; the same message repeated is suppressed until 60 s; a changed message is logged at once; the success line carries the failed-attempt count
-- [ ] `a_session_survives_device_loss_and_reopen` (`crates/lanmixer/tests/server_runtime.rs`): a streaming raw-socket client, `report_device_lost`, then within 5 s the same session (same `client_id` and generation, no `goodbye`) is Streaming again and `device_opens` is 2
-- [ ] `only_e_notfound_means_no_default_endpoint` (`win_common.rs` or `wasapi_core.rs` tests, Windows): `E_NOTFOUND` classifies as no default; `E_FAIL` and `E_ACCESSDENIED` classify as errors
-- [ ] Windows: `pending_open_of_an_unknown_device_fails_without_blocking` (`win_playback.rs` tests): `begin_open` returns in under 50 ms, and `poll` yields `DeviceNotFound` within `OPEN_TIMEOUT`
-- [ ] Still passing unchanged: `device_loss_runs_service_passes_and_reopens_after_1_s`, `a_stream_fault_closes_and_reopens_the_device`, `loss_service_and_reopen_at_44k1_keeps_the_pitch`
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; `LANMIXER_HW_DAC="Mesh Card" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture` passes on A (3 tests)
+- [x] `a_pending_reopen_does_not_pause_the_service_loop` (`runtime.rs` tests): with a stub factory whose reopen stays pending for 500 ms, `service_passes` grows by at least 15 during those 500 ms, and `device_opens` becomes 2 afterwards
+- [x] `reopen_attempts_do_not_overlap` (`runtime.rs` tests): with a reopen pending for 2.5 s, the stub counts exactly 1 begun attempt until it completes
+- [x] `a_stop_during_a_pending_reopen_shuts_down_promptly` (`runtime.rs` tests): with a reopen that never completes, `Server::run` returns within 1 s of the stop signal
+- [x] `reopen_failures_log_on_change_and_once_a_minute` (`runtime.rs` tests, the R2 helper): first failure logged; the same message repeated is suppressed until 60 s; a changed message is logged at once; the success line carries the failed-attempt count
+- [x] `a_session_survives_device_loss_and_reopen` (`crates/lanmixer/tests/server_runtime.rs`): a streaming raw-socket client, `report_device_lost`, then within 5 s the same session (same `client_id` and generation, no `goodbye`) is Streaming again and `device_opens` is 2
+- [x] `only_e_notfound_means_no_default_endpoint` (`win_common.rs` or `wasapi_core.rs` tests, Windows): `E_NOTFOUND` classifies as no default; `E_FAIL` and `E_ACCESSDENIED` classify as errors
+- [x] Windows: `pending_open_of_an_unknown_device_fails_without_blocking` (`win_playback.rs` tests): `begin_open` returns in under 50 ms, and `poll` yields `DeviceNotFound` within `OPEN_TIMEOUT`
+- [x] Still passing unchanged: `device_loss_runs_service_passes_and_reopens_after_1_s`, `a_stream_fault_closes_and_reopens_the_device`, `loss_service_and_reopen_at_44k1_keeps_the_pitch`
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; `LANMIXER_HW_DAC="Mesh Card" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture` passes on A (3 tests)
 
 SPEC and docs:
-- [ ] SPEC §6.1 and §5.10 say 32-bit float only and name 8e4b9c; `grep -n "16/24/32" docs/SPEC.md` finds nothing normative
-- [ ] SPEC §6.1 and §5.3.4 describe the non-blocking 1 s reopen and name e89c32 for `IMMNotificationClient`; the `runtime.rs` and `win_playback.rs` module docs match
+- [x] SPEC §6.1 and §5.10 say 32-bit float only and name 8e4b9c; `grep -n "16/24/32" docs/SPEC.md` finds nothing normative
+- [x] SPEC §6.1 and §5.3.4 describe the non-blocking 1 s reopen and name e89c32 for `IMMNotificationClient`; the `runtime.rs` and `win_playback.rs` module docs match
 
 Hardware on A (hw:win-a; report as a Skald note with `docs/hw-report-template.md`, log excerpts with timestamps). Setup as R5; the server and client processes are not restarted during any check:
 - [ ] Rate change with a client streaming: the DAC's default format is changed from 48000 Hz to 44100 Hz (or another §4.C rate the device offers; if it offers none, a bit-depth change, noted) and back. Each time the log shows "output device lost", then "output device reopened" with the new `fs_out` within 3 s; the client's session stays connected (no reconnect, same generation); its slot is Streaming and locked again within 15 s of the reopen (TH-6); `underrun` and `rebuffers` do not increase after that. The original format is restored and confirmed (48000 Hz, the original bit depth). Trigger: an agent if Q1 allows it, else the human
 - [ ] HUMAN STEP (one unplug and one replug, nothing else): unplug the DAC for at least 65 s with the client streaming, then replug. While it is away: service passes continue (telemetry lines at 1 Hz), the reopen-failure WARN appears at most once per 60 s after the first; after the replug "output device reopened" within 3 s of the endpoint being active again, the session stays connected, and the slot is Streaming and locked within 15 s
 - [ ] Pre-merge hw smoke report from A (PLAN §3 Gate 2 step 7): 60 s of the tone with the final commit, 0 underruns after lock, no WARN or ERROR lines
+
+## Changelog
+
+The server no longer stalls while it tries to reopen a lost output device: reopen attempts run in the background every second, and audio sessions and telemetry keep running. While the device stays away, a repeated reopen failure is logged at most once a minute, and the reopen line says how long the device was away. With `output_device = "default"`, an error looking up the default device is now reported as such instead of as "no default endpoint".
 
 ## [claude] 2026-12-04 16:04 UTC · context
 Fast-path 0.2.0 (2026-12-04): 9e27ae renders float mix formats only. This story also owns the SPEC §6.1/§5.10 16/24/32-bit PCM render formats.
@@ -92,3 +96,44 @@ Hardware triggers on A: what may an agent do? (The code PR does not wait for thi
 (b) The DAC ("Speakers (Mesh Card)") is not present on A right now (endpoint state 4). Please plug it in or switch it on before the hardware checks. If it should stay unplugged, may the rate-change check run on "Speakers (Realtek(R) Audio)" instead (a -30 dBFS 997 Hz tone would play on whatever is connected to it)?
 
 (c) Unplug/replug stays a human step (one unplug of at least 65 s, one replug). An agent alternative exists but needs an elevated shell, which the agent does not have: `Disable-PnpDevice` then `Enable-PnpDevice` on the DAC. It removes the device for every application while disabled, Windows may move the default endpoint to another device meanwhile, and if the run dies between the two commands the DAC stays disabled until re-enabled in Device Manager. Do you want that (you would start an elevated session or accept one UAC prompt), or will you do the one unplug/replug?
+
+## [claude] 2026-12-06 20:24 UTC · decision
+Human decisions, 2026-12-06 (relayed by the orchestrator):
+1. The Mesh Card is not present this week. The hardware checks (acceptance 12-14) run on "Speakers (Realtek(R) Audio)" instead, with a quiet tone. The Mesh Card re-check is deferred until it is back.
+2. Rate change (item 12): an agent changes the endpoint's default format through the classic Sound control panel (mmsys.cpl) with desktop control, then restores it. No downloads.
+3. Unplug/replug (item 13): an agent uses Disable-PnpDevice / Enable-PnpDevice on the Realtek render device (the human accepts a UAC prompt). The run must always re-enable the device in a finally path.
+4. Integer PCM render formats (8e4b9c) are dropped from v1. 8e4b9c is closed in this branch; SPEC §6.1 and §5.10 say float-only without naming a follow-up story.
+This answers Q1.
+
+## [claude] 2026-12-06 20:24 UTC · decision
+Answers Q1 [fable] 2026-12-06 20:22 UTC · Hardware triggers on A: what may an agent do? (The code PR does not wait for this; only the hardware acceptance items do.)
+Answered by the human 2026-12-06: see the decision note (Realtek instead of the Mesh Card; rate change by an agent via mmsys.cpl; Disable/Enable-PnpDevice by an agent with a UAC prompt and a finally re-enable).
+
+## [opus-worker] 2026-12-06 20:40 UTC · handoff
+Handoff (opus-worker): code, tests and SPEC done (acceptance 1-11); hardware items 12-14 prepared, not run.
+
+Commits on feature/06af49/device-recovery: 9188153 (audio), 8259cb3 (server), and the SPEC/story commit after them.
+
+Files changed
+- crates/lanmixer-audio/src/win_playback.rs: `WasapiPlayback::begin_open -> Result<PendingOpen, AudioError>` (spawns the backend thread, returns at once; only a spawn failure is an error). `PendingOpen::poll()` is a try_recv: None while pending, else the stream or the error; it returns the existing timed-out error once OPEN_TIMEOUT has passed since begin_open; after a result it returns `Stopped`. `PendingOpen::wait()` blocks for the rest of OPEN_TIMEOUT; `open` = begin_open + wait. Dropping a PendingOpen does not wait (the thread finds the channels closed and releases). Render thread, callbacks and render loop untouched. Module docs: two-phase open; IMMNotificationClient is e89c32.
+- crates/lanmixer-audio/src/wasapi_core.rs: `is_no_default_endpoint(code)` (pure; only E_NOTFOUND). IntegerPcm text no longer points at a story.
+- crates/lanmixer-audio/src/win_common.rs: `active_endpoints(en, flow, need_default)`. With "default", a GetDefaultAudioEndpoint failure other than E_NOTFOUND, or a failed GetId on the default, is returned as `Os` naming the call. A named lookup stays tolerant (nothing marked default). Capture shares the code through select_endpoint.
+- crates/lanmixer/src/server/runtime.rs: `DeviceFactory = FnMut() -> PendingDevice` and `PendingDevice = FnMut() -> Option<Result<..>>` (a poll). `ready()` covers the WAV sink and stubs, which resolve at the first poll. The startup open waits (`wait_open`, 1 ms polls; a failure is still StartError naming the key, exit 1). Host loop: at most one attempt pending; a new one begins when none is pending and 1 s has passed since the previous one began (the first 1 s after the loss); polled once per tick after the service pass; dropped without waiting at stop. `ReopenLog` (pure, time passed in) gives the R2 rule. WARN "output device reopen failed (a repeat is logged at most once per 60 s)" carries message and attempts (attempts since the last line). INFO "output device reopened" carries fs_out, failed_attempts and away_ms. New pub const REOPEN_LOG_INTERVAL (60 s). Module docs: thread table and "Output device" rewritten.
+- crates/lanmixer/src/server/render_host.rs: doc points at e89c32 for notification-based detection.
+- crates/lanmixer/tests/server_runtime.rs: new integration test.
+- docs/SPEC.md: §5.10 float-only (the integer formula is removed); §6.1 mix format bullet float-only (integer PCM is refused at open like a bad rate; on a reopen the host stays without a device and retries); new §6.1 bullet on the "default" E_NOTFOUND rule; §6.1 invalidation bullet: non-blocking 1 s attempts, at most one pending, 10 s attempt timeout, the R2 log rule, IMMNotificationClient and default-endpoint following are e89c32; §5.3.4 "Output device loss" says the attempts never pause the loop. `grep -n "16/24/32" docs/SPEC.md` finds nothing.
+- Story 8e4b9c closed (done) with a decision note, per human decision 4. The SPEC names no follow-up story for integer PCM, which deviates from acceptance item 10's "name 8e4b9c" as the human directed.
+
+Tests (Windows, A; debug unless marked)
+- a_pending_reopen_does_not_pause_the_service_loop: 43-44 service passes in a 450 ms window inside the 500 ms pending reopen (5 runs; the threshold is 15); device_opens 2 afterwards.
+- reopen_attempts_do_not_overlap: begun stays 2 (startup plus 1 reopen) for the whole 2.5 s pending attempt, which completes after at least 2.3 s; still 2 afterwards.
+- a_stop_during_a_pending_reopen_shuts_down_promptly: run returned 7-11 ms after the stop (5 runs); the limit is 1 s.
+- reopen_failures_log_on_change_and_once_a_minute: pure, at 1 s attempts. First logged (1), repeats suppressed 2-60 s, logged at 61 s with 60 attempts, a change logged at once (and a change back), the success gives 65 failed and away 66.25 s.
+- a_session_survives_device_loss_and_reopen: same client_id and generation Streaming again in a sample read after the reopen, 3.0 s after the loss (5 runs, 2.99-3.00 s; the limit is 5 s); device_opens 2; no goodbye on the control connection.
+- only_e_notfound_means_no_default_endpoint (in wasapi_core, so it also runs on Linux): E_NOTFOUND true; E_FAIL, E_ACCESSDENIED, AUDCLNT_E_SERVICE_NOT_RUNNING and S_OK false.
+- pending_open_of_an_unknown_device_fails_without_blocking: begin_open well under 50 ms; resolved after 7.5 ms (7 polls, slowest poll 11 µs) with DeviceNotFound on A. CI without an audio service accepts an Os error, like the existing open_unknown_device_fails_promptly. Also dropping_a_pending_open_does_not_wait.
+- Unchanged and passing: device_loss_runs_service_passes_and_reopens_after_1_s, loss_service_and_reopen_at_44k1_keeps_the_pitch, a_stream_fault_closes_and_reopens_the_device. The last one has a one-line edit: its factory closure is wrapped in the test helper `sync_factory(..)`, because the factory type changed. Its body and asserts are unchanged.
+- cargo fmt --all --check, cargo clippy --workspace --all-targets -D warnings, cargo test --workspace (all green), and RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps: pass on Windows. Linux not built locally (the new portable code is in wasapi_core, which is compiled everywhere with dead_code allowed; log_opened is cfg(windows)); CI will confirm.
+- Item 9 hardware part: the Mesh Card is absent. Per human decision 1, ran `LANMIXER_HW_DAC="Realtek" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture`. 6 passed (the 3 render tests plus 3 loopback capture tests). Render by name and default (Realtek is the default now): 501 callbacks, 240480 frames in 5 s, mean interval 10.000 ms at a 10.000 ms period (480 frames), stop 8.8 / 10.3 ms; per-wake path allocation-free. Mesh Card re-run deferred.
+
+Not done: 12-14 (hardware, Realtek per the human decisions). Everything to run them is in scratchpad\hw-06af49\ (README.md with steps; server.toml with output_device "Realtek"; client-tone-997.toml at -40 dBFS; start-session.ps1 / stop-session.ps1; pnp-cycle.ps1, elevated, always re-enables in finally; read-format.ps1, read-only, shows Realtek's stored format: 48000 Hz, 24 valid bits in a 32-bit container; analyze.py; server-mesh.toml for the deferred re-check). No device setting was changed by this worker.
