@@ -283,7 +283,10 @@ fails the run if a licence is missing or not accepted, or if a crate from
 package without the file, so a failure stops the release before anything is
 created. To raise the tool version, change `=0.9.3` in `release.yml`, run the
 generation locally and check the output. `accepted` in `about.toml` and
-`allow` in `deny.toml` are the same list and change together. To generate the
+`allow` in `deny.toml` are the same list and change together. The `windows*`
+crates need `clarify` entries in `about.toml` (their licence file is not found
+automatically); when their version is raised, generation fails if the file
+changed, and the checksum there is updated. To generate the
 file locally, install the tool as above and run `cargo about generate
 --locked --fail -m crates/lanmixer/Cargo.toml -c about.toml -o
 THIRD-PARTY-NOTICES.txt about.hbs` from the repository root.

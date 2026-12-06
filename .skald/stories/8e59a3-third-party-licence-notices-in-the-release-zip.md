@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:sonnet", "release:0.2.0"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-06T17:57:40Z"
+updated_at: "2026-12-06T18:00:50Z"
 ---
 ## Requirements
 
@@ -85,3 +85,6 @@ Also read the `notices` job summary for the crate count (expect 66, size about 2
 
 ## [claude] 2026-12-06 17:57 UTC · context
 Dry run (orchestrator, 2026-12-06): `gh workflow run release.yml --ref feature/8e59a3/licence-notices -f version=0.2.0`, run https://github.com/stevenpickles/lanmixer/actions/runs/47681435145. Conclusion success: plan, notices, every ci job and ci-ok, build (x86_64-pc-windows-msvc) success; release skipped; `gh release list` still shows only v0.1.0. `gh run download 47681435145 -n dist`; `sha256sum -c SHA256SUMS`: OK. Zip listing: lanmixer.exe 1464320, LICENSE 1071, README.md 4224, THIRD-PARTY-NOTICES.txt 26927 (exactly four files). The notices contain `windows 0.101.0` and no `lanmixer-testkit`; 66 crates per the notices job (the worker's local count; 26,927 bytes, identical to the local run).
+
+## [claude] 2026-12-06 18:00 UTC · decision
+Gate 2 (Fable) round 1, 2026-12-06: CHANGES REQUESTED, blocker B1: the 15 `windows*` crates got cargo-about's generic MIT text with `<year> <copyright holders>` placeholders (their `license-mit` file is not found automatically), so the Microsoft copyright notice was missing. Fixed (orchestrator, following Fable's tested fix): `clarify` entries for the 14 `windows*` crate names in about.toml pinned to the file's SHA-256; release.yml's "Check notices" fails on any placeholder text and requires `Copyright (c) Microsoft Corporation.`; CONTRIBUTING explains the clarify entries. This supersedes D-b ("no clarify entry"). Local regeneration: 26,990 bytes, Microsoft block present, no placeholder. The dry run is repeated before merge.

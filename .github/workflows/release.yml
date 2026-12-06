@@ -219,6 +219,13 @@ jobs:
           grep -Fq 'Permission is hereby granted, free of charge' "$f"
           grep -Fq 'Licence: Unicode-3.0' "$f"
           grep -Fq 'UNICODE LICENSE V3' "$f"
+          # cargo-about falls back to a generic licence text with
+          # placeholders when it cannot find a crate's own file.
+          if grep -nE '<year>|<copyright holders?>|\[year\]|\[fullname\]' "$f"; then
+            echo "::error::$f contains a generic licence text with placeholders; add a clarify entry to about.toml."
+            exit 1
+          fi
+          grep -Fq 'Copyright (c) Microsoft Corporation.' "$f"
 
           count="$(wc -l < listed.txt)"
           {
