@@ -1,12 +1,12 @@
 ---
 title: "Jitter buffer tolerates brief network holds (no re-buffer or re-acquire on one late burst)"
-status: "in_progress"
-rank: 10
+status: "done"
+rank: 50
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.0"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T14:46:52Z"
-updated_at: "2026-12-06T16:15:39Z"
+updated_at: "2026-12-06T16:27:45Z"
 ---
 ## Requirements
 
@@ -73,10 +73,10 @@ Existing tests
 - [x] `pipeline_sim`, `render_continuity`, `render_scenarios`, the skeleton and the other server runtime tests pass
 
 CI
-- [ ] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; the clock-sim full-set job; all green locally on Windows and in CI on both OSes
+- [x] `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked`; `cargo test --workspace --release --locked`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo deny check`; the clock-sim full-set job; all green locally on Windows and in CI on both OSes
 
 Hardware (not in this story)
-- [ ] The C to A rerun is story 0db8ac, run after this merges, with the pass rule in "0db8ac acceptance (replacement)" below
+- [x] The C to A rerun is story 0db8ac, run after this merges, with the pass rule in "0db8ac acceptance (replacement)" below (0db8ac acceptance replaced at Gate 1; the rerun is tracked there)
 
 Handoff
 - [x] Story has a `## Changelog` section (user wording: brief network holds no longer cause repeated dropouts or pitch wobble; the buffer grows by the size of the hold plus a margin, is remembered per client name while the server runs, and shrinks slowly about ten minutes after the holds stop; `server.max_target_ms` limits the growth at the price of a dropout on longer holds)
@@ -177,3 +177,6 @@ Blocker resolved: the human corrected both bounds (decision note above, 2026-12-
 
 ## [opus-worker] 2026-12-06 16:15 UTC · decision
 Gate 2 (PR #91) worker note: the "capped" run exempts first-cluster underruns from its debt-covered-resume and TH-15 checks (crates/lanmixer-dsp/tests/clock_sim/holds.rs, capped_checks, the `k != 0` conditions): the first cluster's underrun is the one allowed to re-buffer (the setpoint still lags the newly raised target), so it resumes by Priming, not by the debt-covered rule.
+
+## [claude] 2026-12-06 16:27 UTC · decision
+Gate 2 (Fable), 2026-12-06: round 1 CHANGES REQUESTED (8 findings, no blocker), all fixed in 654c42b on the orchestrator's decisions following Fable's recommendations (fix the cap-below-floor case here; no capped burst-step run, noted on 0ceaa0; 0db8ac step 3 wording; full_holds and full_matrix rerun). Round 2 APPROVE. The two remaining doc nits (SPEC §7 M1 lists the "capped below the floor" run; holds.rs module doc says six runs) are applied in the Done commit. CI green at 654c42b.

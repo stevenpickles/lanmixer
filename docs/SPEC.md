@@ -3438,6 +3438,11 @@ Exit gates are judged at Gate 3 (PLAN §3).
          has an underrun; every underrun is in a cluster with
          `G > setpoint_ms − W_low_ms − 0.5 ms`, resumes (after the first
          cluster) by the debt-covered rule and meets TH-15; TH-9.
+       * **"capped below the floor"** (the "A trace" with
+         `max_target_ms = 20.0`, below the 22.71 ms period floor): the
+         lock within TH-6's 15 s, and at most 5 changes of the applied
+         `target_frames` from the first Primed block (the held period
+         floor, §5.6.4).
        * **"no output gap"** (`pipeline_sim`, a 997 Hz tone, the "A
          trace" at +21 ppm, one seed): from t = 35 s no output frame has
          a concealment gain below 1 and the tone has no run of zeros of

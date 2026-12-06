@@ -1,6 +1,6 @@
-//! Brief network holds (story c11f29): the hold model, the five hold runs
-//! ("A trace", "holds then quiet", "random holds", "reconnect" and
-//! "capped") and their checks.
+//! Brief network holds (story c11f29): the hold model, the six hold runs
+//! ("A trace", "holds then quiet", "random holds", "reconnect", "capped"
+//! and "capped below the floor") and their checks.
 //!
 //! Model: 48 kHz in and out, capture block 480 sent as 10 back-to-back
 //! datagrams of 48 frames, render block 336, the §5.11 jitter budget, drift
