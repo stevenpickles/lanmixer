@@ -18,7 +18,7 @@ Open observations from the 2026-12-06 hardware runs (story `534d97` step 2 and t
 5. An 18 ms zero run at 17:15:30.7 from A's recorder chain in the probe run.
 6. delta_ppm excursions of up to 120 ppm from the settled value in the first 100 s after the first lock (0db8ac sessions 1 and 2: -142.72 at 16:37:49, +81.28 at 16:38:17, -95.95 at 16:38:40, -115.42 at 16:51:15).
 
-Evidence: the orchestrator scratchpad `milestone-a\` (server-a.prev.log, server-a.log, s1c.txt) and the notes on `534d97` and `c11f29`.
+Evidence: the orchestrator scratchpad `milestone-a\` (server-a.prev.log, server-a.log, s1c.txt; for observations 4 and 6 `milestone-aun2-0db8ac\`; for 5 `probeun3\`) and the notes on `534d97`, `c11f29` and `0db8ac`.
 
 ## Acceptance
 
