@@ -1,12 +1,12 @@
 ---
 title: "WASAPI device invalidation recovery"
-status: "review"
-rank: 10
+status: "done"
+rank: 20
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T20:40:11Z"
+updated_at: "2026-12-06T21:35:08Z"
 ---
 ## Requirements
 
@@ -55,7 +55,7 @@ SPEC and docs:
 Hardware on A (hw:win-a; report as a Skald note with `docs/hw-report-template.md`, log excerpts with timestamps). Setup as R5; the server and client processes are not restarted during any check:
 - [ ] Rate change with a client streaming: the DAC's default format is changed from 48000 Hz to 44100 Hz (or another §4.C rate the device offers; if it offers none, a bit-depth change, noted) and back. Each time the log shows "output device lost", then "output device reopened" with the new `fs_out` within 3 s; the client's session stays connected (no reconnect, same generation); its slot is Streaming and locked again within 15 s of the reopen (TH-6); `underrun` and `rebuffers` do not increase after that. The original format is restored and confirmed (48000 Hz, the original bit depth). Trigger: an agent if Q1 allows it, else the human
 - [ ] HUMAN STEP (one unplug and one replug, nothing else): unplug the DAC for at least 65 s with the client streaming, then replug. While it is away: service passes continue (telemetry lines at 1 Hz), the reopen-failure WARN appears at most once per 60 s after the first; after the replug "output device reopened" within 3 s of the endpoint being active again, the session stays connected, and the slot is Streaming and locked within 15 s
-- [ ] Pre-merge hw smoke report from A (PLAN §3 Gate 2 step 7): 60 s of the tone with the final commit, 0 underruns after lock, no WARN or ERROR lines
+- [x] Pre-merge hw smoke report from A (PLAN §3 Gate 2 step 7): 60 s of the tone with the final commit, 0 underruns after lock, no WARN or ERROR lines
 
 ## Changelog
 
@@ -137,3 +137,19 @@ Tests (Windows, A; debug unless marked)
 - Item 9 hardware part: the Mesh Card is absent. Per human decision 1, ran `LANMIXER_HW_DAC="Realtek" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture`. 6 passed (the 3 render tests plus 3 loopback capture tests). Render by name and default (Realtek is the default now): 501 callbacks, 240480 frames in 5 s, mean interval 10.000 ms at a 10.000 ms period (480 frames), stop 8.8 / 10.3 ms; per-wake path allocation-free. Mesh Card re-run deferred.
 
 Not done: 12-14 (hardware, Realtek per the human decisions). Everything to run them is in scratchpad\hw-06af49\ (README.md with steps; server.toml with output_device "Realtek"; client-tone-997.toml at -40 dBFS; start-session.ps1 / stop-session.ps1; pnp-cycle.ps1, elevated, always re-enables in finally; read-format.ps1, read-only, shows Realtek's stored format: 48000 Hz, 24 valid bits in a 32-bit container; analyze.py; server-mesh.toml for the deferred re-check). No device setting was changed by this worker.
+
+## [claude] 2026-12-06 21:34 UTC · context
+Hardware smoke on A (acceptance 14), run by the orchestrator 2026-12-06 21:13-21:15 UTC, commit 1dc372b, release build:
+- Machine A (Windows 11), output "Speakers (Realtek(R) Audio)" (the Mesh Card was absent; human decision), WASAPI shared mode, 48000 Hz 2 ch 32-bit float, IAudioClient3 at period 480, mmcss=ok. Local mock client on 127.0.0.1, 997 Hz at -40 dBFS, drift 100 ppm.
+- 75 s run: client 0 gen 1 Streaming from the first telemetry line; underrun=0, rebuffers=0, reacquires=0, render_faults=0, lost=0, late=0 throughout; target 26.15 ms, fill 26.17 ms at the end; delta_ppm settled near +100 (the mock's drift).
+- Server log: no WARN or ERROR. Client log: two WARN lines at shutdown only (server goodbye reason=Shutdown, then control connect failed), from stopping the server before the client.
+- Both processes exited 0 on Ctrl-Break.
+Logs: scratchpad\hw-06af49\smoke-server.log, smoke-client.log.
+
+## [fable] 2026-12-06 21:34 UTC · decision
+Gate 2 (Fable) on PR #97 at 1dc372b: APPROVE the code, no blocking finding in the diff; CI green on all 10 checks. Threading audit of the pending open: COM objects, event and MMCSS registration live and die on the backend thread inside its apartment; a dropped or timed-out pending open detaches the thread, which releases on its own; failed attempts are joined after reporting (no leak). Render path untouched.
+Blocking for running item 13 (not for the diff): pnp-cycle.ps1 did not guarantee the re-enable; fixed by the orchestrator (5 guarded attempts, best-effort logging, exit 4 with the recovery command, "do not close" banner).
+Non-blocking findings filed as one triage story: join on the host thread in the poll path; detached threads accumulate with a hung audio service; timeout-arm comment wording; tight timing bounds in three tests; R3 wiring only tested through the pure helper; alternating messages defeat the log limit; items 9 and 10 ticked with deviations (annotated by decision note); hardware scripts should also check the endpoint is active and the default unchanged after the cycle.
+
+## [claude] 2026-12-06 21:35 UTC · decision
+Human decision (2026-12-06, AskUserQuestion): merge 06af49 on its Gate 2 code review and the passing hardware smoke (item 14). The rate-change check (item 12) was attempted (session started 21:15 UTC) but skipped by the human (no desktop control in the orchestrator session, so it needed the human by hand); the device disable/enable check (item 13) was not run. Both move to follow-up story (3d1352 (Hardware checks for 06af49 on A)), to run when the human is available. Items 9 and 10: met with the documented deviations (wasapi_hw run on Realtek, not the Mesh Card; the SPEC names no story for integer PCM, which was dropped from v1).
