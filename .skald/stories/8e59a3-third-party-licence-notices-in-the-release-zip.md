@@ -1,12 +1,12 @@
 ---
 title: "Third-party licence notices in the release zip"
-status: "in_progress"
-rank: 10
+status: "done"
+rank: 60
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.0"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-06T18:11:33Z"
+updated_at: "2026-12-06T18:12:25Z"
 ---
 ## Requirements
 
@@ -90,4 +90,7 @@ Dry run (orchestrator, 2026-12-06): `gh workflow run release.yml --ref feature/8
 Gate 2 (Fable) round 1, 2026-12-06: CHANGES REQUESTED, blocker B1: the 15 `windows*` crates got cargo-about's generic MIT text with `<year> <copyright holders>` placeholders (their `license-mit` file is not found automatically), so the Microsoft copyright notice was missing. Fixed (orchestrator, following Fable's tested fix): `clarify` entries for the 14 `windows*` crate names in about.toml pinned to the file's SHA-256; release.yml's "Check notices" fails on any placeholder text and requires `Copyright (c) Microsoft Corporation.`; CONTRIBUTING explains the clarify entries. This supersedes D-b ("no clarify entry"). Local regeneration: 26,990 bytes, Microsoft block present, no placeholder. The dry run is repeated before merge.
 
 ## [claude] 2026-12-06 18:11 UTC · context
-Dry run 2 after the Gate 2 fix (orchestrator, 2026-12-06): run https://github.com/stevenpickles/lanmixer/actions/runs/47682586662 at 7dc4bd1-era head. First attempt: ci / skeleton (windows-latest) failed (`two_clients_mix_to_the_wav`, "gate missed after 120.0s, and the worst host stall was 13.36ms"; filed as a triage story), so build was skipped. Rerun of the failed jobs: success; release skipped; no release created. `sha256sum -c SHA256SUMS` OK. Zip: lanmixer.exe 1464320, LICENSE 1071, README.md 4224, THIRD-PARTY-NOTICES.txt 26990 (the step-summary figure matches the local run). The notices contain `windows 0.101.0` and `Copyright (c) Microsoft Corporation.`, and no `<year>` / `<copyright holders>` placeholder.
+Dry run 2 after the Gate 2 fix (orchestrator, 2026-12-06): run https://github.com/stevenpickles/lanmixer/actions/runs/47682586662 at c552419 (the Gate 2 fix commit). First attempt: ci / skeleton (windows-latest) failed (`two_clients_mix_to_the_wav`, "gate missed after 120.0s, and the worst host stall was 13.36ms"; filed as a triage story), so build was skipped. Rerun of the failed jobs: success; release skipped; no release created. `sha256sum -c SHA256SUMS` OK. Zip: lanmixer.exe 1464320, LICENSE 1071, README.md 4224, THIRD-PARTY-NOTICES.txt 26990 (the step-summary figure matches the local run). The notices contain `windows 0.101.0` and `Copyright (c) Microsoft Corporation.`, and no `<year>` / `<copyright holders>` placeholder.
+
+## [claude] 2026-12-06 18:12 UTC · decision
+Gate 2 (Fable) round 2 APPROVE at c30f534 (2026-12-06). Its context-note correction (dry run 2 ran at c552419) is applied in the Done commit; the non-blocking notes are filed as a triage story for 0.2.1.
