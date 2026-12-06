@@ -1237,14 +1237,70 @@ pub fn execute(cli: &Cli, env: &LookupEnv, out: &mut dyn Write, err: &mut dyn Wr
         let _ = writeln!(out, "ok");
         0
     } else if cli.list_devices {
-        let _ = writeln!(out, "not supported on this platform/backend");
-        0
+        list_devices(&cfg, env.os, out, err)
     } else {
         match cfg.role {
             Role::Server => crate::server::runtime::run_cli(&cfg, err),
             Role::Client => crate::client::run_role(&cfg, err),
         }
     }
+}
+
+/// `--list-devices` (SPEC §3.1), after the config was loaded and checked:
+/// the active render endpoints on Windows, a "no audio devices" line for
+/// the test backends, the M1 stub line elsewhere.
+fn list_devices(cfg: &Config, os: Os, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let (key, value, heading) = match (&cfg.server, &cfg.client) {
+        (Some(s), _) => match s.output_backend {
+            OutputBackend::Wav => ("server.output_backend", "wav", None),
+            OutputBackend::Wasapi => (
+                "server.output_backend",
+                "wasapi",
+                Some("render endpoints (server.output_device):"),
+            ),
+        },
+        (_, Some(c)) => match c.capture_mode {
+            CaptureMode::Mock => ("client.capture_mode", "mock", None),
+            CaptureMode::Auto | CaptureMode::Loopback if os == Os::Windows => (
+                "client.capture_mode",
+                "loopback",
+                Some("render endpoints (client.capture_device, loopback):"),
+            ),
+            _ => {
+                let _ = writeln!(out, "not supported on this platform/backend");
+                return 0;
+            }
+        },
+        _ => {
+            let _ = writeln!(out, "not supported on this platform/backend");
+            return 0;
+        }
+    };
+    let Some(heading) = heading else {
+        let _ = writeln!(out, "no audio devices: {key} = \"{value}\" uses no device");
+        return 0;
+    };
+    list_render_devices(heading, out, err)
+}
+
+#[cfg(windows)]
+fn list_render_devices(heading: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    match lanmixer_audio::win_devices::list_render_endpoints() {
+        Ok(list) => {
+            let _ = out.write_all(lanmixer_audio::format_listing(heading, &list).as_bytes());
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn list_render_devices(_heading: &str, out: &mut dyn Write, _err: &mut dyn Write) -> u8 {
+    let _ = writeln!(out, "not supported on this platform/backend");
+    0
 }
 
 /// Parse CLI arguments (for tests and `main`).
