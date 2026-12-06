@@ -1,11 +1,12 @@
 ---
 title: "Triage: v0.2.0 Gate 3 audit follow-ups (burst-seed decay, comments)"
-status: "ready"
-rank: 550
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-06T18:38:08Z"
-updated_at: "2026-12-06T23:37:58Z"
+updated_at: "2026-12-06T23:38:46Z"
 ---
 ## Requirements
 
