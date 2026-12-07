@@ -5,7 +5,7 @@ rank: 240
 tags: ["epic:m4-macos", "model:opus", "release:0.4.0"]
 blocked_by: []
 created_at: "2026-12-03T03:00:02Z"
-updated_at: "2026-12-03T03:00:02Z"
+updated_at: "2026-12-07T01:27:19Z"
 ---
 ## Requirements
 
@@ -18,3 +18,10 @@ Human decision (AskUserQuestion, 2026-12-02): track it, do not block 0.1.0 (Wind
 - [ ] Root cause found from a macOS run with a backtrace of the allocation
 - [ ] Fixed, with the no-alloc tests green on macOS
 - [ ] `macos-nightly.yml` green on dev, both `check` and `skeleton`
+
+## [claude] 2026-12-07 01:27 UTC · context
+2026-12-07, macOS nightly dispatch 47727918206 on feature/4d32e3/pr100-nits (dev + whitespace/comment changes only), new macOS failures beyond the render_host no-alloc ones (the `check` log stopped at the first failing binary, so whether the no-alloc tests still fail was not visible):
+- `check`: `server::runtime::tests::a_pending_reopen_does_not_pause_the_service_loop` (06af49) panicked at `runtime.rs:1494`, "... service passes in 466.14 ms" (a host-timing bound on the macOS runner).
+- `skeleton`: `client_rate_change_keeps_the_session` (fc1f21) panicked at `skeleton.rs:1364`: tone 998.99 Hz against 997 ±1 Hz, with `wrong_epoch` +11 and the client's `dropped_frames` 960. Passed 10/10 on A and on Windows/Ubuntu CI; investigate whether the mock capture's re-init on macOS skips or repeats audio.
+- `skeleton`: `two_clients_mix_to_the_wav` "gate missed twice": both attempts had host-stall evidence (WAV driver sleep overrun 85.8 ms, 2 ms monitor overrun 85.6 ms, a 26.1 ms write); the macOS runner stalls more than the Windows/Ubuntu ones (relevant to e00bda and a00397).
+Add these to this story's acceptance at its Gate 1 (macOS is nightly-only until M4; 0.4.0).

@@ -1066,4 +1066,77 @@ mod tests {
             "gave up after {took:?}"
         );
     }
+
+    /// R2: a `format_update` that cannot be sent (a broken connection)
+    /// ends the session: no counter moves, no sender starts, and `fail`
+    /// closes the connection without a `goodbye`. (End to end this cannot
+    /// be forced: a closed peer is seen as EOF before the send is tried.)
+    #[test]
+    fn a_failed_format_update_send_ends_the_session() {
+        use lanmixer_protocol::control::Os;
+        let (mut conn, mut peer) = pair();
+        conn.stream.shutdown(Shutdown::Write).expect("shutdown");
+        let stats = Arc::new(ClientStats::default());
+        let (_producer, consumer, wake) =
+            super::super::capture::capture_ring(48_000, 2, Arc::clone(&stats));
+        let hello = ClientHello {
+            protocol_version: 1,
+            client_uuid: "u".to_owned(),
+            client_name: "t".to_owned(),
+            os: Os::Linux,
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "f32le".to_owned(),
+            packet_duration_ms: 1,
+            capture_block_frames: 480,
+        };
+        let (_events_tx, events) = std::sync::mpsc::channel();
+        let mut side = CaptureSide {
+            events,
+            link: Some(CaptureLink {
+                ring: consumer,
+                wake,
+                format: LinkFormat {
+                    sample_rate: 48_000,
+                    channels: 2,
+                    period_frames: 480,
+                },
+            }),
+            hello: hello.clone(),
+            generation: 1,
+        };
+        let cfg = SessionConfig {
+            bind_ip: Ipv4Addr::LOCALHOST,
+            server: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1),
+            hello,
+            reconnect_backoff_ms: 100,
+            dscp_ef: false,
+            sender_safety_park: Duration::from_secs(60),
+        };
+        let (socket, _) = open_udp(Ipv4Addr::LOCALHOST, false).expect("udp");
+        let mut stream = Stream {
+            client_id: 3,
+            session_id: 0x1234,
+            socket,
+            dest: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9)),
+            epoch: 5,
+            next_seq: 77,
+            announced: 0,
+            running: None,
+        };
+        let r = stream.step(&mut conn, &cfg, &mut side, &stats);
+        assert_eq!(r, Err(AttemptEnd::SessionEnded));
+        assert_eq!(stats.format_updates.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            (stream.epoch, stream.announced, stream.next_seq),
+            (5, 0, 77)
+        );
+        assert!(stream.running.is_none(), "no sender runs");
+        assert!(side.link.is_some(), "the link was not taken");
+        let end = stream.fail(AttemptEnd::SessionEnded, conn, Some(0x1234), &mut side);
+        assert_eq!(end, AttemptEnd::SessionEnded);
+        let mut bytes = Vec::new();
+        peer.read_to_end(&mut bytes).expect("peer reads EOF");
+        assert!(bytes.is_empty(), "no format_update, no goodbye: {bytes:?}");
+    }
 }

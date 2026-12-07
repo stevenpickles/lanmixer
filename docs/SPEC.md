@@ -235,9 +235,10 @@ lanmixer/
     ├── lanmixer/                 # lib + bin
     │   ├── src/
     │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
-    │   │   ├── lib.rs            # declares config, dscp, server, client
+    │   │   ├── lib.rs            # declares config, dscp, reopen_log, server, client
     │   │   ├── config.rs         # TOML schema + validation (§3)
     │   │   ├── dscp.rs           # DSCP EF marking of the control and audio sockets (§4.D)
+    │   │   ├── reopen_log.rs     # the reopen log rule shared by the server and the client (§6.1, §6.2)
     │   │   ├── server/
     │   │   │   ├── mod.rs        # declares the server modules
     │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
@@ -535,7 +536,10 @@ hardware:
   render callback and longest file write, with the time of each, and a
   test can block it once after a file write (story `8e80f2`,
   `lanmixer_audio::mock::wav_sink_delays` and `inject_wav_sink_stall`).
-  Neither changes the audio or the block timing of a run.
+  Neither changes the audio or the block timing of a run. The wait for the
+  device lock before a block fires, and the driver's own bookkeeping
+  between blocks, are not part of the record (a few microseconds on a
+  running stream; a host stall there is in no kind).
 * In unit tests, the same mock types run on the virtual clock from
   `lanmixer-audio::mock` instead of the wall clock.
 
@@ -3504,6 +3508,8 @@ counter and gauge above under its name.
   format at epoch 0. A re-open with `capture_device = "default"` picks
   the default endpoint of that moment. Following a default-endpoint change
   that does not fault the stream is not implemented yet (story `95f520`).
+  A capture error at a requested stop (a fault that raced the request) is
+  logged at WARN and does not change the exit code.
 * The capture event loop pushes into the SPSC capture ring. The sender
   thread packetizes and sends (§6.5).
 * DSCP: best effort only (§4.D).

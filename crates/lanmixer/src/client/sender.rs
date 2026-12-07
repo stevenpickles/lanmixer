@@ -374,10 +374,30 @@ impl SenderThread {
 /// caller treats as fatal.
 pub fn spawn_sender(
     params: StreamParams,
+    ring: CaptureConsumer,
+    sink: Box<dyn DatagramSink + Send>,
+    stats: Arc<ClientStats>,
+    safety_park: Duration,
+) -> io::Result<SenderThread> {
+    spawn_sender_with_hook(params, ring, sink, stats, safety_park, None)
+}
+
+/// A test's sync point: called on the sender thread just before each
+/// `park_timeout`. `None` in production (one branch per park).
+pub(crate) type BeforePark = Box<dyn FnMut() + Send>;
+
+/// [`spawn_sender`] with an optional [`BeforePark`] hook.
+///
+/// # Errors
+///
+/// As [`spawn_sender`].
+pub(crate) fn spawn_sender_with_hook(
+    params: StreamParams,
     mut ring: CaptureConsumer,
     mut sink: Box<dyn DatagramSink + Send>,
     stats: Arc<ClientStats>,
     safety_park: Duration,
+    mut before_park: Option<BeforePark>,
 ) -> io::Result<SenderThread> {
     let mode = Arc::new(AtomicU8::new(SenderMode::Run as u8));
     let thread_mode = Arc::clone(&mode);
@@ -404,6 +424,9 @@ pub fn spawn_sender(
                     break;
                 }
                 core.pump(&mut ring, sink.as_mut(), false);
+                if let Some(hook) = before_park.as_mut() {
+                    hook();
+                }
                 thread::park_timeout(safety_park);
             }
             (ring, core.next_seq())

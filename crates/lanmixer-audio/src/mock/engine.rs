@@ -57,6 +57,14 @@ pub struct WorstDelay {
 ///   `inject_wav_sink_stall` (WAV sink only). For the WAV sink
 ///   this is the host's file I/O.
 ///
+/// Not recorded in any kind: the wait for the device lock before a block
+/// fires, the time from the due check to the block's timestamp, and the
+/// driver's own bookkeeping between a block's end and the next due check. On a
+/// running wall-clock stream the lock is uncontended (`stop` joins the
+/// driver first, `Device::delays` reads atomics, and a tap swap never
+/// applies to a WAV sink), so these windows are microseconds; a host stall
+/// that falls in one is in no kind, and so is no evidence for a test.
+///
 /// On the virtual clock nothing is recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DriverDelays {
@@ -492,6 +500,8 @@ impl Device {
     /// the wall-clock driver fires blocks its thread for `stall` after its
     /// output write, as a blocked file write would, and counts it in the
     /// `output` delay. Ignored on the virtual clock and by capture devices.
+    /// Test only: nothing in the shipped code calls it, and without a call
+    /// the driver never stalls (one relaxed atomic load per block).
     pub(super) fn inject_output_stall(&self, stall: Duration) {
         let ns = u64::try_from(stall.as_nanos()).unwrap_or(u64::MAX);
         self.delays.inject_ns.store(ns, Ordering::Release);
@@ -770,6 +780,11 @@ fn wall_thread(device: &Arc<Device>) {
                 let over = woke.saturating_sub(now).saturating_sub(asked);
                 device.delays.wake.record(over, woke);
             }
+            // Not recorded (see `DriverDelays`): the wait for this lock, and
+            // any preemption between the due check above and the timestamp
+            // below, are in none of `wake`, `callback` and `output`. Nothing
+            // else holds the lock for long on a running stream, so each is
+            // microseconds.
             let mut state = lock(&device.state);
             // Zero, not NaN: this driver backs the runtime's `wav` output
             // backend, where an under-filled block should be silence.
