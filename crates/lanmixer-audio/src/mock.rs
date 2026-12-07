@@ -787,3 +787,58 @@ impl AudioPlayback for WavSink {
         self.stream.stop()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monotonic_ns;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Story 2c1a06: a finalize error still leaves the stop record, equal
+    /// to the one read by path, requested between clock reads around the
+    /// stop and with its driver join and last block.
+    #[test]
+    fn finalize_error_still_leaves_the_stop_record() {
+        let path = std::env::temp_dir().join(format!(
+            "lanmixer-audio-finalize-error-{}.wav",
+            std::process::id()
+        ));
+        let mut sink = WavSink::open(
+            WavSinkParams {
+                path: path.clone(),
+                sample_rate: 48_000,
+                block_frames: 480,
+            },
+            &Pacing::WallClock,
+        )
+        .unwrap();
+        let blocks = Arc::new(AtomicU64::new(0));
+        let b = Arc::clone(&blocks);
+        sink.start(Box::new(move |out, _| {
+            out.fill(0.25);
+            b.fetch_add(1, Ordering::Relaxed);
+        }))
+        .unwrap();
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while blocks.load(Ordering::Relaxed) < 3 {
+            assert!(std::time::Instant::now() < give_up, "no blocks fired");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(sink.stream.device().latch_wav_error(), "a wav writer");
+        assert_eq!(sink.stop_delays(), None, "not stopped yet");
+        let before = monotonic_ns();
+        let result = sink.stop();
+        let after = monotonic_ns();
+        assert!(
+            matches!(&result, Err(AudioError::Io(e)) if e.to_string() == "injected finalize error"),
+            "{result:?}"
+        );
+        let r = sink.stop_delays().expect("a record despite the error");
+        assert_eq!(wav_sink_stop_delays(&path), Some(r));
+        assert!(r.requested_ns >= before && r.requested_ns <= after, "{r}");
+        assert!(r.join > Duration::ZERO, "{r}");
+        assert!(r.last_block.is_some(), "{r}");
+        drop(sink);
+        let _ = std::fs::remove_file(path);
+    }
+}

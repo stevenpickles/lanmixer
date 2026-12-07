@@ -522,6 +522,7 @@ fn a_clean_shutdown_has_a_phase_record() {
     });
     assert!(woken.is_some(), "no receive returned: {:?}", h.stats());
     let watch = MonitorWatch::start();
+    let before_ns = monotonic_ns();
     let t = Instant::now();
     let (stopped, record) = h.shutdown_with_timings();
     let returned = Instant::now();
@@ -550,6 +551,8 @@ fn a_clean_shutdown_has_a_phase_record() {
     assert!(r.total <= took, "{r}");
     // Story 11a734: the WAV sink's stop record splits the device stop.
     let d = r.device_stop_detail.expect("the wav backend's stop record");
+    // Story 2c1a06: the record is this shutdown's own.
+    assert!(d.requested_ns >= before_ns, "an earlier stop's record: {r}");
     let parts = d.join + d.lock + d.flush + d.sync + d.close;
     assert!(parts <= r.device_stop, "{parts:?} of the device stop: {r}");
     let text = r.to_string();
@@ -566,6 +569,36 @@ fn a_clean_shutdown_has_a_phase_record() {
     common::check_shutdown(took, returned, &during, Some(&r));
     // The device stop finalized the WAV.
     let _ = read_wav(&wav);
+}
+
+/// Story 2c1a06: a stop while the device is away stopped no device, so
+/// the shutdown record carries no WAV stop detail (the registry still
+/// holds the loss's own stop record at the path).
+#[test]
+fn a_stop_while_the_device_is_away_has_no_device_stop_detail() {
+    let (h, wav) = start("away-stop", 1);
+    h.report_device_lost();
+    let away = wait_for(Duration::from_millis(500), || {
+        h.device_rate().is_none().then_some(())
+    });
+    assert!(away.is_some(), "the loss was not seen");
+    // The loss's own stop has finished (its record is at the path), so the
+    // clock read below is after its request: a detail requested at or after
+    // it can only be the stop of a reopened sink (Gate 2 finding 1).
+    let loss_stop = wait_for(Duration::from_secs(5), || wav_sink_stop_delays(&wav));
+    assert!(loss_stop.is_some(), "the loss stop left no record");
+    let after_loss_ns = monotonic_ns();
+    let (stopped, record) = h.shutdown_with_timings();
+    stopped.expect("shutdown");
+    let r = record.expect("a phase record after shutdown");
+    match r.device_stop_detail {
+        None => eprintln!("stopped while away: no detail: {r}"),
+        Some(d) => {
+            // The reopen won the race on a slow host: the stop was real.
+            eprintln!("the reopen won the race: {r}");
+            assert!(d.requested_ns >= after_loss_ns, "an earlier record: {r}");
+        }
+    }
 }
 
 /// Story 1655a2 R2: the network thread reports its priority outcome to

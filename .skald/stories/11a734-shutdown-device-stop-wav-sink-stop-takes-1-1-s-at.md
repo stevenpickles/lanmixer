@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T13:55:28Z"
-updated_at: "2026-12-07T18:51:04Z"
+updated_at: "2026-12-07T20:24:59Z"
 ---
 ## Requirements
 
@@ -187,3 +187,6 @@ Non-blocking findings (filed as a triage story):
 
 ## [orchestrator] 2026-12-07 18:50 UTC · review
 CI at b07ae2f (run 47893967411): green on Ubuntu and Windows, all jobs; 0 `SHUTDOWN SLOW` and 0 `SHUTDOWN ALLOWANCE` lines in the log. Gate 2 findings filed as 2c1a06.
+
+## [fable] 2026-12-07 20:24 UTC
+Correction (Gate 2 finding 4, closed at Gate 1 of 2c1a06): in the item-8 progress note above, "29 passed" was 30 at the reviewed head b07ae2f (`server_runtime` has 34 tests on `dev` at 1b6c3ac), and the example line's label is no longer the bare thread name: `test_label` now prints `name (file:line)`. The counts of `SHUTDOWN RECORD` lines and the batch figures are unaffected.
