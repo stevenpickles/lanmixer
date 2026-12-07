@@ -120,12 +120,14 @@ pub enum StallPattern {
     CatchUp { spacing_ns: u64 },
     /// The catch-up of [`Self::CatchUp`] with one pause (9d75c4): after
     /// `after_blocks` overdue blocks the next one comes `pause_ns` after its
-    /// predecessor, then `spacing_ns` again. It draws from the RNG exactly as
-    /// `CatchUp` does.
+    /// predecessor, then `spacing_ns` again; with `second` (87c19f,
+    /// `(after_blocks, pause_ns)`), a second pause the same way. It draws
+    /// from the RNG exactly as `CatchUp` does.
     CatchUpPause {
         spacing_ns: u64,
         pause_ns: u64,
         after_blocks: u64,
+        second: Option<(u64, u64)>,
     },
     /// A WASAPI-style render loop: one block at the end of the stall, then
     /// the period from there. `Y` carries on from the same count, so the
@@ -564,6 +566,7 @@ impl Timing {
                 spacing_ns,
                 pause_ns,
                 after_blocks,
+                second,
             } => {
                 if t_dev > self.duration_s {
                     return None;
@@ -572,6 +575,8 @@ impl Timing {
                 let due = if self.stall_begun {
                     let gap = if self.stall_taken == after_blocks {
                         pause_ns
+                    } else if let Some((_, p)) = second.filter(|&(a, _)| self.stall_taken == a) {
+                        p
                     } else {
                         spacing_ns
                     };
