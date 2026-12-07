@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T09:14:24Z"
+updated_at: "2026-12-07T09:18:12Z"
 ---
 ## Requirements
 
@@ -188,3 +188,12 @@ Handoff (Opus worker), Gate 2 round 2 (PR #123 CHANGES REQUIRED). Ready for re-r
 **Non-blocking**: `second_pause_keeps_the_device_line` doc now quotes this generator's before-values (−407, −1011, −790, −1068, −754 ms); SPEC burst sentence replaced; `render_stall.rs` module-doc line rewrapped.
 
 **Checks**: fmt, clippy `-D warnings`, `cargo doc` `-D warnings`, `cargo test --workspace` (41 test binaries ok) pass on A. Not pushed.
+
+## [fable] 2026-12-07 09:18 UTC · review
+Gate 2 round 2 (Fable), head 53141b9: CHANGES REQUIRED. The burst liveness defect of round 1 is fixed (termination argued and measured: uniform bursts 6-32 at 64-480 frames, mixed sizes and 0-3 ms start jitter all recover in 0.056-0.31 s; RT safety holds; round-1 nits fixed).
+
+1. BLOCKING. A second pause that arrives before the catch-up has won back the first is refused the re-base (best has not gained half a period) and closes the window on a late point (`clock.rs` about 658-664, `gained`). SPEC §5.6.2 says "a draining catch-up gains" and lists only short pauses as the limit, so it is wrong here. Probe (RenderDll alone, 2 s stall, exact 48 kHz), Ŷ − Y at +1 s, head / pre-PR: 128 at 300 µs with 50 ms pauses after 200 and 210 blocks −1115 / −1115 ms; 256 at 300 µs, 90 ms after 100 and 110 −1089 / −1089; 480 at 5000 µs, 60 ms after 50 and 55 −1198 / −1175; 480 at 9000 µs, 70 ms after 100 and 130 −399 / −399. Controls pass (second pause after 225 or 400 at 128; after 170 at 480/9000 µs; 480 at 1000 µs with 70 ms after 50 and 53 or 60; P1; P3). Not a regression against dev, but the story's own defect class. Fix wanted: (a, preferred) also allow the re-base when the pause point's predecessor is still half a period or more behind `best` (the backlog has not returned to the line); a burst's last callback sits on best, so bursts still re-base once; O(1). Or (b, minimum) state the limit in SPEC §5.6.2, B.1 and the `offer_catch_up` doc with numbers, print the rows in the residual table, and add the case to 7e8817.
+2. Non-blocking: bursts at a RENDER_GAP interval (5 at 960 frames, 100 ms, 3 ms start jitter) never recover on the head in 30 s (pre-PR: 0.6 s); outside the §6.1 40 ms period bound; note in 7e8817.
+3. Non-blocking: mixed burst sizes take up to 0.31 s (alternating 5 and 8 at 480: 0.31 s vs 0.18 s pre-PR); SPEC's "0.03 to 0.30 s" was uniform bursts; say so or widen.
+4. Non-blocking: three format strings in `burst_callbacks_leave_the_catch_up` contain raw line breaks where `\n` was meant.
+CI: `deny` red on RUSTSEC-2026-0649 (serde_json), outside this PR; hotfix PR #124 (story d777a5). Probe: session scratchpad `zz_g2probe2.rs`.
