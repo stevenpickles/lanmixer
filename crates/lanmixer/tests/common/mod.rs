@@ -379,6 +379,16 @@ pub fn phases_text(took: Duration, record: Option<&ShutdownTimings>) -> String {
     }
 }
 
+/// The environment variable that makes [`check_shutdown`] print every
+/// shutdown's record (story 11a734). Tests only; unset, nothing changes.
+pub const SHUTDOWN_RECORDS_VAR: &str = "LANMIXER_TEST_SHUTDOWN_RECORDS";
+
+/// The `SHUTDOWN RECORD` line of one shutdown: the test, the time of the
+/// call and its phases ([`phases_text`]).
+pub fn shutdown_record_line(test: &str, took: Duration, phases: &str) -> String {
+    format!("SHUTDOWN RECORD {test}: shutdown took {took:?}; {phases}")
+}
+
 /// Checks that a shutdown that took `took` and returned at `returned` kept
 /// the bound of [`shutdown_limit`] for what the monitor saw `during` the
 /// call ([`shutdown_verdict`]).
@@ -397,7 +407,12 @@ pub fn phases_text(took: Duration, record: Option<&ShutdownTimings>) -> String {
 /// in the failure message and the allowance line, and a passing shutdown
 /// of [`SHUTDOWN_SLOW`] or more writes one uncaptured `SHUTDOWN SLOW
 /// <test>:` line (and a `::warning`) with the time, the phases and the
-/// monitor's worst overshoot. The record feeds no limit.
+/// monitor's worst overshoot. The record feeds no limit. For the `wav`
+/// backend the phases include the device stop's detail (story 11a734).
+///
+/// With [`SHUTDOWN_RECORDS_VAR`] set, every shutdown also writes one
+/// uncaptured [`shutdown_record_line`] (story 11a734), after the call
+/// returned, for batches that want the distribution of every phase.
 #[track_caller]
 pub fn check_shutdown(
     took: Duration,
@@ -406,6 +421,13 @@ pub fn check_shutdown(
     record: Option<&ShutdownTimings>,
 ) {
     let phases = phases_text(took, record);
+    if std::env::var_os(SHUTDOWN_RECORDS_VAR).is_some() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            shutdown_record_line(&test_label(), took, &phases)
+        );
+    }
     let verdict = shutdown_verdict(took, returned, during);
     let warn = |kind: &str, title: &str, line: &str| {
         // Not captured by libtest, so it shows in a passing run.
