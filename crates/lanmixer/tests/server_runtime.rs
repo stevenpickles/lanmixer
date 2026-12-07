@@ -545,6 +545,21 @@ fn a_clean_shutdown_has_a_phase_record() {
     }
     assert!(r.phases_sum() <= r.total, "{r}");
     assert!(r.total <= took, "{r}");
+    // Story 11a734: the WAV sink's stop record splits the device stop.
+    let d = r.device_stop_detail.expect("the wav backend's stop record");
+    let parts = d.join + d.lock + d.flush + d.sync + d.close;
+    assert!(parts <= r.device_stop, "{parts:?} of the device stop: {r}");
+    let text = r.to_string();
+    for part in [
+        "driver join",
+        "last block",
+        "lock",
+        "flush",
+        "sync",
+        "close",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
     common::check_shutdown(took, returned, &during, Some(&r));
     // The device stop finalized the WAV.
     let _ = read_wav(&wav);
@@ -1299,6 +1314,25 @@ fn shutdown_verdict_uses_the_record_clock() {
         let err = verdict.expect_err("a record without a start is an error");
         assert!(err.contains("no start"), "{err}");
     }
+}
+
+/// Story 11a734: the opt-in `SHUTDOWN RECORD` line names the test, the
+/// time of the call and the phases.
+#[test]
+fn shutdown_record_line_text() {
+    let line = common::shutdown_record_line(
+        "some_test",
+        Duration::from_millis(12),
+        "phases: device stop 3ms",
+    );
+    assert_eq!(
+        line,
+        "SHUTDOWN RECORD some_test: shutdown took 12ms; phases: device stop 3ms"
+    );
+    assert_eq!(
+        common::SHUTDOWN_RECORDS_VAR,
+        "LANMIXER_TEST_SHUTDOWN_RECORDS"
+    );
 }
 
 /// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
