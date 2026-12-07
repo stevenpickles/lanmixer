@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 assignee: "claude"
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-07T03:39:22Z"
+updated_at: "2026-12-07T03:57:26Z"
 ---
 ## Requirements
 
@@ -148,3 +148,49 @@ Gate 1 (Fable, 2026-12-06): APPROVE with the body rewritten. Checked against dev
 8. **Machines.** A or CI only; no human step, no need for C.
 
 No question for the human now. One arises only in the "still there" branch (which recovery rule), raised by the worker with the measured numbers.
+
+## [opus-worker] 2026-12-07 03:57 UTC
+Measurement (acceptance 1 and 2), opus-worker, on dev at f4e93d3 plus this branch (no `src` change; the a00397 render-gap rule in place). Run: `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture --exact full_prelock_render_stall` (`clock_sim/prelock_stall.rs`). 60 s, seeds 1 to 20, catch-up pattern with overdue blocks 100 µs apart unless named, capture blocks 480. Stall offsets are from the first Primed block of the same seed's run without a stall (the loss-free matrix cell, same RNG name; 0.060 to 0.069 s in the 48 kHz +100 ppm 480/480 cell). "lock" is `Stats::lock_s` (from the first Primed block). Judged = the run without a stall had not locked when the first stall (or hold) began; every run of every case was judged (the earliest no-stall lock in the 48 kHz +100 ppm 480/480 cell is 3.40 s after the first Primed block, seed 7, after the latest first stall at 2.5 s). TH-9 (bound (b)) and rebuffers/reacquires (bound (c)) were met by every run of every case, including the printed-only ones.
+
+**Outcome: GONE.** Every judged run of the asserted set (23 cases x 20 seeds = 460 runs, all judged) meets (a) to (d). Worst cases: first lock 7.05 s (bound 15 s; three 115 ms stalls), lock delay against the run without a stall 1.46 s (500 ms at 2.5 s; 1.37 s for three 115 ms stalls; at most 0.31 s for every single stall of 150 ms or less), time at the acquisition clamp 0.98 s (500 ms at 0.3 s; 0.23 s in the cell without a stall), end target 0.042 ms from the run without a stall (bound 0.25 ms), no Concealing entry and no underrun in any run, `|Ŷ − Y|` ≤ 0.088 ms from the stall on. Loss-free post-lock figures (printed): TH-7 settle peak ≤ 6.56 ppm, steady peak ≤ 2.75 ppm, largest `|e_f|` from 5 s after the lock ≤ 0.017 ms. The cases around the 100 ms render-gap bound (99, 115, 150 ms) behave alike: lock delay ≤ 0.13 s at 48 kHz +100 ppm 480/480.
+
+Per case, over the 20 seeds (the asserted set first, then the printed-only cases):
+
+| case | judged | lock med / worst (s) | lock minus no-stall med / worst (s) | at acq clamp med / worst (s) | Concealing entries max | underruns max | max abs(target end minus no-stall) (ms) | max abs(Yhat - Y) after (ms) | (a)/(b)/(c)/(d) met (judged runs) |
+|---|---|---|---|---|---|---|---|---|---|
+| 20ms@0.3s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.00 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0611 | 20/20/20/20 |
+| 20ms@1.0s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.00 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0117 | 20/20/20/20 |
+| 20ms@2.5s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.00 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0058 | 20/20/20/20 |
+| 50ms@0.3s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.02 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0681 | 20/20/20/20 |
+| 50ms@1.0s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.00 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0117 | 20/20/20/20 |
+| 50ms@2.5s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.00 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0062 | 20/20/20/20 |
+| 99ms@0.3s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.02 | 0.00 / 0.16 | 0 | 0 | 0.000 | 0.0774 | 20/20/20/20 |
+| 99ms@1.0s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.09 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0200 | 20/20/20/20 |
+| 99ms@2.5s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.01 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0060 | 20/20/20/20 |
+| 115ms@0.3s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.13 | 0.00 / 0.39 | 0 | 0 | 0.000 | 0.0858 | 20/20/20/20 |
+| 115ms@1.0s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.11 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0106 | 20/20/20/20 |
+| 115ms@2.5s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.11 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0053 | 20/20/20/20 |
+| 150ms@0.3s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.13 | 0.00 / 0.41 | 0 | 0 | 0.000 | 0.0872 | 20/20/20/20 |
+| 150ms@1.0s catch-up 100us 48k +100ppm B480 | 20/20 | 5.04 / 6.71 | 0.00 / 0.11 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0106 | 20/20/20/20 |
+| 150ms@2.5s catch-up 100us 48k +100ppm B480 | 20/20 | 5.02 / 6.71 | 0.00 / 0.11 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0075 | 20/20/20/20 |
+| 500ms@0.3s catch-up 100us 48k +100ppm B480 | 20/20 | 5.11 / 6.71 | 0.00 / 0.30 | 0.00 / 0.98 | 0 | 0 | 0.000 | 0.0803 | 20/20/20/20 |
+| 500ms@1.0s catch-up 100us 48k +100ppm B480 | 20/20 | 5.23 / 6.71 | 0.00 / 0.65 | 0.00 / 0.23 | 0 | 0 | 0.000 | 0.0106 | 20/20/20/20 |
+| 500ms@2.5s catch-up 100us 48k +100ppm B480 | 20/20 | 5.29 / 6.71 | 0.05 / 1.46 | 0.00 / 0.23 | 0 | 0 | 0.042 | 0.0050 | 20/20/20/20 |
+| 115ms@1.0s,115ms@2.5s,115ms@4.0s catch-up 100us 48k +100ppm B480 | 20/20 | 5.22 / 7.05 | 0.08 / 1.37 | 0.00 / 0.23 | 0 | 0 | 0.021 | 0.0106 | 20/20/20/20 |
+| 115ms@1.0s catch-up 100us 48k -100ppm B480 | 20/20 | 5.09 / 6.17 | 0.00 / 0.31 | 0.00 / 0.29 | 0 | 0 | 0.000 | 0.0081 | 20/20/20/20 |
+| 115ms@1.0s catch-up 100us 44.1k +100ppm B480 | 20/20 | 5.02 / 6.32 | 0.00 / 0.11 | 0.00 / 0.25 | 0 | 0 | 0.000 | 0.0087 | 20/20/20/20 |
+| 115ms@1.0s catch-up 100us 48k +100ppm B128 | 20/20 | 4.73 / 7.01 | 0.00 / 0.01 | 0.00 / 0.12 | 0 | 0 | 0.000 | 0.0065 | 20/20/20/20 |
+| 115ms@1.0s catch-up 100us 48k +100ppm B1024 | 20/20 | 5.00 / 6.57 | 0.00 / 0.23 | 0.00 / 0.66 | 0 | 0 | 0.000 | 0.0235 | 20/20/20/20 |
+| 115ms@1.0s frames lost 48k +100ppm B480 | 20/20 | 58.60 / inf | 53.62 / inf | 54.73 / 54.98 | 0 | 0 | 1.542 | 0.0106 | 0/20/20/3 |
+| 500ms@1.0s frames lost 48k +100ppm B480 | 20/20 | inf / inf | inf / inf | 58.23 / 58.47 | 0 | 0 | 1.542 | 0.0106 | 0/20/20/3 |
+| 2000ms@1.0s catch-up 100us 48k +100ppm B480 | 20/20 | 6.08 / 14.87 | 0.91 / 8.88 | 0.00 / 0.23 | 0 | 0 | 0.417 | 0.0106 | 20/20/20/19 |
+| 115ms@1.0s,115ms@2.5s,115ms@4.0s catch-up 100us + 40ms holds@0.9s,2.4s,3.9s 48k +100ppm B480 | 20/20 | 21.07 / 21.49 | 15.97 / 17.79 | 17.45 / 17.79 | 3 | 3 | 37.583 | 0.0145 | 0/20/20/0 |
+| none + 40ms holds@0.9s,2.4s,3.9s 48k +100ppm B480 | 20/20 | 21.02 / 21.39 | 15.94 / 17.73 | 17.62 / 17.92 | 3 | 3 | 37.583 | 0.0145 | 0/20/20/0 |
+
+Printed-only cases:
+
+* **Frames lost, 115 and 500 ms at 1.0 s.** The device line moves by the stalled frames, so the frames that arrived during the stall stay in the ring as a backlog of the stall length. Before the lock the setpoint is the target, so the acquisition loop works it off at its 2000 ppm clamp (2 ms/s): `δ` at the clamp 54.2 to 55.0 s (115 ms) and 58.2 to 58.5 s (500 ms) of the 60 s run; first lock 57.95 to 58.91 s after the first Primed block for 115 ms in 19 seeds (none within 60 s in seed 2), none within 60 s for 500 ms in any seed. Bound (d) met in 3 of 20 seeds (end target 1.54 ms from the run without a stall at worst); no Concealing entry, underrun, re-buffer or re-acquire; `|Ŷ − Y|` ≤ 0.011 ms against the moved line. This is the backlog mechanism of story 709261 (there after the first lock); a note with these numbers is on 709261. It is not a catch-up (render-gap) problem and is outside this story's asserted set.
+* **2 s catch-up at 1.0 s** (overruns the 1.2 s ring): first lock 6.08 s median, 14.87 s worst (8.88 s later than without the stall), no Concealing entry or underrun, (d) missed in 1 seed (0.417 ms); TH-7 settle peak ≤ 14.19 ppm.
+* **PR #74 pattern** (three 115 ms stalls at 1.0, 2.5 and 4.0 s, each 0.1 s after a 40 ms network hold, unseeded session, 48 kHz +100 ppm 480/480): first lock 20.80 to 21.49 s (median 21.07 s; 14.78 to 17.79 s later than without), `δ` at the acquisition clamp 17.33 to 17.79 s, target raised from about 26.5 ms to 63.73 ms in every seed (end target +37.08 to +37.58 ms), 3 Concealing entries and 3 underruns in every seed, no re-buffer or re-acquire. **The same three holds without the stalls** give the same numbers (lock 20.73 to 21.39 s, clamp 17.49 to 17.92 s, target 63.73 ms, 3 underruns): the PR #74 failure is the arrival side (dcf2fb), not the render stall. Numbers copied to dcf2fb.
+
+Consequence for step 2: no recovery rule, no design note, no question for the human, no new story. The set stays as a regression (`prelock_render_stall_115ms` in the default run, `full_prelock_render_stall` under `#[ignore]` in the clock-sim job); SPEC §7 M1 item 5 has the "pre-lock render-stall run" paragraph, §5.6.3 the sentence that a render stall before the first lock needs no rule of its own.

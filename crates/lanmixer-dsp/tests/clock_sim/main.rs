@@ -20,11 +20,16 @@
 //!   2 s stall with overdue blocks 100 µs apart in the default run; seeds 1
 //!   to 20 of every catch-up and frames-lost case in the full set
 //!   (`full_render_stall`).
+//! * Pre-lock render-stall runs (story 9a7ea3, `prelock_stall.rs`): seed 1
+//!   of the 115 ms stall 1.0 s after the first Primed block in the default
+//!   run; seeds 1 to 20 of the asserted set and the printed-only cases in
+//!   the full set (`full_prelock_render_stall`).
 //!
 //! Each run's seed is `seed ^ FNV-1a(scenario name)`. Results are printed
 //! as fixed-width tables under `--nocapture`.
 
 mod holds;
+mod prelock_stall;
 mod render_stall;
 mod report;
 mod rng;
@@ -169,6 +174,81 @@ fn full_render_stall() {
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");
+    assert_passed(&refs);
+}
+
+fn prelock_runs(
+    case: &prelock_stall::Case,
+    bases: &[prelock_stall::Base],
+) -> Vec<prelock_stall::PreLock> {
+    run_all(bases, true, |b| prelock_stall::run(case, b))
+}
+
+fn prelock_report(all: &[(prelock_stall::Case, Vec<prelock_stall::PreLock>)]) -> Vec<RunResult> {
+    let mut out = String::new();
+    for (c, ps) in all {
+        let rs: Vec<RunResult> = ps.iter().map(|p| p.r.clone()).collect();
+        report::event_table(&c.name(), &rs, &mut out);
+    }
+    prelock_stall::summary(all, &mut out);
+    let rs: Vec<RunResult> = all
+        .iter()
+        .flat_map(|(_, ps)| ps.iter().map(|p| p.r.clone()))
+        .collect();
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    rs
+}
+
+/// 9a7ea3: seed 1 of one 115 ms render stall 1.0 s after the first Primed
+/// block, before the first lock (bounds (a) to (d)).
+#[test]
+fn prelock_render_stall_115ms() {
+    let case = prelock_stall::reference();
+    let base = prelock_stall::base(case.drift, case.render, 1);
+    let all = vec![(case.clone(), vec![prelock_stall::run(&case, &base)])];
+    let rs = prelock_report(&all);
+    assert!(
+        all[0].1[0].m.judged,
+        "the reference case is a pre-lock case"
+    );
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
+/// 9a7ea3: the pre-lock render-stall asserted set (bounds (a) to (d) on
+/// judged runs) and the printed-only cases, seeds 1 to 20.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_prelock_render_stall() {
+    let cases: Vec<prelock_stall::Case> = prelock_stall::asserted_cases()
+        .into_iter()
+        .chain(prelock_stall::printed_cases())
+        .collect();
+    // The runs without a stall, one per (scenario, render block, seed).
+    let mut cells: Vec<(Drift, u32, u64)> = Vec::new();
+    for c in &cases {
+        for s in FULL_SEEDS {
+            if !cells.contains(&(c.drift, c.render, s)) {
+                cells.push((c.drift, c.render, s));
+            }
+        }
+    }
+    let bases = run_all(&cells, true, |&(d, b, s)| prelock_stall::base(d, b, s));
+    let all: Vec<(prelock_stall::Case, Vec<prelock_stall::PreLock>)> = cases
+        .iter()
+        .map(|c| {
+            let bs: Vec<prelock_stall::Base> = bases
+                .iter()
+                .filter(|b| b.drift == c.drift && b.render == c.render)
+                .copied()
+                .collect();
+            (c.clone(), prelock_runs(c, &bs))
+        })
+        .collect();
+    let rs = prelock_report(&all);
+    let refs: Vec<&RunResult> = rs.iter().collect();
     assert_passed(&refs);
 }
 

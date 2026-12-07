@@ -2441,6 +2441,11 @@ and makes the loop warble.
   the setpoint (below) depend on it.
 * **Target changes before the first lock** restart the hold and the
   error average (above), whatever the stream state.
+* **Render stalls before the first lock** need no rule of their own: the
+  render-gap rule (§5.6.2) and the lock criterion above recover from a
+  catch-up stall of 20 ms to 0.5 s with the first lock still within TH-6
+  and the target unchanged (story `9a7ea3`; §7 M1 item 5, "pre-lock
+  render-stall run").
 * **Setpoint.** The PI error is taken against a setpoint
   `setpoint_frames` (f64, input frames; `setpoint_ms` is it in ms of
   `fs_in`). Before the first lock it equals `target_frames` (the applied
@@ -3850,6 +3855,47 @@ Exit gates are judged at Gate 3 (PLAN §3).
        case in the full set. `pipeline_sim` runs the 2 s / 100 µs case on
        the real ingest and `Mixer` path (seeds 1 to 3) and asserts (b) to
        (e), TH-13, TH-14 and `render_faults == 0` there.
+     * **Pre-lock render-stall run** (story `9a7ea3`; 60 s, overdue
+       blocks 100 µs apart, capture blocks 480). The render stalls of the
+       run above, placed before the first lock: each case's stalls start
+       at fixed offsets from the first Primed block of the same seed's
+       run without a stall (the loss-free matrix cell; a stall changes no
+       RNG draw). A run whose run without a stall has locked before the
+       (first) stall starts is reported, not judged. The asserted set
+       (48 kHz → 48 kHz at +100 ppm, render blocks 480 unless named): one
+       stall of 20, 50, 99, 115, 150 or 500 ms at 0.3, 1.0 or 2.5 s; three
+       115 ms stalls at 1.0, 2.5 and 4.0 s; the 115 ms stall at 1.0 s also
+       at −100 ppm, at 44.1 kHz → 48 kHz and with render blocks 128 and
+       1024 (23 cases). Judged runs assert (a) the first lock at most 15 s
+       after the first Primed block (TH-6); (b) TH-9 over the whole run;
+       (c) `rebuffers == 0` and `reacquires == 0`; (d) `target_ms` at the
+       end within 0.25 ms of the run without a stall. **Measured** (20
+       seeds, 460 runs, all judged, all pass): the first lock 4.73 to
+       5.29 s (median per case) and at most 7.05 s; at most 1.46 s later
+       than without the stall (500 ms at 2.5 s; three 115 ms stalls
+       1.37 s; every stall of 150 ms or less at most 0.31 s); `δ` at the
+       acquisition clamp for at most 0.98 s (500 ms at 0.3 s; at most
+       0.23 s in the same cell without a stall); no entry into Concealing
+       and no underrun; the end target at most 0.042 ms from the run
+       without a stall; `|Ŷ − Y|` ≤ 0.088 ms from the stall on; after the
+       lock TH-7 settle peaks ≤ 6.56 ppm, steady peaks ≤ 2.75 ppm and
+       `|e_f|` ≤ 0.017 ms from 5 s after it. Printed only: the frames-lost
+       pattern (115 and 500 ms at 1.0 s) leaves the stalled frames in the
+       ring as a backlog that the acquisition loop works off at its clamp
+       (2 ms/s): `δ` at the clamp for 54.2 to 55.0 s (115 ms) and 58.2 to
+       58.5 s (500 ms) of the 60 s; the first lock 58.0 to 58.9 s after
+       the first Primed block for 115 ms (none within 60 s in one seed)
+       and none within 60 s for 500 ms (the same backlog after the lock
+       is story `709261`); a 2 s catch-up stall at 1.0 s (overruns the
+       ring) locks at most 14.87 s after the first Primed block (8.88 s
+       later); and the PR #74 pattern, three 115 ms stalls each 0.1 s
+       after a 40 ms network hold on an unseeded session, locks 20.8 to
+       21.5 s after the first Primed block with the target raised to
+       63.7 ms and 3 underruns, as the same holds without the stalls do
+       (20.7 to 21.4 s, the same target and underruns): that is the
+       arrival side (story `dcf2fb`), not the render stall. Seed 1 of the
+       115 ms stall at 1.0 s is in the default set, 20 seeds of every
+       case in the full set (`full_prelock_render_stall`).
      * Durations follow **TH-16**.
   6. ASRC: TH-1 to TH-4, measured with `lanmixer-testkit::analysis` at
      the FFT lengths of §5.7. The loop-driven parts of TH-1/TH-2 apply the

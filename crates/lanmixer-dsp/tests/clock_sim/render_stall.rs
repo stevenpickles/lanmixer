@@ -126,11 +126,11 @@ pub fn config(case: &Case, seed: u64) -> crate::sim::Config {
     let mut cfg = matrix_config(case.drift, CAPTURE, case.render, seed);
     cfg.name = case.name();
     cfg.duration_s = DURATION_S;
-    cfg.render_stall = Some(RenderStall {
+    cfg.render_stalls = vec![RenderStall {
         at_s: STALL_AT_S,
         len_s: case.len_s,
         pattern: case.pattern,
-    });
+    }];
     cfg
 }
 
