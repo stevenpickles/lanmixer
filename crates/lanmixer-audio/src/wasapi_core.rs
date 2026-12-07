@@ -702,8 +702,31 @@ const SPEAKER_BACK_RIGHT: u32 = 0x20;
 const SPEAKER_SIDE_LEFT: u32 = 0x200;
 /// `SPEAKER_SIDE_RIGHT`.
 const SPEAKER_SIDE_RIGHT: u32 = 0x400;
+/// `SPEAKER_FRONT_LEFT_OF_CENTER`.
+const SPEAKER_FRONT_LEFT_OF_CENTER: u32 = 0x40;
+/// `SPEAKER_FRONT_RIGHT_OF_CENTER`.
+const SPEAKER_FRONT_RIGHT_OF_CENTER: u32 = 0x80;
+/// `SPEAKER_BACK_CENTER`.
+const SPEAKER_BACK_CENTER: u32 = 0x100;
+/// `SPEAKER_TOP_CENTER`.
+const SPEAKER_TOP_CENTER: u32 = 0x800;
+/// `SPEAKER_TOP_FRONT_LEFT`.
+const SPEAKER_TOP_FRONT_LEFT: u32 = 0x1000;
+/// `SPEAKER_TOP_FRONT_CENTER`.
+const SPEAKER_TOP_FRONT_CENTER: u32 = 0x2000;
+/// `SPEAKER_TOP_FRONT_RIGHT`.
+const SPEAKER_TOP_FRONT_RIGHT: u32 = 0x4000;
+/// `SPEAKER_TOP_BACK_LEFT`.
+const SPEAKER_TOP_BACK_LEFT: u32 = 0x8000;
+/// `SPEAKER_TOP_BACK_CENTER`.
+const SPEAKER_TOP_BACK_CENTER: u32 = 0x1_0000;
+/// `SPEAKER_TOP_BACK_RIGHT`.
+const SPEAKER_TOP_BACK_RIGHT: u32 = 0x2_0000;
 /// The −3 dB coefficient of the SPEC §4.C downmix (0.7071).
 const MINUS_3_DB: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// The −6 dB coefficient of the SPEC §4.C downmix of the centre speakers
+/// BC, TC, TFC and TBC, to both sides (provisional, SPEC Appendix B.1).
+const MINUS_6_DB: f32 = 0.5;
 
 /// Why [`classify_capture_format`] refused a loopback mix format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -799,11 +822,14 @@ impl Downmix {
     ///
     /// * 1 or 2 channels: pass-through.
     /// * More: device channel *i* is the speaker of the *i*-th set bit of
-    ///   the mask (the `WAVEFORMATEXTENSIBLE` order), and
-    ///   `L = FL + 0.7071·FC + 0.7071·SL + 0.7071·BL`,
-    ///   `R = FR + 0.7071·FC + 0.7071·SR + 0.7071·BR`. Every other speaker
-    ///   (LFE included) and every channel beyond the mask's bits is
-    ///   dropped; there is no normalization.
+    ///   the mask (the `WAVEFORMATEXTENSIBLE` order), and with
+    ///   k = 0.7071,
+    ///   `L = FL + k·(FC + SL + BL + FLC + TFL + TBL) + 0.5·(BC + TC + TFC + TBC)`,
+    ///   `R = FR + k·(FC + SR + BR + FRC + TFR + TBR) + 0.5·(BC + TC + TFC + TBC)`.
+    ///   The FL, FR, FC, SL, SR, BL and BR terms are ruled (Q4); the others
+    ///   are provisional. LFE, every speaker above `SPEAKER_TOP_BACK_RIGHT`
+    ///   and every channel beyond the mask's bits are dropped; there is no
+    ///   normalization.
     /// * More than 2 channels and no mask: channels 0 and 1 are taken as
     ///   front left and right (as the render side's output mapping does)
     ///   and the rest are dropped.
@@ -829,8 +855,20 @@ impl Downmix {
                 SPEAKER_FRONT_LEFT => [1.0, 0.0],
                 SPEAKER_FRONT_RIGHT => [0.0, 1.0],
                 SPEAKER_FRONT_CENTER => [MINUS_3_DB, MINUS_3_DB],
-                SPEAKER_SIDE_LEFT | SPEAKER_BACK_LEFT => [MINUS_3_DB, 0.0],
-                SPEAKER_SIDE_RIGHT | SPEAKER_BACK_RIGHT => [0.0, MINUS_3_DB],
+                SPEAKER_SIDE_LEFT
+                | SPEAKER_BACK_LEFT
+                | SPEAKER_FRONT_LEFT_OF_CENTER
+                | SPEAKER_TOP_FRONT_LEFT
+                | SPEAKER_TOP_BACK_LEFT => [MINUS_3_DB, 0.0],
+                SPEAKER_SIDE_RIGHT
+                | SPEAKER_BACK_RIGHT
+                | SPEAKER_FRONT_RIGHT_OF_CENTER
+                | SPEAKER_TOP_FRONT_RIGHT
+                | SPEAKER_TOP_BACK_RIGHT => [0.0, MINUS_3_DB],
+                SPEAKER_BACK_CENTER
+                | SPEAKER_TOP_CENTER
+                | SPEAKER_TOP_FRONT_CENTER
+                | SPEAKER_TOP_BACK_CENTER => [MINUS_6_DB, MINUS_6_DB],
                 _ => [0.0, 0.0],
             };
         }
@@ -1858,15 +1896,67 @@ mod capture_tests {
         close(downmix_frame(4, 0x3, &v), [1.0, 2.0]);
     }
 
+    /// A unit impulse on channel `i` of `channels`, downmixed.
+    fn impulse(channels: u16, mask: u32, i: usize) -> [f32; 2] {
+        let mut v = vec![0.0f32; usize::from(channels)];
+        v[i] = 1.0;
+        downmix_frame(channels, mask, &v)
+    }
+
     #[test]
-    fn downmix_drops_speakers_outside_the_spec_formula() {
-        // 6.1 (FL FR FC LFE BL BR BC, mask 0x13F): BC is outside the SPEC
-        // §4.C formula and is dropped like LFE.
+    fn downmix_6_1_back_centre() {
+        // FL FR FC LFE BC SL SR
+        close(impulse(7, 0x70F, 4), [0.5, 0.5]);
+        close(impulse(7, 0x70F, 5), [K, 0.0]);
+        close(impulse(7, 0x70F, 3), [0.0, 0.0]);
+        // FL FR FC LFE BL BR BC
         let v = [1.0, 2.0, 4.0, 100.0, 8.0, 16.0, 50.0];
         close(
             downmix_frame(7, 0x13F, &v),
-            [1.0 + K * 4.0 + K * 8.0, 2.0 + K * 4.0 + K * 16.0],
+            [
+                1.0 + K * 4.0 + K * 8.0 + 25.0,
+                2.0 + K * 4.0 + K * 16.0 + 25.0,
+            ],
         );
+    }
+
+    #[test]
+    fn downmix_7_1_wide() {
+        // FL FR FC LFE BL BR FLC FRC
+        close(impulse(8, 0xFF, 6), [K, 0.0]);
+        close(impulse(8, 0xFF, 7), [0.0, K]);
+    }
+
+    #[test]
+    fn downmix_height_channels() {
+        // FL FR FC LFE BL BR SL SR TFL TFR TBL TBR
+        let m = 0x2D63F;
+        close(impulse(12, m, 8), [K, 0.0]);
+        close(impulse(12, m, 10), [K, 0.0]);
+        close(impulse(12, m, 9), [0.0, K]);
+        close(impulse(12, m, 11), [0.0, K]);
+        // FL FR TC TFC TBC
+        for i in 2..5 {
+            close(impulse(5, 0x12803, i), [0.5, 0.5]);
+        }
+    }
+
+    #[test]
+    fn downmix_7_1_4_full_scale_is_not_normalized() {
+        let got = downmix_frame(12, 0x2D63F, &[1.0; 12]);
+        let want = 1.0 + 5.0 * K;
+        assert!(
+            (got[0] - want).abs() < 1e-5 && (got[1] - want).abs() < 1e-5,
+            "{got:?} != {want}"
+        );
+    }
+
+    #[test]
+    fn downmix_drops_speakers_outside_the_spec_formula() {
+        // FL FR LFE and bit 0x40000 (above TBR): only LFE and bits above
+        // 0x20000 are dropped.
+        let v = [1.0, 2.0, 100.0, 50.0];
+        close(downmix_frame(4, 0x4000B, &v), [1.0, 2.0]);
     }
 
     #[test]

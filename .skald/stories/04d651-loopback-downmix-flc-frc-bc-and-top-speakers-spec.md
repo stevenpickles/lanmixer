@@ -1,12 +1,12 @@
 ---
 title: "Loopback downmix: FLC, FRC, BC and top speakers (SPEC 4.C)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-07T00:47:34Z"
+updated_at: "2026-12-07T00:54:47Z"
 ---
 ## Requirements
 
@@ -41,16 +41,20 @@ Out of scope: any change to the 5.1 and 7.1 (side + back) results; normalization
 
 All tests are unit tests in the `wasapi_core.rs` test module, using `downmix_frame`. `k` = `FRAC_1_SQRT_2`.
 
-- [ ] `downmix_5_1_back`, `downmix_5_1_side`, `downmix_7_1`, `downmix_without_a_mask_takes_channels_0_and_1` and `downmix_stereo_pass_through_and_mono` pass with no change to their bodies
-- [ ] New test `downmix_6_1_back_centre`: mask 0x70F, 7 channels in mask order FL FR FC LFE BC SL SR; a unit impulse on BC (index 4) gives [0.5, 0.5], one on SL (index 5) gives [k, 0], one on LFE gives [0, 0]; and mask 0x13F (FL FR FC LFE BL BR BC) with `[1, 2, 4, 100, 8, 16, 50]` gives [1 + 4k + 8k + 25, 2 + 4k + 16k + 25]
-- [ ] New test `downmix_7_1_wide`: mask 0xFF, 8 channels FL FR FC LFE BL BR FLC FRC; unit impulses on FLC (index 6) and FRC (index 7) give [k, 0] and [0, k]
-- [ ] New test `downmix_height_channels`: mask 0x2D63F, 12 channels FL FR FC LFE BL BR SL SR TFL TFR TBL TBR; unit impulses on TFL and TBL give [k, 0], on TFR and TBR give [0, k]; and mask 0x12803, 5 channels FL FR TC TFC TBC; unit impulses on TC, TFC and TBC each give [0.5, 0.5]
-- [ ] New test `downmix_7_1_4_full_scale_is_not_normalized`: mask 0x2D63F with all 12 channels at 1.0 gives L = R = 1 + 5k (4.5355, within 1e-5): the client neither normalizes nor clamps
-- [ ] `downmix_drops_speakers_outside_the_spec_formula` is rewritten: mask 0x4000B (FL FR LFE and bit 0x40000), 4 channels `[1, 2, 100, 50]` gives [1, 2]; only LFE and bits above 0x20000 are dropped
-- [ ] `git diff dev -- crates/` shows changes only in `wasapi_core.rs` (constants, the `Downmix::new` match and its docs, tests) and at most a doc comment in `win_capture.rs`; `Converter::deliver` is not changed
-- [ ] SPEC §4.C shows the new formula, marks the new terms *Provisional*, and states the 3.12, 4.54 and 7.24 gain sums and what happens above ±4.0; Appendix B.1 has the provisional row; the B.2 Q4 row is unchanged
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` pass
-- [ ] A `## Changelog` section in this story (one sentence for users, for example: "Loopback capture of 6.1, wide 7.1 and height-channel layouts now keeps the back centre, front-centre pair and top speakers in the stereo downmix instead of dropping them.")
+- [x] `downmix_5_1_back`, `downmix_5_1_side`, `downmix_7_1`, `downmix_without_a_mask_takes_channels_0_and_1` and `downmix_stereo_pass_through_and_mono` pass with no change to their bodies
+- [x] New test `downmix_6_1_back_centre`: mask 0x70F, 7 channels in mask order FL FR FC LFE BC SL SR; a unit impulse on BC (index 4) gives [0.5, 0.5], one on SL (index 5) gives [k, 0], one on LFE gives [0, 0]; and mask 0x13F (FL FR FC LFE BL BR BC) with `[1, 2, 4, 100, 8, 16, 50]` gives [1 + 4k + 8k + 25, 2 + 4k + 16k + 25]
+- [x] New test `downmix_7_1_wide`: mask 0xFF, 8 channels FL FR FC LFE BL BR FLC FRC; unit impulses on FLC (index 6) and FRC (index 7) give [k, 0] and [0, k]
+- [x] New test `downmix_height_channels`: mask 0x2D63F, 12 channels FL FR FC LFE BL BR SL SR TFL TFR TBL TBR; unit impulses on TFL and TBL give [k, 0], on TFR and TBR give [0, k]; and mask 0x12803, 5 channels FL FR TC TFC TBC; unit impulses on TC, TFC and TBC each give [0.5, 0.5]
+- [x] New test `downmix_7_1_4_full_scale_is_not_normalized`: mask 0x2D63F with all 12 channels at 1.0 gives L = R = 1 + 5k (4.5355, within 1e-5): the client neither normalizes nor clamps
+- [x] `downmix_drops_speakers_outside_the_spec_formula` is rewritten: mask 0x4000B (FL FR LFE and bit 0x40000), 4 channels `[1, 2, 100, 50]` gives [1, 2]; only LFE and bits above 0x20000 are dropped
+- [x] `git diff dev -- crates/` shows changes only in `wasapi_core.rs` (constants, the `Downmix::new` match and its docs, tests) and at most a doc comment in `win_capture.rs`; `Converter::deliver` is not changed
+- [x] SPEC §4.C shows the new formula, marks the new terms *Provisional*, and states the 3.12, 4.54 and 7.24 gain sums and what happens above ±4.0; Appendix B.1 has the provisional row; the B.2 Q4 row is unchanged
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` pass
+- [x] A `## Changelog` section in this story (one sentence for users, for example: "Loopback capture of 6.1, wide 7.1 and height-channel layouts now keeps the back centre, front-centre pair and top speakers in the stereo downmix instead of dropping them.")
+
+## Changelog
+
+Loopback capture of 6.1, wide 7.1 and height-channel layouts now keeps the back centre, front-centre pair and top speakers in the stereo downmix instead of dropping them.
 
 ## [fable] 2026-12-07 00:47 UTC · decision
 Gate 1 (Fable, 2026-12-06): APPROVE for kickoff. No split (one small PR: a coefficient table, tests, SPEC text). Model stays sonnet. Checked against dev 4969dd2.
@@ -67,3 +71,8 @@ D5. Out of scope, noted: a NaN or Inf on a dropped channel (LFE) already becomes
 
 ## [fable] 2026-12-07 00:47 UTC · question
 Downmix of speakers the Q4 ruling did not cover (provisional, work proceeds on it): FLC, FRC, TFL, TFR, TBL, TBR at 0.7071 to their own side; BC, TC, TFC, TBC at 0.5 to both sides; LFE dropped; no normalization. Consequence: a 7.1.4 source can sum to 4.54 per side (every speaker: 7.24), above the server's ±4.0 ingest clamp, so in-phase near-full-scale content on all channels of a side is hard-limited at ±4.0 before the limiter (7.1 and smaller stay below the clamp at 3.12). Accept the coefficients and that headroom behaviour, or prefer something else (for example height channels at 0.5, or normalization for layouts above 7.1)?
+
+## [sonnet-worker] 2026-12-07 00:54 UTC · handoff
+Files: crates/lanmixer-audio/src/wasapi_core.rs (10 SPEAKER_* constants, MINUS_6_DB, Downmix::new arms and docs, tests), docs/SPEC.md (4.C formula, paragraph, headroom bounds 3.12/4.54/7.24; B.1 provisional row; B.2 untouched). Converter::deliver, Converter::new, classify_capture_format and win_capture.rs untouched.
+Tests: new downmix_6_1_back_centre, downmix_7_1_wide, downmix_height_channels, downmix_7_1_4_full_scale_is_not_normalized; downmix_drops_speakers_outside_the_spec_formula rewritten; the five named existing tests unchanged. cargo test --workspace all green (lanmixer-audio 156 passed), fmt, clippy -D warnings and doc -D warnings clean.
+Unmet: none. Q1 (coefficients and headroom) still open for the human; coefficients implemented as written and marked provisional.
