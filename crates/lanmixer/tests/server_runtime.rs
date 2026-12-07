@@ -12,6 +12,15 @@
 //! them showing a stall, every limit is the unloaded one. A host that
 //! starves the server's own threads without any of these records showing
 //! it fails the test; no check is loosened for it.
+//!
+//! What counts as a stall (story 326842): an overshoot of the monitor of
+//! [`STALL`] (20 ms) or more, for the shutdown allowance (capped at
+//! [`common::SHUTDOWN_ALLOWANCE_CAP`]) and for the gap count; for the retry,
+//! one bound per kind: [`STALL`] for the monitor, [`SENDER_STALL`] (50 ms)
+//! for the sender and [`common::DRIVER_STALL`] (100 ms) for the WAV driver.
+//! The overshoots and pauses of [`BREAKING_STALL`] (10 ms) are the per-sleep
+//! delay of a loaded host: they are printed (one `STALLS` line per attempt)
+//! and feed no limit.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -39,8 +48,9 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, STALL, SetOnDrop, WIN, driver_text, host_stall_or_sender, levels,
-    monitor_stalls, read_wav, rms, scratch, stop_server, wait_for,
+    BREAKING_STALL, FS, Overshoots, SENDER_STALL, STALL, SetOnDrop, WIN, driver_text,
+    evidence_bounds, host_stall_or_sender, levels, monitor_stalls, print_stalls, read_wav, rms,
+    scratch, stall_events, stop_server, wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -195,14 +205,13 @@ fn admitted(addr: SocketAddrV4, uuid: &str, name: &str) -> (Client, ServerWelcom
 // ------------------------------------------------- tone and host stalls
 
 /// What a tone sender did.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Sent {
     /// The ms of tone sent.
     ms: u32,
-    /// The worst pause of the sender ([`send_tone_with`]).
-    worst_pause: Duration,
-    /// The number of pauses of [`BREAKING_STALL`] or more.
-    pauses: usize,
+    /// The sender's pauses ([`send_tone_with`]): the worst, and each of
+    /// [`BREAKING_STALL`] or more with when it ended.
+    pauses: Overshoots,
 }
 
 /// Sends the tone as 1 ms datagrams paced by the wall clock until `stop`.
@@ -217,14 +226,19 @@ fn send_tone(udp: &UdpSocket, to: SocketAddrV4, w: &ServerWelcome, stop: &Atomic
 /// The sender records its own pauses: a pause is the time by which one pass
 /// of the send loop came later than its 2 ms nap (and a designed hold, which
 /// is not a pause) asked, measured around the nap as [`monitor_stalls`]
-/// measures. It returns the worst and the number of [`BREAKING_STALL`] or
-/// more, and prints those as the monitor prints its stalls. A pause of the
-/// sender ends the stream's timeline after 50 ms of debt (SPEC §5.5.2), and
-/// the sender then sends everything that came due at once: the WAV has a
-/// gap about as long as the pause. The sender is test code on a test
-/// thread, so no server defect can lengthen its pauses short of one that
-/// hogs the CPUs (the caveat of the monitor). It is not evidence about the
-/// server's threads: a stall of those alone does not show here.
+/// measures. It returns the worst and each pause of [`BREAKING_STALL`] or
+/// more (when it ended and how long it was, as the monitor's
+/// [`Overshoots`]), and prints those as the monitor prints its stalls. A
+/// pause of the sender ends the stream's timeline after 50 ms of debt (SPEC
+/// §5.5.2), and the sender then sends everything that came due at once: the
+/// WAV has a gap about as long as the pause. A shorter pause costs at most
+/// one counted underrun. So a pause of [`STALL`] or more counts as a stall
+/// event in the gap count ([`stall_events`]), and one of [`SENDER_STALL`]
+/// or more is evidence for the retry ([`host_stall_or_sender`]). The sender
+/// is test code on a test thread, so no server defect can lengthen its
+/// pauses short of one that hogs the CPUs (the caveat of the monitor). It
+/// is not evidence about the server's threads: a stall of those alone does
+/// not show here.
 fn send_tone_with(
     udp: &UdpSocket,
     to: SocketAddrV4,
@@ -242,7 +256,10 @@ fn send_tone_with(
     let mut first_sent = Some(first_sent);
     // When the last nap started.
     let mut napped: Option<Instant> = None;
-    let (mut worst, mut pauses) = (Duration::ZERO, Vec::new());
+    let mut pauses = Overshoots {
+        start: Some(start),
+        ..Overshoots::default()
+    };
     while !stop.load(Ordering::Acquire) {
         let mut asked = NAP;
         if let (Some((every, len)), Some(at)) = (hold, next_hold)
@@ -254,10 +271,9 @@ fn send_tone_with(
         }
         if let Some(t) = napped {
             let over = t.elapsed().saturating_sub(asked);
-            worst = worst.max(over);
+            pauses.worst = pauses.worst.max(over);
             if over >= BREAKING_STALL {
-                let (at, over) = (start.elapsed().as_millis(), over.as_millis());
-                pauses.push(format!("PAUSE at {at} over {over}"));
+                pauses.breaking.push((start.elapsed(), over));
             }
         }
         let due = u32::try_from(start.elapsed().as_millis()).unwrap();
@@ -289,12 +305,13 @@ fn send_tone_with(
         napped = Some(Instant::now());
         std::thread::sleep(NAP);
     }
-    eprintln!("sender pauses: {}", pauses.join(", "));
-    Sent {
-        ms: seq,
-        worst_pause: worst,
-        pauses: pauses.len(),
-    }
+    let text: Vec<String> = pauses
+        .breaking
+        .iter()
+        .map(|(at, over)| format!("PAUSE at {} over {}", at.as_millis(), over.as_millis()))
+        .collect();
+    eprintln!("sender pauses: {}", text.join(", "));
+    Sent { ms: seq, pauses }
 }
 
 /// The longest silence allowed in the tone's WAV: the cause's length (the
@@ -540,19 +557,24 @@ fn wav_open_failure_names_the_key() {
 /// telemetry counted and for the stalls that the test itself measured: the
 /// 2 ms monitor's ([`monitor_stalls`]) and the tone sender's own pauses
 /// ([`send_tone_with`]); see [`tone_session`]. If the gate is missed, the
-/// test fails, except that a host stall of [`STALL`] allows one more attempt
-/// on a fresh server. The evidence for that is [`host_stall_or_sender`]: the
-/// monitor, the sender's record, or the WAV driver's record of its own
-/// sleeps and file writes, never the server's render callback. A missed
-/// gate without such evidence fails, and so does a second miss. No other
-/// check is retried, and none is skipped on a missed gate.
+/// test fails, except that a host stall allows one more attempt on a fresh
+/// server. The evidence for that is [`host_stall_or_sender`], with one
+/// bound per kind: a monitor overshoot of [`STALL`] (20 ms), a sender pause
+/// of [`SENDER_STALL`] (50 ms), or a WAV driver sleep overrun or file write
+/// of [`common::DRIVER_STALL`] (100 ms) or more; never the server's render
+/// callback. A missed gate without such evidence fails, and so does a
+/// second miss. No other check is retried, and none is skipped on a missed
+/// gate. Each attempt writes one uncaptured `STALLS` line
+/// ([`common::stalls_line`]).
 #[test]
 fn raw_socket_session_writes_the_tone_to_the_wav() {
     if let Err(miss) = tone_session("tone") {
         let Some(evidence) = miss.evidence else {
             panic!(
-                "not steady after {:?}, with no host stall of {STALL:?} or more: {}",
-                miss.took, miss.record
+                "not steady after {:?}, with no host stall ({}): {}",
+                miss.took,
+                evidence_bounds(true),
+                miss.record
             );
         };
         // Not captured by libtest, so it shows in a passing run.
@@ -593,8 +615,14 @@ struct ToneMiss {
 /// measured one: the 2 ms monitor ([`monitor_stalls`]) and the tone
 /// sender's record of its own pauses ([`send_tone_with`]), both test
 /// threads that observe nothing of the server. A gap longer than
-/// [`tone_gap_limit`] of those, or more gaps than the counted underruns and
-/// the stalls of [`BREAKING_STALL`] that they saw, fails. The WAV driver's
+/// [`tone_gap_limit`] of those fails, and so do more gaps than the counted
+/// underruns plus the distinct stall events of [`STALL`] or more that they
+/// saw ([`stall_events`]: a monitor overshoot and a sender pause that
+/// overlap are one event). A silence that telemetry does not count needs
+/// the stream's timeline to end, which takes 50 ms without audio (SPEC
+/// §5.5.2); 20 ms keeps a margin below that. The overshoots and pauses of
+/// [`BREAKING_STALL`] (the per-sleep delay of a loaded host) are printed,
+/// not counted. The WAV driver's
 /// record is not a cause of a gap (a late driver fires its overdue blocks
 /// back to back, which leaves no silence): it is used only as evidence for
 /// the retry of a missed gate.
@@ -616,7 +644,7 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     let done = AtomicBool::new(false);
     let mut log = Vec::new();
     let started = Instant::now();
-    let (steady, driver, sent, (worst, stalls)) = std::thread::scope(|s| {
+    let (steady, driver, sent, monitor) = std::thread::scope(|s| {
         let monitor = s.spawn(|| monitor_stalls(&done));
         // The record covers the gate only: the first writes of a new WAV
         // file can take tens of ms (story 8e80f2).
@@ -636,8 +664,14 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
             monitor.join().unwrap(),
         )
     });
+    print_stalls(name, &monitor, Some(&sent.pauses), driver);
     let sent_ms = sent.ms;
-    let (pause, pauses) = (sent.worst_pause, sent.pauses);
+    let (worst, pause) = (monitor.worst, sent.pauses.worst);
+    let events = stall_events(&monitor.on_clock(started), &sent.pauses.on_clock(started));
+    let (stalls, pauses) = (
+        monitor.count_sum(BREAKING_STALL).0,
+        sent.pauses.count_sum(BREAKING_STALL).0,
+    );
     let record = format!(
         "{}; worst monitor overshoot {worst:?}; worst sender pause {pause:?}",
         driver_text(driver, start_ns)
@@ -725,9 +759,10 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
         "the tone spans {span_ms} ms for {sent_ms} ms sent"
     );
     // Every silence has a cause: a break that telemetry counted, or a stall
-    // that the monitor or the sender saw (a sender gap of 50 ms restarts the
-    // timeline uncounted). And it is no longer than its cause: 50 ms, or the
-    // worst stall, plus 30 ms to prime again ([`tone_gap_limit`]).
+    // event of 20 ms or more that the monitor or the sender saw (a sender gap
+    // of 50 ms restarts the timeline uncounted; [`stall_events`]). And it is
+    // no longer than its cause: 50 ms, or the worst stall, plus 30 ms to
+    // prime again ([`tone_gap_limit`]).
     let gaps: Vec<u32> = levels[first..end]
         .split(|l| *l > LOUD)
         .filter(|g| !g.is_empty())
@@ -742,9 +777,10 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
          worst sender pause {pause:?}"
     );
     assert!(
-        gaps.len() <= breaks + stalls + pauses,
-        "{} gaps {gaps:?} ms for {breaks} underruns, {stalls} host stalls and {pauses} sender \
-         pauses",
+        gaps.len() <= breaks + events,
+        "{} gaps {gaps:?} ms for {breaks} underruns and {events} stall events of {STALL:?} or \
+         more (monitor and sender; {stalls} monitor overshoots and {pauses} sender pauses of \
+         {BREAKING_STALL:?} or more)",
         gaps.len()
     );
     // The trim never passes the 2000 ppm acquisition clamp (TH-9), so
@@ -770,8 +806,8 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     // ---- the steady part
     eprintln!(
         "tone: {sent_ms} ms sent, {loud_ms} ms loud, {breaks} underruns, {jumps} jumps, \
-         {} gaps, longest {longest} ms, {stalls} stalls, worst {worst:?}, {pauses} sender \
-         pauses, worst {pause:?}",
+         {} gaps, longest {longest} ms, {events} stall events, {stalls} stalls, worst \
+         {worst:?}, {pauses} sender pauses, worst {pause:?}",
         gaps.len()
     );
     let Some(trim_ppm) = steady else {
@@ -826,21 +862,28 @@ fn tone_gap_limit_needs_a_stall() {
     assert_eq!(tone_gap_limit(ms(214), ms(930)), ms(960));
 }
 
-/// Story e00bda: a sender pause of [`STALL`] is evidence for the retry and
-/// says so; a shorter one is not, and the render callback still never is.
+/// Stories e00bda and 326842: a sender pause of [`SENDER_STALL`] (50 ms) is
+/// evidence for the retry and says so; a shorter one is not (49 ms, and the
+/// 20 ms that is evidence for the monitor), and the render callback still
+/// never is.
 #[test]
 fn host_stall_names_the_sender() {
     use lanmixer_audio::mock::{DriverDelays, WorstDelay};
     let ms = Duration::from_millis;
-    let paused = host_stall_or_sender(Duration::ZERO, Some(ms(20)), None, 0);
-    let paused = paused.expect("a 20 ms sender pause is evidence");
+    assert_eq!(SENDER_STALL, ms(50));
+    let paused = host_stall_or_sender(Duration::ZERO, Some(ms(50)), None, 0);
+    let paused = paused.expect("a 50 ms sender pause is evidence");
     assert!(paused.contains("sender"), "{paused}");
     assert_eq!(
-        paused, "sender stall: the tone sender paused for 20ms",
+        paused, "sender stall: the tone sender paused for 50ms",
         "only the sender is named"
     );
     assert_eq!(
-        host_stall_or_sender(Duration::ZERO, Some(ms(19)), None, 0),
+        host_stall_or_sender(Duration::ZERO, Some(ms(49)), None, 0),
+        None
+    );
+    assert_eq!(
+        host_stall_or_sender(Duration::ZERO, Some(ms(20)), None, 0),
         None
     );
     let callback = DriverDelays {
@@ -861,24 +904,78 @@ fn host_stall_names_the_sender() {
     );
 }
 
-/// Story e00bda: the shutdown bound grows only by the monitor's overshoots
-/// of [`BREAKING_STALL`] or more during the call, summed.
+/// Stories e00bda and 326842: the shutdown bound grows only by the
+/// monitor's overshoots of [`STALL`] (20 ms) or more whose sleep began
+/// before the call returned, summed and capped at
+/// [`common::SHUTDOWN_ALLOWANCE_CAP`] (500 ms).
 #[test]
 fn shutdown_limit_needs_a_stall() {
-    use common::{Overshoots, shutdown_limit};
+    use common::shutdown_limit;
     let ms = Duration::from_millis;
+    // Each overshoot ends 2 s into the monitor's record; the call returns
+    // after 3 s.
     let seen = |over: &[u64]| Overshoots {
+        start: None,
         worst: over.iter().copied().map(ms).max().unwrap_or_default(),
-        breaking: over.iter().map(|o| (ms(100), ms(*o))).collect(),
+        breaking: over.iter().map(|o| (ms(2000), ms(*o))).collect(),
     };
+    let returned = ms(3000);
+    let limit = |over: &[u64]| shutdown_limit(&seen(over), returned);
     assert_eq!(
-        shutdown_limit(&Overshoots::default()),
+        shutdown_limit(&Overshoots::default(), returned),
         Duration::from_secs(1)
     );
-    assert_eq!(shutdown_limit(&seen(&[])), Duration::from_secs(1));
-    assert_eq!(shutdown_limit(&seen(&[9, 9, 9])), Duration::from_secs(1));
-    assert_eq!(shutdown_limit(&seen(&[300, 500])), ms(1800));
-    assert_eq!(shutdown_limit(&seen(&[300, 9, 500])), ms(1800));
+    assert_eq!(limit(&[]), Duration::from_secs(1));
+    // The per-sleep delay of a loaded host adds nothing, however often.
+    assert_eq!(limit(&[19; 500]), Duration::from_secs(1));
+    assert_eq!(limit(&[10, 15, 19]), Duration::from_secs(1));
+    assert_eq!(limit(&[20, 30]), ms(1050));
+    assert_eq!(limit(&[20, 19, 30]), ms(1050));
+    // The cap.
+    assert_eq!(limit(&[300, 500]), ms(1500));
+    assert_eq!(limit(&[300, 500, 900]), ms(1500));
+    // A sleep that began after the call returned (the restart test's
+    // monitor runs on through the second `Server::start`) adds nothing; one
+    // that began before it does, even if it ended after.
+    let late = Overshoots {
+        start: None,
+        worst: ms(300),
+        breaking: vec![(ms(2000), ms(30)), (ms(3400), ms(300))],
+    };
+    assert_eq!(shutdown_limit(&late, returned), ms(1030));
+    assert_eq!(shutdown_limit(&late, ms(3200)), ms(1330));
+    assert_eq!(shutdown_limit(&late, ms(3097)), ms(1030));
+    assert_eq!(shutdown_limit(&late, ms(3099)), ms(1330));
+}
+
+/// Story 326842: the gap count allows one gap per distinct stall event of
+/// [`STALL`] (20 ms) or more of the monitor or the sender; overlapping ones
+/// are one event.
+#[test]
+fn stall_events_count_overlaps_once() {
+    let ms = Duration::from_millis;
+    // (end, length) in ms.
+    let list = |v: &[(u64, u64)]| -> Vec<(Duration, Duration)> {
+        v.iter().map(|(end, len)| (ms(*end), ms(*len))).collect()
+    };
+    assert_eq!(stall_events(&[], &[]), 0);
+    // The per-sleep delay of a loaded host is not an event.
+    let short = list(&[(100, 19), (200, 10), (300, 15)]);
+    assert_eq!(stall_events(&short, &short), 0);
+    // A monitor overshoot and a sender pause that overlap: one event.
+    let monitor = list(&[(1000, 25)]);
+    let sender = list(&[(1010, 22)]);
+    assert_eq!(stall_events(&monitor, &sender), 1);
+    assert_eq!(stall_events(&sender, &monitor), 1);
+    // Two that do not overlap: two events.
+    let sender = list(&[(2000, 22)]);
+    assert_eq!(stall_events(&monitor, &sender), 2);
+    // Within one record too, and 19 ms entries still do not count.
+    let both = list(&[(1000, 25), (1500, 19), (2000, 22)]);
+    assert_eq!(stall_events(&both, &[]), 2);
+    // A chain of overlaps is one event, though its ends do not overlap.
+    let chain = list(&[(1000, 25), (1060, 45)]);
+    assert_eq!(stall_events(&chain, &list(&[(1020, 30)])), 1);
 }
 
 #[test]

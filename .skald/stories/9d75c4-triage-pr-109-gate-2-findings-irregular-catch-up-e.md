@@ -5,7 +5,7 @@ rank: 370
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-07T03:20:23Z"
-updated_at: "2026-12-07T04:22:09Z"
+updated_at: "2026-12-07T06:42:50Z"
 ---
 ## Requirements
 
@@ -53,3 +53,6 @@ Item 3 done early as a hotfix (orchestrator, 2026-12-07): dev CI 47742685721 (f4
 
 ## [claude] 2026-12-07 04:22 UTC · context
 Correction to the previous note (from the PR #113 Gate 2): "Verified by CI on the hotfix PR" overstated it. CI on d654ca0 is green, but in both skeleton jobs the last stall still fit (injected 109–110 s after both slots streamed) and the attempt ended as a plain deadline miss, so the new early-miss branch was not exercised. Its correctness rests on review. Item 3 stays unticked until a run shows "repeated stalls no longer fit … ends as a miss" followed by RETRY and a pass, or a deterministic unit test of the rule exists (Gate 2 finding 2: a pure helper beside `stalls_end_before_the_gate_deadline`). The doc comments of `gate()`, `Stalls::every` and the retry test now mention the early miss.
+
+## [opus-worker] 2026-12-07 06:42 UTC
+From 326842 (acceptance 11, release, idle A, commit 911a76e): `two_clients_retry_after_a_render_stall` passed 3 of 3, each with one RETRY naming the 2000.5 ms WAV driver file write. "repeated stalls no longer fit" was printed in none of the 3 runs: the last stall was injected 110 to 111 s after both slots streamed and the 120 s gate deadline came before the next was due, so each miss came from the deadline (gate missed after 120.00 s). The early-miss path of `gate()` was therefore not shown on A by these runs; item 3's unit test (or a run that reaches it) is still owed.
