@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T19:52:52Z"
-updated_at: "2026-12-07T20:50:08Z"
+updated_at: "2026-12-07T20:50:43Z"
 ---
 ## Requirements
 
@@ -95,3 +95,14 @@ The unit test covers the new fields (after the stop 1.042s from requested 8ms). 
 REOPEN device_loss_runs_service_passes_and_reopens_after_1_s (crates\lanmixer\tests\server_runtime.rs:1696): reopened after 1.0257533s; closed 10.4629ms; stop (driver join 139.6µs (driver exit 64.1µs, join after exit 75.5µs); last block start -1.8µs, callback 37.8µs, write 26µs, end +62µs; lock 3.8µs; flush 5.7913ms; sync 1.6612ms; close 106.4µs; driver worst wake 273.6µs ending -2.7µs callback 37.8µs ending +36µs output 26µs ending +62µs) requested 9.9351ms seen 20.9454ms; reopened 1.0262894s, service passes 98 (after the stop 1.008652s); poller worst gap 5.4915ms
 REOPEN a_session_survives_device_loss_and_reopen (crates\lanmixer\tests\server_runtime.rs:1769): Streaming again after 2.9957797s; closed 5.1274ms; stop (driver join 1.1042ms ...; sync 4.6112ms; close 144.2µs; ...) requested 3.0438ms seen 10.444ms; reopened 1.0127767s, service passes 98 (after the stop 1.0037573s); poller worst gap 5.4775ms; samples 992.1541ms Priming, 1.9908118s Streaming, 2.9957713s Streaming
 `after the stop` is now 1.004 to 1.009 s, at or above REOPEN_PERIOD, where the old derivation gave 998 ms. Item 7 stays unticked until CI has run.
+
+## [fable] 2026-12-07 20:50 UTC · review
+Gate 2 (Fable), PR #140: APPROVE, no blocking findings, conditional on CI.
+
+Checked: no `crates/*/src` diff; limits unchanged in value (now named consts), assertion order kept; trailers present. Local: fmt and clippy clean; one run with the variable set gave 34 passed and exactly two complete `REOPEN` lines. `reopen_line_names_the_test_and_the_steps` asserts exact strings; `assert_complete` runs in both tests; the poller reads only atomics and the mock registry mutex, no server lock, no RT thread. Every figure in the story matches the 20 run logs (20/20; 40 lines, no missing field; largest stop 8.389 ms; after_stop 998.04-1014.63 ms; slowest reopen 1.0309 s; Streaming again 2.9893-3.0070 s; samples Priming, Streaming, Streaming in all 20).
+
+Non-blocking findings, all fixed by the worker in e472bc6 before the batch:
+1. `after_stop` depended on when the poller ran (idle runs showed 998 ms, below the 1 s period). Now taken from the stop record's own request time against a clock read at `report_device_lost()`; idle runs read 1.004-1.009 s.
+2. A starved poller fails the test with `record lacks ["stop"]`. The line now ends with the poller's worst gap between passes (about 5.5 ms idle); be2d1b's batch should count `record lacks` failures apart from limit failures.
+3. CONTRIBUTING now names the `::warning title=reopen slow::` line.
+4. Story R2 template updated to the real line format.
