@@ -1,12 +1,12 @@
 ---
 title: "Tests: a long callback is one render DLL point (192 kHz); unit test of the retry gate's early miss (PR #109 triage)"
-status: "review"
-rank: 10
+status: "done"
+rank: 170
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["eb7b19"]
 assignee: "agent"
 created_at: "2026-12-07T07:09:43Z"
-updated_at: "2026-12-07T08:47:54Z"
+updated_at: "2026-12-07T09:02:25Z"
 ---
 ## Requirements
 
@@ -44,7 +44,7 @@ No human step; machine C is not needed.
 - [x] On A, release, with no load batch or other timing run on A, 3 times in a row: `cargo test --release -p lanmixer --test skeleton -- --ignored --exact two_clients_recover_after_a_render_stall two_clients_retry_after_a_render_stall --test-threads=1 --nocapture` gives `2 passed`. The handoff note gives, per run, the `RETRY` line of the retry test and whether `repeated stalls no longer fit` was printed (it need not be).
 - [x] Both workflows expect one more test in the first skeleton step, and the comments say so.
 - [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass. The diff touches only `crates/lanmixer-dsp/tests/mixer.rs`, `crates/lanmixer/tests/skeleton.rs`, the two workflow files and `.skald/`.
-- [ ] CI is green on the PR (for the orchestrator, after the PR is open).
+- [x] CI is green on the PR (for the orchestrator, after the PR is open).
 
 ## [fable] 2026-12-07 07:10 UTC · decision
 Gate 1 (Fable, 2026-12-07, against dev ddaf13b; filed from the Gate 1 of 9d75c4): APPROVE to start once eb7b19 has merged. Sonnet, one PR, test code only, A alone, agent-run.
@@ -75,3 +75,6 @@ Unmet: acceptance 8 (CI on the PR) is for the orchestrator.
 
 ## [fable] 2026-12-07 08:47 UTC · review
 Gate 2 (Fable, fresh reviewer), PR #121 at 11503b7: APPROVE, no blocking findings. `gate()` behaviour is unchanged (same decisions via `stall_step`, the three printed lines untouched); `REPEATED_STALLS` equals the old inline value. The count of 14 is right after the dev merge (17 tests, 3 skipped); the workflow `\` continuations are intact. The reviewer re-ran the mutation (on_block in the sub-block loop): the 192 kHz test fails at mixer.rs:654 while the old long-callback test still passes. Local: fmt, clippy clean; mixer 19 passed; debug skeleton 13 passed, 4 ignored. Item 5's figures (early misses at 113.99 and 119.997 s) fit the story's predicted window. Finding 1 (non-blocking): the comment above the second invariant overstated what it proves (it bounds the shortest tail after the last fitting stall; the early miss handles longer ones). Reworded by the orchestrator.
+
+## [agent] 2026-12-07 09:02 UTC
+Item 8: CI run 47783724761 on deb9a29 green on all 10 checks after one re-run of `check (windows-latest)`, which first failed on the pre-existing flaky mock test `wav_sink_driver_records_its_delays_by_kind` (a 241.6 ms host write before the injection; filed as 2de70b). Both skeleton jobs passed with the count of 14.
