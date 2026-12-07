@@ -306,10 +306,26 @@ impl MonitorWatch {
     }
 }
 
+/// Names the test in output lines: the thread name followed by the caller's
+/// `file:line` in parentheses, or the `file:line` alone when the thread has
+/// no name or is named "main" (libtest with `--test-threads=1`). The
+/// location is the call site, so it names the test (or its helper) on any
+/// thread when the helpers in between are `#[track_caller]`.
+#[track_caller]
+pub fn test_label() -> String {
+    let at = std::panic::Location::caller();
+    let at = format!("{}:{}", at.file(), at.line());
+    match std::thread::current().name() {
+        Some(name) if name != "main" => format!("{name} ({at})"),
+        _ => at,
+    }
+}
+
 /// The decision of [`check_shutdown`]: `Ok(None)` under [`SHUTDOWN_BOUND`],
 /// `Ok(Some(line))` when the allowance of [`shutdown_limit`] was used (the
 /// line to print), `Err(message)` over the limit. A record without a start
 /// has no clock to put `returned` on, so it is an error whatever `took` is.
+#[track_caller]
 pub fn shutdown_verdict(
     took: Duration,
     returned: Instant,
@@ -334,7 +350,7 @@ pub fn shutdown_verdict(
         if took < SHUTDOWN_BOUND {
             return Ok(None);
         }
-        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        let test = test_label();
         return Ok(Some(format!(
             "{test}: shutdown took {took:?} (limit {limit:?}); {credit}"
         )));
@@ -382,6 +398,7 @@ pub fn phases_text(took: Duration, record: Option<&ShutdownTimings>) -> String {
 /// of [`SHUTDOWN_SLOW`] or more writes one uncaptured `SHUTDOWN SLOW
 /// <test>:` line (and a `::warning`) with the time, the phases and the
 /// monitor's worst overshoot. The record feeds no limit.
+#[track_caller]
 pub fn check_shutdown(
     took: Duration,
     returned: Instant,
@@ -398,7 +415,7 @@ pub fn check_shutdown(
         }
     };
     if verdict.is_ok() && took >= SHUTDOWN_SLOW {
-        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        let test = test_label();
         let line = format!(
             "{test}: shutdown took {took:?}; {phases}; worst monitor overshoot {:?}",
             during.worst
@@ -419,6 +436,7 @@ pub fn check_shutdown(
 }
 
 /// Stops the server and checks the bound of [`check_shutdown`].
+#[track_caller]
 pub fn stop_server(h: ServerHandle) {
     let watch = MonitorWatch::start();
     let t = Instant::now();

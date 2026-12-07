@@ -1051,6 +1051,52 @@ fn shutdown_verdict_uses_the_record_clock() {
     }
 }
 
+/// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
+/// name before it only when it has one other than "main".
+// The calls and their `line!()` must stay on one line each.
+#[rustfmt::skip]
+#[test]
+fn test_label_names_the_call_site() {
+    // The label and the `file:line` of the call, both on one line.
+    let label = |name: Option<&str>| {
+        let mut b = std::thread::Builder::new();
+        if let Some(n) = name {
+            b = b.name(n.to_owned());
+        }
+        let (l, line) = b
+            .spawn(|| (common::test_label(), line!()))
+            .unwrap()
+            .join()
+            .unwrap();
+        (l, format!("{}:{line}", file!()))
+    };
+    for name in [Some("main"), None] {
+        let (l, at) = label(name);
+        assert_eq!(l, at, "{name:?}");
+        assert!(!l.contains("main") && !l.contains('?'), "{l}");
+    }
+    let (l, at) = label(Some("worker_x"));
+    assert_eq!(l, format!("worker_x ({at})"));
+    // Through a `#[track_caller]` helper: the allowance line of
+    // `shutdown_verdict` (a 1.2 s shutdown with a monitor overshoot before
+    // its return) names this call, not the helper.
+    let ms = Duration::from_millis;
+    let s = Instant::now();
+    let during = Overshoots {
+        start: Some(s),
+        worst: ms(300),
+        breaking: vec![(ms(3400), ms(300))],
+        ..Overshoots::default()
+    };
+    let run = move || (common::shutdown_verdict(ms(1200), s + ms(3350), &during), line!());
+    let (line, call) = std::thread::Builder::new().name("t".into()).spawn(run).unwrap().join().unwrap();
+    let line = line.unwrap().expect("the allowance was used");
+    assert!(
+        line.starts_with(&format!("t ({}:{call}): shutdown took", file!())),
+        "{line}"
+    );
+}
+
 /// Story f181a5: `on_clock` shifts a record's entries by how far its start
 /// is after the origin.
 #[test]
@@ -1195,6 +1241,7 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
 /// monitor's mean period by up to 13 ms while the monitor ran on time, so
 /// the monitor is not evidence of what slows the loop (the wake thread
 /// itself is not measured).
+#[track_caller]
 fn check_idle_loop(h: ServerHandle) {
     std::thread::sleep(Duration::from_millis(100));
     let watch = MonitorWatch::start();
@@ -1208,7 +1255,7 @@ fn check_idle_loop(h: ServerHandle) {
     let ms = |n: u64| dt.as_secs_f64() * 1000.0 / n as f64;
     let mean = monitor.mean_period().unwrap_or_default();
     let limit_ms = IDLE_PERIOD.as_secs_f64() * 1e3;
-    let test = std::thread::current().name().unwrap_or("?").to_owned();
+    let test = common::test_label();
     let line = format!(
         "IDLE {test}: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each; monitor {} \
          sleeps, mean period {:.2} ms, worst overshoot {:.2} ms; limit {limit_ms:.2} ms",
