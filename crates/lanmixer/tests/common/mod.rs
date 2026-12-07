@@ -12,7 +12,7 @@ use std::sync::{Arc, Barrier};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use lanmixer::server::runtime::ServerHandle;
+use lanmixer::server::runtime::{ServerHandle, ShutdownTimings};
 use lanmixer_audio::mock::{DriverDelays, WorstDelay};
 
 pub const FS: u32 = 48_000;
@@ -238,6 +238,11 @@ pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(1);
 /// fails on every host.
 pub const SHUTDOWN_ALLOWANCE_CAP: Duration = Duration::from_millis(500);
 
+/// A passing shutdown at least this long writes one `SHUTDOWN SLOW` line
+/// with its phase record ([`check_shutdown`], story 495628): a near miss
+/// of [`SHUTDOWN_BOUND`], listed so the slow phase is seen before it fails.
+pub const SHUTDOWN_SLOW: Duration = Duration::from_millis(500);
+
 /// The part before `returned` (on the record's clock) of each of the 2 ms
 /// monitor's overshoots of [`STALL`] or more: the credit of the shutdown
 /// allowance. An entry `(at, over)` ended at `at` after a sleep that began
@@ -345,6 +350,19 @@ pub fn shutdown_verdict(
     ))
 }
 
+/// The phase record of a shutdown as one text: the server's phases
+/// ([`ShutdownTimings`]) and the time of the call outside them (the host
+/// loop seeing the stop, the host thread's exit and join).
+pub fn phases_text(took: Duration, record: Option<&ShutdownTimings>) -> String {
+    match record {
+        Some(r) => format!(
+            "phases: {r}; outside the record {:?}",
+            took.saturating_sub(r.total)
+        ),
+        None => "phases: no record (the host never reached its shutdown sequence)".to_owned(),
+    }
+}
+
 /// Checks that a shutdown that took `took` and returned at `returned` kept
 /// the bound of [`shutdown_limit`] for what the monitor saw `during` the
 /// call ([`shutdown_verdict`]).
@@ -358,20 +376,45 @@ pub fn shutdown_verdict(
 /// GitHub Actions) with the allowance it used; the failure message also
 /// gives the overshoots of [`BREAKING_STALL`] or more, so a failure under a
 /// per-sleep delay is recognisable. A record without a start fails.
-pub fn check_shutdown(took: Duration, returned: Instant, during: &Overshoots) {
-    match shutdown_verdict(took, returned, during) {
+///
+/// The server's phase record (`record`, story 495628, [`phases_text`]) is
+/// in the failure message and the allowance line, and a passing shutdown
+/// of [`SHUTDOWN_SLOW`] or more writes one uncaptured `SHUTDOWN SLOW
+/// <test>:` line (and a `::warning`) with the time, the phases and the
+/// monitor's worst overshoot. The record feeds no limit.
+pub fn check_shutdown(
+    took: Duration,
+    returned: Instant,
+    during: &Overshoots,
+    record: Option<&ShutdownTimings>,
+) {
+    let phases = phases_text(took, record);
+    let verdict = shutdown_verdict(took, returned, during);
+    let warn = |kind: &str, title: &str, line: &str| {
+        // Not captured by libtest, so it shows in a passing run.
+        let _ = writeln!(std::io::stderr(), "{kind} {line}");
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            let _ = writeln!(std::io::stderr(), "::warning title={title}::{line}");
+        }
+    };
+    if verdict.is_ok() && took >= SHUTDOWN_SLOW {
+        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        let line = format!(
+            "{test}: shutdown took {took:?}; {phases}; worst monitor overshoot {:?}",
+            during.worst
+        );
+        warn("SHUTDOWN SLOW", "shutdown slow", &line);
+    }
+    match verdict {
         Ok(None) => {}
         Ok(Some(line)) => {
-            // Not captured by libtest, so it shows in a passing run.
-            let _ = writeln!(std::io::stderr(), "SHUTDOWN ALLOWANCE {line}");
-            if std::env::var_os("GITHUB_ACTIONS").is_some() {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "::warning title=shutdown allowance::{line}"
-                );
-            }
+            warn(
+                "SHUTDOWN ALLOWANCE",
+                "shutdown allowance",
+                &format!("{line}; {phases}"),
+            );
         }
-        Err(message) => panic!("{message}"),
+        Err(message) => panic!("{message}; {phases}"),
     }
 }
 
@@ -379,11 +422,11 @@ pub fn check_shutdown(took: Duration, returned: Instant, during: &Overshoots) {
 pub fn stop_server(h: ServerHandle) {
     let watch = MonitorWatch::start();
     let t = Instant::now();
-    let stopped = h.shutdown();
+    let (stopped, record) = h.shutdown_with_timings();
     let returned = Instant::now();
     let during = watch.stop();
     stopped.expect("clean shutdown");
-    check_shutdown(returned - t, returned, &during);
+    check_shutdown(returned - t, returned, &during, record.as_ref());
 }
 
 /// Sets the flag when dropped.
