@@ -5,23 +5,71 @@ rank: 580
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-07T01:45:37Z"
-updated_at: "2026-12-07T01:45:37Z"
+updated_at: "2026-12-07T02:25:02Z"
 ---
 ## Requirements
 
-`client_rate_change_keeps_the_session` (`crates/lanmixer/tests/skeleton.rs`, about line 1364, added by fc1f21 / PR #102) measures the tone's pitch over the last 2 s of the run and requires 997 ±1 Hz. That window can contain a legitimate clock-loop slew:
-- PR #106 CI, run 47730380266, `skeleton (ubuntu-latest)`, 2026-12-07 01:39 UTC: about 2 s after the 44.1 kHz restart, the burst estimate rose (burst 10.9 → 13.3 ms), so the target went from 52.02 to 55.26 ms and the loop ran at `delta_ppm=-2000.00`, then -1627. The last-2-s pitch was 995.10 Hz (-1.9 Hz ≈ -1900 ppm), and the test failed. `wrong_epoch` was +0, with no dropped frames and no underrun, so the server behaved as designed.
-- macOS nightly dispatch 47727918206 (2026-12-07): 998.99 Hz, with `wrong_epoch` +11 and the client's `dropped_frames` 960 (see b1a48d). That may be a second, macOS-specific cause.
+Gate 1 (Fable, 2026-12-06) rewrote this section; the evidence is under `## Evidence`.
 
-The pitch check must test what it means to test: that the rate change leaves no lasting pitch error from a wrong rate. A rate-loop slew during the window is not that. Options, to be chosen at Gate 1:
-- (a) measure over a window where the telemetry shows |`delta_ppm`| below a bound (e.g. 100 ppm) for the whole window, and wait for such a window up to a deadline;
-- (b) widen the bound by the loop's limit (2000 ppm ≈ ±2 Hz) and add a separate check that the rate is correct (e.g. the mean `delta_ppm` over a longer window);
-- (c) compensate the measured frequency by the reported `delta_ppm` over the window.
-Do not change the clock loop or any SPEC §5 threshold here.
+**Verdict of the analysis: a test-design defect, not a regression.** `client_rate_change_keeps_the_session` (`crates/lanmixer/tests/skeleton.rs`, added by fc1f21 / PR #102) measures the tone's pitch in a fixed window (2^16 frames ending 0.5 s before the stop, 5 s after the capture fault) and requires 997 ±1 Hz, which is ±1003 ppm. The clock loop is allowed to run at the ±2000 ppm acquisition clamp (SPEC §5.6.3) whenever the fill is away from the target: after a re-prime, and after `observed_burst` rises and moves the target (§5.6.4). One late capture wake-up of a few ms on the host raises `observed_burst`, the target follows, and the loop slews at -2000 ppm for `step / 2000 ppm` (4 s for an 8 ms step). If that covers more than half of the analysis window the test fails; if it covers all of it the result is 997 x (1 - 0.002) = 995.006 Hz, which is why separate runs print the same number. The server behaved as specified in every failed run. Nothing merged between PR #102 and PR #106 changed this path; the test was marginal from the day it was added.
+
+Change the test only. Do not change the clock loop, any SPEC §5 threshold or gain, the mock, or the client.
+
+1. **Measure pitch in a settled window, and wait for one.** After the stream is Streaming again at 44.1 kHz, keep sampling the 1 Hz telemetry until three consecutive samples of slot 0 are *settled*, then stop the client and server at once (within 100 ms of the third sample) and analyse the same tail as now (2^16 frames ending 0.5 s before the stop; the three samples span at least 1.9 s, so the tail lies inside them). *Settled* means, for all three samples: Streaming, `|delta_ppm| <= 500` (the TH-9 tracking clamp, half of the ±1 Hz tolerance), `target_ms` equal in all three, and `underrun`, `rebuffers`, `reacquires` unchanged across them. Keep the existing minimum of 5 s after the fault (so the "stays Streaming" check still covers at least as much time as today).
+2. **Deadline.** If no settled window exists 25 s after the stream is Streaming again, fail with a message that prints the post-change telemetry lines. A rise of `observed_burst` needs a new maximum each time, so repeated slews die out; a loop that is still off after 25 s is a lasting error, which is what this check exists to catch. The whole test must stay inside the 60 s `LIMIT` watchdog.
+3. **Keep the bound.** In the settled window the assertion stays 997 ±1 Hz and -20 ±1 dBFS, on both channels. Do not widen it. The click check (largest step over the whole WAV) and every other assertion of the test stay as they are, and stay over the whole run, slew included.
+4. **Make the decision testable without a server.** Put the window choice in a pure function in `skeleton.rs` next to the test (for example `settled_tail(&[SlotTelemetrySnapshot or a small struct]) -> Option<range>`), and the pitch verdict in a second pure function. Add unit tests in `skeleton.rs` (plain `#[test]`, not ignored, so they run in the `check` and `skeleton` CI jobs; update the `7 passed` count that `ci.yml` and `macos-nightly.yml` grep for) that feed them the four recorded timelines under `## Evidence`.
+5. **Log what happened.** Print one line saying how long the test waited for the settled window and the `target_ms` / `burst_ms` / `delta_ppm` of its three samples.
+6. **Attribute the long interval (diagnostic, no assertion).** At the end of the test print the client mock capture's worst wake-up overshoot (the `DriverDelays` record that the WAV driver already prints through `driver_text` in `tests/common/mod.rs`), if it can be read from the test without changing `lanmixer-audio`. If it needs a change outside `skeleton.rs`, skip this item and say so in the closing note. Purpose: four of the five burst rises seen in CI came 1 to 3 s after the 44.1 kHz restart and none in the 48 kHz phase; the print shows whether the late burst is the host (a late mock wake-up) or the client.
+7. **Docs.** No SPEC change is expected (the test is not named in SPEC, and SPEC §5.6.4 already says the hint is the hello's `capture_block_frames` read at the new `fs_in`, which is the 10.88 ms seen after the change). If the worker finds a SPEC sentence that describes this test's window, update it.
+
+**Overlap with a00397** (render-gap rule in the clock DLL; touches `skeleton.rs` and `lanmixer-dsp/src/clock.rs`): this story edits only the body of `client_rate_change_keeps_the_session`, new items placed directly next to it, and the two `N passed` counts in the workflows. It must not touch `clock.rs`, the gate section of `skeleton.rs` (`// ---- gate`), `Samples`, `tests/common/mod.rs` or the two-client tests. This story merges first (it is the one keeping `dev` red); a00397 then merges `dev` and re-runs. If a00397 changes how fast the loop returns to the setpoint, the settled-window rule here needs no change.
+
+**Not in scope:** the macOS nightly's `wrong_epoch` +11 and `dropped_frames` 960 (b1a48d). The macOS 998.99 Hz itself is the same defect with the other sign (+2000 ppm, fill above the target after the re-prime), and this change covers it.
 
 ## Acceptance
 
-- [ ] The pitch check is robust to a legitimate slew: a unit-level or replay test feeds it the failing run's telemetry shape and it does not fail; a real 44.1-vs-48 kHz mislabel (about 8.8 % off) still fails it.
-- [ ] `client_rate_change_keeps_the_session` passes 20 runs in a row on A, including at least 5 with background CPU load.
-- [ ] The macOS 998.99 Hz / `wrong_epoch` +11 case is either explained (and fixed, or moved to b1a48d with the explanation) or recorded on b1a48d as still open.
-- [ ] fmt, clippy -D warnings, `cargo test --workspace` pass; CI skeleton green on Windows and Ubuntu.
+- [ ] Unit tests in `skeleton.rs` (not ignored) feed the window-choice function the four failing timelines under `## Evidence` (ubuntu 13.34 ms, windows 18.97 and 18.69 ms, `check` 17.90 ms) and it reports no settled window at the point where the old test measured; fed a clean timeline (three samples at `target_ms` 52.02 with `|delta_ppm|` under 500) it reports one; a `target_ms` change between the samples, a sample at ±501 ppm, and a sample that is not Streaming each give none.
+- [ ] A unit test of the pitch verdict: 997.03 Hz passes; 995.006 Hz, 998.994 Hz, 1085.2 Hz (44.1 kHz audio read as 48 kHz) and 916.0 Hz (the reverse) fail. The bound in the code is still ±1 Hz.
+- [ ] A unit test or a forced run shows the deadline path: with no settled window the test fails after the deadline with a message that contains the telemetry lines (it does not pass and does not hang until the watchdog).
+- [ ] On A, release build, `cargo test --release -p lanmixer --test skeleton -- --exact client_rate_change_keeps_the_session --test-threads=1 --nocapture`: 20 passes in a row idle, then 10 in a row with 32 busy-loop processes running (the load that failed 1 of 10 at Gate 1). If a loaded run fails at the deadline, do not loosen the settled rule or the deadline: record its telemetry in a `--kind question` note. The closing note gives the waits printed by requirement 5 (minimum, median, maximum) for both sets.
+- [ ] On A, `cargo test --workspace` (debug, the `check` job's command) passes 5 times in a row.
+- [ ] The diff touches only `crates/lanmixer/tests/skeleton.rs` (the rate-change test and new items next to it), the `N passed` counts in `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`, and `.skald/`; nothing under `crates/*/src`, no change to `tests/common/mod.rs`, the gate section, or the two-client tests (requirement 6 excepted only if it needs no such change).
+- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; on the PR, `check`, `skeleton`, `clock-sim` and `pipeline-sim` are green on Windows and Ubuntu, and the `skeleton` logs show the requirement 5 line.
+- [ ] After the merge (not a blocker for the PR): the next macOS nightly or a dispatch of `macos-nightly.yml` is checked; if this test still fails there, the failing assertion and its log lines are recorded on b1a48d (macOS nightly red: no-alloc failure in render_host tests).
+
+## Evidence
+
+Pulled at Gate 1 with `gh run view <id> --log` / `--log-failed`. Each line is the 1 Hz telemetry of slot 0 as `burst_ms/delta_ppm` (`target_ms` in brackets where it changes); `|` is the "Streaming at 44.1 kHz" line.
+
+Failures (all with `wrong_epoch` +0, `dropped_frames` 0, `underrun` 0, `lost` 0):
+- Run 47730380266 attempt 1 (PR #106 branch, 146c189), `skeleton (ubuntu-latest)`, release: `10.03/35 10.03/2 10.03/-20 10.41/17 10.88/-63 | 10.88/16 13.34/-2000 [52.02 -> 55.26] 13.34/-1627 13.34/105` gives 995.097 Hz. Attempt 2 of the same run passed.
+- Run 47731673594 (dev, PR #105 merge, 3ca2f02), `skeleton (windows-latest)`, release: `10.73/-534 10.73/-34 10.73/5 10.73/51 10.88/35 | 10.88/-30 10.88/74 10.88/-12 18.97/-2000 [52.02 -> 60.00] 18.97/-2000` gives 995.031 Hz.
+- Run 47732516978 (dev, PR #106 merge, 968a216), `skeleton (windows-latest)`, release: `10.42/-241 10.42/27 10.42/-15 10.71/8 10.88/26 | 10.88/6 18.69/-2000 [52.02 -> 60.00] 18.69/-2000 18.69/-2000 18.69/-2000` gives 995.006 Hz.
+- Run 47733219546 (PR #108 branch, 02ce405), `check (ubuntu-latest)` (the debug `cargo test --workspace` step, which also runs this test, in parallel with the other skeleton tests; `skeleton (ubuntu-latest)` and `skeleton (windows-latest)` passed in that run): `10.04/-63 10.04/116 10.88/27 10.88/-2 10.88/1 10.88/132 | 17.90/-2000 [52.02 -> 60.00] 17.90/-2000 17.90/-2000 17.90/-2000` gives 995.006 Hz.
+- macOS nightly dispatch 47727918206: 998.99 Hz, `wrong_epoch` +11, client `dropped_frames` 960 (see b1a48d (macOS nightly red: no-alloc failure in render_host tests)). 998.99 Hz is +2000 ppm over the whole window.
+
+Passes, for the rate: in the 10 other completed runs pulled at Gate 1 (from the PR #102 merge, 4969dd2, to PR #108's 02ce405; 20 `skeleton` jobs) this test passed in every `skeleton` job with 996.94 to 997.04 Hz. One of them had the same burst rise too late to matter: run 47730861907 `skeleton (windows-latest)`, `... | 10.88/-62 10.88/-49 10.88/-74 10.88/38 15.68/-2000` gives 997.018 Hz. So 5 burst rises of 2.4 to 8 ms in the 24 logged runs of this test, all of them 1 to 5 s after the 44.1 kHz restart and none in the 48 kHz phase, 4 of them early enough to fail the test. (Two more runs show a smaller rise, to 11.71 and 12.25 ms, in the first sample after the change; both passed.)
+
+No merge changed the path: PR #105 (3ca2f02) changed comments in `lanmixer-audio/src/mock*`, a test comment and the line breaks of two `ci.yml` commands; PR #106 (968a216) added a `None` hook branch before the sender's park and moved `ReopenLog`; PR #107 (d508eff) is the burst state file, which the skeleton tests switch off (`StateDir::None`); PR #103 and #104 do not touch the client, the clock or the mock.
+
+On A (Windows 11, 32 logical CPUs, release build, 2026-12-06):
+- 6 runs idle: all pass, 996.98 to 997.03 Hz, `burst_ms` 10.88 after the change and no rise.
+- 10 runs with 32 busy-loop processes: 9 pass, 1 fails with 998.994 Hz (`... 21.62/2000 | 22.27/2000 24.05/2000 24.05/2000 24.05/-250`), the positive clamp. Under that load the loop sits at ±2000 ppm for several seconds after the start and after the re-prime in most runs.
+
+## [fable] 2026-12-07 02:25 UTC · decision
+Gate 1 verdict: APPROVED for kickoff after the rewrite of Requirements and Acceptance. No split. No question for the human.
+
+Finding: test-design defect, no regression in shipped code.
+- The failed runs (three `skeleton` jobs and one `check` job, timelines under `## Evidence`) all show the same thing: `observed_burst` rises by 2.4 to 8 ms one to three seconds after the 44.1 kHz restart, the target follows (52.02 to 55.26 or 60.00 ms), and the loop slews at the -2000 ppm acquisition clamp, as SPEC §5.6.3 and §5.6.4 say it should. `wrong_epoch` +0, no loss, no underrun, no dropped frames. The pitch tolerance of ±1 Hz is ±1003 ppm, half of the clamp, so a slew over more than half of the 1.37 s window fails it.
+- The repeated 995.006 Hz is not a systematic timing fault: it is 997 x (1 - 0.002), the clamp held over the whole window. Any slew that covers the window prints it.
+- No merge between PR #102 and PR #106 changed the path (PR #105: comments and `ci.yml` line breaks; PR #106: a `None` hook branch and a module move; PR #107: state file, off in these tests). The test passed 20 of 23 `skeleton` jobs since it was added and one more run had the same burst rise too late to matter, so it was marginal from the start, at roughly 1 failure in 6 runs.
+- The story text assumed an occasional slew. That holds, but the slew is not rare on CI runners, and it also has a second form: on A under full CPU load the fill is above the target after the re-prime and the loop runs at +2000 ppm, giving 998.994 Hz. That matches the macOS nightly's 998.99 Hz, so the macOS pitch failure is this defect too. The macOS `wrong_epoch` +11 and `dropped_frames` 960 are not explained by it and stay with b1a48d.
+- `burst_ms` 10.88 after the change is the hello's 480-frame block read at 44.1 kHz. SPEC §5.6.4 specifies that (fc1f21 D8). Not a defect.
+
+Decisions:
+1. Option (a) of the filed story, made strict: wait for three consecutive settled 1 Hz samples (`|delta_ppm| <= 500`, the TH-9 tracking clamp; equal `target_ms`; Streaming; no new underrun, rebuffer or reacquire), stop at once and measure the same tail with the same ±1 Hz bound. Fail at a 25 s deadline.
+2. Rejected (b), widening to the clamp (about ±2.5 Hz): a loop pinned at the clamp for good after a rate change would pass it, and that is the lasting error this check is for. Rejected (c), compensating by `delta_ppm`: the telemetry is 1 Hz and a partial slew inside a 1.37 s window cannot be reconstructed from it.
+3. No SPEC §5 threshold, gain or clamp changes, and nothing under `crates/*/src`. The 500 ppm in the settled rule is a test condition taken from TH-9, not a new product threshold.
+4. One open observation, kept as a diagnostic print and not as a blocker: all five burst rises seen in CI fall in the 44.1 kHz phase and none in the 48 kHz phase. The code read at Gate 1 gives no cause for that (the mock's wall-clock driver is one `thread::sleep` per block at either rate, the sender is woken by the capture callback, no timer fires 2 s after a re-open), and 6 idle runs on A show no rise at all. If the print of requirement 6 shows the late interval is not a late mock wake-up, the worker files a story for the client; it does not fix it here.
+5. Order with a00397: this story first, edits confined to the rate-change test; a00397 merges `dev` afterwards.
