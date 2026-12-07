@@ -76,6 +76,8 @@ pub fn impair_table(kind: Impair, all: &[(Drift, Vec<ImpairResult>)], out: &mut 
             "gap peak",
             "zeroed peak/DC",
             "zeroed/(DC lvl/F)",
+            "align/limit ppm",
+            "align frames min",
             "str. peak",
             "losses",
             "UR min-max",
@@ -143,6 +145,16 @@ pub fn impair_table(kind: Impair, all: &[(Drift, Vec<ImpairResult>)], out: &mut 
                         4,
                     ),
                     f(max_of(&v, |r| r.m.zero_ratio), 4),
+                    format!(
+                        "{}/{}",
+                        f(max_of(&v, |r| r.m.align_ppm), 4),
+                        f(max_of(&v, |r| r.m.align_limit_ppm), 4)
+                    ),
+                    v.iter()
+                        .map(|r| r.m.align_frames)
+                        .min()
+                        .unwrap_or(0)
+                        .to_string(),
                     f(max_of(&v, |r| r.m.straddled_peak), 4),
                     format!("{losses_min}-{losses_max}"),
                     format!("{ur_min}-{ur_max}"),
