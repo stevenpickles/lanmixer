@@ -53,7 +53,7 @@ use lanmixer_testkit::analysis::{thd_n_db_excluding, to_f64, tone_frequency_hz, 
 mod common;
 use common::parts::{SampleSource, fresh_session, until_parts};
 use common::{
-    FS, SetOnDrop, ShutdownWatch, WIN, check_shutdown, driver_text, evidence_bounds, host_stall,
+    FS, MonitorWatch, SetOnDrop, WIN, check_shutdown, driver_text, evidence_bounds, host_stall,
     levels, monitor_stalls, print_stalls, read_wav, rms, scratch_in, stop_server, wait_for,
 };
 
@@ -496,7 +496,8 @@ fn gate(
         if let (Some(due), Some((wav, st))) = (next, stall)
             && s.at_ns >= due
         {
-            if stall_fits(started.elapsed(), st.len) {
+            let step = stall_step(started.elapsed(), &st);
+            if step == StallStep::Inject {
                 assert!(inject_wav_sink_stall(wav, st.len), "no WAV sink at {wav:?}");
                 injected.get_or_insert(s.at_ns);
                 eprintln!(
@@ -518,7 +519,7 @@ fn gate(
                 // stall-free to the deadline, it could open its own gate
                 // about 17 s after the last stall (dev CI 47742685721: "gate
                 // 101.0 s after the injected stall"; story 9d75c4 item 3).
-                if st.every.is_some() {
+                if step == StallStep::Miss {
                     eprintln!("gate: repeated stalls no longer fit; the attempt ends as a miss");
                     return Some(false);
                 }
@@ -671,6 +672,36 @@ struct Stalls {
     gate_within: Option<Duration>,
 }
 
+/// What [`gate`] does when a stall falls due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StallStep {
+    /// The stall fits before the deadline: inject it.
+    Inject,
+    /// A single stall that does not fit: skip it, the attempt goes on.
+    Skip,
+    /// A repeated stall that no longer fits: the attempt ends as a miss.
+    Miss,
+}
+
+/// The decision of [`gate`] for a stall due `elapsed` after the gate began.
+fn stall_step(elapsed: Duration, st: &Stalls) -> StallStep {
+    if stall_fits(elapsed, st.len) {
+        StallStep::Inject
+    } else if st.every.is_some() {
+        StallStep::Miss
+    } else {
+        StallStep::Skip
+    }
+}
+
+/// Stalls of the retry test: one of [`INJECTED_STALL`] every [`STALL_EVERY`]
+/// while one fits, so that no run of clean pairs exists.
+const REPEATED_STALLS: Stalls = Stalls {
+    len: INJECTED_STALL,
+    every: Some(STALL_EVERY),
+    gate_within: None,
+};
+
 /// One stall of [`INJECTED_STALL`] that the attempt must recover from
 /// within [`RECOVER_WITHIN`].
 const ONE_STALL: Stalls = Stalls {
@@ -728,14 +759,7 @@ fn two_clients_retry_after_a_render_stall() {
         "two_clients_retry_after_a_render_stall",
         ["stall", "stall_retry"],
         NO_DRIFT_PPM,
-        (
-            Some(Stalls {
-                len: INJECTED_STALL,
-                every: Some(STALL_EVERY),
-                gate_within: None,
-            }),
-            None,
-        ),
+        (Some(REPEATED_STALLS), None),
         Evidence::Any,
     );
     let why = why.expect("the stalled attempt missed the gate and was retried");
@@ -843,7 +867,7 @@ fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -
         drop(end);
         (m, monitor.join().unwrap())
     });
-    print_stalls(name, &monitor, None, m.driver);
+    print_stalls(name, &monitor, None, m.driver, None);
     let worst = monitor.worst;
     let record = format!(
         "{}; worst monitor overshoot {worst:?}",
@@ -977,9 +1001,9 @@ fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -
         assert_eq!(a.generation, b.generation, "slot {id}");
         let (p, q) = (a.render.expect("render"), b.render.expect("render"));
         let delta = [
-            q.underrun - p.underrun,
-            q.rebuffers - p.rebuffers,
-            q.render_faults - p.render_faults,
+            q.underrun.wrapping_sub(p.underrun),
+            q.rebuffers.wrapping_sub(p.rebuffers),
+            q.render_faults.wrapping_sub(p.render_faults),
         ];
         eprintln!(
             "slot {id}: underrun, rebuffers, render_faults deltas {delta:?}, target {:.2} ms, \
@@ -1330,13 +1354,13 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
 
     let again = server_config(&wav2, 1, ports);
     // The 1 s bound allows for the stalls seen during the call only.
-    let watch = ShutdownWatch::start();
+    let watch = MonitorWatch::start();
     let t = Instant::now();
     let (stopped, returned) = (h.shutdown(), Instant::now());
     // The re-bind: the statement after the shutdown, no sleep, no retry.
     let second = Server::start(&again);
-    // The monitor runs on through the second start; only the overshoots
-    // whose sleep began before `shutdown` returned count (story 326842).
+    // The monitor runs on through the second start; only the part of each
+    // overshoot's sleep before `shutdown` returned counts (story 326842).
     let during = watch.stop();
     let took = returned - t;
     let h = second.expect("the same ports bind again at once");
@@ -1514,8 +1538,18 @@ const LEVEL_TOLERANCE_DB: f64 = 1.0;
 const AFTER_FAULT: Duration = Duration::from_secs(5);
 /// The longest wait for a settled window, from Streaming at 44.1 kHz. A
 /// rise of `observed_burst` needs a new maximum each time, so slews die
-/// out; a loop still off after this is a lasting error.
+/// out; a loop still off after this is a lasting error. The waits measured
+/// (story eb7b19) are 4.0 to 10.0 s: six `dev` CI runs on both jobs after
+/// a00397, and A idle and loaded; 25 s is 2.5 times the largest, a margin
+/// kept for a noisy runner.
 const SETTLE_DEADLINE: Duration = Duration::from_secs(25);
+/// The gap between the end of the analysed tail and the end of the WAV.
+const TAIL_GAP: Duration = Duration::from_millis(500);
+/// The longest stop (from the last settled sample to the return of the
+/// server shutdown) that keeps the tail in the settled window. Measured
+/// 19 to 51 ms on CI and 21 to 130 ms on A (idle and loaded).
+const STOP_WITHIN: Duration = Duration::from_millis(400);
+const _: () = assert!(STOP_WITHIN.as_millis() < TAIL_GAP.as_millis());
 
 /// The indices of the last [`SETTLED_SAMPLES`] of `w` if they are settled:
 /// all Streaming, all within [`SETTLED_PPM`], one `target_ms`, and no new
@@ -1569,6 +1603,21 @@ fn tone_miss(f_hz: f64, level_dbfs: f64) -> Option<String> {
         (false, _) => Some(format!("{f_hz} Hz")),
         (true, false) => Some(format!("{level_dbfs} dBFS")),
     }
+}
+
+/// Why the stop took too long for the tail to stay in the settled window,
+/// if it did: the tone ends when the client stops and the WAV ends during
+/// the server shutdown, so `delay` bounds the time from the last settled
+/// sample to the end of the WAV (short only by the telemetry delivery
+/// latency, about a millisecond on loopback, which the 100 ms between
+/// [`STOP_WITHIN`] and [`TAIL_GAP`] absorbs).
+fn stop_miss(delay: Duration) -> Option<String> {
+    (delay >= STOP_WITHIN).then(|| {
+        format!(
+            "the stop took {delay:?}, not under {STOP_WITHIN:?}: the analysed tail ends \
+             {TAIL_GAP:?} before the end of the WAV and would leave the settled window"
+        )
+    })
 }
 
 /// Story fc1f21: a supervised client streams 3 s at 48 kHz, its capture
@@ -1713,10 +1762,11 @@ fn client_rate_change_keeps_the_session() {
     drop(samples);
     c.stop().expect("client stops");
     stop_server(h);
-    eprintln!(
-        "stopped {:?} after the last sample of the settled window",
-        t_settled.elapsed()
-    );
+    let stop_delay = t_settled.elapsed();
+    eprintln!("stopped {stop_delay:?} after the last sample of the settled window");
+    if let Some(miss) = stop_miss(stop_delay) {
+        panic!("{miss}");
+    }
     eprintln!(
         "client mock capture, longest interval between callbacks (10 ms blocks): \
          48 kHz {}; 44.1 kHz {}",
@@ -1727,8 +1777,11 @@ fn client_rate_change_keeps_the_session() {
     let fs = f64::from(FS);
     // In the settled window, which ends just before the stop (the WAV ends
     // a few ms after it): 2^16 frames (1.37 s, the analysis length) ending
-    // 0.5 s before it.
-    let end = x.left.len().saturating_sub((fs * 0.5) as usize);
+    // `TAIL_GAP` before it.
+    let end = x
+        .left
+        .len()
+        .saturating_sub((fs * TAIL_GAP.as_secs_f64()) as usize);
     let tail = |ch: &[f32]| to_f64(&ch[end - (1 << 16)..end]);
     for (name, ch) in [("left", &x.left), ("right", &x.right)] {
         let t = tail(ch);
@@ -1911,6 +1964,25 @@ fn tone_miss_keeps_the_one_hertz_bound() {
         (f64::NAN, -20.0),
     ] {
         assert!(tone_miss(f, level).is_some(), "{f} Hz at {level} dBFS");
+    }
+}
+
+/// Story eb7b19: a stop under 400 ms keeps the tail (which ends 0.5 s
+/// before the end of the WAV) in the settled window; 400 ms or more does not.
+#[test]
+fn stop_delay_keeps_the_tail_in_the_settled_window() {
+    for ms in [0, 130, 399] {
+        assert_eq!(stop_miss(Duration::from_millis(ms)), None, "{ms} ms");
+    }
+    for d in [
+        Duration::from_millis(400),
+        Duration::from_millis(401),
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    ] {
+        let miss = stop_miss(d).unwrap_or_else(|| panic!("{d:?} passes"));
+        assert!(miss.contains(&format!("{d:?}")), "{miss}");
+        assert!(miss.contains(&format!("{STOP_WITHIN:?}")), "{miss}");
     }
 }
 
@@ -2129,6 +2201,37 @@ fn stalls_end_before_the_gate_deadline() {
     assert!(!stall_fits(last + Duration::from_millis(1), len));
     assert!(!stall_fits(Duration::from_secs(119), len));
     assert!(!stall_fits(GATE_DEADLINE, len));
+}
+
+/// A repeated stall that no longer fits ends the attempt as a miss; a single
+/// one is skipped (story 3bb75e, PR #109 Gate 2: no run has taken this
+/// branch).
+#[test]
+fn repeated_stalls_that_no_longer_fit_end_the_attempt() {
+    let last = GATE_DEADLINE - INJECTED_STALL - STALL_END_MARGIN;
+    let ms = Duration::from_millis(1);
+    for (st, past) in [
+        (REPEATED_STALLS, StallStep::Miss),
+        (ONE_STALL, StallStep::Skip),
+    ] {
+        assert_eq!(stall_step(last, &st), StallStep::Inject);
+        assert_eq!(stall_step(last + ms, &st), past);
+    }
+    assert_eq!(
+        stall_step(Duration::ZERO, &REPEATED_STALLS),
+        StallStep::Inject
+    );
+    assert_eq!(
+        stall_step(Duration::from_secs(119), &REPEATED_STALLS),
+        StallStep::Miss
+    );
+    // The stretch between two stalls cannot hold the clean pairs a gate
+    // needs; the shortest stretch after the last fitting stall cannot
+    // either. A longer stretch after it is ended by the early miss above,
+    // not by this bound.
+    let least = Duration::from_secs(GATE_PAIRS as u64);
+    assert!(STALL_EVERY < least);
+    assert!(INJECTED_STALL + STALL_END_MARGIN < least);
 }
 
 /// The retry rule's evidence (stories 8e80f2 and 326842): a WAV driver

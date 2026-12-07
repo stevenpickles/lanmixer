@@ -655,7 +655,8 @@ impl PlcCore {
             }
             return Pushed::Queued;
         }
-        self.dropped = self.dropped.saturating_add(1);
+        // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
+        self.dropped = self.dropped.wrapping_add(1);
         if matches!(ev, IngestEvent::Reset { .. }) && self.len >= 2 {
             let i = (self.head + self.len - 1) % SLOT_EVENT_CAPACITY;
             if let Some(cell) = self.events.get_mut(i) {
@@ -2709,6 +2710,18 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn dropped_events_wrap_at_u64_max() {
+        let mut rig = Rig::streaming(480, 3000);
+        let at = rig.w + 1_000_000;
+        for i in 0..SLOT_EVENT_CAPACITY as u64 {
+            assert_eq!(rig.push(eos(at + i)), Pushed::Queued);
+        }
+        rig.core.dropped = u64::MAX;
+        assert_eq!(rig.push(eos(at + 999)), Pushed::Overflow);
+        assert_eq!(rig.core.dropped_events(), 0);
     }
 
     #[test]

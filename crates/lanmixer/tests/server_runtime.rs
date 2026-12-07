@@ -19,8 +19,14 @@
 //! one bound per kind: [`STALL`] for the monitor, [`SENDER_STALL`] (50 ms)
 //! for the sender and [`common::DRIVER_STALL`] (100 ms) for the WAV driver.
 //! The overshoots and pauses of [`BREAKING_STALL`] (10 ms) are the per-sleep
-//! delay of a loaded host: they are printed (one `STALLS` line per attempt)
-//! and feed no limit.
+//! delay of a loaded host: they are printed (one `STALLS` line per attempt
+//! that reaches the gap checks; one that fails earlier prints none)
+//! and feed no limit of those rules.
+//!
+//! The idle network-loop period ([`check_idle_loop`], story d2a788) has
+//! the 2 ms monitor run over its window and prints its mean period beside
+//! the loop's (one `IDLE` line per run); the bound stays [`IDLE_PERIOD`]
+//! (20 ms) on every host.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -48,9 +54,9 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, Overshoots, SENDER_STALL, STALL, SetOnDrop, WIN, driver_text,
-    evidence_bounds, host_stall_or_sender, levels, monitor_stalls, print_stalls, read_wav, rms,
-    scratch, stall_events, stop_server, wait_for,
+    BREAKING_STALL, FS, IDLE_PERIOD, MonitorWatch, Overshoots, SENDER_STALL, STALL, SetOnDrop,
+    ToneCounts, WIN, driver_text, evidence_bounds, host_stall_or_sender, levels, monitor_stalls,
+    print_stalls, read_wav, rms, scratch, stall_events, stop_server, wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -564,8 +570,9 @@ fn wav_open_failure_names_the_key() {
 /// of [`common::DRIVER_STALL`] (100 ms) or more; never the server's render
 /// callback. A missed gate without such evidence fails, and so does a
 /// second miss. No other check is retried, and none is skipped on a missed
-/// gate. Each attempt writes one uncaptured `STALLS` line
-/// ([`common::stalls_line`]).
+/// gate. Each attempt that reaches the gap checks writes one uncaptured
+/// `STALLS` line ([`common::stalls_line`]); one that fails earlier (at the
+/// shutdown or the WAV checks) writes none.
 #[test]
 fn raw_socket_session_writes_the_tone_to_the_wav() {
     if let Err(miss) = tone_session("tone") {
@@ -664,7 +671,6 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
             monitor.join().unwrap(),
         )
     });
-    print_stalls(name, &monitor, Some(&sent.pauses), driver);
     let sent_ms = sent.ms;
     let (worst, pause) = (monitor.worst, sent.pauses.worst);
     let events = stall_events(&monitor.on_clock(started), &sent.pauses.on_clock(started));
@@ -770,6 +776,12 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
         .collect();
     let longest = gaps.iter().copied().max().unwrap_or(0);
     eprintln!("gaps (ms): {gaps:?}");
+    let counts = ToneCounts {
+        events,
+        gaps: gaps.len(),
+        underruns: breaks,
+    };
+    print_stalls(name, &monitor, Some(&sent.pauses), driver, Some(counts));
     let limit = tone_gap_limit(worst, pause);
     assert!(
         Duration::from_millis(longest.into()) <= limit,
@@ -918,6 +930,7 @@ fn shutdown_limit_needs_a_stall() {
         start: None,
         worst: over.iter().copied().map(ms).max().unwrap_or_default(),
         breaking: over.iter().map(|o| (ms(2000), ms(*o))).collect(),
+        ..Overshoots::default()
     };
     let returned = ms(3000);
     let limit = |over: &[u64]| shutdown_limit(&seen(over), returned);
@@ -936,16 +949,118 @@ fn shutdown_limit_needs_a_stall() {
     assert_eq!(limit(&[300, 500, 900]), ms(1500));
     // A sleep that began after the call returned (the restart test's
     // monitor runs on through the second `Server::start`) adds nothing; one
-    // that began before it does, even if it ended after.
+    // that spans the return adds the part of its sleep before it (this one
+    // began 302 ms before it ended, at 3098 ms).
     let late = Overshoots {
         start: None,
         worst: ms(300),
         breaking: vec![(ms(2000), ms(30)), (ms(3400), ms(300))],
+        ..Overshoots::default()
     };
     assert_eq!(shutdown_limit(&late, returned), ms(1030));
-    assert_eq!(shutdown_limit(&late, ms(3200)), ms(1330));
     assert_eq!(shutdown_limit(&late, ms(3097)), ms(1030));
-    assert_eq!(shutdown_limit(&late, ms(3099)), ms(1330));
+    assert_eq!(shutdown_limit(&late, ms(3099)), ms(1031));
+    assert_eq!(shutdown_limit(&late, ms(3200)), ms(1132));
+    assert_eq!(shutdown_limit(&late, ms(3400)), ms(1330));
+    assert_eq!(shutdown_limit(&late, ms(5000)), ms(1330));
+}
+
+/// Story f181a5: both monitors record their start, which the shutdown
+/// verdict needs.
+#[test]
+fn monitor_record_has_a_start() {
+    let stop = AtomicBool::new(true);
+    assert!(common::overshoots(&stop).start.is_some());
+    assert!(MonitorWatch::start().stop().start.is_some());
+}
+
+/// Story f181a5: the verdict puts `returned` on the record's clock; a
+/// record without a start is an error, never a credit for everything.
+#[test]
+fn shutdown_verdict_uses_the_record_clock() {
+    use common::shutdown_verdict;
+    let ms = Duration::from_millis;
+    let s = Instant::now();
+    let record = |start| Overshoots {
+        start,
+        worst: ms(300),
+        breaking: vec![(ms(3400), ms(300))],
+        ..Overshoots::default()
+    };
+    let with = record(Some(s));
+    // The sleep began at 3098 ms, after the return at 3000 ms: no credit.
+    assert!(shutdown_verdict(ms(1200), s + ms(3000), &with).is_err());
+    // It began 252 ms before the return at 3350 ms: limit 1252 ms.
+    let used = shutdown_verdict(ms(1200), s + ms(3350), &with);
+    assert!(matches!(used, Ok(Some(_))), "{used:?}");
+    // Only the 252 ms before the return is credited, not the whole 300 ms.
+    let over = shutdown_verdict(ms(1260), s + ms(3350), &with);
+    let err = over.expect_err("1260 ms is over the 1252 ms limit");
+    assert!(err.contains("limit 1.252s"), "{err}");
+    assert_eq!(shutdown_verdict(ms(900), s + ms(3350), &with), Ok(None));
+    let without = record(None);
+    for took in [900, 1200] {
+        let verdict = shutdown_verdict(ms(took), s + ms(3350), &without);
+        let err = verdict.expect_err("a record without a start is an error");
+        assert!(err.contains("no start"), "{err}");
+    }
+}
+
+/// Story f181a5: `on_clock` shifts a record's entries by how far its start
+/// is after the origin.
+#[test]
+fn on_clock_shifts_by_the_record_start() {
+    let ms = Duration::from_millis;
+    let o = Instant::now();
+    let record = |start: Option<Instant>, end, len| Overshoots {
+        start,
+        breaking: vec![(ms(end), ms(len))],
+        ..Overshoots::default()
+    };
+    // A stalls 975..1000 ms; B 468..490 ms in its own clock, which starts
+    // 500 ms later: 968..990 ms on the origin's clock, an overlap.
+    let a = record(Some(o), 1000, 25);
+    let b = record(Some(o + ms(500)), 490, 22);
+    assert_eq!(stall_events(&a.breaking, &b.breaking), 2);
+    assert_eq!(b.on_clock(o), vec![(ms(990), ms(22))]);
+    assert_eq!(stall_events(&a.on_clock(o), &b.on_clock(o)), 1);
+    // The converse: they overlap raw (A 475..500, B 478..500) and not
+    // after the shift (B is then 978..1000).
+    let a = record(Some(o), 500, 25);
+    let b = record(Some(o + ms(500)), 500, 22);
+    assert_eq!(stall_events(&a.breaking, &b.breaking), 1);
+    assert_eq!(stall_events(&a.on_clock(o), &b.on_clock(o)), 2);
+    // No start: unshifted.
+    let n = record(None, 490, 22);
+    assert_eq!(n.on_clock(o), n.breaking);
+    // An origin after the start: no shift.
+    let late = o + ms(700);
+    assert_eq!(b.on_clock(late), b.breaking);
+}
+
+/// Story f181a5: the `STALLS tone` line ends with the tone test's counts.
+#[test]
+fn stalls_line_carries_the_tone_counts() {
+    let ms = Duration::from_millis;
+    let monitor = Overshoots {
+        worst: ms(25),
+        breaking: vec![(ms(1000), ms(25))],
+        ..Overshoots::default()
+    };
+    let base = "STALLS tone: monitor 1 >= 10ms, 1 >= 20ms, worst 25.0 ms; no WAV driver record";
+    assert_eq!(
+        common::stalls_line("tone", &monitor, None, None, None),
+        base
+    );
+    let counts = ToneCounts {
+        events: 2,
+        gaps: 3,
+        underruns: 1,
+    };
+    assert_eq!(
+        common::stalls_line("tone", &monitor, None, None, Some(counts)),
+        format!("{base}; 2 stall events, 3 gaps, 1 underruns")
+    );
 }
 
 /// Story 326842: the gap count allows one gap per distinct stall event of
@@ -978,6 +1093,22 @@ fn stall_events_count_overlaps_once() {
     assert_eq!(stall_events(&chain, &list(&[(1020, 30)])), 1);
 }
 
+/// Story d2a788: the monitor's mean period is the mean length of its
+/// sleeps, and a record without sleeps has none.
+#[test]
+fn monitor_mean_period_is_the_mean_sleep() {
+    let us = Duration::from_micros;
+    let ms = Duration::from_millis;
+    // The monitor's mean period is the mean sleep length.
+    let o = Overshoots {
+        sleeps: 4,
+        slept: ms(70),
+        ..Overshoots::default()
+    };
+    assert_eq!(o.mean_period(), Some(us(17_500)));
+    assert_eq!(Overshoots::default().mean_period(), None);
+}
+
 #[test]
 fn malformed_and_unknown_session_datagrams_are_counted() {
     let (h, _) = start("drops", 2);
@@ -1008,23 +1139,53 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
 }
 
 /// The wake thread keeps an idle loop passing, and its stall poll running,
-/// at least every 20 ms on average, without spinning; no wake is counted.
+/// at least every [`IDLE_PERIOD`] (20 ms) on average over 1 s, without
+/// spinning; no wake is counted.
+///
+/// The 2 ms monitor runs over the same window, and every run writes one
+/// uncaptured `IDLE` line with the periods, the monitor's sleep count, mean
+/// period and worst overshoot, and the limit (story d2a788). The monitor
+/// feeds no limit: the wake thread runs at normal priority, like the
+/// monitor, but on an all-core-loaded host the loop period exceeded the
+/// monitor's mean period by up to 13 ms while the monitor ran on time, so
+/// the monitor is not evidence of what slows the loop (the wake thread
+/// itself is not measured).
 fn check_idle_loop(h: ServerHandle) {
     std::thread::sleep(Duration::from_millis(100));
+    let watch = MonitorWatch::start();
     let (s0, t0) = (h.stats(), Instant::now());
     std::thread::sleep(Duration::from_secs(1));
     let (s1, dt) = (h.stats(), t0.elapsed());
+    let monitor = watch.stop();
     let passes = s1.network_passes - s0.network_passes;
     let polls = s1.network_polls - s0.network_polls;
     assert!(passes > 0 && polls > 0, "{passes} passes, {polls} polls");
     let ms = |n: u64| dt.as_secs_f64() * 1000.0 / n as f64;
-    eprintln!(
-        "idle network loop: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each",
+    let mean = monitor.mean_period().unwrap_or_default();
+    let limit_ms = IDLE_PERIOD.as_secs_f64() * 1e3;
+    let test = std::thread::current().name().unwrap_or("?").to_owned();
+    let line = format!(
+        "IDLE {test}: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each; monitor {} \
+         sleeps, mean period {:.2} ms, worst overshoot {:.2} ms; limit {limit_ms:.2} ms",
         ms(passes),
+        ms(polls),
+        monitor.sleeps,
+        mean.as_secs_f64() * 1e3,
+        monitor.worst.as_secs_f64() * 1e3,
+    );
+    // Not captured by libtest, so it shows in a passing run.
+    let _ = writeln!(std::io::stderr(), "{line}");
+    let stalls = monitor.text();
+    assert!(
+        ms(passes) <= limit_ms,
+        "idle period {:.2} ms above the limit; {line}; {stalls}",
+        ms(passes)
+    );
+    assert!(
+        ms(polls) <= limit_ms,
+        "idle poll period {:.2} ms above the limit; {line}; {stalls}",
         ms(polls)
     );
-    assert!(ms(passes) <= 20.0, "idle period {:.2} ms", ms(passes));
-    assert!(ms(polls) <= 20.0, "idle poll period {:.2} ms", ms(polls));
     // One pass per wake, and a wake is at least 5 ms after the last.
     assert!(ms(passes) >= 4.0, "the idle loop spins: {passes} passes");
 

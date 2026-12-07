@@ -163,7 +163,7 @@ jobs:
 
       # Three steps, so that each step's worst case (600 s, 300 s and 600 s
       # by the watchdogs) fits its timeout (stories 9d54f9, 8e80f2, fc1f21,
-      # a00397). This one fails unless the twelve tests other than the drift
+      # a00397). This one fails unless the fourteen tests other than the drift
       # and the two render-stall tests ran and passed.
       - name: End-to-end tests (release)
         shell: bash
@@ -174,7 +174,7 @@ jobs:
             --skip two_clients_track_opposing_drift \
             --skip two_clients_recover_after_a_render_stall \
             --skip two_clients_retry_after_a_render_stall 2>&1 | tee skeleton.log
-          grep -q "test result: ok. 12 passed; 0 failed; 0 ignored" skeleton.log
+          grep -q "test result: ok. 14 passed; 0 failed; 0 ignored" skeleton.log
 
       # Fails unless the drift test ran and passed.
       - name: End-to-end drift test (release)
