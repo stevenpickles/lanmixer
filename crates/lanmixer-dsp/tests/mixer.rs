@@ -531,6 +531,65 @@ fn render_gap_under_no_alloc() {
     assert_eq!(w.render_faults(i), 0);
 }
 
+/// 9d75c4: as [`render_gap_under_no_alloc`], with a catch-up that pauses.
+/// After a 2 s stall the overdue blocks fire 1000 µs apart, with one 6 ms
+/// pause after 100 of them (half of those overdue at the end of the stall).
+/// Every block runs `Mixer::process` under `assert_no_alloc`; the render
+/// DLL has no point before the true end of the catch-up (the first block
+/// that fires at its own due time) and a point again at most 0.25 s after
+/// it.
+#[test]
+fn render_gap_with_a_pause_under_no_alloc() {
+    let mut w = World::new(1, 48_000, 2, 480);
+    let (i, _) = w.admit(antiphase(0.25));
+    w.run_ms(3000.0);
+    assert!(w.mixer.render_dll().has_point(), "locked before the stall");
+    let mut raw = vec![f32::NAN; 480 * 2];
+    let mut block = |w: &mut World, t: u64| {
+        w.pump(t);
+        let mixer = &mut w.mixer;
+        assert_no_alloc(|| mixer.process(t, &mut raw));
+        assert!(raw.iter().all(|x| x.is_finite()));
+        w.mixer.render_dll().has_point()
+    };
+    // The stall: the senders keep sending, no callback for 2 s.
+    let due = w.now();
+    let mut t = due + 2_000_000_000;
+    assert!(!block(&mut w, t), "the gap block: no point");
+    // The catch-up: each overdue block 1000 µs after its predecessor, the
+    // one after the 100th 6 ms after it, until the next one is due after
+    // that.
+    let mut next_due = due + 10_000_000;
+    let mut taken = 1u64;
+    loop {
+        let spacing = if taken == 100 { 6_000_000 } else { 1_000_000 };
+        if next_due > t + spacing {
+            break;
+        }
+        t += spacing;
+        next_due += 10_000_000;
+        assert!(!block(&mut w, t), "catch-up block {taken}: no point");
+        taken += 1;
+    }
+    assert!(taken >= 200, "{taken} catch-up blocks");
+    // The true end: back on the period. The window closes within 0.25 s
+    // and sets the phase.
+    let end = next_due;
+    let mut again = None;
+    while next_due < end + 300_000_000 {
+        if block(&mut w, next_due) {
+            again = Some(next_due);
+            break;
+        }
+        next_due += 10_000_000;
+    }
+    let again = again.expect("a point again");
+    assert!(again - end <= 250_000_000, "{} ns", again - end);
+    next_due += 10_000_000;
+    assert!(block(&mut w, next_due));
+    assert_eq!(w.render_faults(i), 0);
+}
+
 #[test]
 fn long_callbacks_split_and_short_ones_work() {
     let mut w = World::new(1, 48_000, 2, 480);

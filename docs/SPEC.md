@@ -2320,25 +2320,71 @@ and makes the loop warble.
       §5.3.4, §5.12). If it has fewer than two points (`S` undefined), it
       re-initialises instead and the gap block seeds it.
     * *Catch-up.* From the gap block on, points are collected without a
-      loop step and without updating `S`. The catch-up is over at the
-      first point that follows its predecessor by `S/2` or more (the
-      device is back on its period). That point opens a window of
-      `min(16·S, 0.1 s)`.
-    * When that window closes, the best point of all points collected
-      since the gap (the largest `X − r·t`, as in the min-delay filter)
-      sets the phase: `p = X`, `t_p = t`, with no loop step, and `n` and
-      `T` unchanged. The DLL has a point again from that block, the
-      closing point opens the next ordinary window, and `S` updates
-      again. A new gap during the catch-up or the window starts over.
+      loop step and without updating `S`. The catch-up counts as over at
+      the first point that follows its predecessor by `S/2` or more (the
+      device looks back on its period). That point opens a window of
+      `min(16·S, 0.1 s)`, and the best point collected so far (that
+      point included) becomes the window's *reference*.
+    * *Restart* (story `9d75c4`). A pause in the catch-up, or overdue
+      blocks `S/2` or more apart, also passes that test while the
+      backlog is still draining. While the window is open, a point that
+      is half a period less late than the reference
+      (`X − X_ref − r·(t − t_ref) ≥ r·S/2`,
+      `CATCH_UP_RESTART_SPACINGS` = 0.5) shows that it is: the window
+      restarts at that point, which becomes the reference. The
+      comparison is with a reference frozen at the window's (re)start, so
+      a slow catch-up adds up (overdue blocks 9 ms apart at a 10 ms
+      period gain 1 ms each and restart the window every fifth block).
+      A device back on its period gains only wake jitter; a device that
+      delivers its callbacks in pairs, a frames-lost gap (one block, then
+      the period) and a rate error at the bound (`DLL_RATE_BOUND`,
+      0.1 ms per 0.1 s window) gain less than half a period, so they end
+      as without the restart. Each restart needs half a period less
+      lateness and the lateness is bounded by the stall, so the catch-up
+      ends. One stored point, O(1) per block.
+    * When the window closes (`min(16·S, 0.1 s)` after its last start),
+      the best point of all points collected since the gap (the largest
+      `X − r·t`, as in the min-delay filter) sets the phase: `p = X`,
+      `t_p = t`, with no loop step, and `n` and `T` unchanged. The DLL
+      has a point again from that block, the closing point opens the
+      next ordinary window, and `S` updates again. A new gap during the
+      catch-up or the window starts over; a re-phase, a re-initialisation
+      and the device (re)open clear the window and its reference.
     * Without a render gap nothing changes. The device (re)open still
-      re-initialises. The cost is at most one window after the catch-up
-      (0.1 s at a 10 ms period) without a fill; the gain is that `Ŷ`
-      stays on the device line (`clock_sim` "render stall" run, §7 M1
-      item 5). Without the rule a 2 s stall left `Ŷ` 300 to 530 ms
-      behind the output count, decaying at the DLL bandwidth, and the
-      aligned Priming exit restarted the stream tens of ms under the
-      setpoint; with a WASAPI-style loop the DLL followed the moved line
-      at `K1` (about 12 s to cross zero).
+      re-initialises. The cost is at most one window after the true end
+      of the catch-up (the first block not held back by the backlog;
+      0.1 s at a 10 ms period) without a fill, plus one window per half
+      period of wake jitter in the reference (a lone first block after a
+      frames-lost gap on a paired-callback device can cost one more); the
+      gain is that `Ŷ` stays on the device line (`clock_sim` "render
+      stall" run, §7 M1 item 5), also when the catch-up pauses once or is
+      slow, within the two limits below. Without the rule
+      a 2 s stall left `Ŷ` 300 to 530 ms behind the output count,
+      decaying at the DLL bandwidth, and the aligned Priming exit
+      restarted the stream tens of ms under the setpoint; with a
+      WASAPI-style loop the DLL followed the moved line at `K1` (about
+      12 s to cross zero). Without the restart, a 6 ms pause half-way
+      through a 2 s catch-up at 1 ms per block, or overdue blocks 5 ms
+      apart, left `Ŷ` 170 to 1270 ms behind 1 s after the catch-up.
+    * *Limit.* A catch-up that gains less than half a period in one
+      window `W`, with overdue blocks more than `W·S/(W + S/2)` apart
+      (9.5 ms at a 10 ms period, 95 % of real time; a 2 s backlog then
+      takes over 40 s to drain), is not seen: its window closes on late
+      points and `Ŷ` starts behind the device line by the backlog left,
+      decaying at the DLL bandwidth, as before the rule.
+    * *Limit (second pause).* A pause at least one window long but under
+      `RENDER_GAP`, arriving while the window is already open, is not a
+      restart either: the point after it is not half a period less late
+      than the reference, and it comes a window or more after the start,
+      so the window closes on it while backlog is left. Found at Gate 2
+      of story `9d75c4` by a `RenderDll` probe (2 s stall): 480-frame
+      blocks at 9 ms with one 70 ms pause, or at 6 ms with one 96 ms
+      pause; 128- and 256-frame blocks at 300 µs with a short pause
+      followed by a 50 to 90 ms pause; `Ŷ` 362 to 527 ms behind 1 s after
+      the catch-up. Narrow at a 10 ms period; below 6.25 ms (window under
+      0.1 s) any second pause in `[16·S, 0.1 s)` hits it. Not a
+      regression (the `a00397` rule fails these too); fix tracked in
+      story `87c19f`.
   * **Timestamp source (OI-3).** `t_j` is the wake-up time: the
     monotonic clock (`monotonic_ns()`, §4.D) read when the render thread wakes
     for the block, as before S1. OS-reported device positions are not
@@ -3855,7 +3901,21 @@ Exit gates are judged at Gate 3 (PLAN §3).
        the 2 s / 100 µs case is in the default set, 20 seeds of every
        case in the full set. `pipeline_sim` runs the 2 s / 100 µs case on
        the real ingest and `Mixer` path (seeds 1 to 3) and asserts (b) to
-       (e), TH-13, TH-14 and `render_faults == 0` there.
+       (e), TH-13, TH-14 and `render_faults == 0` there. *Irregular
+       catch-ups* (story `9d75c4`; same setup): a 2 s stall with overdue
+       blocks 1000 or 2000 µs apart and a 3 s stall at 1000 µs, each with
+       one 6 ms pause after half of the blocks that were overdue at the
+       end of the stall; 2 s uniform at 5000 µs (`S/2`) and 4900 µs; 2 s
+       at 300 µs with a 6 ms pause; 2 s at 1000 µs with a 30 ms pause; and
+       2 s uniform at 8000 µs. They assert (a) to (e), TH-9 and TH-11 as
+       above, with "the catch-up ends" read as its true end: the first
+       block not held back by the backlog, which the sim records (the
+       first interval of half a period marks the pause instead). TH-11's
+       ring occupancy is taken from that instant exactly (a slow catch-up
+       keeps the ring full until it ends). Seed 1 of the 2 s / 1000 µs /
+       6 ms case is in the default set
+       (`render_stall_2s_irregular_catch_up`), 20 seeds of every case in
+       the full set (`full_render_stall_irregular`).
      * **Pre-lock render-stall run** (story `9a7ea3`; 60 s, overdue
        blocks 100 µs apart, capture blocks 480). The render stalls of the
        run above, placed before the first lock: each case's stalls start
@@ -4066,7 +4126,7 @@ update.
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (decided after story `aa635f`: no bound) | not bounded. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probed TH-15 with long outages, and none needs a bound on `Δt` in `k2` (largest rate step 25.7 ppm, TH-15 recovered within 0.03 s). **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
-| Render gap (**PROVISIONAL**; story `a00397`) | A render block 100 ms (`RENDER_GAP`) or more after the previous one: the render DLL keeps `r`, `n`, `T`, `σ_e²` and `S`, has no point, collects the catch-up without a loop step, ends it at the first point `S/2` or more after its predecessor, and after one window of `min(16·S, 0.1 s)` sets the phase from the best point since the gap (no step); fewer than two points re-initialise. **`a00397` (`clock_sim` "render stall", 20 seeds; 19 catch-up cases, 380 runs):** a point again 0.04 to 0.11 s after the catch-up ends; `|Ŷ − Y|` ≤ 0.015 ms from then on (0.007 ms before the stall; bound 0.25 ms); `e_f` within ±0.5 ms from the first Streaming block after the catch-up in every run (largest `|e_f|` from 5 s on 0.036 ms); `δ` never at a clamp (largest `|δ|` 115.4 ppm at +100 ppm drift), `|δ − d|` ≤ 4.32 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the catch-up in 37 runs of the 2 and 3 s stalls, which overrun the ring). Before the rule, a 2 s stall at 100 µs left `Ŷ` 333 to 351 ms behind 1 s after the catch-up and failed in 20 of 20 seeds. Frames lost (0.5 and 2 s): `|Ŷ − Y|` ≤ 0.005 ms against the moved line; the backlog of a 0.5 s stall stays (+487 to +496 ms after 30 s; story `709261`). `pipeline_sim` (seeds 1 to 3): passes with TH-13, TH-14 and no render fault. Skeleton: one injected 2 s WAV-driver stall costs no gate (`two_clients_recover_after_a_render_stall`, 17 s from the stall to the gate on A) | §5.6.2, §7 M1 |
+| Render gap (**PROVISIONAL**; story `a00397`) | A render block 100 ms (`RENDER_GAP`) or more after the previous one: the render DLL keeps `r`, `n`, `T`, `σ_e²` and `S`, has no point, collects the catch-up without a loop step, ends it at the first point `S/2` or more after its predecessor, which opens a window of `min(16·S, 0.1 s)` with the best point so far as its reference; a point half a period less late than the reference (`CATCH_UP_RESTART_SPACINGS` = 0.5, story `9d75c4`) restarts the window and becomes the reference; when the window closes, the best point since the gap sets the phase (no step); fewer than two points re-initialise. Limit: a catch-up with overdue blocks more than `W·S/(W + S/2)` apart (9.5 ms at a 10 ms period) is not seen. A second limit (Gate 2 of `9d75c4`, story `87c19f`): a pause of one window or more but under `RENDER_GAP` while the window is open closes it on a late point (probe: `Ŷ` 362 to 527 ms behind 1 s after the catch-up). **`a00397` (`clock_sim` "render stall", 20 seeds; 19 catch-up cases, 380 runs):** a point again 0.04 to 0.11 s after the catch-up ends; `|Ŷ − Y|` ≤ 0.015 ms from then on (0.007 ms before the stall; bound 0.25 ms); `e_f` within ±0.5 ms from the first Streaming block after the catch-up in every run (largest `|e_f|` from 5 s on 0.036 ms); `δ` never at a clamp (largest `|δ|` 115.4 ppm at +100 ppm drift), `|δ − d|` ≤ 4.32 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the catch-up in 37 runs of the 2 and 3 s stalls, which overrun the ring). Before the rule, a 2 s stall at 100 µs left `Ŷ` 333 to 351 ms behind 1 s after the catch-up and failed in 20 of 20 seeds. Frames lost (0.5 and 2 s): `|Ŷ − Y|` ≤ 0.005 ms against the moved line; the backlog of a 0.5 s stall stays (+487 to +496 ms after 30 s; story `709261`). `pipeline_sim` (seeds 1 to 3): passes with TH-13, TH-14 and no render fault. **`9d75c4` (irregular catch-ups, 8 cases × 20 seeds, 160 runs):** all pass (a) to (e), TH-9 and TH-11 from the true end of the catch-up: a point again 0.08 to 0.11 s after it; `|Ŷ − Y|` ≤ 0.016 ms from then on; largest `|e_f|` from 5 s on 0.163 ms (2 s at 8000 µs; 0.037 ms in the other cases); `δ` never at a clamp (largest `|δ|` 147.1 ppm), `|δ − d|` ≤ 10.13 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the 8000 µs catch-up in one run); every existing `clock_sim` and `pipeline_sim` table is unchanged (`full_render_stall` 420 of 420). Before the restart (end test of `ddaf13b`), `Ŷ − Y` 1 s after the true end was −165 to −176 ms (2 s, 1000 µs + 6 ms pause), −629 to −641 ms (2 s, 2000 µs + 6 ms), −591 to −606 ms (3 s, 1000 µs + 6 ms) and down to −1268 ms (2 s uniform at 5000 µs, 13 of 20 seeds; the others had `S` just above 10 ms), and the 30 ms pause and 8000 µs cases failed too (−182 to −195 ms, −756 to −768 ms); the 4900 µs and 300 µs + 6 ms controls passed. `RenderDll` alone (unit test, 10 ms blocks at 48 kHz): −176, −637, −597 and −1263 ms in the four probe rows before, `|Ŷ − Y|` ≤ 0.055 ms after. Skeleton: one injected 2 s WAV-driver stall costs no gate (`two_clients_recover_after_a_render_stall`, 17 s from the stall to the gate on A) | §5.6.2, §7 M1 |
 | DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim_startup`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation (which barely discriminates: the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm, weak evidence for the smaller bound): twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
 | TH-6 lock time (measured; story `1b66e7`) | **Loss-free matrix, seeds 1–2000 (160,000 runs, `clock_sim_startup` `manual_lock_time_tail`, run on the tree of commit 8ef354c before its de-duplication of the probe list, which changes no number):** every run locks; median 4.224 s, p99 7.701 s, p99.9 8.792 s, worst 11.680 s (48k −30 ppm + 0.3 ppm/s, C1024 B480, seed 352, the same run as the 400-seed worst). 9 runs over 10 s, none over 12 s, 13.5 s or 15 s; 0 failing checks. The median grows with the capture block (about 3.1–3.7 s at C48 and C128, 3.9–4.9 s at C480, 4.7–6.4 s at C1024), and 8 of the 9 runs over 10 s are at C1024. **Cause (lock-criterion probe of the 10 slowest runs):** the lock statistic is in bounds by 9.0 s at the latest over all 160,000 runs (median 3.2 s over all runs; 7.0 s for the 9 runs over 10 s) and is not what delays these runs, except in part one run (44.1k, C1024 B1024, seed 423), where it was out until 9.0 s and the late rises at 8.77 and 8.83 s add only about the last 1.6 s. Each is held back by a late pre-lock rise of `target_frames` (a new maximum of the burst estimate, the last one 0.05–0.98 ms, between 7.8 and 10.0 s): the rise restarts the hold and the error average (§5.6.3), and `|ē|` then needs 1.0–2.3 s from the last rise to settle within 0.01 ms and hold there for 0.5 s (0 to 4 hold restarts per run; in one run (48k −100 ppm, C1024 B128, seed 175) the last restart is `|ē|` leaving the bound 1.0 s after a rise). No restart had a cause §5.6.3 does not give. The tail is the chance of a burst-estimate record late in acquisition, so a longer run is not expected to approach 15 s, but this is a measurement, not a bound | §5.6.3, §5.11 |
 | Burst window (**PROVISIONAL**; human decision 2026-12-06, story `c11f29` D3) | 600 s of active time, 100 buckets of 6 s (an interval leaves 594 to 600 s after it was recorded); the hint still applies only until 10 s of active time exist. **`c11f29` "holds then quiet" (40 runs):** the target falls at 710.01–710.02 s for a last long interval at 90 s; target 10 min after the last hold 23.83–25.10 ms (bound 25.5 ms, a Gate 1 correction by the human on 2026-12-06: it was 25.0 ms, which −21 ppm seed 3 missed) | §5.6.4 |

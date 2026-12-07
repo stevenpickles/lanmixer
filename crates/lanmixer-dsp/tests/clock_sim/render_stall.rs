@@ -10,6 +10,14 @@
 //! device line moves by the stalled frames. The render-gap rule of SPEC
 //! §5.6.2 must keep `Ŷ` on the device line; the run is judged like a loss
 //! (§5.11): TH-15 from the first Streaming block after the catch-up.
+//!
+//! The *irregular* cases (story 9d75c4) are catch-ups that are slow or
+//! pause once (`StallPattern::CatchUpPause`), at 48 kHz +100 ppm, 480/480:
+//! seed 1 of the 2 s stall at 1000 µs with a 6 ms pause in the default run
+//! (`render_stall_2s_irregular_catch_up`), seeds 1 to 20 of every case in
+//! `full_render_stall_irregular`. Their checks measure "the catch-up ends"
+//! from the true end the sim records (the first block not held back by the
+//! backlog), not from the first interval of half a period.
 
 use lanmixer_dsp::clock::{ACQ_CLAMP, TRK_CLAMP};
 use lanmixer_dsp::plc::StreamState;
@@ -51,12 +59,24 @@ pub struct Case {
     pub render: u32,
     pub len_s: f64,
     pub pattern: StallPattern,
+    /// An irregular case (9d75c4): the catch-up ends at the true end the
+    /// sim records.
+    pub irregular: bool,
 }
 
 impl Case {
     pub fn name(&self) -> String {
         let p = match self.pattern {
             StallPattern::CatchUp { spacing_ns } => format!("catch-up {}us", spacing_ns / 1000),
+            StallPattern::CatchUpPause {
+                spacing_ns,
+                pause_ns,
+                after_blocks,
+            } => format!(
+                "catch-up {}us, {}ms pause after {after_blocks}",
+                spacing_ns / 1000,
+                pause_ns / 1_000_000
+            ),
             StallPattern::FramesLost => "frames lost".into(),
         };
         format!(
@@ -68,7 +88,10 @@ impl Case {
     }
 
     pub fn catch_up(&self) -> bool {
-        matches!(self.pattern, StallPattern::CatchUp { .. })
+        matches!(
+            self.pattern,
+            StallPattern::CatchUp { .. } | StallPattern::CatchUpPause { .. }
+        )
     }
 }
 
@@ -80,7 +103,55 @@ fn catch_up(drift: Drift, render: u32, len_s: f64, spacing_us: u64) -> Case {
         pattern: StallPattern::CatchUp {
             spacing_ns: spacing_us * 1000,
         },
+        irregular: false,
     }
+}
+
+/// An irregular case (9d75c4), 48 kHz +100 ppm, 480/480: overdue blocks
+/// `spacing_us` apart; with `pause_ms`, one pause of that length after
+/// half of the blocks that were overdue at the end of the stall.
+fn irregular(len_s: f64, spacing_us: u64, pause_ms: Option<u64>) -> Case {
+    let spacing_ns = spacing_us * 1000;
+    let pattern = match pause_ms {
+        None => StallPattern::CatchUp { spacing_ns },
+        Some(p) => StallPattern::CatchUpPause {
+            spacing_ns,
+            pause_ns: p * 1_000_000,
+            // 480 frames at 48 kHz: 10 ms blocks.
+            after_blocks: (len_s * 100.0 / 2.0).round() as u64,
+        },
+    };
+    Case {
+        drift: Drift::Plus100,
+        render: 480,
+        len_s,
+        pattern,
+        irregular: true,
+    }
+}
+
+/// The irregular reference (9d75c4): the 2 s stall at 1000 µs with a 6 ms
+/// pause, the default-set case.
+pub fn irregular_reference() -> Case {
+    irregular(2.0, 1000, Some(6))
+}
+
+/// The irregular cases (9d75c4): the four Gate 2 probe rows (2 s at 1000
+/// and 2000 µs with a 6 ms pause, 3 s at 1000 µs with a 6 ms pause, 2 s
+/// uniform at 5000 µs), the controls (2 s uniform at 4900 µs; 2 s at
+/// 300 µs with a 6 ms pause), a 30 ms pause at 1000 µs and a slow uniform
+/// catch-up at 8000 µs.
+pub fn irregular_cases() -> Vec<Case> {
+    vec![
+        irregular(2.0, 1000, Some(6)),
+        irregular(2.0, 2000, Some(6)),
+        irregular(3.0, 1000, Some(6)),
+        irregular(2.0, 5000, None),
+        irregular(2.0, 4900, None),
+        irregular(2.0, 300, Some(6)),
+        irregular(2.0, 1000, Some(30)),
+        irregular(2.0, 8000, None),
+    ]
 }
 
 /// The 2 s stall with overdue blocks 100 µs apart, 48 kHz +100 ppm,
@@ -117,6 +188,7 @@ pub fn frames_lost_cases() -> Vec<Case> {
             render: 480,
             len_s,
             pattern: StallPattern::FramesLost,
+            irregular: false,
         })
         .collect()
 }
@@ -147,8 +219,9 @@ fn ns(s: f64) -> u64 {
 pub struct Marks {
     /// The first block after the stall (the render gap).
     pub gap: usize,
-    /// The first block after `gap` that follows its predecessor by half a
-    /// render period or more: the end of the catch-up (SPEC §5.6.2).
+    /// The end of the catch-up: the first block after `gap` that follows
+    /// its predecessor by half a render period or more (SPEC §5.6.2); for
+    /// an irregular case, the true end the sim recorded (9d75c4).
     pub catch_up_end: usize,
     /// The first block from `gap` on in which the render DLL has a point.
     pub point_again: Option<usize>,
@@ -156,12 +229,16 @@ pub struct Marks {
     pub streaming: Option<usize>,
 }
 
-pub fn marks(tr: &Trace) -> Option<Marks> {
+pub fn marks(tr: &Trace, irregular: bool) -> Option<Marks> {
     let at = ns(STALL_AT_S);
     let gap = tr.blocks.iter().position(|b| b.t_ns >= at)?;
     let half = ns(tr.cfg.tb_s() / 2.0);
-    let catch_up_end =
-        (gap + 1..tr.blocks.len()).find(|&i| tr.blocks[i].t_ns - tr.blocks[i - 1].t_ns >= half)?;
+    let catch_up_end = if irregular {
+        let end = usize::try_from(*tr.catch_up_ends.first()?).ok()?;
+        (end > gap && end < tr.blocks.len()).then_some(end)?
+    } else {
+        (gap + 1..tr.blocks.len()).find(|&i| tr.blocks[i].t_ns - tr.blocks[i - 1].t_ns >= half)?
+    };
     let point_again = (gap..tr.blocks.len()).find(|&i| tr.blocks[i].yhat_err.is_some());
     let streaming =
         (catch_up_end..tr.blocks.len()).find(|&i| tr.blocks[i].after == StreamState::Streaming);
@@ -232,7 +309,7 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
     let mut c = Vec::new();
     let mut info: Vec<(&'static str, String)> = Vec::new();
     let fs_in = f64::from(tr.cfg.fs_in);
-    let Some(m) = marks(tr) else {
+    let Some(m) = marks(tr, case.irregular) else {
         c.push(Check::yes("stall seen in the blocks", false));
         return result(&tr.cfg, case.name(), s, c);
     };
@@ -307,13 +384,31 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         / fs_in
         * 1000.0;
     let occ_from = (th11_from / 1_000_000_000) as usize;
-    let occ = tr
-        .occupancy_by_s
-        .iter()
-        .skip(occ_from)
-        .copied()
-        .max()
-        .unwrap_or(0);
+    let occ = if case.irregular {
+        // From the instant itself (9d75c4): a slow catch-up keeps the ring
+        // full until it ends, which can be in the same whole second as
+        // `th11_from`. The seconds wholly after it, and capacity if a write
+        // at or after it left the ring full.
+        let after = tr
+            .occupancy_by_s
+            .iter()
+            .skip(occ_from + 1)
+            .copied()
+            .max()
+            .unwrap_or(0);
+        if tr.last_full_ns.is_some_and(|t| t >= th11_from) {
+            SLOT_RING_FRAMES
+        } else {
+            after
+        }
+    } else {
+        tr.occupancy_by_s
+            .iter()
+            .skip(occ_from)
+            .copied()
+            .max()
+            .unwrap_or(0)
+    };
     let th11_all = tr
         .blocks
         .iter()
