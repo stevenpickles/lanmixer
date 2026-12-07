@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["d2a788", "f181a5"]
 assignee: "agent"
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T09:51:02Z"
+updated_at: "2026-12-07T10:01:14Z"
 ---
 ## Requirements
 
@@ -211,3 +211,16 @@ The order d2a788, then f181a5, then 495628 stands (f181a5 also edits `check_shut
 
 ## [agent] 2026-12-07 08:59 UTC
 Second occurrence on an idle CI runner (orchestrator): PR #122 (story f181a5, test code only) run 47784957975, job 146512756977, `check (ubuntu-latest)`: `raw_socket_session_writes_the_tone_to_the_wav` failed at `common/mod.rs:374`, "shutdown took 1.106957514s (limit 1s ...); 0 monitor overshoots of 20ms or more ...; 0 overshoots of 10ms or more, ... worst overshoot 67.901µs". No `STALLS tone` line (the attempt failed at the shutdown, before the line is printed). Log saved in the session scratchpad as `f181a5-ci-check-ubuntu.log`. Together with run 47773947753 (2.52 s), the same test failed this way in 2 of the last few Ubuntu check runs, so this is now a CI flake for every PR and the priority of this story rises. Both occurrences are the tone-session test (a session whose slot is stalled after the sender stops), not the quick-stop tests.
+
+## [opus-worker] 2026-12-07 10:01 UTC
+Instrument in place (opus-worker). `ServerHandle::shutdown_with_timings` returns `(Result, Option<ShutdownTimings>)`; `ShutdownTimings` = control join, `net: NetStop` (waited, joined, `net::run` returned, passes before/after, wakes sent, wake send failures, wake join), device stop, render shutdown, total from the host loop seeing the stop. The `server stopped` line carries every field. The shared wake counter for 498115 is `Waker::wakes_sent()` (successful sends by the wake thread and `request_stop`; with `send_failures()` every `wake()` counts once); the record uses its difference over the network-stop wait (`NetStop::wakes_sent`).
+
+Instrument check (acceptance 6, temporary patch not committed: `std::thread::sleep(1200 ms)` before `w.finalize()` in `lanmixer-audio/src/mock/engine.rs` `Stream::stop`), idle A, `binds_only_bind_ip_and_reports_addresses` failed with:
+
+> shutdown took 1.2220698s (limit 1s: ...); 0 monitor overshoots of 20ms or more during the call credited ..., worst overshoot 2.0384ms: ; phases: control join 5.1µs; network stop 1.5666ms (joined, net::run returned, passes 2 -> 2, wakes sent 2, wake send failures 0); wake join 4.6191ms; device stop 1.2059474s; render shutdown 270µs; total 1.2124149s; outside the record 9.6549ms
+
+With 600 ms instead the test passes and writes:
+
+> SHUTDOWN SLOW binds_only_bind_ip_and_reports_addresses: shutdown took 621.7337ms; phases: ... device stop 605.1961ms; ... total 612.0095ms; outside the record 9.7242ms; worst monitor overshoot 994.1µs
+
+Reading of the two CI occurrences (before any run): in both Ubuntu logs (runs 47773947753 and 47784957975) `raw_socket_session_writes_the_tone_to_the_wav` was the last test still running in `server_runtime` (every other test had reported `ok` 6 to 8 s earlier), so no other server of the process was starting or stopping. The 2.52 s case is longer than every server-chosen wait of the chain together (`SHUTDOWN_WAIT` 200 ms plus `JOIN_LIMIT` 1 s plus ticks), so at least 1.3 s of it was spent outside those waits. The only unbounded call in the chain on the WAV path is the finalize's `file.sync_all()` (`lanmixer-audio` `mock/wav.rs` `patch_sizes`) inside the device stop; on ext4 an fsync can wait for the writeback of other dirty data (cargo had just linked the test binaries). This is a hypothesis, not a measurement: the next CI occurrence's phase record (device stop vs network stop) decides it, and the PR's own CI run will print any `SHUTDOWN SLOW` line.
