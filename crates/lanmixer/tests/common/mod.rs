@@ -9,11 +9,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use lanmixer::server::runtime::{ServerHandle, ShutdownTimings};
-use lanmixer_audio::mock::{DriverDelays, WorstDelay};
+use lanmixer_audio::mock::{DriverDelays, StopDelays, WorstDelay, wav_sink_stop_delays};
 use lanmixer_dsp::ingest::IngestCounters;
 
 pub const FS: u32 = 48_000;
@@ -768,5 +768,181 @@ pub fn ingest_verdict(c: &IngestCounters, evidence: Option<&str>) -> IngestVerdi
             "ingest counters {c:?}: {why} (expected all 0, or an overrun streak with \
              lost == overrun, timeline_reset <= overrun, the other four 0 and a host stall)"
         )),
+    }
+}
+
+// ------------------------------------------------------------ device-loss reopen
+
+/// The poll period of [`ReopenWatch`]: 10 ms or less, so the lost sink's
+/// stop record is read before the reopen (at least `REOPEN_PERIOD` later)
+/// replaces it.
+const REOPEN_POLL: Duration = Duration::from_millis(5);
+
+/// How long the [`ReopenWatch`] goes on looking for a part it has not seen
+/// once it is told to stop (a failing run is late by at most this).
+const REOPEN_GRACE: Duration = Duration::from_millis(100);
+
+/// What one device loss and reopen did, as durations from the
+/// `report_device_lost()` call (story 3148b6, [`ReopenWatch`]).
+#[derive(Debug, Clone, Default)]
+pub struct ReopenRecord {
+    /// The first read of `device_rate() == None`.
+    pub closed: Option<Duration>,
+    /// The lost sink's stop record and when it was first seen.
+    pub stop: Option<(StopDelays, Duration)>,
+    /// The first read of `stats().device_opens == 2`, and `service_passes`
+    /// then.
+    pub reopened: Option<(Duration, u64)>,
+    /// Session test only: each telemetry sample after the request, when the
+    /// test read it and the slot's render state.
+    pub samples: Option<Vec<(Duration, String)>>,
+}
+
+impl ReopenRecord {
+    /// The parts not recorded, by name; empty when the record is complete.
+    pub fn missing(&self) -> Vec<&'static str> {
+        [
+            (self.closed.is_none(), "closed"),
+            (self.stop.is_none(), "stop"),
+            (self.reopened.is_none(), "reopened"),
+        ]
+        .into_iter()
+        .filter_map(|(gone, name)| gone.then_some(name))
+        .collect()
+    }
+
+    /// `reopened` less the closing and the lost sink's stop steps: the
+    /// reopen period plus the new file's open. Signed text.
+    fn after_stop(&self) -> Option<String> {
+        let (Some(closed), Some((s, _)), Some((reopened, _))) =
+            (self.closed, self.stop, self.reopened)
+        else {
+            return None;
+        };
+        let stop = closed + s.join + s.lock + s.flush + s.sync + s.close;
+        Some(match reopened.checked_sub(stop) {
+            Some(d) => format!("{d:?}"),
+            None => format!("-{:?}", stop - reopened),
+        })
+    }
+}
+
+/// The `REOPEN` line of one device-loss test: `outcome` ("Streaming again
+/// after 3s", "reopened after 1s") and every part of the record, or `none`.
+pub fn reopen_line(test: &str, outcome: &str, r: &ReopenRecord) -> String {
+    let opt = |d: Option<Duration>| d.map_or("none".to_owned(), |d| format!("{d:?}"));
+    let stop = r.stop.map_or("none".to_owned(), |(s, seen)| {
+        format!("({s}) seen {seen:?}")
+    });
+    let reopened = r.reopened.map_or("none".to_owned(), |(at, passes)| {
+        format!("{at:?}, service passes {passes}")
+    });
+    let after = r.after_stop().unwrap_or_else(|| "unknown".to_owned());
+    let samples = r.samples.as_ref().map_or(String::new(), |v| {
+        let list: Vec<String> = v.iter().map(|(at, st)| format!("{at:?} {st}")).collect();
+        let list = if list.is_empty() {
+            "none".to_owned()
+        } else {
+            list.join(", ")
+        };
+        format!("; samples {list}")
+    });
+    format!(
+        "REOPEN {test}: {outcome}; closed {}; stop {stop}; reopened {reopened} (after the \
+         stop {after}){samples}",
+        opt(r.closed)
+    )
+}
+
+/// Writes `line` uncaptured (and a `::warning` under GitHub Actions) when
+/// `took` is 4/5 of `limit` or more, and for every run with
+/// [`SHUTDOWN_RECORDS_VAR`] set.
+pub fn print_reopen(line: &str, took: Duration, limit: Duration) {
+    let near = took >= limit * 4 / 5;
+    if near || std::env::var_os(SHUTDOWN_RECORDS_VAR).is_some() {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+    if near && std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let _ = writeln!(std::io::stderr(), "::warning title=reopen slow::{line}");
+    }
+}
+
+/// Watches one device loss from a thread that polls every
+/// [`REOPEN_POLL`] (story 3148b6): the close, the lost WAV sink's stop
+/// record (read by path before the reopen replaces it) and the reopen. It
+/// holds no lock of the server between reads. Start it before
+/// `report_device_lost()`; dropping it stops the thread.
+pub struct ReopenWatch<'s> {
+    stop: Arc<AtomicBool>,
+    thread: Option<ScopedJoinHandle<'s, Seen>>,
+}
+
+/// What the [`ReopenWatch`] thread saw: when it first read the close, the
+/// stop record and the reopen; the stop record; `service_passes` at the
+/// reopen.
+type Seen = ([Option<Instant>; 3], Option<StopDelays>, u64);
+
+impl<'s> ReopenWatch<'s> {
+    pub fn start<'e>(s: &'s Scope<'s, 'e>, h: &'e ServerHandle, wav: &'e Path) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let thread = s.spawn(move || {
+            let (mut at, mut record, mut passes): Seen = ([None; 3], None, 0);
+            let mut stopping: Option<Instant> = None;
+            loop {
+                let now = Instant::now();
+                if at[0].is_none() && h.device_rate().is_none() {
+                    at[0] = Some(now);
+                }
+                if at[1].is_none()
+                    && let Some(d) = wav_sink_stop_delays(wav)
+                {
+                    at[1] = Some(now);
+                    record = Some(d);
+                }
+                if at[2].is_none() {
+                    let st = h.stats();
+                    if st.device_opens == 2 {
+                        at[2] = Some(now);
+                        passes = st.service_passes;
+                    }
+                }
+                let done = at.iter().all(Option::is_some)
+                    || (flag.load(Ordering::Acquire)
+                        && now - *stopping.get_or_insert(now) >= REOPEN_GRACE);
+                if done {
+                    return (at, record, passes);
+                }
+                std::thread::sleep(REOPEN_POLL);
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops the watch and returns the record, as durations from `t`.
+    pub fn finish(mut self, t: Instant) -> ReopenRecord {
+        self.stop.store(true, Ordering::Release);
+        let (at, stop, passes) = self
+            .thread
+            .take()
+            .expect("running")
+            .join()
+            .expect("the reopen watch");
+        let rel = |i: usize| at[i].map(|x| x.saturating_duration_since(t));
+        ReopenRecord {
+            closed: rel(0),
+            stop: stop.zip(rel(1)),
+            reopened: rel(2).map(|d| (d, passes)),
+            samples: None,
+        }
+    }
+}
+
+impl Drop for ReopenWatch<'_> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
     }
 }
