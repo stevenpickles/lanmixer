@@ -33,15 +33,28 @@ pub struct Row {
     pub ren_at_bound_s: Option<f64>,
 }
 
-fn secs(ns: u64) -> f64 {
+pub fn secs(ns: u64) -> f64 {
     ns as f64 / 1e9
 }
 
 /// One matrix cell at render start offset `offset_s`.
 pub fn probe(d: Drift, c: u32, b: u32, seed: u64, offset_s: f64) -> Row {
+    probe_with(d, c, b, seed, offset_s, |_| ()).0
+}
+
+/// [`probe`], plus `g` of the run's trace (story 1b66e7).
+pub fn probe_with<T>(
+    d: Drift,
+    c: u32,
+    b: u32,
+    seed: u64,
+    offset_s: f64,
+    g: impl FnOnce(&sim::Trace) -> T,
+) -> (Row, T) {
     let mut cfg = matrix_config(d, c, b, seed);
     cfg.render_start_s = offset_s;
     let tr = sim::run(&cfg);
+    let extra = g(&tr);
     let run = check_matrix(d, &tr);
     let primed_s = tr
         .blocks
@@ -55,7 +68,7 @@ pub fn probe(d: Drift, c: u32, b: u32, seed: u64, offset_s: f64) -> Row {
         .map(|x| secs(x.t_ns));
     let ur_first_s = ur.next();
     let ur_last_s = ur.next_back().or(ur_first_s);
-    Row {
+    let row = Row {
         d,
         offset_s,
         run,
@@ -68,7 +81,8 @@ pub fn probe(d: Drift, c: u32, b: u32, seed: u64, offset_s: f64) -> Row {
         ren_rate_peak_ppm: tr.ren_rate_peak_ppm,
         arr_at_bound_s: tr.arr_at_bound_ns.map(secs),
         ren_at_bound_s: tr.ren_at_bound_ns.map(secs),
-    }
+    };
+    (row, extra)
 }
 
 /// Every (scenario, capture, render, seed, offset), in that order, run in
@@ -89,7 +103,7 @@ pub fn sweep(drifts: &[Drift], seeds: &[u64], offsets: &[f64]) -> Vec<Row> {
     run_all(&jobs, true, |&(d, c, b, s, o)| probe(d, c, b, s, o))
 }
 
-fn cell(r: &Row) -> String {
+pub fn cell(r: &Row) -> String {
     format!(
         "{} C{} B{} seed {} off {:.2}",
         r.d.name(),
