@@ -1,12 +1,12 @@
 ---
 title: "Clock: a second pause before the first is won back closes the post-catch-up window on a late point"
-status: "review"
-rank: 10
+status: "done"
+rank: 250
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T08:34:00Z"
-updated_at: "2026-12-07T20:20:36Z"
+updated_at: "2026-12-07T20:28:29Z"
 ---
 ## Requirements
 
@@ -92,7 +92,7 @@ Machine A only, agent-run; no human step and no machine C. Unit work (`cargo tes
 - [x] The three-pause residual rows are printed, and SPEC §5.6.2 states the residual limit with their numbers
 - [x] The new state is cleared at a render gap, re-phase, re-initialisation and window close; `Dll::shift` moves the stored point, with a unit assertion; `offer_catch_up` stays O(1) with no allocation, lock or blocking, and the no-alloc tests pass
 - [x] SPEC §5.6.2 (*Pause*, the replaced *Limit*), §7 M1 item 5 and the B.1 "Render gap" row are updated and agree with the constants in `clock.rs`; the overlong §5.6.2 line is rewrapped; the comment on the two 480 at 1000 µs controls is corrected (or the rows replaced)
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green with the new cases in the clock-sim logs
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green with the new cases in the clock-sim logs
 
 ## [agent] 2026-12-07 09:26 UTC
 From Gate 2 round 3 of PR #123 (87c19f): (1) two of the five asserted two-pause controls in `second_pause_keeps_the_device_line` ("480, 1000 us, 70 ms after 50 and 53" and "...and 60") also pass on dev (draining restarts carry them), so they do not test the gain gate; say so in the comment or replace them. (2) Rewrap the overlong line in SPEC §5.6.2 *Pause* ("...alternating 5 and 8 at 480 frames, 0.31 s). Two stored points, O(1). Cost: a").
@@ -200,3 +200,6 @@ Non-blocking findings, and what was done:
 5. The 0.6 s bound of `mixed_bursts_leave_the_catch_up` has little margin outside its 40 rows (probe reached 0.594 s at 5 ms jitter); matters if 3c5627 adds a re-base path. Filed for triage.
 6. `clock.rs` ~743-744: the `if on_credit` arm in the window-not-open branch is unreachable. Filed for triage.
 7. The story's R1 still gave the Gate 1 form. Fixed by the orchestrator: a line in Requirements points to the decision note.
+
+## [orchestrator] 2026-12-07 20:28 UTC · review
+CI at 2a304b2 (run 47910322097): green on Ubuntu and Windows, all jobs, including clock-sim and pipeline-sim on both OSes.
