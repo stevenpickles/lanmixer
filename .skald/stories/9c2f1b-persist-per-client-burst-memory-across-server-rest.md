@@ -1,11 +1,12 @@
 ---
 title: "Persist per-client burst memory across server restarts"
-status: "ready"
-rank: 520
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-06T15:13:09Z"
-updated_at: "2026-12-07T00:11:46Z"
+updated_at: "2026-12-07T00:12:22Z"
 ---
 ## Background
 
