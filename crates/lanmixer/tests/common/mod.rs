@@ -173,7 +173,8 @@ pub fn check_shutdown(took: Duration, during: &Overshoots) {
     let limit = shutdown_limit(during);
     assert!(
         took < limit,
-        "shutdown took {took:?} (limit {limit:?}: 1 s plus {:?} of monitor overshoots of          {BREAKING_STALL:?} or more during the call, worst overshoot {:?}: {})",
+        "shutdown took {took:?} (limit {limit:?}: 1 s plus {:?} of monitor overshoots of \
+         {BREAKING_STALL:?} or more during the call, worst overshoot {:?}: {})",
         during.breaking_sum(),
         during.worst,
         during.text()
