@@ -22,11 +22,10 @@
 //! delay of a loaded host: they are printed (one `STALLS` line per attempt)
 //! and feed no limit of those rules.
 //!
-//! The one limit that the per-sleep delay feeds (story d2a788) is the idle
-//! network-loop period ([`check_idle_loop`]): each idle pass follows one
-//! 5 ms sleep of the normal-priority wake thread, so the limit is 20 ms or
-//! the 2 ms monitor's mean period over the same window plus 5 ms
-//! ([`idle_period_limit`]), whichever is more, and never above 40 ms.
+//! The idle network-loop period ([`check_idle_loop`], story d2a788) has
+//! the 2 ms monitor run over its window and prints its mean period beside
+//! the loop's (one `IDLE` line per run); the bound stays [`IDLE_PERIOD`]
+//! (20 ms) on every host.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -54,8 +53,8 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, MonitorWatch, Overshoots, SENDER_STALL, STALL, SetOnDrop, WIN, driver_text,
-    evidence_bounds, host_stall_or_sender, idle_period_limit, levels, monitor_stalls, print_stalls,
+    BREAKING_STALL, FS, IDLE_PERIOD, MonitorWatch, Overshoots, SENDER_STALL, STALL, SetOnDrop, WIN,
+    driver_text, evidence_bounds, host_stall_or_sender, levels, monitor_stalls, print_stalls,
     read_wav, rms, scratch, stall_events, stop_server, wait_for,
 };
 
@@ -986,21 +985,12 @@ fn stall_events_count_overlaps_once() {
     assert_eq!(stall_events(&chain, &list(&[(1020, 30)])), 1);
 }
 
-/// Story d2a788: the idle-period limit is 20 ms unless the 2 ms monitor's
-/// mean period in the window is above 15 ms (15 + the wake thread's 3 ms
-/// longer nap + 2 ms slack), then grows with it, and is never above 40 ms.
+/// Story d2a788: the monitor's mean period is the mean length of its
+/// sleeps, and a record without sleeps has none.
 #[test]
-fn idle_limit_needs_a_slow_monitor() {
+fn monitor_mean_period_is_the_mean_sleep() {
     let us = Duration::from_micros;
     let ms = Duration::from_millis;
-    assert_eq!(idle_period_limit(Duration::ZERO), ms(20));
-    assert_eq!(idle_period_limit(us(2500)), ms(20));
-    assert_eq!(idle_period_limit(ms(15)), ms(20));
-    assert_eq!(idle_period_limit(us(15_600)), us(20_600));
-    assert_eq!(idle_period_limit(ms(17)), ms(22));
-    assert_eq!(idle_period_limit(ms(35)), ms(40));
-    assert_eq!(idle_period_limit(ms(40)), ms(40));
-    assert_eq!(idle_period_limit(ms(200)), ms(40));
     // The monitor's mean period is the mean sleep length.
     let o = Overshoots {
         sleeps: 4,
@@ -1041,17 +1031,16 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
 }
 
 /// The wake thread keeps an idle loop passing, and its stall poll running,
-/// within [`idle_period_limit`] on average over 1 s, without spinning; no
-/// wake is counted.
+/// at least every [`IDLE_PERIOD`] (20 ms) on average over 1 s, without
+/// spinning; no wake is counted.
 ///
-/// The limit is 20 ms on a host that runs normal-priority timed sleeps on
-/// time. The wake thread runs at normal priority and each wake is one 5 ms
-/// sleep, so on a host whose CPUs are all busy the period grows with that
-/// host's per-sleep delay: the 2 ms monitor runs over the same window, and
-/// the limit is its mean period plus the wake thread's 3 ms longer nap plus
-/// 2 ms, at least 20 ms and at most 40 ms (story d2a788). Every run writes
-/// one uncaptured `IDLE` line with the periods, the monitor's record and
-/// the limit.
+/// The 2 ms monitor runs over the same window, and every run writes one
+/// uncaptured `IDLE` line with the periods, the monitor's sleep count, mean
+/// period and worst overshoot, and the limit (story d2a788). The monitor
+/// feeds no limit: the wake thread runs at normal priority, like the
+/// monitor, but on an all-core-loaded host its period exceeded the
+/// monitor's mean period by up to 13 ms while the monitor ran on time, so
+/// the monitor is not evidence of what delays it.
 fn check_idle_loop(h: ServerHandle) {
     std::thread::sleep(Duration::from_millis(100));
     let watch = MonitorWatch::start();
@@ -1064,8 +1053,7 @@ fn check_idle_loop(h: ServerHandle) {
     assert!(passes > 0 && polls > 0, "{passes} passes, {polls} polls");
     let ms = |n: u64| dt.as_secs_f64() * 1000.0 / n as f64;
     let mean = monitor.mean_period().unwrap_or_default();
-    let limit = idle_period_limit(mean);
-    let limit_ms = limit.as_secs_f64() * 1e3;
+    let limit_ms = IDLE_PERIOD.as_secs_f64() * 1e3;
     let test = std::thread::current().name().unwrap_or("?").to_owned();
     let line = format!(
         "IDLE {test}: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each; monitor {} \

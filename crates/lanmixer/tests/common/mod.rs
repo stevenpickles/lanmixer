@@ -219,39 +219,13 @@ pub fn stall_events(a: &[(Duration, Duration)], b: &[(Duration, Duration)]) -> u
 
 // ----------------------------------------------------------- idle loop
 
-/// The idle network-loop period on a host that runs normal-priority timed
-/// sleeps on time (SPEC §4.D), and the floor of [`idle_period_limit`].
+/// The bound on the mean idle network-loop period, passes and polls
+/// (SPEC §4.D), on every host. The 2 ms monitor runs over the same window
+/// and is printed with it, but feeds no limit: on an all-core-loaded host
+/// the period exceeded the monitor's mean period by up to 13 ms while the
+/// monitor's sleeps ran on time (story d2a788), so the monitor does not
+/// see what delays the wake thread.
 pub const IDLE_PERIOD: Duration = Duration::from_millis(20);
-
-/// The most that [`idle_period_limit`] allows on any host: a period near
-/// the 50 ms stall timer (SPEC §5.3.4) would leave the 20 ms statement
-/// meaningless.
-pub const IDLE_PERIOD_CAP: Duration = Duration::from_millis(40);
-
-/// The slack of [`idle_period_limit`] over the monitor's mean period plus
-/// the wake thread's longer nap.
-pub const IDLE_PERIOD_SLACK: Duration = Duration::from_millis(2);
-
-/// The bound on the mean idle network-loop period (passes and polls) for a
-/// window in which the 2 ms monitor's sleeps ([`overshoots`]) lasted
-/// `monitor_mean` on average ([`Overshoots::mean_period`]):
-/// `monitor_mean + (WAKE_INTERVAL - 2 ms) + IDLE_PERIOD_SLACK`, at least
-/// [`IDLE_PERIOD`] (20 ms) and at most [`IDLE_PERIOD_CAP`] (40 ms).
-///
-/// An idle loop passes once per wake datagram, and the wake thread
-/// (`lanmixer-wake`) sends one per sleep of `WAKE_INTERVAL` (5 ms) at
-/// normal priority, the priority of the monitor. Each wake is one such
-/// sleep, so the per-sleep delay of a loaded host, which feeds no limit in
-/// the shutdown, gap and retry rules (story 326842), sets this one: the
-/// wake thread's period should exceed the monitor's by no more than its
-/// 3 ms longer nap plus the slack (story d2a788). On a host that runs
-/// sleeps on time (a monitor period of about 2 to 3 ms) the limit is
-/// exactly 20 ms.
-pub fn idle_period_limit(monitor_mean: Duration) -> Duration {
-    use lanmixer::server::runtime::net::WAKE_INTERVAL;
-    (monitor_mean + WAKE_INTERVAL.saturating_sub(NAP) + IDLE_PERIOD_SLACK)
-        .clamp(IDLE_PERIOD, IDLE_PERIOD_CAP)
-}
 
 // ------------------------------------------------------------ shutdown
 
@@ -294,8 +268,7 @@ pub fn shutdown_limit(during: &Overshoots, returned: Duration) -> Duration {
 
 /// A 2 ms sleep monitor ([`overshoots`]) on its own thread, for the length
 /// of one `ServerHandle::shutdown` call ([`check_shutdown`]) or of the idle
-/// loop's 1 s window (`check_idle_loop` of `server_runtime.rs`,
-/// [`idle_period_limit`]).
+/// loop's 1 s window (`check_idle_loop` of `server_runtime.rs`).
 pub struct MonitorWatch {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Overshoots>,

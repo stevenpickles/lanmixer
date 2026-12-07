@@ -1109,14 +1109,9 @@ session kept.
   thread services stall timers and slot commands even when no traffic
   arrives. A wake is recognised by its exact source address and payload
   and is never counted. It timestamps each datagram
-  with the monotonic clock right after the receive returns. On a host
-  that runs normal-priority timed sleeps on time, the idle network-loop
-  period, and so the stall-poll period, is at most 20 ms on average, on
-  Windows too. The thread that sends the wakes runs at normal priority
-  (only the receive thread is elevated), so on a host whose CPUs are all
-  busy the period grows by that host's per-sleep delay; the tests allow
-  the mean period of a 2 ms normal-priority sleep in the same window plus
-  5 ms, and never more than 40 ms (story `d2a788`).
+  with the monotonic clock right after the receive returns. The idle
+  network-loop period, and so the stall-poll period, is at most 20 ms on
+  average, on Windows too.
 * **Time base.** For real backends and the wall-clock mock, the monotonic
   clock is `lanmixer_audio::monotonic_ns()`: process-wide,
   `Instant`-based, with its base captured at the first call. The process
