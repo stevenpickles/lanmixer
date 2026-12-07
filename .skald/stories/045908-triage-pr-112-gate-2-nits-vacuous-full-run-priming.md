@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #112 Gate 2 nits (vacuous full run, Priming-phase stall, SPEC wording)"
-status: "review"
-rank: 10
+status: "done"
+rank: 190
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["87c19f"]
 assignee: "agent"
 created_at: "2026-12-07T04:14:37Z"
-updated_at: "2026-12-07T10:16:27Z"
+updated_at: "2026-12-07T10:28:37Z"
 ---
 ## Requirements
 
@@ -43,7 +43,7 @@ and of the default `prelock_render_stall_115ms`. Later items compare against it.
 - [x] SPEC §7 M1 item 5 states the Priming cases with measured figures, the new case and run counts, and the 2 s catch-up (d) miss with its count and size from the log; every other figure in the bullet matches the base log (differences listed, or "none")
 - [x] SPEC §5.6.3 bullet names the Priming coverage and points to `709261` for the frames-lost backlog
 - [x] `git diff origin/dev --stat` lists only `prelock_stall.rs`, `main.rs` (clock_sim), `docs/SPEC.md` and `.skald/`
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass; CI green, with the Priming cases in the clock-sim job log on both OSes
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass; CI green, with the Priming cases in the clock-sim job log on both OSes
 
 ## [fable] 2026-12-07 09:37 UTC · decision
 Gate 1 verdict: APPROVE with changes; no split; no question for the human. Blocked by 87c19f until it is on `dev`. Machine A is not needed for timing (the simulation is deterministic).
@@ -73,3 +73,7 @@ Handoff (sonnet-worker). Files: crates/lanmixer-dsp/tests/clock_sim/prelock_stal
 6. 5.6.3 bullet: Priming coverage and 709261 pointer added.
 Results: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace --locked (see below), full_prelock_render_stall --release passes in 1.5 s. Unmet: acceptance 8 CI-green on both OSes is for after the push.
 Workspace tests, clippy, doc, fmt all pass (cargo test --workspace --locked: all ok).
+
+## [fable] 2026-12-07 10:27 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #129 head 187c58d: APPROVE, no blocking findings. All numbers from the PR's CI run 47798587032 (green; the clock-sim job runs the full ignored set, so `full_prelock_render_stall` printed all seeds; tables identical on Ubuntu and Windows). The judged assertion fails on an unjudged asserted case (by reading). The Priming placement holds (render jitter p99 0.1 ms is far below the half period; the stall changes no RNG draw; the placement check cannot pass silently); 20/20 Priming, 0 Idle in all four cases. Every SPEC §7 M1 item 5 figure matches the CI tables (27 cases, 540 runs; lock, delay, clamp, TH-7, 2 s catch-up (d) 19/20 with 0.417 ms, PR #74 pattern, frames-lost). All 23 existing asserted tables and the printed-only tables are byte-identical to the dev base log (run 47798454295). Scope fence held.
+Findings: (1) the "corrected" bounds were rounded to nearest and are exceeded in the fourth decimal (log maxima 0.0872 and 0.0161 ms; Priming 0.2003 and 0.0232 ms); the orchestrator restored ceilings: ≤ 0.088, ≤ 0.017, ≤ 0.201, ≤ 0.024 ms. (2) three edited SPEC lines not rewrapped (cosmetic, left). (3) the placement check does not assert the Priming state (only counted; 20/0 today) — optional, left. (4) item 8: CI green on both OSes with the Priming tables (run 47798587032).

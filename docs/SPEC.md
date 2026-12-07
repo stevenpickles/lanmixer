@@ -4015,9 +4015,9 @@ Exit gates are judged at Gate 3 (PLAN §3).
        acquisition clamp for at most 0.98 s (500 ms at 0.3 s; at most
        0.23 s in the same cell without a stall); no entry into Concealing
        and no underrun; the end target at most 0.042 ms from the run
-       without a stall; `|Ŷ − Y|` ≤ 0.087 ms from the stall on; after the
+       without a stall; `|Ŷ − Y|` ≤ 0.088 ms from the stall on; after the
        lock TH-7 settle peaks ≤ 6.56 ppm, steady peaks ≤ 2.75 ppm and
-       `|e_f|` ≤ 0.016 ms from 5 s after it. The Priming cases: the first lock
+       `|e_f|` ≤ 0.017 ms from 5 s after it. The Priming cases: the first lock
        (median / worst) 5.16 / 6.80 s (50 ms), 4.78 / 6.53 s (115 ms),
        4.38 / 6.13 s (500 ms) and 4.60 / 6.88 s (115 ms, render 128),
        counted from the stall run's own first Primed block, which the
@@ -4025,7 +4025,7 @@ Exit gates are judged at Gate 3 (PLAN §3).
        (500 ms) and 165 ms (render 128); the end target equal to that of
        the run without a stall; no entry into Concealing and no underrun;
        `δ` at the acquisition clamp for at most 0.22 s (0.04 to 0.13 s in
-       the others); `|Ŷ − Y|` ≤ 0.200 ms (50 ms; ≤ 0.023 ms in the
+       the others); `|Ŷ − Y|` ≤ 0.201 ms (50 ms; ≤ 0.024 ms in the
        others) from the stall on; TH-7 settle peaks ≤ 3.81 ppm, steady
        peaks ≤ 2.93 ppm and `|e_f|` ≤ 0.015 ms. Printed only: the frames-lost
        pattern (115 and 500 ms at 1.0 s) leaves the stalled frames in the
