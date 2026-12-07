@@ -1,12 +1,12 @@
 ---
 title: "Tone test fails its after-tone ingest check after a 0.6 s render stall under all-core load"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T12:34:29Z"
-updated_at: "2026-12-07T18:44:06Z"
+updated_at: "2026-12-07T19:53:45Z"
 ---
 ## Requirements
 
@@ -72,12 +72,12 @@ Each of the two must finish within 30 s on idle A. If the 1500 ms run does not s
 
 ## Acceptance
 
-- [ ] `ingest_verdict` (or the name chosen) is a pure function in `common/mod.rs` with the rule of R1 in its doc comment; `tone_session` uses it for the after-tone sample; no bound or constant of the existing evidence rules changed
-- [ ] `ingest_overrun_needs_a_stall` passes with every row of R2 (StallOverrun needs evidence; Fail without it and for each inconsistent pattern; Clean for all 0)
-- [ ] The injected 1500 ms test of R3 passes: `overrun > 0`, `lost == overrun`, `timeline_reset >= 1`, other counters 0, evidence names the WAV driver's file write, the session is a miss with cause overrun, protocol and shutdown checks pass; the 300 ms variant has all counters 0; each within 30 s on idle A; counters, telemetry line and WAV gaps in the handoff
-- [ ] `raw_socket_session_writes_the_tone_to_the_wav` has one retry in all (gate or overrun, with evidence); a second miss, or an overrun without evidence, fails; the RETRY, OVERRUN and panic texts name the cause and the evidence; doc comments updated
-- [ ] Idle on A: 20 runs of the `server_runtime` binary, 0 failures, no OVERRUN line from the tone test
-- [ ] Loaded on A (32 busy loops, exclusive slot): 60 runs of the `server_runtime` binary; no after-tone ingest failure without evidence; every RETRY and OVERRUN line and every failure listed in the handoff; other failures filed as stories
+- [x] `ingest_verdict` (or the name chosen) is a pure function in `common/mod.rs` with the rule of R1 in its doc comment; `tone_session` uses it for the after-tone sample; no bound or constant of the existing evidence rules changed
+- [x] `ingest_overrun_needs_a_stall` passes with every row of R2 (StallOverrun needs evidence; Fail without it and for each inconsistent pattern; Clean for all 0)
+- [x] The injected 1500 ms test of R3 passes: `overrun > 0`, `lost == overrun`, `timeline_reset >= 1`, other counters 0, evidence names the WAV driver's file write, the session is a miss with cause overrun, protocol and shutdown checks pass; the 300 ms variant has all counters 0; each within 30 s on idle A; counters, telemetry line and WAV gaps in the handoff
+- [x] `raw_socket_session_writes_the_tone_to_the_wav` has one retry in all (gate or overrun, with evidence); a second miss, or an overrun without evidence, fails; the RETRY, OVERRUN and panic texts name the cause and the evidence; doc comments updated
+- [x] Idle on A: 20 runs of the `server_runtime` binary, 0 failures, no OVERRUN line from the tone test
+- [x] Loaded on A (32 busy loops, exclusive slot): 60 runs of the `server_runtime` binary; no after-tone ingest failure without evidence; every RETRY and OVERRUN line and every failure listed in the handoff; other failures filed as stories
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green (the new tests run on all CI OSes without load)
 
 ## [fable] 2026-12-07 16:17 UTC · decision
@@ -93,3 +93,44 @@ Decisions:
 * D7: test code only, no SPEC change, finishable on A alone this week; machine C is not needed.
 
 No question for the human.
+
+## [opus-worker] 2026-12-07 19:53 UTC · handoff
+Handoff (opus-worker). Branch feature/afbe54/tone-ingest-stall; code in 7f02a84. Test code only (`crates/lanmixer/tests/common/mod.rs`, `crates/lanmixer/tests/server_runtime.rs`). No change under `crates/*/src`, no SPEC change, and no existing bound or constant changed.
+
+## What changed
+* `common::ingest_verdict(&IngestCounters, Option<&str>) -> IngestVerdict {Clean, StallOverrun, Fail(msg)}` is a pure function. Its doc comment gives the R1 rule, the ring arithmetic and the run-27 figures, and says that a streak still running when the tone ends (`lost < overrun`) fails, which is the conservative side. A Fail message names the counters and the part of the rule that failed; an overrun without evidence carries `evidence_bounds(true)`.
+* `tone_session(name, Drive)` applies the verdict to the sample read after the tone, in the `until_parts` closure and after it. The evidence is `host_stall_or_sender(monitor worst, Some(sender worst), driver, start_ns)`, the same as for a missed gate.
+* On StallOverrun the attempt still checks: slot Active, `pending_overflow` and `render_faults` 0, `malformed` and `unknown_session` 0, the client goodbye, the slot reuse, `stop_server` with its bound, and the goodbye at shutdown. It skips the WAV checks (it prints the gaps and the STALLS line first), writes an uncaptured `OVERRUN <name>: overrun N, lost N, timeline_reset K; <evidence>; monitor n >= 20ms sum X ms, sender n >= 20ms sum Y ms; tone ... gaps (ms) [...]` line, and returns `ToneMiss{cause: Overrun(counters)}`.
+* `MissCause {Gate, Overrun(Box<IngestCounters>)}`. The counters are boxed because clippy's `result_large_err` rejects the larger `Err`. `ToneMiss::cause_text` names the cause in the RETRY line and the panic texts.
+* `raw_socket_session_writes_the_tone_to_the_wav` keeps one retry in all, for either cause with evidence. A second miss of either cause fails, and so does a miss without evidence (for an overrun, the verdict already fails it). Doc comments of the test, `tone_session` and `ToneMiss` are updated.
+* `Drive::Inject(dur)` with `inject_and_wait`: wait for the first Streaming sample, call `inject_wav_sink_stall`, then wait (limit 15 s) for a sample taken at least the stall plus 500 ms after the injection that shows slot 0 streaming with a fill; print it as an uncaptured `INJECT` line; end the tone. This mode has no gate and no steady part. A Clean injected attempt still runs the WAV whole-run checks.
+* New tests: `ingest_overrun_needs_a_stall` (every row of R2), `an_injected_render_stall_overruns_the_ring_and_is_a_miss` (1500 ms) and `an_injected_render_stall_inside_the_ring_does_not_overrun` (300 ms).
+
+## R3, idle A (repro.sh: each injection test run alone, 3 times)
+* 1500 ms: rc 0 in 3 of 3, 5.64 to 5.65 s per cargo invocation (5.36 s inside the test). Counters: overrun 313, 311, 312 with lost equal to overrun each time, timeline_reset 1, wrong_epoch, late, duplicate and event_overflow 0. Evidence: "render-side stall: a WAV driver file write took 1500.2 ms ending 2.6 s in". Monitor and sender had nothing of 20 ms or more. Telemetry line (run 1): `state=streaming fill_ms=23.77 target_ms=23.75 burst_ms=4.84 delta_ppm=21.93 underrun=0 rebuffers=0 restarts=1 reacquires=0 pending_overflow=0 render_faults=0 wrong_epoch=0 lost=313 late=0 duplicate=0 timeline_reset=1 overrun=313 event_overflow=0`. The WAV shows one gap of 500 to 510 ms (STALLS: 0 stall events, 1 gap, 1 break; the break is `restarts=1`). Tone: 3999 ms sent, 3480 ms loud, span 3980 ms. The lost tone (about 310 ms) is shorter than the gap, so about 200 ms of the gap is the timeline reset's re-prime and fade, not lost audio.
+* 300 ms: rc 0 in 3 of 3, 3.61 to 3.66 s (3.35 s inside the test). All ingest counters 0, no gaps, 0 breaks; the WAV driver's worst write was 300.1 to 300.4 ms; the WAV whole-run checks passed.
+* Across the 20 idle runs below (the whole binary, with other tests alongside), the 1500 ms test always showed overrun 310 to 313 with lost equal to overrun and timeline_reset 1, and gaps of 500 or 510 ms.
+
+## R4 idle: 20 runs of the `server_runtime` binary on A
+20 of 20 pass (rc 0), 13 to 16 s each. No RETRY. Each run has exactly one OVERRUN line, from `inject_1500`, and none from the tone test. No busy loops (unloaded).
+
+## R4 loaded: 60 runs, 32 busy loops (100 % CPU), exclusive slot, commit 7f02a84
+* Before: no cargo, rustc, test or stallgen process, and no busy loop. After: "busy loops left after stop: 0", and I checked again.
+* 59 of 60 runs pass. The tone test passed in all 60, with 0 RETRY lines and 0 OVERRUN lines from it, so no attempt needed evidence (0 attempts with evidence, 0 without).
+* All 60 OVERRUN lines come from `inject_1500`. Under load: overrun 306 to 333 with lost equal to overrun, timeline_reset 1; WAV gaps 700 to 820 ms plus some 10 to 20 ms gaps; the sender saw pauses of 20 ms or more in 3 of 60 runs (sums 29, 42 and 251 ms). `inject_300` was clean in 60 of 60. The two injection tests took 3.7 to 7.0 s each under load.
+* No after-tone ingest failure of any kind.
+* Run 31 failed 9 other tests in one host episode:
+  * 8 shutdown-bound failures, each shutdown 1.50 to 2.51 s with the time in `device stop` (1.48 to 2.49 s); the monitor had no credited stall over 20.3 ms. This is the open problem of story 11a734 (WAV sink stop), already filed, so I did not file it again.
+  * `a_session_survives_device_loss_and_reopen`: "not Streaming again after 5.0 s". This is new, filed as **3148b6**.
+  * In the same run the tone test passed, with a 333.5 ms WAV write in its record.
+  * Log: session scratchpad `afbe54-runs/loaded/run31.log`.
+
+## 11a734 run 189 (the 90 ms gap)
+My rule does not cover it. It failed the gap limit (90 ms against 80 ms); its ingest counters were 0 and it had no evidence (monitor worst 16.3 ms, sender worst 17.8 ms). Filed as **5286d5**.
+
+## Checks
+On A: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` (the two injection tests skipped in that run, then run in the batches above) all pass.
+
+## Unmet
+* Acceptance item 7: CI has not run (not pushed), so item 7 stays open.
+* The 30 s budget for each injection test is measured (5.7 s and 3.7 s on idle A), not asserted, to keep CI from flaking.
