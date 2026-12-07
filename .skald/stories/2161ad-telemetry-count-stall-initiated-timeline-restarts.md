@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-02T20:47:56Z"
-updated_at: "2026-12-07T15:02:30Z"
+updated_at: "2026-12-07T15:08:02Z"
 ---
 ## Requirements
 
@@ -143,3 +143,15 @@ Checks: fmt, clippy -D warnings, doc -D warnings and `cargo test --workspace` ar
 Stall-injector batch: not re-run; the fix cannot change its counts. The fix only removes a restart that shares one silence with an underrun, so such a run would have shown more counted breaks than gaps. The 4 runs with a restart (1, 5, 6, 8) had exactly as many breaks as gaps (3/3, 3/3, 2/2, 4/4), so none of their restarts was that case. The only runs with breaks > gaps (3 and 7) have no restart; their extra count is a re-buffer. The quiet release runs had no breaks.
 
 Unmet: CI on the PR (item 8).
+
+## [fable] 2026-12-07 15:08 UTC · review
+Gate 2 round 2 (Fable), PR #131 at 0b60cbf: APPROVE, conditional on CI green.
+
+Finding 1 fixed: `restarted` set only in `finish_fade`'s `Pending::Front` branch for a same-generation Reset with `plan.before == Streaming || plan.render_frames > 0` (`render_frames` is assigned before `finish_fade`); the set in `apply_event` removed; no state, fade or discard change. Property invariant uses `render_frames > 0` and asserts the frame-0 resume case is reached. `resume_that_ends_at_frame_0_counts_no_restart` asserts the exact path; `late_burst_with_a_reset_below_the_debt_counts_one_underrun` gives (1, 0, 0) at 55 ms and the 39-run sweep (reviewer re-ran it) has `restarts == 0` and one silence with one underrun throughout; 30 and 35 ms holds give (1, 1, 0) via the existing 0ceaa0 path, which the SPEC now lists.
+Finding 2 fixed: SPEC 5.12 "Breaks" and 5.5.3 match the code. Finding 4 fixed.
+
+Stall-injector batch needs no re-run: in runs 1, 5, 6 and 8 the 1 Hz telemetry shows each `restarts` increment at a stall where `underrun` did not change (28 s, 21 s, 14 s, 35 s), so all four were restarts with audio buffered, which the fix does not touch.
+
+Local: fmt and clippy clean; `cargo test -p lanmixer-dsp` green; `stalls_line` passes.
+
+Non-blocking: the sweep leaves `rebuffers` unconstrained; tighten when 0ceaa0 removes the underrun-then-re-buffer path.
