@@ -733,7 +733,7 @@ mod tests {
             .write(true)
             .create_new(true)
             .open(&control_link);
-        eprintln!("control: plain create_new on a dangling link: {plain:?}");
+        eprintln!("std check: create_new (no explicit flag) on a dangling link: {plain:?}");
         assert!(
             matches!(&plain, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
             "std's create_new no longer refuses the link: {plain:?}"

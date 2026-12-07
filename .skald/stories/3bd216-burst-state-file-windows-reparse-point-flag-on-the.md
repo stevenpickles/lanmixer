@@ -1,12 +1,12 @@
 ---
 title: "Burst state file: Windows reparse-point flag on the tmp open; keep short toml diagnostics"
-status: "review"
-rank: 10
+status: "done"
+rank: 70
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "security", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T01:29:22Z"
-updated_at: "2026-12-07T02:13:18Z"
+updated_at: "2026-12-07T02:21:29Z"
 ---
 ## Requirements
 
@@ -109,7 +109,7 @@ thread and at startup only).
 - [x] The `burst_state.rs` module comment, the `open_tmp` doc comment and SPEC §5.6.5 *Save* state the Windows behaviour as verified
 - [x] New test `a_short_unknown_field_diagnostic_keeps_its_tail` in `burst_memory.rs`: for `version = 1\nfoo = 1\n` and for an unknown key inside an `[[entry]]`, the `decode_state` error contains the message's whole "expected ..." tail and no `...`; a 9000-character unknown key is still cut, to 96 characters plus `...`
 - [x] `the_ignored_reason_is_bounded_and_escaped` passes unchanged (200-byte cap, printable ASCII, no 100-character run of source text); SPEC §5.6.5 *Load* names both limits
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on Windows and Ubuntu
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on Windows and Ubuntu
 
 ## [fable] 2026-12-07 01:47 UTC · decision
 Gate 1 (Fable, 2026-12-07): APPROVED, body rewritten; no split (one small PR). Checked against SPEC §5.6.5, PLAN §6 item 15 and the code on `dev` (d390e75).
@@ -138,3 +138,6 @@ Item 5 (orchestrator, 2026-12-07): first CI run on PR #108 (run 47732394927, `ch
 
 ## [claude] 2026-12-07 02:13 UTC · decision
 Correction to the orchestrator's 02:05 UTC note (from the PR #108 Gate 2, round 1, CHANGES REQUIRED): the "control" was not a no-flag control. Rust std's Windows `create_new` ORs `FILE_FLAG_OPEN_REPARSE_POINT` into every open (`library/std/src/sys/fs/windows.rs`, pinned rustc 1.100.1), so the control and `open_tmp` made the same `CreateFileW` call. What CI measured: `CREATE_NEW` with that flag refuses a dangling file symlink (OS error 80) and creates no target. Win32 `CREATE_NEW` without the flag was never exercised, so "the PR #107 Gate 2 concern did not hold" is unproven; the accurate conclusion is that 2d474c's code was already safe because std sets the flag. Fixed in the PR: the module comment, the `open_tmp` doc and SPEC §5.6.5 Save now say std adds the flag, `open_tmp` sets it explicitly so the protection does not depend on std, what was measured, and that no-flag `CREATE_NEW` was not measured. The control is relabelled a std check (it fails if std stops setting the flag). Also: the CI step's SKIPPED grep is no longer anchored at line start (Gate 2 finding 2), and two badly wrapped SPEC lines are reflowed (finding 3).
+
+## [fable] 2026-12-07 02:21 UTC · decision
+Gate 2 (fresh Fable, PR #108, 2026-12-07): round 1 CHANGES REQUIRED. One blocking finding: the "control" (a plain `create_new` on a dangling file symlink) made the same `CreateFileW` call as `open_tmp`, because Rust std's Windows `create_new` adds `FILE_FLAG_OPEN_REPARSE_POINT` itself (1.100.1). So the comments and SPEC claimed more than was measured. Also non-blocking: an anchored SKIPPED grep, and badly wrapped SPEC lines. Fixed in 51cedcb. Round 2: APPROVE. CI run 47734125599 is green on all ten checks; the Windows symlink step ran the test with the privilege (`1 passed`, no SKIPPED line, std check prints OS error 80). Checked: keeping the explicit flag is sound (same call as dev, no side effect); skip detection cannot pass silently on CI (pipefail; a renamed, filtered or ignored test fails the grep; 1314 panics under GITHUB_ACTIONS); the 96/48-character diagnostic cuts are by chars and escaped before the 200-byte cap. Remaining nits: the std-check `eprintln!` label was fixed by the orchestrator in the Done commit; a few ragged short lines in comments and SPEC are left as cosmetic. Finding 4 (`client_rate_change_keeps_the_session` red on dev) is story 80a844.
