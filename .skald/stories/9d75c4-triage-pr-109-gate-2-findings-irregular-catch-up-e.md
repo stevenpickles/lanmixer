@@ -1,12 +1,12 @@
 ---
 title: "Clock: the render-gap catch-up end test ends a slow or irregular catch-up early (PR #109 triage)"
-status: "review"
-rank: 10
+status: "done"
+rank: 150
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T03:20:23Z"
-updated_at: "2026-12-07T07:34:14Z"
+updated_at: "2026-12-07T07:44:52Z"
 ---
 ## Requirements
 
@@ -164,3 +164,11 @@ Handoff (Opus worker). Ready for Gate 2.
 **Acceptance 9** is for the orchestrator after the PR is open (not ticked).
 
 Run time note: the irregular full set takes under 1 s in release; the default debug clock_sim set takes about 4 minutes on A with another worker's sims running.
+
+## [fable] 2026-12-07 07:44 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #118 head 37c6dcc: APPROVE, no blocking findings. CI run 47773043312 all green, with `full_render_stall_irregular` and its 8-case summary in both clock-sim logs (acceptance 9). The reviewer checked the rule against Gate 1, state clearing on rephase, render_gap, reinit/device open and window close, and RT safety (O(1), one Option<Point>). Locally: clock unit tests 72 pass, mixer render_gap 2 pass, `full_render_stall_irregular` 160/160, and the branch's ignored clock_sim set diffs empty against the worker's ddaf13b log. Both test-side choices are fair: the exact-instant TH-11 check is exact ("never full"), and the 5000 µs unit row at ceil(S/2) is the harder case.
+
+Findings, all non-blocking:
+1. A pause of one window or more but under RENDER_GAP while the window is open closes it on a late point (probe: Ŷ 362 to 527 ms behind). Not a regression, but SPEC over-claimed. The orchestrator stated it as a second limit in SPEC §5.6.2 and B.1; fix filed as 87c19f.
+2. SPEC cost wording assumed wake jitter under S/2. Fixed by the orchestrator in §5.6.2 (plus one window per half period of jitter; paired-callback lone block).
+3. `paired_callbacks_leave_the_catch_up` could pass with a weaker rule; 4. irregular TH-11 printed number covers whole seconds only; 5. nits (CatchUp arm records ends; Dll::shift does not move catch_up_ref; long B.1 row). 3-5 are in 87c19f.
