@@ -3944,6 +3944,10 @@ Exit gates are judged at Gate 3 (PLAN §3).
        times the level), so output louder than the recorded level fails.
        A missing fade-in after a reset or a missing fade before
        `zero_from` changes the level itself and fails the level step.
+       In the same runs, clean frames at a partial level satisfy
+       `|out − DC·level/F| ≤ DC·(2·dev + 1e-6)`, which pins the frame
+       alignment of the level probe and the output (a one-frame shift
+       gives about `DC/F`).
      * **Render-stall run** (story `a00397`; 48 kHz → 48 kHz at
        +100 ppm, capture and render blocks 480, 60 s). After the first
        lock the render side stops at t = 30 s for 0.15, 0.5, 1, 2 or 3 s.
