@@ -1,12 +1,12 @@
 ---
 title: "Skeleton retry test: the unstalled retry missed its gate on Windows CI with only a 45 ms host stall"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T20:12:01Z"
-updated_at: "2026-12-07T20:26:17Z"
+updated_at: "2026-12-07T20:36:08Z"
 ---
 ## Found by
 
@@ -61,13 +61,13 @@ One PR, one worker, `crates/lanmixer/tests/skeleton.rs` plus two doc/CI files. N
 - **R4. Docs.** The doc comments of `GATE_DEADLINE` (add: one arrival interval above about 38 ms after the first lock, that is a host stall of about 28 ms that holds a sender, raises the target by 10 ms or more and closes the gate for the rest of the attempt; story ad72f1), of `two_clients`, of `two_clients_retry_after_a_render_stall` and of `LIMIT_TWO_CLIENTS`; `CONTRIBUTING.md` (the paragraph on the render-stall tests, about lines 158-168: one `RETRY` line is expected in the retry test, a second one means a host stall cost its unstalled attempt).
 
 ## Acceptance
-- [ ] R1: unit tests of the pure decision (not `#[ignore]`, run by `cargo test -p lanmixer --test skeleton`) cover: retry test, [injected miss with evidence, pass] passes with one retry; [injected miss, miss with host stall, pass] passes with two retries; [injected miss, miss without host stall] fails; [injected miss, miss with host stall, miss with host stall] fails; a plain test [miss with host stall, miss with host stall] fails after two attempts (no third); [miss without evidence] fails at once.
-- [ ] R1: `two_clients_retry_after_a_render_stall` still fails if its first attempt passes or if the first retry's reason does not name the render-side stall (code unchanged or equivalent; stated in the handoff).
-- [ ] R2: a unit test of the ramp rule with the values of the failed run (target 66.23, setpoint 52.05, 87 s left: miss, 283.6 s needed), a 3 ms rise with 100 s left (no miss), a 3 ms rise with 59 s left (miss), `ramp_ms` 0.49 with 1 s left (no miss), and a falling target (setpoint above target by 14 ms, 87 s left: miss).
-- [ ] R3: a unit test of the text for a list of reasons and one target change; the format is as in R3.
-- [ ] `git diff origin/dev` changes none of the constants named under "Not changed", nothing under `crates/*/src`, and not `docs/SPEC.md`.
-- [ ] The retry test's watchdog limit is 440 s and the CI step's `timeout-minutes` is 16; `CONTRIBUTING.md` and the doc comments of R4 are updated.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass on A (single runs; no load or timing batch on A).
+- [x] R1: unit tests of the pure decision (not `#[ignore]`, run by `cargo test -p lanmixer --test skeleton`) cover: retry test, [injected miss with evidence, pass] passes with one retry; [injected miss, miss with host stall, pass] passes with two retries; [injected miss, miss without host stall] fails; [injected miss, miss with host stall, miss with host stall] fails; a plain test [miss with host stall, miss with host stall] fails after two attempts (no third); [miss without evidence] fails at once.
+- [x] R1: `two_clients_retry_after_a_render_stall` still fails if its first attempt passes or if the first retry's reason does not name the render-side stall (code unchanged or equivalent; stated in the handoff).
+- [x] R2: a unit test of the ramp rule with the values of the failed run (target 66.23, setpoint 52.05, 87 s left: miss, 283.6 s needed), a 3 ms rise with 100 s left (no miss), a 3 ms rise with 59 s left (miss), `ramp_ms` 0.49 with 1 s left (no miss), and a falling target (setpoint above target by 14 ms, 87 s left: miss).
+- [x] R3: a unit test of the text for a list of reasons and one target change; the format is as in R3.
+- [x] `git diff origin/dev` changes none of the constants named under "Not changed", nothing under `crates/*/src`, and not `docs/SPEC.md`.
+- [x] The retry test's watchdog limit is 440 s and the CI step's `timeout-minutes` is 16; `CONTRIBUTING.md` and the doc comments of R4 are updated.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass on A (single runs; no load or timing batch on A).
 - [ ] CI green on Ubuntu and Windows; in both logs of the step "End-to-end render-stall tests (release)": `test result: ok. 2 passed`, and the retry test shows its expected first `RETRY` line. (One local release run of the two render-stall tests on A is optional and only when the orchestrator says A is free.)
 
 ## [fable] 2026-12-07 20:25 UTC · decision
@@ -84,3 +84,26 @@ Decisions:
 6. Watchdog 440 s for the retry test, CI step timeout 12 to 16 min (worst case: recover 2 attempts plus retry 3 attempts, about 10.5 min, plus start).
 7. `model:opus` kept as filed.
 No question for the human. For information only: on any host, one arrival interval above about 38 ms after lock costs 14 ms of added latency for about 620 s on that client; that is the SPEC'd trade.
+
+## [opus-worker] 2026-12-07 20:35 UTC · handoff
+Handoff (opus-worker): ad72f1 implemented; tests and docs only.
+
+Files changed:
+- crates/lanmixer/tests/skeleton.rs
+  - R1: `two_clients` now takes a list of attempts `(dir, Option<Stalls>)` and loops until the pure `next_step(name, plan, outcomes) -> Next {Pass, Retry(why), Fail(message)}` says pass or fail. `Stalls::must_miss()` (= `every.is_some()`) marks the fixture attempt, whose miss does not count; of the other attempts the first host-stall miss is retried, a second one fails whatever its evidence, a miss without evidence fails at once (same message as before). Retry test: `stall`, `stall_retry`, `stall_retry2`; the other three tests keep two attempts. Each retry prints `RETRY` (and the `::warning` under GitHub Actions). `two_clients` still returns the first retry's reason; `two_clients_retry_after_a_render_stall`'s `expect` and its "render-side stall: a WAV driver file write took" assertion are unchanged (acceptance 2: still fails if the first attempt passes, since `next_step` returns Pass and `why` is None, or if the first reason is not the render-side stall). Panic lists every miss with its evidence, plus the last one's record (`gate missed twice: ...` / `gate missed 3 times: ...`).
+  - Watchdog: new `LIMIT_RETRY_TEST` = 440 s, used when a test has more than two attempts; `LIMIT_TWO_CLIENTS` 300 s unchanged for the others.
+  - R2: `SETPOINT_RATE_MS_S` = 0.05 (SPEC §5.6.3 "Setpoint rate"), `RAMP_MIN_MS` = 0.5, pure `ramp_miss(id, target_ms, setpoint_ms, left) -> Option<String>`; `gate` checks each streaming slot with a render part once both slots streamed and ends the attempt as a miss with the line of R2. Before the first lock the clock sets setpoint = target (clock.rs), so the rule cannot fire on acquisition.
+  - R3: `Shut { reasons: BTreeMap<&str, usize>, changes: Vec<TargetChange> }` with `Display` (`gate reasons: ...; target changes: slot 0 at 31.4 s 52.00 -> 66.23 ms (burst_ms 42.49)`, reasons by count descending, "none" when empty). `gate` fills it (every "gate: not clean" reason incl. "not settled"; each target_ms change between two streaming samples of the same generation, seconds since the gate began). `Mixed.shut`; `Miss::record` and the `attempt` line end with it.
+  - R4 doc comments: `GATE_DEADLINE` (the 38 ms / 28 ms host stall, +10 ms target, gate shut for the rest of the attempt, story ad72f1), `two_clients`, `two_clients_retry_after_a_render_stall`, `LIMIT_TWO_CLIENTS` (+ `LIMIT_RETRY_TEST`).
+  - Tests added (not ignored): `the_retry_tests_unstalled_attempt_has_its_own_host_stall_retry` (all six R1 cases of acceptance 1, plus plain test with a 3-entry plan still stops at two, and a fixture pass), `a_ramp_that_outlasts_the_deadline_ends_the_attempt` (66.23/52.05/87 s -> miss, "needs 283.6 s"; 3 ms/100 s no miss; 3 ms/59 s miss; 0.49 ms/1 s no miss; falling 14 ms/87 s miss), `a_miss_records_the_gate_reasons_and_target_changes` (exact R3 text).
+- .github/workflows/ci.yml: render-stall step `timeout-minutes` 12 -> 16, comment says a second `RETRY` in the retry test is a host stall in its unstalled attempt. Also NEEDED beyond the story's file list: the first end-to-end step greps "14 passed"; the three new unit tests make it 17, so the grep and its comment ("seventeen", worst cases 600/300/740 s) were updated.
+- .github/workflows/macos-nightly.yml: the same three changes (it mirrors the skeleton job and would otherwise fail on "14 passed"). Third CI/doc file, not in the story's list; necessary.
+- CONTRIBUTING.md: render-stall paragraph: one `RETRY` expected in the retry test, a second means a host stall cost its unstalled attempt (third attempt, story ad72f1); the early ramp miss line and the reasons/target-change record.
+
+Not changed (checked with git diff origin/dev): TRIM_TOLERANCE_PPM, GATE_PAIRS, SETTLE, GATE_DEADLINE (value), FREQUENCY_TOLERANCE_PPM, common::STALL, common::DRIVER_STALL, host_stall, every check of `mix`; nothing under crates/*/src; docs/SPEC.md untouched.
+
+Results on A (single runs, debug): cargo fmt --all --check ok; cargo clippy --workspace --all-targets --locked -- -D warnings ok; cargo test -p lanmixer --test skeleton: 16 passed, 4 ignored; cargo test --workspace --locked: every test binary ok, 0 failed (skeleton 16 passed, 4 ignored); cargo doc --workspace --no-deps with -D warnings: ok.
+
+Unmet / for the orchestrator:
+- Acceptance 8 (CI green on Ubuntu and Windows, `test result: ok. 2 passed` and the first `RETRY` line in the render-stall step) needs the PR's CI run. No local release run of the render-stall tests was done.
+- Note: the skeleton job-level timeout stays 40 min; the step limits now add to 12 + 10 + 16 = 38 min plus build. Only a run where every step hits its worst case would exceed it. Not changed (outside the story); a follow-up could raise the job timeout to 45 if wanted.

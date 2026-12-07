@@ -161,10 +161,10 @@ jobs:
       - name: Build the end-to-end tests
         run: cargo test --release --locked -p lanmixer --test skeleton --no-run
 
-      # Three steps, so that each step's worst case (600 s, 300 s and 600 s
+      # Three steps, so that each step's worst case (600 s, 300 s and 740 s
       # by the watchdogs) fits its timeout (stories 9d54f9, 8e80f2, fc1f21,
-      # a00397). This one fails unless the fourteen tests other than the drift
-      # and the two render-stall tests ran and passed.
+      # a00397, ad72f1). This one fails unless the seventeen tests other than
+      # the drift and the two render-stall tests ran and passed.
       - name: End-to-end tests (release)
         shell: bash
         timeout-minutes: 12
@@ -174,7 +174,7 @@ jobs:
             --skip two_clients_track_opposing_drift \
             --skip two_clients_recover_after_a_render_stall \
             --skip two_clients_retry_after_a_render_stall 2>&1 | tee skeleton.log
-          grep -q "test result: ok. 14 passed; 0 failed; 0 ignored" skeleton.log
+          grep -q "test result: ok. 17 passed; 0 failed; 0 ignored" skeleton.log
 
       # Fails unless the drift test ran and passed.
       - name: End-to-end drift test (release)
@@ -189,10 +189,12 @@ jobs:
       # Fails unless both render-stall tests ran and passed (stories 8e80f2,
       # a00397): the recover test's stalled attempt must open the gate
       # itself; the retry test's first attempt, stalled every 10 s, misses
-      # the gate by design and is retried.
+      # the gate by design and is retried. A second `RETRY` line in the retry
+      # test is a host stall in its unstalled attempt, which then gets one
+      # more attempt (story ad72f1; watchdogs 300 s and 440 s).
       - name: End-to-end render-stall tests (release)
         shell: bash
-        timeout-minutes: 12
+        timeout-minutes: 16
         run: |
           cargo test --release --locked -p lanmixer --test skeleton -- \
             --ignored --exact two_clients_recover_after_a_render_stall \
