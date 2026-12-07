@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T20:12:01Z"
-updated_at: "2026-12-07T20:36:08Z"
+updated_at: "2026-12-07T20:50:01Z"
 ---
 ## Found by
 
@@ -107,3 +107,15 @@ Results on A (single runs, debug): cargo fmt --all --check ok; cargo clippy --wo
 Unmet / for the orchestrator:
 - Acceptance 8 (CI green on Ubuntu and Windows, `test result: ok. 2 passed` and the first `RETRY` line in the render-stall step) needs the PR's CI run. No local release run of the render-stall tests was done.
 - Note: the skeleton job-level timeout stays 40 min; the step limits now add to 12 + 10 + 16 = 38 min plus build. Only a run where every step hits its worst case would exceed it. Not changed (outside the story); a follow-up could raise the job timeout to 45 if wanted.
+
+## [opus-worker] 2026-12-07 20:50 UTC · handoff
+Handoff (opus-worker), Gate 2 round 1 fixes. Merged origin/dev first (conflict only in this story file, add/add: kept the branch's version, which holds Gate 1's requirements).
+
+1 (blocking). New pure predicate `ramp_may_end(stall, injected, elapsed)`: false for an attempt that must miss (`Stalls::must_miss`, the retry test's fixture, which ends by `StallStep::Miss` with its write evidence); false before `len + STALL_END_MARGIN` (2 s + 5 s) after the last injected stall (`gate` now tracks `last_injected`), so a ramp miss never returns while the WAV driver may still be in the injected write; true otherwise and in unstalled attempts. Test `the_ramp_rule_waits_out_injected_stalls`: fixture never (before, inside, long after a stall); single stall yes before it, no at 0 s / 1 s / window - 1 ms after it, yes at the window; unstalled always.
+2. `ramp_miss` doc: "barring a re-buffer", with the reason (an underrun with the setpoint 1 ms or more below the target re-buffers, SPEC §5.5.2, and the new start of Streaming puts the setpoint on the target; the rule does not wait for that, an attempt it ends is a miss retried only with host-stall evidence).
+3. `missed_text`: a miss without evidence now reads `no host stall (<evidence_bounds(false)>)` on attempts 2 and 3 too; the unit test expects it.
+4. The target check of `gate` is the pure `target_step(slots, elapsed, both, may_end, targets, changes)`, called before the pair check. Test `the_target_step_records_changes_and_ends_on_the_failed_runs_ramp` uses samples 31-34 of CI 47906700837 (both clients): sample 31 nothing; sample 32 ends with "slot 0 target 66.23 ms, setpoint 52.00 ms: the ramp needs 284.6 s, 88.0 s are left" and records "slot 0 at 32.0 s 52.00 -> 66.23 ms (burst_ms 42.49)"; with `both` false or `may_end` false no miss and the change still recorded once; both slots' changes recorded in the sample that ends the attempt; a non-streaming slot is skipped and keeps its last target.
+Docs: `gate` doc names `ramp_may_end`; CONTRIBUTING says the ramp miss does not apply to the retry test's stalled attempt nor within 5 s after an injected stall ends.
+CI count: the two new unit tests make the first end-to-end step 19 passed (ci.yml and macos-nightly.yml grep and comment updated). Job timeout 40 min left as is.
+
+Results on A (debug, single runs): cargo fmt --all --check ok; clippy --workspace --all-targets --locked -D warnings ok; cargo test -p lanmixer --test skeleton 18 passed, 4 ignored; cargo doc --workspace --no-deps with -D warnings ok. Acceptance 8 (CI) left unticked.

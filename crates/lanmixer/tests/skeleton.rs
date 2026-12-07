@@ -487,11 +487,18 @@ const RAMP_MIN_MS: f64 = 0.5;
 
 /// The early-miss rule of [`gate`] (story ad72f1): while the setpoint ramps
 /// towards the target (SPEC §5.6.3), the trim is about 50 ppm off the drift,
-/// outside [`TRIM_TOLERANCE_PPM`], so no run of [`GATE_PAIRS`] clean pairs
-/// can end before the ramp does. If a ramp of [`RAMP_MIN_MS`] or more needs
-/// at least the `left` time to the deadline, the gate cannot open any more:
-/// returns the line that ends the attempt as a miss. Slot `id` streams with
-/// a render part of `target_ms` and `setpoint_ms`.
+/// outside [`TRIM_TOLERANCE_PPM`], so, barring a re-buffer, no run of
+/// [`GATE_PAIRS`] clean pairs can end before the ramp does. (An underrun
+/// with the setpoint 1 ms or more below the target re-buffers (SPEC
+/// §5.5.2), and the new start of Streaming puts the setpoint on the target,
+/// which ends the ramp at once; the gate then needs [`SETTLE`] and
+/// [`GATE_PAIRS`] again. The rule does not wait for such an underrun: an
+/// attempt it ends is a miss, retried only with host-stall evidence.) If a
+/// ramp of [`RAMP_MIN_MS`] or more needs at least the `left` time to the
+/// deadline, returns the line that ends the attempt as a miss. Slot `id`
+/// streams with a render part of `target_ms` and `setpoint_ms`. [`gate`]
+/// applies it only
+/// when [`ramp_may_end`] allows.
 fn ramp_miss(id: u16, target_ms: f64, setpoint_ms: f64, left: Duration) -> Option<String> {
     let ramp_ms = (target_ms - setpoint_ms).abs();
     let needs_s = ramp_ms / SETPOINT_RATE_MS_S;
@@ -502,6 +509,69 @@ fn ramp_miss(id: u16, target_ms: f64, setpoint_ms: f64, left: Duration) -> Optio
              needs {needs_s:.1} s, {left_s:.1} s are left; the attempt ends as a miss"
         )
     })
+}
+
+/// May a ramp miss ([`ramp_miss`]) end an attempt stalled as `stall` says
+/// now, `elapsed` into the gate, the last stall injected `injected` into it
+/// (Gate 2 of ad72f1)?
+///
+/// * Never in an attempt that must miss ([`Stalls::must_miss`]): it ends by
+///   [`StallStep::Miss`] with the injected write as its render-side
+///   evidence; an earlier end on a host stall would lose that evidence.
+/// * Not before [`Stalls::len`] plus [`STALL_END_MARGIN`] after an injected
+///   stall: the WAV driver may still be blocked in the injected write, and
+///   the attempt must not read its record or stop the clients then (the
+///   reason for [`stall_fits`]).
+/// * Otherwise, and in an unstalled attempt, yes.
+fn ramp_may_end(stall: Option<&Stalls>, injected: Option<Duration>, elapsed: Duration) -> bool {
+    match stall {
+        Some(st) if st.must_miss() => false,
+        Some(st) => injected.is_none_or(|at| elapsed >= at + st.len + STALL_END_MARGIN),
+        None => true,
+    }
+}
+
+/// One sample's target check of [`gate`], before its pair check: records
+/// each change of a streaming slot's `target_ms` since the last sample in
+/// which that slot streamed in the same generation (`targets`, per slot)
+/// into `changes`, for both slots, then returns the [`ramp_miss`] line of
+/// the first slot whose ramp outlasts the deadline, if both slots have
+/// streamed (`both`) and the rule may end the attempt (`may_end`,
+/// [`ramp_may_end`]). `slots` are the two slots of the sample, `elapsed`
+/// how long after the gate began it was read.
+fn target_step(
+    slots: [Option<&SlotTelemetrySnapshot>; 2],
+    elapsed: Duration,
+    both: bool,
+    may_end: bool,
+    targets: &mut [Option<(u32, f64)>; 2],
+    changes: &mut Vec<TargetChange>,
+) -> Option<String> {
+    let mut ramp = None;
+    for ((id, t), last) in (0..2u16).zip(slots).zip(targets) {
+        let Some(t) = t.filter(|t| is_streaming(t)) else {
+            continue;
+        };
+        let Some(r) = t.render else { continue };
+        if let Some((generation, from_ms)) = *last
+            && generation == t.generation
+            && from_ms != r.target_ms
+        {
+            changes.push(TargetChange {
+                slot: id,
+                at: elapsed,
+                from_ms,
+                to_ms: r.target_ms,
+                burst_ms: r.burst_ms,
+            });
+        }
+        *last = Some((t.generation, r.target_ms));
+        if both && may_end && ramp.is_none() {
+            let left = GATE_DEADLINE.saturating_sub(elapsed);
+            ramp = ramp_miss(id, r.target_ms, r.setpoint_ms, left);
+        }
+    }
+    ramp
 }
 
 /// A change of a slot's `target_ms` between two samples in which it streams.
@@ -569,8 +639,9 @@ impl std::fmt::Display for Shut {
 /// once [`Stalls::gate_within`] has passed since the first injected stall,
 /// as soon as a repeated stall ([`Stalls::every`]) no longer fits before
 /// the deadline ([`stall_fits`]), or as soon as a setpoint ramp can no
-/// longer end before the deadline ([`ramp_miss`]). `shut` receives why the
-/// gate was shut ([`Shut`]).
+/// longer end before the deadline ([`ramp_miss`]; not in an attempt that
+/// must miss, nor while an injected stall may still block the WAV driver,
+/// [`ramp_may_end`]). `shut` receives why the gate was shut ([`Shut`]).
 /// `drift` is each slot's client drift in ppm. With `stall`, the WAV sink at
 /// that path stalls as [`Stalls`] says; `injected` receives the at_ns of the
 /// sample at which the first stall was injected.
@@ -592,6 +663,8 @@ fn gate(
     let mut both: Option<u64> = None;
     // When the next stall is due.
     let mut next: Option<u64> = None;
+    // How long after the gate began the last stall was injected.
+    let mut last_injected: Option<Duration> = None;
     let started = Instant::now();
     let passed = samples.until(GATE_DEADLINE, |s| {
         if both.is_none() && (0..2u16).all(|id| s.slot(id).is_some_and(is_streaming)) {
@@ -605,6 +678,7 @@ fn gate(
             if step == StallStep::Inject {
                 assert!(inject_wav_sink_stall(wav, st.len), "no WAV sink at {wav:?}");
                 injected.get_or_insert(s.at_ns);
+                last_injected = Some(started.elapsed());
                 eprintln!(
                     "inject: the WAV driver stalls for {:?}, {:.1} s after both slots streamed",
                     st.len,
@@ -645,33 +719,16 @@ fn gate(
             eprintln!("gate: not open {w:?} after the injected stall");
             return Some(false);
         }
-        // Both slots' target changes are recorded before a ramp ends the
-        // attempt.
-        let mut ramp = None;
-        for (id, last) in (0..2u16).zip(&mut targets) {
-            let Some(t) = s.slot(id).filter(|t| is_streaming(t)) else {
-                continue;
-            };
-            let Some(r) = t.render else { continue };
-            if let Some((generation, from_ms)) = *last
-                && generation == t.generation
-                && from_ms != r.target_ms
-            {
-                shut.changes.push(TargetChange {
-                    slot: id,
-                    at: started.elapsed(),
-                    from_ms,
-                    to_ms: r.target_ms,
-                    burst_ms: r.burst_ms,
-                });
-            }
-            *last = Some((t.generation, r.target_ms));
-            let left = GATE_DEADLINE.saturating_sub(started.elapsed());
-            if both.is_some() && ramp.is_none() {
-                ramp = ramp_miss(id, r.target_ms, r.setpoint_ms, left);
-            }
-        }
-        if let Some(line) = ramp {
+        let elapsed = started.elapsed();
+        let may_end = ramp_may_end(stall.as_ref().map(|(_, st)| st), last_injected, elapsed);
+        if let Some(line) = target_step(
+            [s.slot(0), s.slot(1)],
+            elapsed,
+            both.is_some(),
+            may_end,
+            &mut targets,
+            &mut shut.changes,
+        ) {
             eprintln!("{line}");
             return Some(false);
         }
@@ -1049,7 +1106,10 @@ fn missed_text<'m>(misses: impl Iterator<Item = &'m Miss>) -> String {
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            let ev = m.evidence.as_deref().unwrap_or("no host stall");
+            let ev = m
+                .evidence
+                .clone()
+                .unwrap_or_else(|| format!("no host stall ({})", evidence_bounds(false)));
             if i + 1 == misses.len() {
                 format!("after {:?} ({ev}; {})", m.took, m.record)
             } else {
@@ -2587,7 +2647,9 @@ fn the_retry_tests_unstalled_attempt_has_its_own_host_stall_retry() {
         [
             first.clone(),
             Next::Fail(format!(
-                "gate missed twice: after 80s ({RENDER}), then after 120s (no host stall; record 120)"
+                "gate missed twice: after 80s ({RENDER}), then after 120s (no host stall ({}); \
+                 record 120)",
+                evidence_bounds(false)
             ))
         ]
     );
@@ -2694,4 +2756,158 @@ fn a_miss_records_the_gate_reasons_and_target_changes() {
         "gate reasons: trim off the drift 90, trim slew 10, not settled 9, target_ms 1; \
          target changes: slot 0 at 31.4 s 52.00 -> 66.23 ms (burst_ms 42.49)"
     );
+}
+
+/// The ramp rule never ends an attempt that must miss, nor one whose
+/// injected stall may still block the WAV driver (Gate 2 of ad72f1).
+#[test]
+fn the_ramp_rule_waits_out_injected_stalls() {
+    let s = Duration::from_secs;
+    // Fixture attempt: never, before, during or long after a stall.
+    for (injected, elapsed) in [(None, s(10)), (Some(s(15)), s(16)), (Some(s(15)), s(100))] {
+        assert!(!ramp_may_end(Some(&REPEATED_STALLS), injected, elapsed));
+    }
+    // Single stall: yes before it, no inside len + STALL_END_MARGIN after
+    // it, yes from then on.
+    let window = INJECTED_STALL + STALL_END_MARGIN;
+    assert!(ramp_may_end(Some(&ONE_STALL), None, s(10)));
+    assert!(!ramp_may_end(Some(&ONE_STALL), Some(s(15)), s(15)));
+    assert!(!ramp_may_end(Some(&ONE_STALL), Some(s(15)), s(16)));
+    assert!(!ramp_may_end(
+        Some(&ONE_STALL),
+        Some(s(15)),
+        s(15) + window - Duration::from_millis(1)
+    ));
+    assert!(ramp_may_end(Some(&ONE_STALL), Some(s(15)), s(15) + window));
+    // Unstalled attempt: always.
+    assert!(ramp_may_end(None, None, s(1)));
+}
+
+/// A streaming slot of generation 1 with the given gauges.
+fn streaming_slot(target_ms: f64, setpoint_ms: f64, burst_ms: f64) -> SlotTelemetrySnapshot {
+    SlotTelemetrySnapshot {
+        slot_state: SlotState::Active,
+        generation: 1,
+        ingest: None,
+        render: Some(RenderSample {
+            state: Some(StreamState::Streaming),
+            target_ms,
+            setpoint_ms,
+            burst_ms,
+            ..RenderSample::default()
+        }),
+        meters: None,
+    }
+}
+
+/// The wiring of the target check in [`gate`], with samples 31 to 34 of
+/// the failed run's unstalled attempt (CI 47906700837; client 0 | client 1).
+#[test]
+fn the_target_step_records_changes_and_ends_on_the_failed_runs_ramp() {
+    let s = Duration::from_secs;
+    let samples = [
+        (31, [(52.00, 52.00, 10.94), (52.02, 52.02, 10.91)]),
+        (32, [(66.23, 52.00, 42.49), (52.02, 52.02, 36.69)]),
+        (33, [(66.23, 52.05, 48.72), (52.02, 52.02, 36.69)]),
+        (34, [(66.23, 52.10, 48.72), (52.02, 52.02, 36.69)]),
+    ];
+    let slots = |g: [(f64, f64, f64); 2]| g.map(|(t, p, b)| streaming_slot(t, p, b));
+    let line = "gate: slot 0 target 66.23 ms, setpoint 52.00 ms: the ramp needs 284.6 s, \
+                88.0 s are left; the attempt ends as a miss";
+
+    // Unstalled attempt: sample 32 ends it, and its target change is
+    // recorded.
+    let mut targets = [None; 2];
+    let mut changes = Vec::new();
+    let mut ends = Vec::new();
+    for (at, g) in samples {
+        let [a, b] = slots(g);
+        ends.push(target_step(
+            [Some(&a), Some(&b)],
+            s(at),
+            true,
+            true,
+            &mut targets,
+            &mut changes,
+        ));
+    }
+    assert_eq!(ends[0], None);
+    assert_eq!(ends[1].as_deref(), Some(line));
+    let shut = Shut {
+        changes,
+        ..Shut::default()
+    };
+    assert_eq!(
+        shut.to_string(),
+        "gate reasons: none; target changes: slot 0 at 32.0 s 52.00 -> 66.23 ms (burst_ms 42.49)"
+    );
+
+    // Before both slots stream, or when the rule may not end the attempt:
+    // no miss, the change is still recorded once.
+    for (both, may_end) in [(false, true), (true, false)] {
+        let mut targets = [None; 2];
+        let mut changes = Vec::new();
+        for (at, g) in samples {
+            let [a, b] = slots(g);
+            let end = target_step(
+                [Some(&a), Some(&b)],
+                s(at),
+                both,
+                may_end,
+                &mut targets,
+                &mut changes,
+            );
+            assert_eq!(end, None);
+        }
+        assert_eq!(changes.len(), 1);
+    }
+
+    // Both slots' changes in the sample that ends the attempt are recorded.
+    let mut targets = [None; 2];
+    let mut changes = Vec::new();
+    let [a, b] = slots(samples[0].1);
+    target_step(
+        [Some(&a), Some(&b)],
+        s(31),
+        true,
+        true,
+        &mut targets,
+        &mut changes,
+    );
+    let (a, b) = (
+        streaming_slot(66.23, 52.0, 42.49),
+        streaming_slot(64.0, 52.02, 40.0),
+    );
+    let end = target_step(
+        [Some(&a), Some(&b)],
+        s(32),
+        true,
+        true,
+        &mut targets,
+        &mut changes,
+    );
+    assert_eq!(end.as_deref(), Some(line));
+    assert_eq!(changes.iter().map(|c| c.slot).collect::<Vec<_>>(), [0, 1]);
+
+    // A slot that does not stream is skipped and keeps its last target.
+    let mut idle = streaming_slot(66.23, 52.0, 42.49);
+    idle.render = idle.render.map(|r| RenderSample {
+        state: Some(StreamState::Concealing),
+        ..r
+    });
+    let mut targets = [Some((1, 52.0)), None];
+    let mut changes = Vec::new();
+    assert_eq!(
+        target_step(
+            [Some(&idle), None],
+            s(40),
+            true,
+            true,
+            &mut targets,
+            &mut changes
+        ),
+        None
+    );
+    assert!(changes.is_empty());
+    assert_eq!(targets, [Some((1, 52.0)), None]);
 }
