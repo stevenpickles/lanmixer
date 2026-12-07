@@ -1,11 +1,12 @@
 ---
 title: "Shutdown device stop (WAV sink stop) takes 1.1 s at times: split driver join from finalize"
-status: "ready"
-rank: 700
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-07T13:55:28Z"
-updated_at: "2026-12-07T14:52:32Z"
+updated_at: "2026-12-07T14:55:14Z"
 ---
 ## Requirements
 
