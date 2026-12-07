@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #115 Gate 2 findings (shutdown fail-open, on_clock test, credited residual, event count)"
-status: "review"
-rank: 10
+status: "done"
+rank: 170
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["d2a788"]
 assignee: "agent"
 created_at: "2026-12-07T06:51:25Z"
-updated_at: "2026-12-07T08:59:21Z"
+updated_at: "2026-12-07T09:07:16Z"
 ---
 ## Requirements
 
@@ -38,7 +38,7 @@ Runs: machine A only, agent-run, no human step, no machine C. The two test binar
 - [x] `stalls_line_carries_the_tone_counts` passes, and a passing `cargo test --locked -p lanmixer --test server_runtime` shows one `STALLS tone:` line ending in `N stall events, N gaps, N underruns` (line pasted in the handoff); the `STALLS` lines of `skeleton` are unchanged
 - [x] `skeleton.rs` counter deltas use `wrapping_sub`; no plain `-` between two published counter samples is left in `crates/lanmixer/tests` (grep result in the handoff)
 - [x] The diff touches only `crates/lanmixer/tests/` and `.skald/`; no timing constant changed
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green
 
 ## [agent] 2026-12-07 07:05 UTC
 From Gate 2 of PR #116 (9a5119): `crates/lanmixer/tests/skeleton.rs` about lines 980-982 computes deltas of published counters with plain `-`; SPEC §5.12 says differences use wrapping subtraction. Switch to `wrapping_sub` in this story, since it touches the same test code.
@@ -68,3 +68,8 @@ Results on A: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace a
 Gate 2 (Fable, fresh reviewer), PR #122: APPROVE on the diff, no blocking findings. No rule is looser than on dev: each credit is at most the old one, a record without a start is now an error, and no timing constant changed. The new tests fail on the bugs they name (checked by reading). Nothing outside `crates/lanmixer/tests` greps `STALLS`; the suffix keeps `STALLS tone:` prefix matches working, and the skeleton callers' lines are unchanged. Local: fmt clean; debug server_runtime 27 passed. Findings fixed by the orchestrator: (1) a lost `\` continuation in the "no start" message (literal run of spaces); (2) the comments now say only an attempt that reaches the gap checks prints a STALLS line; (3) `shutdown_verdict_uses_the_record_clock` now pins the partial credit (1260 ms fails with "limit 1.252s"). Not acted on: (4) the printed word "underruns" counts breaks (underruns plus rebuffers), as the field doc says.
 
 CI on the first push (run 47784957975): `check (ubuntu-latest)` failed on `raw_socket_session_writes_the_tone_to_the_wav`, shutdown 1.107 s with no overshoot of 10 ms or more (worst 68 µs). Not caused by this PR (with no overshoot the limit is 1 s on dev too); recorded on 495628.
+
+## [agent] 2026-12-07 09:07 UTC
+Item 8: CI run 47785474740 on 1b6daac green on all 10 checks. STALLS tone lines:
+check (ubuntu-latest): STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 4.6 ms; sender 0 >= 10ms, 0 >= 20ms, worst 5.8 ms; WAV driver worst wake 6.2 ms, worst write 0.1 ms; 0 stall events, 0 gaps, 0 underruns
+check (windows-latest): STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 0.8 ms; sender 0 >= 10ms, 0 >= 20ms, worst 0.7 ms; WAV driver worst wake 1.0 ms, worst write 81.0 ms; 0 stall events, 0 gaps, 0 underruns
