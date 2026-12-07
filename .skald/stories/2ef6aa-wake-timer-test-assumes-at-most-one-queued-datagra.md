@@ -1,11 +1,12 @@
 ---
 title: "Wake-timer test assumes at most one queued datagram; small 495628 nits"
-status: "ready"
-rank: 710
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T14:53:17Z"
+updated_at: "2026-12-07T14:55:31Z"
 ---
 ## Requirements
 
