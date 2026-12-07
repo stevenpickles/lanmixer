@@ -48,7 +48,8 @@ pub fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<
 /// it: an overshoot of this much or more is a discrete stall, not the
 /// per-sleep delay of a loaded host (10 to 15 ms on an all-core-loaded
 /// Windows host, story 326842). It is the monitor's kind of evidence for
-/// the one retry of a missed gate (the rule of 9e8f77; [`host_stall`]), the
+/// the one retry of a miss (the rule of 9e8f77, and of afbe54 for an ingest
+/// overrun; [`host_stall`]), the
 /// only overshoots that the shutdown allowance credits ([`shutdown_limit`]),
 /// and the size of the stall events that the tone test's gap count allows
 /// for ([`stall_events`]). The tone sender and the WAV driver have their own
@@ -608,7 +609,7 @@ pub fn print_stalls(
 }
 
 /// The bounds of the retry evidence ([`host_stall_or_sender`]), for the
-/// message of a missed gate without it.
+/// message of a miss (a missed gate or an ingest overrun) without it.
 pub fn evidence_bounds(sender: bool) -> String {
     let sender = if sender {
         format!(", a tone sender pause of {SENDER_STALL:?}")

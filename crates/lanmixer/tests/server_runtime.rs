@@ -7,7 +7,8 @@
 //! test itself measured one: the 2 ms sleep monitor ([`monitor_stalls`],
 //! and the one that runs during each shutdown, [`common::check_shutdown`]),
 //! the tone sender's record of its own pauses ([`send_tone_with`]), and,
-//! for the single retry of a missed gate only, the WAV driver's record of
+//! for the single retry of a miss only (a missed gate or an ingest
+//! overrun, story afbe54), the WAV driver's record of
 //! its own sleeps and file writes ([`common::host_stall`]). With none of
 //! them showing a stall, every limit is the unloaded one. A host that
 //! starves the server's own threads without any of these records showing
@@ -752,7 +753,7 @@ impl ToneMiss {
 /// not counted. The WAV driver's
 /// record is not a cause of a gap (a late driver fires its overdue blocks
 /// back to back, which leaves no silence): it is used only as evidence for
-/// the retry of a missed gate.
+/// the retry of a miss (a missed gate or an ingest overrun).
 fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
     let start_ns = monotonic_ns();
     let (h, wav) = start(name, 1);
@@ -1063,6 +1064,12 @@ fn inject_and_wait(
         panic!("no sample streaming with a fill within {LIMIT:?} of a {stall:?} stall")
     });
     let _ = writeln!(std::io::stderr(), "INJECT {stall:?}: {outcome}");
+    // The stall was applied: the driver's record has a file write of it.
+    let write = wav_sink_delays(wav).map(|d| d.output.duration);
+    assert!(
+        write.is_some_and(|w| w >= stall),
+        "the injected {stall:?} stall is not in the WAV driver record: {write:?}"
+    );
 }
 
 /// Story afbe54 (R3): a WAV driver stall longer than the slot ring (1.2 s,

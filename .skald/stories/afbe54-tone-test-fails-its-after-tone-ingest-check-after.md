@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T12:34:29Z"
-updated_at: "2026-12-07T19:53:45Z"
+updated_at: "2026-12-07T20:02:11Z"
 ---
 ## Requirements
 
@@ -134,3 +134,16 @@ On A: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D w
 ## Unmet
 * Acceptance item 7: CI has not run (not pushed), so item 7 stays open.
 * The 30 s budget for each injection test is measured (5.7 s and 3.7 s on idle A), not asserted, to keep CI from flaking.
+
+## [fable] 2026-12-07 20:02 UTC · review
+Gate 2 (Fable), PR #135 at 6c533cb: APPROVE, no blocking findings, conditional on CI.
+
+Checked: test-only diff (two test files and story files); no bound, constant, RT code or `unsafe` changed. `ingest_verdict` matches R1; `tone_session` applies the same `host_stall_or_sender` evidence as a missed gate; the overrun path still runs the slot, render, protocol, goodbye, reuse and shutdown checks and skips only the WAV checks; one retry in all; R2 rows all present; R3 asserts as stated. The injected stall is per device, so it cannot stall other tests' sinks. Local run: the three new tests pass (1500 ms: overrun 312, lost 312, timeline_reset 1, gap [500], 5.36 s; 300 ms clean, 3.36 s). Every figure in the story matches the repro, idle and loaded logs (loaded 59/60 rc 0, 0 RETRY, 60 OVERRUN lines all from inject_1500, overrun 306-333 with lost equal; run 31 as described).
+
+Non-blocking findings, and what was done:
+1. Docs still said "missed gate only" for the WAV driver evidence (server_runtime.rs module doc and `tone_session` doc; common/mod.rs `evidence_bounds` and `STALL`). Fixed by the orchestrator: "a miss (a missed gate or an ingest overrun)".
+2. The 300 ms test could pass if the stall were never applied. Fixed by the orchestrator: `inject_and_wait` now asserts that the WAV driver record has a file write of at least the injected stall (the three new tests pass with it).
+3. The "idle" batch began with the host at 29 % CPU (`idle/summary.txt`); the 20/20 result stands, since extra load only makes it harder.
+4. `OVERRUN inject_1500` lines now appear in every run. Fixed by the orchestrator: CONTRIBUTING.md says that line is expected and an `OVERRUN tone` line means a host stall cost an attempt.
+5. R3's 30 s budget is measured (5.4 s and 3.4 s; at most 7.0 s loaded), not asserted, to avoid CI flakes. Accepted.
+6. Run 31's eight slow device stops coincided with a live injected 1.5 s stall in another test. The per-device mechanism and the tone test's own un-injected 333.5 ms write point to a host file-I/O episode, but one run cannot exclude a link through the catch-up of about 150 back-to-back writes after the stall. Noted on be2d1b.

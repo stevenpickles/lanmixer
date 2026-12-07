@@ -5,7 +5,7 @@ rank: 730
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734"]
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-07T19:54:50Z"
+updated_at: "2026-12-07T20:02:11Z"
 ---
 ## Requirements
 
@@ -42,3 +42,6 @@ Other failure in the batch, not fixed: run 189 `raw_socket_session_writes_the_to
 
 ## [orchestrator] 2026-12-07 19:54 UTC · decision
 New evidence (2026-12-07): the 1 s event recurred in afbe54's loaded batch (run 31 of 60 whole-`server_runtime` runs, 32 busy loops, debug, commit 7f02a84 on base fedb614, which predates 11a734's merge, so the log has no device-stop detail). One host episode failed 8 shutdowns at once, running in parallel test threads: device stop 1.48, 1.71, 2.33, 2.41, 2.42, 2.47, 2.49 and 2.49 s; every other phase took a few ms; the monitor's worst overshoot was 10 to 20 ms (credited at most 20.3 ms). In the same run the tone test's WAV driver had a worst file write of 333.5 ms, and `a_session_survives_device_loss_and_reopen` failed to reopen within 5 s (filed as 3148b6). Several sinks stuck at the same time with the CPU monitor nearly clean points to a host-wide file I/O stall (finalize flush or `sync_all`), not to the driver threads; this is a reading of the pattern, not a measurement. The rate is about 1 in 60 to 1 in 300 loaded runs (none in 11a734's 250). Next step for the Gate 1 of this story: a loaded batch at a dev head that has 11a734's record, run until the event recurs, so the record names the step.
+
+## [orchestrator] 2026-12-07 20:02 UTC · decision
+Caveat from afbe54's Gate 2 (Fable): in run 31 an injected 1.5 s WAV stall (test `an_injected_render_stall_overruns_the_ring_and_is_a_miss`, about 150 back-to-back catch-up writes after it) was live in the same run. The pattern points to a host file-I/O episode, but one run cannot exclude a link. Later batches should record whether a slow device stop occurs with no injection test running (for example, run with `--skip an_injected` in half of the runs).
