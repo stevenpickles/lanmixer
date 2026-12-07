@@ -43,16 +43,18 @@
 //!   save: one warning, a retry every 10 s, never fatal. Nothing removes a
 //!   directory and nothing retries in a loop. On Windows `remove_file`
 //!   deletes a file symbolic link itself, not its target. A link put back
-//!   between the removal and the open makes the exclusive create fail:
-//!   measured on the `windows-latest` CI runner (PR #108), a plain
-//!   `CREATE_NEW` open of a dangling file symbolic link already fails with
-//!   `AlreadyExists` (OS error 80) and creates no target. The open also
-//!   carries `FILE_FLAG_OPEN_REPARSE_POINT`, which opens a link as itself,
-//!   as a second guard. The Windows-only test
-//!   `open_tmp_does_not_follow_a_file_symlink` plants a dangling file
-//!   symbolic link and asserts that `open_tmp` fails with `AlreadyExists`
-//!   and creates no target, and (control) that a plain `create_new` open
-//!   of another dangling link does the same. Creating a file symbolic link
+//!   between the removal and the open makes the exclusive create fail: on
+//!   Windows Rust's `create_new` itself adds `FILE_FLAG_OPEN_REPARSE_POINT`
+//!   (std, checked at the pinned 1.100.1), and `open_tmp` also sets it
+//!   explicitly so the protection does not depend on that std detail.
+//!   Measured on the `windows-latest` CI runner (PR #108), that open of a
+//!   dangling file symbolic link fails with `AlreadyExists` (OS error 80)
+//!   and creates no target. `CREATE_NEW` without the flag was not measured.
+//!   The Windows-only test `open_tmp_does_not_follow_a_file_symlink` plants
+//!   a dangling file symbolic link and asserts that `open_tmp` fails with
+//!   `AlreadyExists` and creates no target, and that std's `create_new`
+//!   without the explicit flag still refuses another dangling link by
+//!   itself. Creating a file symbolic link
 //!   needs a privilege: the test prints a `SKIPPED` line without it,
 //!   panics without it when `GITHUB_ACTIONS` is set, and the
 //!   `check (windows-latest)` CI step requires that it ran.
@@ -256,10 +258,11 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// Creates the temporary file exclusively: fails with `AlreadyExists` on
 /// any existing name, a link included, and never opens a link's target.
-/// On Unix the new file gets mode 0600 from the open. On Windows
-/// `CREATE_NEW` already fails on a dangling file symbolic link (measured on
-/// CI; the control in `open_tmp_does_not_follow_a_file_symlink`), and the
-/// open also carries `FILE_FLAG_OPEN_REPARSE_POINT` as a second guard.
+/// On Unix the new file gets mode 0600 from the open. On Windows the open
+/// carries `FILE_FLAG_OPEN_REPARSE_POINT` (std's `create_new` adds it too;
+/// setting it here keeps the protection if std ever stops), so a dangling
+/// file symbolic link at the name fails the create with `AlreadyExists`
+/// (measured on CI by `open_tmp_does_not_follow_a_file_symlink`).
 fn open_tmp(tmp: &Path) -> std::io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -718,11 +721,11 @@ mod tests {
             "the link is gone"
         );
 
-        // Control: without the flag, `CREATE_NEW` also refuses a dangling
-        // file symbolic link (measured on the windows-latest runner, PR
-        // #108: OS error 80) and creates no target. The flag is a second
-        // guard; if this control ever starts to succeed, the flag is the
-        // only one.
+        // std check, not a no-flag control: Rust's `create_new` adds
+        // `FILE_FLAG_OPEN_REPARSE_POINT` itself on Windows (1.100.1), so
+        // this open refuses the link too (OS error 80 on the windows-latest
+        // runner). If it ever succeeds, std stopped setting the flag and
+        // `open_tmp`'s explicit flag is the only guard.
         let control_link = d.join("control-link");
         let control_target = d.join("control-target");
         assert!(link(&control_target, &control_link));
@@ -733,7 +736,7 @@ mod tests {
         eprintln!("control: plain create_new on a dangling link: {plain:?}");
         assert!(
             matches!(&plain, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
-            "the plain open no longer refuses the link: {plain:?}"
+            "std's create_new no longer refuses the link: {plain:?}"
         );
         assert!(
             !control_target.exists(),

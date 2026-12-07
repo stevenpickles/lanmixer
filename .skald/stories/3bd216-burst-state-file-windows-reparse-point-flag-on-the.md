@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "security", "triage"
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T01:29:22Z"
-updated_at: "2026-12-07T02:05:19Z"
+updated_at: "2026-12-07T02:13:18Z"
 ---
 ## Requirements
 
@@ -135,3 +135,6 @@ Unticked: 5 and 9 (CI part is the orchestrator's). Release-mode tests not needed
 
 ## [claude] 2026-12-07 02:05 UTC · decision
 Item 5 (orchestrator, 2026-12-07): first CI run on PR #108 (run 47732394927, `check (windows-latest)`) ran `open_tmp_does_not_follow_a_file_symlink` with the symlink privilege. `open_tmp` (with `FILE_FLAG_OPEN_REPARSE_POINT`) refused the link as asserted. The control printed `control: plain create_new on a dangling link: Err(Os { code: 80, kind: AlreadyExists, message: "The file exists." })`: a plain `CREATE_NEW` also refuses a dangling file symlink and creates no target. So the PR #107 Gate 2 finding 1 concern did not hold on the runner, and 2d474c's code was already safe there. The test failed only on the control's expectation. The orchestrator flipped the control assertion (plain open must fail with `AlreadyExists` and create no target) and reworded the module comment, the `open_tmp` doc and SPEC §5.6.5 Save to the measured result. The flag is kept as a second guard (decision: harmless, no `unsafe`, and it covers a future Windows behaviour change, which the control would flag).
+
+## [claude] 2026-12-07 02:13 UTC · decision
+Correction to the orchestrator's 02:05 UTC note (from the PR #108 Gate 2, round 1, CHANGES REQUIRED): the "control" was not a no-flag control. Rust std's Windows `create_new` ORs `FILE_FLAG_OPEN_REPARSE_POINT` into every open (`library/std/src/sys/fs/windows.rs`, pinned rustc 1.100.1), so the control and `open_tmp` made the same `CreateFileW` call. What CI measured: `CREATE_NEW` with that flag refuses a dangling file symlink (OS error 80) and creates no target. Win32 `CREATE_NEW` without the flag was never exercised, so "the PR #107 Gate 2 concern did not hold" is unproven; the accurate conclusion is that 2d474c's code was already safe because std sets the flag. Fixed in the PR: the module comment, the `open_tmp` doc and SPEC §5.6.5 Save now say std adds the flag, `open_tmp` sets it explicitly so the protection does not depend on std, what was measured, and that no-flag `CREATE_NEW` was not measured. The control is relabelled a std check (it fails if std stops setting the flag). Also: the CI step's SKIPPED grep is no longer anchored at line start (Gate 2 finding 2), and two badly wrapped SPEC lines are reflowed (finding 3).
