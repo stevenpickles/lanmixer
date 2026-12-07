@@ -35,6 +35,7 @@ pub fn control_table(all: &[(Drift, Vec<ControlResult>)], out: &mut String) {
         "pass",
         "timing = clock_sim",
         "max |d delta| ppm",
+        "level step",
     ]);
     for (d, rs) in all {
         for ((c, b), v) in by_cell(rs, |r| &r.run) {
@@ -47,6 +48,7 @@ pub fn control_table(all: &[(Drift, Vec<ControlResult>)], out: &mut String) {
                 format!("{pass}/{}", v.len()),
                 format!("{eq}/{}", v.len()),
                 f(max_of(&v, |r| r.d_delta_ppm), 4),
+                f(max_of(&v, |r| f64::from(r.level_step)), 0),
             ]);
         }
     }
@@ -57,7 +59,15 @@ pub fn control_table(all: &[(Drift, Vec<ControlResult>)], out: &mut String) {
 pub fn impair_table(kind: Impair, all: &[(Drift, Vec<ImpairResult>)], out: &mut String) {
     let _ = writeln!(out, "\n## {}\n", kind.name());
     let loss = kind != Impair::Inject;
-    let mut head = vec!["scenario", "C", "B", "pass", "TH-9 max", "|out|/ceil"];
+    let mut head = vec![
+        "scenario",
+        "C",
+        "B",
+        "pass",
+        "TH-9 max",
+        "|out|/ceil",
+        "level step",
+    ];
     if loss {
         head.extend([
             "TH-14 step-DC/F",
@@ -65,6 +75,7 @@ pub fn impair_table(kind: Impair, all: &[(Drift, Vec<ImpairResult>)], out: &mut 
             "straddled",
             "gap peak",
             "zeroed peak/DC",
+            "zeroed/(DC lvl/F)",
             "str. peak",
             "losses",
             "UR min-max",
@@ -96,6 +107,7 @@ pub fn impair_table(kind: Impair, all: &[(Drift, Vec<ImpairResult>)], out: &mut 
                 format!("{pass}/{}", v.len()),
                 f(max_of(&v, |r| r.m.th9_ratio), 3),
                 f(max_of(&v, |r| r.m.peak_over_ceiling), 4),
+                f(max_of(&v, |r| f64::from(r.m.level_step)), 0),
             ];
             if loss {
                 let ur_min = v.iter().map(|r| r.m.underruns).min().unwrap_or(0);
@@ -130,6 +142,7 @@ pub fn impair_table(kind: Impair, all: &[(Drift, Vec<ImpairResult>)], out: &mut 
                         max_of(&v, |r| r.m.zero_peak / f64::from(crate::checks::DC)),
                         4,
                     ),
+                    f(max_of(&v, |r| r.m.zero_ratio), 4),
                     f(max_of(&v, |r| r.m.straddled_peak), 4),
                     format!("{losses_min}-{losses_max}"),
                     format!("{ur_min}-{ur_max}"),
@@ -191,6 +204,7 @@ pub fn tone_table(rs: &[ToneResult], out: &mut String) {
         "GR dB",
         "delta p-p ppm",
         "rho = clock_sim",
+        "level step",
     ]);
     for r in rs {
         t.row(vec![
@@ -205,6 +219,7 @@ pub fn tone_table(rs: &[ToneResult], out: &mut String) {
             f(f64::from(r.gr_window), 2),
             f(r.delta_pp_ppm, 3),
             if r.rho_equal { "yes" } else { "NO" }.into(),
+            r.level_step.to_string(),
         ]);
     }
     t.render(out);

@@ -30,6 +30,7 @@ use lanmixer_dsp::slot::SlotTable;
 use lanmixer_protocol::packet::{decode, encode};
 use lanmixer_testkit::no_alloc::assert_no_alloc;
 
+use crate::checks::OVERSHOOT;
 use crate::rng::{Rng, hash_str};
 use crate::sim::{self, Blk, CHANNELS, Config, FS_OUT, MAX_DGRAM, PEER, POLL_NS, SESSION, Timing};
 
@@ -142,6 +143,15 @@ pub struct Th14 {
     /// Largest `|v|` over rendered frames whose window straddles other
     /// zeroed input (history below an ASRC reset, or past `zero_from`).
     pub zero_peak: f64,
+    /// Largest `|v| − DC·(level/F)·(1 + OVERSHOOT)` over rendered frames
+    /// whose window touches zeroed history, with `level` the applied
+    /// concealment level of the same frame (`Mixer::last_levels`): the
+    /// kernel's step overshoot scaled by the level, so a frame early in a
+    /// fade is bounded by its own level (0af2c8). At least 0.
+    pub zero_excess: f64,
+    /// Largest `|v| / (DC·level/F)` over those frames with `level ≥ 10`
+    /// (as `render_continuity::th14_dc`): the margin to `1 + OVERSHOOT`.
+    pub zero_ratio: f64,
     /// Fade length `F` of the last block.
     pub fade_len: u32,
 }
@@ -277,6 +287,10 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
     assert!(old.is_none());
 
     let th14_on = matches!(pc.signal, Signal::Dc(_)) && pc.impair != Impair::Inject;
+    let dc = match pc.signal {
+        Signal::Dc(v) => f64::from(v),
+        Signal::Tones { .. } => 1.0,
+    };
 
     let mut pt = PipeTrace {
         tr: sim::Trace {
@@ -545,12 +559,17 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         if th14_on {
             pt.th14.fade_len = rep.fade_len;
             let h = u64::from(rep.h);
+            let fl = f64::from(rep.fade_len);
+            // The levels of this block's frames: `out[2k]` is frame `k`
+            // (the strip, bus and limiter add no delay).
+            let levels = mixer.last_levels();
             for k in 0..b {
                 let v = f64::from(out[2 * k]);
+                let level = levels.get(k).copied().unwrap_or(0);
                 let rendered = k < rep.render_frames as usize && !rep.fault;
                 let (in_gap, in_zero) = if rendered {
-                    let fl = (rep.phi + rep.rho * k as f64).floor() as u64 + rep.r;
-                    let (lo, hi) = (fl.saturating_add(1).saturating_sub(h), fl + h);
+                    let pos = (rep.phi + rep.rho * k as f64).floor() as u64 + rep.r;
+                    let (lo, hi) = (pos.saturating_add(1).saturating_sub(h), pos + h);
                     (
                         overlaps(&lost_ranges, lo, hi),
                         lo < zero_below || rep.zero_from.is_some_and(|z| hi >= z),
@@ -562,6 +581,14 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
                     pt.th14.gap_peak = pt.th14.gap_peak.max(v.abs());
                 } else if in_zero {
                     pt.th14.zero_peak = pt.th14.zero_peak.max(v.abs());
+                }
+                if in_zero {
+                    let g = dc * f64::from(level) / fl;
+                    let excess = v.abs() - g * (1.0 + OVERSHOOT);
+                    pt.th14.zero_excess = pt.th14.zero_excess.max(excess);
+                    if level >= 10 {
+                        pt.th14.zero_ratio = pt.th14.zero_ratio.max(v.abs() / g);
+                    }
                 }
                 let st = in_gap || in_zero;
                 if st {
