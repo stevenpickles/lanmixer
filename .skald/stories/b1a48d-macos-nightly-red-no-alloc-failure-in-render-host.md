@@ -5,7 +5,7 @@ rank: 240
 tags: ["epic:m4-macos", "model:opus", "release:0.4.0"]
 blocked_by: []
 created_at: "2026-12-03T03:00:02Z"
-updated_at: "2026-12-07T01:27:19Z"
+updated_at: "2026-12-07T02:25:38Z"
 ---
 ## Requirements
 
@@ -25,3 +25,6 @@ Human decision (AskUserQuestion, 2026-12-02): track it, do not block 0.1.0 (Wind
 - `skeleton`: `client_rate_change_keeps_the_session` (fc1f21) panicked at `skeleton.rs:1364`: tone 998.99 Hz against 997 ±1 Hz, with `wrong_epoch` +11 and the client's `dropped_frames` 960. Passed 10/10 on A and on Windows/Ubuntu CI; investigate whether the mock capture's re-init on macOS skips or repeats audio.
 - `skeleton`: `two_clients_mix_to_the_wav` "gate missed twice": both attempts had host-stall evidence (WAV driver sleep overrun 85.8 ms, 2 ms monitor overrun 85.6 ms, a 26.1 ms write); the macOS runner stalls more than the Windows/Ubuntu ones (relevant to e00bda and a00397).
 Add these to this story's acceptance at its Gate 1 (macOS is nightly-only until M4; 0.4.0).
+
+## [claude] 2026-12-07 02:25 UTC · context
+From the 80a844 Gate 1 (2026-12-07): the macOS nightly's 998.99 Hz in `client_rate_change_keeps_the_session` is the same test-design defect as the 995.006 Hz CI failures (a legitimate ±2000 ppm slew inside the pitch window); 80a844 fixes the test. The `wrong_epoch` +11 and client `dropped_frames` 960 in that macOS run are not explained by it and stay open here.
