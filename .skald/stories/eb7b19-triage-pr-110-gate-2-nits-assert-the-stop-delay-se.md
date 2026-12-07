@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #110 Gate 2 nits (assert the stop delay, settle deadline after a00397)"
-status: "ready"
-rank: 660
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-07T03:04:54Z"
-updated_at: "2026-12-07T07:08:53Z"
+updated_at: "2026-12-07T07:12:31Z"
 ---
 ## Requirements
 
