@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #115 Gate 2 findings (shutdown fail-open, on_clock test, credited residual, event count)"
-status: "ready"
-rank: 680
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["d2a788"]
+assignee: "agent"
 created_at: "2026-12-07T06:51:25Z"
-updated_at: "2026-12-07T08:21:44Z"
+updated_at: "2026-12-07T08:46:03Z"
 ---
 ## Requirements
 
