@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["d2a788"]
 assignee: "agent"
 created_at: "2026-12-07T06:51:25Z"
-updated_at: "2026-12-07T08:55:06Z"
+updated_at: "2026-12-07T08:59:21Z"
 ---
 ## Requirements
 
@@ -63,3 +63,8 @@ Mutations (not committed): start None mapped to a far-past origin (credit everyt
 STALLS line: STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 1.0 ms; sender 0 >= 10ms, 0 >= 20ms, worst 0.9 ms; WAV driver worst wake 2.0 ms, worst write 0.2 ms; 0 stall events, 0 gaps, 0 underruns
 Counter-delta grep of crates/lanmixer/tests: only skeleton.rs 980-982 were published counter differences (fixed); other plain differences are at_ns timestamps (server_runtime 372, skeleton 352, 901) and float ppm values, left alone.
 Results on A: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace all pass (server_runtime 27 passed); no timing flake seen. CI not yet run (not pushed).
+
+## [fable] 2026-12-07 08:59 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #122: APPROVE on the diff, no blocking findings. No rule is looser than on dev: each credit is at most the old one, a record without a start is now an error, and no timing constant changed. The new tests fail on the bugs they name (checked by reading). Nothing outside `crates/lanmixer/tests` greps `STALLS`; the suffix keeps `STALLS tone:` prefix matches working, and the skeleton callers' lines are unchanged. Local: fmt clean; debug server_runtime 27 passed. Findings fixed by the orchestrator: (1) a lost `\` continuation in the "no start" message (literal run of spaces); (2) the comments now say only an attempt that reaches the gap checks prints a STALLS line; (3) `shutdown_verdict_uses_the_record_clock` now pins the partial credit (1260 ms fails with "limit 1.252s"). Not acted on: (4) the printed word "underruns" counts breaks (underruns plus rebuffers), as the field doc says.
+
+CI on the first push (run 47784957975): `check (ubuntu-latest)` failed on `raw_socket_session_writes_the_tone_to_the_wav`, shutdown 1.107 s with no overshoot of 10 ms or more (worst 68 µs). Not caused by this PR (with no overshoot the limit is 1 s on dev too); recorded on 495628.

@@ -312,7 +312,7 @@ pub fn shutdown_verdict(
 ) -> Result<Option<String>, String> {
     let Some(start) = during.start else {
         return Err(format!(
-            "shutdown took {took:?}: the monitor's record has no start, so the overshoots              cannot be placed against the return"
+            "shutdown took {took:?}: the monitor's record has no start, so the overshoots \n             cannot be placed against the return"
         ));
     };
     let on_clock = returned.saturating_duration_since(start);

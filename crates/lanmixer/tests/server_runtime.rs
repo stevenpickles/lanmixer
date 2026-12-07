@@ -19,7 +19,8 @@
 //! one bound per kind: [`STALL`] for the monitor, [`SENDER_STALL`] (50 ms)
 //! for the sender and [`common::DRIVER_STALL`] (100 ms) for the WAV driver.
 //! The overshoots and pauses of [`BREAKING_STALL`] (10 ms) are the per-sleep
-//! delay of a loaded host: they are printed (one `STALLS` line per attempt)
+//! delay of a loaded host: they are printed (one `STALLS` line per attempt
+//! that reaches the gap checks; one that fails earlier prints none)
 //! and feed no limit of those rules.
 //!
 //! The idle network-loop period ([`check_idle_loop`], story d2a788) has
@@ -569,8 +570,9 @@ fn wav_open_failure_names_the_key() {
 /// of [`common::DRIVER_STALL`] (100 ms) or more; never the server's render
 /// callback. A missed gate without such evidence fails, and so does a
 /// second miss. No other check is retried, and none is skipped on a missed
-/// gate. Each attempt writes one uncaptured `STALLS` line
-/// ([`common::stalls_line`]).
+/// gate. Each attempt that reaches the gap checks writes one uncaptured
+/// `STALLS` line ([`common::stalls_line`]); one that fails earlier (at the
+/// shutdown or the WAV checks) writes none.
 #[test]
 fn raw_socket_session_writes_the_tone_to_the_wav() {
     if let Err(miss) = tone_session("tone") {
@@ -991,6 +993,10 @@ fn shutdown_verdict_uses_the_record_clock() {
     // It began 252 ms before the return at 3350 ms: limit 1252 ms.
     let used = shutdown_verdict(ms(1200), s + ms(3350), &with);
     assert!(matches!(used, Ok(Some(_))), "{used:?}");
+    // Only the 252 ms before the return is credited, not the whole 300 ms.
+    let over = shutdown_verdict(ms(1260), s + ms(3350), &with);
+    let err = over.expect_err("1260 ms is over the 1252 ms limit");
+    assert!(err.contains("limit 1.252s"), "{err}");
     assert_eq!(shutdown_verdict(ms(900), s + ms(3350), &with), Ok(None));
     let without = record(None);
     for took in [900, 1200] {
