@@ -1,11 +1,12 @@
 ---
 title: "Shutdown record: stale detail after a device loss; two test-strength nits"
-status: "ready"
-rank: 740
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "shutdown", "tests"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-07T18:50:19Z"
-updated_at: "2026-12-07T20:24:59Z"
+updated_at: "2026-12-07T20:25:59Z"
 ---
 ## Background
 Gate 2 of 11a734 (PR #132) found four non-blocking points in the device-stop record. Gate 1 (2026-12-07) checked them against `dev` at 1b6c3ac; all three code points still stand. Point 4 (stale text in a 11a734 note) is closed by a correction note on 11a734 in the Gate 1 commit and is not part of the worker's task.
