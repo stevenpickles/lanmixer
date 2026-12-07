@@ -4,6 +4,14 @@
 //! The thresholds are the contract of the story. A host that is too loaded
 //! to run `two_clients_mix_to_the_wav` fails its gate; no check is loosened
 //! for it.
+//!
+//! Host load (story e00bda): a stall is allowed for only where the test
+//! itself measured it: the 2 ms sleep monitor ([`monitor_stalls`], and the
+//! one that runs during each shutdown, [`common::check_shutdown`]), and, for
+//! the single retry of a missed gate only, the WAV driver's record of its
+//! own sleeps and file writes ([`host_stall`]). With neither showing a
+//! stall, every limit is the unloaded one. A host that starves the server's
+//! own threads without these records showing it fails the test.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -36,8 +44,8 @@ use lanmixer_testkit::analysis::{thd_n_db_excluding, to_f64, tone_frequency_hz, 
 mod common;
 use common::parts::{SampleSource, fresh_session, until_parts};
 use common::{
-    FS, SetOnDrop, WIN, driver_text, host_stall, levels, monitor_stalls, read_wav, rms, scratch_in,
-    wait_for,
+    FS, SetOnDrop, ShutdownWatch, WIN, check_shutdown, driver_text, host_stall, levels,
+    monitor_stalls, read_wav, rms, scratch_in, stop_server, wait_for,
 };
 
 // --------------------------------------------------------------- watchdog
@@ -114,14 +122,6 @@ fn server_config(wav: &Path, max_clients: u8, (control_port, audio_port): Ports)
         }),
         client: None,
     }
-}
-
-/// Stops the server and checks the 1 s bound.
-fn stop_server(h: ServerHandle) {
-    let t = Instant::now();
-    h.shutdown().expect("clean shutdown");
-    let took = t.elapsed();
-    assert!(took < Duration::from_secs(1), "shutdown took {took:?}");
 }
 
 /// Client A of the mix: 48 kHz stereo, 997 Hz.
@@ -1313,13 +1313,16 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
     assert_eq!(c.stats().sessions, 1);
 
     let again = server_config(&wav2, 1, ports);
+    // The 1 s bound allows for the stalls seen during the call only.
+    let watch = ShutdownWatch::start();
     let t = Instant::now();
     let (stopped, took) = (h.shutdown(), t.elapsed());
     // The re-bind: the statement after the shutdown, no sleep, no retry.
     let second = Server::start(&again);
+    let during = watch.stop();
     let h = second.expect("the same ports bind again at once");
     stopped.expect("clean shutdown");
-    assert!(took < Duration::from_secs(1), "shutdown took {took:?}");
+    check_shutdown(took, &during);
 
     // Counted from the return of `shutdown`, just before the second start.
     let since_start = || t.elapsed() - took;
