@@ -60,7 +60,10 @@
 //! That lock is a test-harness exception, not a pattern for real backends
 //! (see the crate docs); the callback itself must still follow the crate's
 //! real-time contract. The playback output tap and WAV writes run after the
-//! render callback returns, on the same thread, never inside it.
+//! render callback returns, on the same thread, never inside it. The
+//! wall-clock driver reads [`crate::monotonic_ns`] around each sleep, render
+//! callback and output write to keep its [`DriverDelays`] (three clock reads
+//! and a few relaxed atomics per block; story `8e80f2`).
 //!
 //! Calling `start`, `stop` or [`MockPlayback::set_output_tap`] on a stream
 //! from inside that stream's own callback or output tap panics with a
@@ -77,12 +80,14 @@ mod engine;
 mod rng;
 mod wav;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
-pub use engine::VirtualClock;
+pub use engine::{DriverDelays, VirtualClock, WorstDelay};
 pub use rng::SplitMix64;
 
-use engine::{Callback, Kind, Output, Sine, Stream, Timing};
+use engine::{Callback, Device, Kind, Output, Sine, Stream, Timing};
 use wav::WavWriter;
 
 use crate::{
@@ -568,11 +573,70 @@ impl AudioPlayback for MockPlayback {
 ///   wall-clock driver pre-fills with zeros, i.e. silence).
 /// * The data chunk is capped at the WAV 4 GiB limit (about 3 h at 48 kHz);
 ///   later blocks are dropped and `stop` reports it.
+///
+/// # Driver delays and fault injection (story `8e80f2`)
+///
+/// On the wall clock the driver thread times its own blocks
+/// ([`DriverDelays`]: the worst sleep overshoot, render callback and file
+/// write). An in-process test that cannot reach the sink (a server opens
+/// it) finds it by its path: [`wav_sink_delays`] reads that record,
+/// [`reset_wav_sink_delays`] clears it, and
+/// [`inject_wav_sink_stall`] blocks the driver thread once after a file
+/// write, as a blocked write would. Neither changes the audio or the block
+/// timing of a run that does not inject.
 pub struct WavSink {
     stream: Stream,
     format: StreamFormat,
     block_frames: u32,
     id: String,
+}
+
+/// The wall-clock WAV sinks by path, for [`wav_sink_delays`] and
+/// [`inject_wav_sink_stall`]. Entries of dropped sinks are pruned when a
+/// sink registers.
+static WAV_SINKS: Mutex<Vec<(PathBuf, Weak<Device>)>> = Mutex::new(Vec::new());
+
+fn wav_sinks() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Weak<Device>)>> {
+    WAV_SINKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The live wall-clock WAV sink most recently opened at `path`.
+fn wav_sink_at(path: &Path) -> Option<Arc<Device>> {
+    wav_sinks()
+        .iter()
+        .rev()
+        .filter(|(p, _)| p == path)
+        .find_map(|(_, d)| d.upgrade())
+}
+
+/// The [`DriverDelays`] of the live wall-clock [`WavSink`] most recently
+/// opened at `path` in this process; `None` if there is none (not opened,
+/// dropped, or on the virtual clock).
+#[must_use]
+pub fn wav_sink_delays(path: &Path) -> Option<DriverDelays> {
+    wav_sink_at(path).map(|d| d.delays())
+}
+
+/// Clears the [`DriverDelays`] of the live wall-clock [`WavSink`] most
+/// recently opened at `path`, so that a later [`wav_sink_delays`] covers only
+/// what follows (the first writes of a new file can be slow). Returns
+/// `false` if there is no such sink.
+pub fn reset_wav_sink_delays(path: &Path) -> bool {
+    wav_sink_at(path).is_some_and(|d| {
+        d.reset_delays();
+        true
+    })
+}
+
+/// Test fault injection: the next block of the live wall-clock [`WavSink`]
+/// most recently opened at `path` blocks its driver thread for `stall`
+/// after the file write (counted in [`DriverDelays::output`]). Returns
+/// `false` if there is no such sink.
+pub fn inject_wav_sink_stall(path: &Path, stall: Duration) -> bool {
+    wav_sink_at(path).is_some_and(|d| {
+        d.inject_output_stall(stall);
+        true
+    })
 }
 
 impl WavSink {
@@ -596,17 +660,29 @@ impl WavSink {
             0.0,
             0,
         );
+        let stream = Stream::new(
+            pacing.clock(),
+            timing,
+            Kind::Playback(Output::Wav(writer)),
+            SplitMix64::new(0),
+        );
+        if pacing.clock().is_none() {
+            let mut sinks = wav_sinks();
+            sinks.retain(|(_, d)| d.strong_count() > 0);
+            sinks.push((params.path.clone(), Arc::downgrade(stream.device())));
+        }
         Ok(Self {
-            stream: Stream::new(
-                pacing.clock(),
-                timing,
-                Kind::Playback(Output::Wav(writer)),
-                SplitMix64::new(0),
-            ),
+            stream,
             format,
             block_frames: params.block_frames,
             id: params.path.display().to_string(),
         })
+    }
+
+    /// This sink's driver delays (all zero on the virtual clock).
+    #[must_use]
+    pub fn delays(&self) -> DriverDelays {
+        self.stream.device().delays()
     }
 }
 

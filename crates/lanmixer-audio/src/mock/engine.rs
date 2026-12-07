@@ -32,6 +32,87 @@ use crate::{AudioError, BlockInfo, CaptureCallback, PlaybackCallback, monotonic_
 /// Longest single sleep of the wall-clock driver; bounds `stop` latency.
 const WALL_SLEEP_SLICE: Duration = Duration::from_millis(2);
 
+/// The longest delay of one kind seen by a wall-clock driver thread, and
+/// when it ended (story `8e80f2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorstDelay {
+    /// The delay; zero if none was recorded.
+    pub duration: Duration,
+    /// [`monotonic_ns`] at its end; 0 if none was recorded.
+    pub at_ns: u64,
+}
+
+/// What a wall-clock playback driver thread measured of its own blocks
+/// (story `8e80f2`), each the worst since the stream was created or the
+/// record was last reset. The three
+/// kinds split the time between two blocks by who spent it:
+///
+/// * `wake`: how much later than asked one of the driver's sleeps returned
+///   (each sleep is at most 2 ms). This is the host's scheduling: the
+///   thread was runnable, or should have been, and did not run.
+/// * `callback`: how long one render callback ran. This is the code under
+///   test (the server's render path), not the host.
+/// * `output`: how long writing one block to the WAV file took (or the
+///   output tap ran), including a stall injected by
+///   `inject_wav_sink_stall` (WAV sink only). For the WAV sink
+///   this is the host's file I/O.
+///
+/// On the virtual clock nothing is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DriverDelays {
+    /// Worst sleep overshoot.
+    pub wake: WorstDelay,
+    /// Longest callback.
+    pub callback: WorstDelay,
+    /// Longest output write (or tap).
+    pub output: WorstDelay,
+}
+
+/// One [`WorstDelay`] as atomics: written by the driver thread only.
+#[derive(Default)]
+struct WorstCell {
+    ns: AtomicU64,
+    at_ns: AtomicU64,
+}
+
+impl WorstCell {
+    /// Records `ns` ending at `at_ns` if it is the longest so far. Single
+    /// writer: the driver thread.
+    fn record(&self, ns: u64, at_ns: u64) {
+        if ns > self.ns.load(Ordering::Relaxed) {
+            self.at_ns.store(at_ns, Ordering::Relaxed);
+            self.ns.store(ns, Ordering::Release);
+        }
+    }
+
+    /// Forgets the worst delay. A `record` racing it may keep its value,
+    /// which is then the longest since the reset anyway.
+    fn reset(&self) {
+        self.ns.store(0, Ordering::Release);
+        self.at_ns.store(0, Ordering::Relaxed);
+    }
+
+    /// A read racing a `record` may pair the new duration with the old
+    /// time; the duration is never torn.
+    fn get(&self) -> WorstDelay {
+        let ns = self.ns.load(Ordering::Acquire);
+        WorstDelay {
+            duration: Duration::from_nanos(ns),
+            at_ns: self.at_ns.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// The driver thread's delay record and the pending injected stall.
+#[derive(Default)]
+struct DelayCells {
+    wake: WorstCell,
+    callback: WorstCell,
+    output: WorstCell,
+    /// Stall, in ns, to add to the next playback block's output write.
+    inject_ns: AtomicU64,
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -385,9 +466,37 @@ pub(super) struct Device {
     timing: Timing,
     state: Mutex<State>,
     stop_requested: AtomicBool,
+    /// Written by the wall-clock driver thread only.
+    delays: DelayCells,
 }
 
 impl Device {
+    /// The wall-clock driver's delay record (all zero on the virtual clock).
+    pub(super) fn delays(&self) -> DriverDelays {
+        DriverDelays {
+            wake: self.delays.wake.get(),
+            callback: self.delays.callback.get(),
+            output: self.delays.output.get(),
+        }
+    }
+
+    /// Clears the delay record, so that it covers only what follows (for
+    /// example, not the creation of the WAV file).
+    pub(super) fn reset_delays(&self) {
+        self.delays.wake.reset();
+        self.delays.callback.reset();
+        self.delays.output.reset();
+    }
+
+    /// Test fault injection (story `8e80f2`): the next playback block that
+    /// the wall-clock driver fires blocks its thread for `stall` after its
+    /// output write, as a blocked file write would, and counts it in the
+    /// `output` delay. Ignored on the virtual clock and by capture devices.
+    pub(super) fn inject_output_stall(&self, stall: Duration) {
+        let ns = u64::try_from(stall.as_nanos()).unwrap_or(u64::MAX);
+        self.delays.inject_ns.store(ns, Ordering::Release);
+    }
+
     fn next_due(&self) -> Option<u64> {
         match &lock(&self.state).phase {
             Phase::Running { schedule, .. } => Some(schedule.due),
@@ -405,13 +514,22 @@ impl Device {
         }
         // NaN, so a render callback that leaves samples unwritten fails
         // tests instead of passing silently on a zeroed buffer.
-        self.fire(&mut state, due, f32::NAN)
+        self.fire(&mut state, due, f32::NAN, false)
     }
 
     /// Generates or consumes one block, runs the callback (and the output
     /// tap or WAV write after it), and advances the schedule. A playback
-    /// block is filled with `playback_prefill` before the callback.
-    fn fire(&self, state: &mut State, timestamp_ns: u64, playback_prefill: f32) -> bool {
+    /// block is filled with `playback_prefill` before the callback. With
+    /// `wall`, the callback and the output write are timed into the delay
+    /// record (from `timestamp_ns`, read just before), and an injected stall
+    /// is applied.
+    fn fire(
+        &self,
+        state: &mut State,
+        timestamp_ns: u64,
+        playback_prefill: f32,
+        wall: bool,
+    ) -> bool {
         let State {
             kind,
             phase,
@@ -433,11 +551,24 @@ impl Device {
             (Kind::Playback(output), Callback::Playback(cb), Some(block)) => {
                 block.fill(playback_prefill);
                 cb(block, &info);
+                let called = if wall { monotonic_ns() } else { 0 };
                 // After the callback returns: file I/O never runs inside it.
                 match output {
                     Output::Discard => {}
                     Output::Tap(tap) => tap(block, &info),
                     Output::Wav(w) => w.write_block(block),
+                }
+                if wall {
+                    // A load first: no read-modify-write in a normal run.
+                    if self.delays.inject_ns.load(Ordering::Relaxed) != 0 {
+                        let stall = self.delays.inject_ns.swap(0, Ordering::AcqRel);
+                        thread::sleep(Duration::from_nanos(stall));
+                    }
+                    let written = monotonic_ns();
+                    let d = &self.delays;
+                    d.callback
+                        .record(called.saturating_sub(timestamp_ns), called);
+                    d.output.record(written.saturating_sub(called), written);
                 }
             }
             // Unreachable: the public types pair each callback with its
@@ -488,6 +619,7 @@ impl Stream {
                     rng,
                 }),
                 stop_requested: AtomicBool::new(false),
+                delays: DelayCells::default(),
             })
         };
         match clock {
@@ -584,6 +716,11 @@ impl Stream {
         }
     }
 
+    /// The device, for the delay record and fault injection.
+    pub(super) fn device(&self) -> &Arc<Device> {
+        &self.device
+    }
+
     pub(super) fn set_tap(&self, tap: CaptureCallback) {
         self.assert_not_in_own_callback("set_output_tap");
         let mut state = lock(&self.device.state);
@@ -607,7 +744,8 @@ impl Drop for Stream {
 /// Wall-clock driver: sleeps until each block's deadline (from the same
 /// drift-scaled schedule as the virtual driver, so lateness never
 /// accumulates; a late wake-up delivers the overdue blocks back to back),
-/// then fires the block with the actual wake time as its timestamp.
+/// then fires the block with the actual wake time as its timestamp. Each
+/// sleep's overshoot goes into the delay record (`wake`).
 fn wall_thread(device: &Arc<Device>) {
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         loop {
@@ -625,12 +763,17 @@ fn wall_thread(device: &Arc<Device>) {
                 if now >= due {
                     break;
                 }
-                thread::sleep(Duration::from_nanos(due - now).min(WALL_SLEEP_SLICE));
+                let nap = Duration::from_nanos(due - now).min(WALL_SLEEP_SLICE);
+                thread::sleep(nap);
+                let woke = monotonic_ns();
+                let asked = u64::try_from(nap.as_nanos()).unwrap_or(u64::MAX);
+                let over = woke.saturating_sub(now).saturating_sub(asked);
+                device.delays.wake.record(over, woke);
             }
             let mut state = lock(&device.state);
             // Zero, not NaN: this driver backs the runtime's `wav` output
             // backend, where an under-filled block should be silence.
-            device.fire(&mut state, monotonic_ns(), 0.0);
+            device.fire(&mut state, monotonic_ns(), 0.0, true);
         }
     }));
     if result.is_err() {

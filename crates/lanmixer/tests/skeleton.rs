@@ -23,7 +23,10 @@ use lanmixer::config::{
 };
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
-use lanmixer_audio::mock::{BlockSizes, MockCapture, MockCaptureParams, Pacing};
+use lanmixer_audio::mock::{
+    BlockSizes, DriverDelays, MockCapture, MockCaptureParams, Pacing, inject_wav_sink_stall,
+    reset_wav_sink_delays, wav_sink_delays,
+};
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::SlotState;
 use lanmixer_dsp::plc::StreamState;
@@ -33,7 +36,8 @@ use lanmixer_testkit::analysis::{thd_n_db_excluding, to_f64, tone_frequency_hz, 
 mod common;
 use common::parts::{SampleSource, fresh_session, until_parts};
 use common::{
-    FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch_in, wait_for,
+    FS, SetOnDrop, WIN, driver_text, host_stall, levels, monitor_stalls, read_wav, rms, scratch_in,
+    wait_for,
 };
 
 // --------------------------------------------------------------- watchdog
@@ -289,9 +293,19 @@ const FREE_WITHIN: Duration = Duration::from_secs(2);
 /// [t-N-1, t-1]; both hold only over [t-N, t-1]. The measured window is
 /// [t-11.5, t-1.5], so N is 12.
 const GATE_PAIRS: usize = 12;
-/// Deadline of the gate, per attempt. A reacquire restarts the settle run,
-/// and a target raise and its decay are two of them, about 30 s apart: the
-/// gate can open about 62 s after the first (Gate 2 round 2, N1).
+/// Deadline of the gate, per attempt. A quiet attempt opens it about 33 s
+/// after both slots stream: [`SETTLE`], then [`GATE_PAIRS`] samples. Since
+/// story c11f29 a target change after the first lock moves only the
+/// setpoint (SPEC §5.6.3), so it no longer restarts the settle run. What
+/// still delays the gate: a target rise in Streaming moves the setpoint at 0.05 ms/s with the
+/// trim about 50 ppm off the drift (SPEC §5.6.3), outside
+/// [`TRIM_TOLERANCE_PPM`], so a rise of R ms closes the gate for about
+/// 20·R s (60 s for 3 ms); a re-buffer, an underrun or any other break of
+/// Streaming restarts the settle run (20 s plus the 12 pairs). A render-side
+/// stall long enough to overrun the slot ring (1.2 s) leaves the fill tens
+/// of ms off the setpoint, which the tracking loop removes in minutes
+/// (stories 8e80f2, a00397): no deadline covers that, and the retry on a
+/// render-side host stall handles it instead.
 const GATE_DEADLINE: Duration = Duration::from_secs(120);
 /// Start and end of the measured window, before the gate sample.
 const WINDOW_NS: (u64, u64) = (11_500_000_000, 1_500_000_000);
@@ -440,12 +454,33 @@ fn run_key(t: &SlotTelemetrySnapshot) -> Option<RunKey> {
 /// Waits until the last [`GATE_PAIRS`] sample pairs are clean and each
 /// slot's run had lasted [`SETTLE`] at the first sample of each of them, and
 /// returns them ([`GATE_PAIRS`] + 1 samples); `None` at [`GATE_DEADLINE`].
-/// `drift` is each slot's client drift in ppm.
-fn gate(samples: &mut Samples, clients: [&Client; 2], drift: [f64; 2]) -> Option<Vec<GateSample>> {
+/// `drift` is each slot's client drift in ppm. With `stall`, the WAV sink
+/// at that path stalls once for that long, [`STALL_AFTER`] after the first
+/// sample in which both slots stream.
+fn gate(
+    samples: &mut Samples,
+    clients: [&Client; 2],
+    drift: [f64; 2],
+    mut stall: Option<(&Path, Duration)>,
+) -> Option<Vec<GateSample>> {
     let mut log: Vec<GateSample> = Vec::new();
     // Per slot: the key of the current run and the at_ns of its first sample.
     let mut runs: [Option<(RunKey, u64)>; 2] = [None; 2];
+    // The at_ns of the first sample in which both slots stream.
+    let mut both: Option<u64> = None;
     let passed = samples.until(GATE_DEADLINE, |s| {
+        if both.is_none() && (0..2u16).all(|id| s.slot(id).is_some_and(is_streaming)) {
+            both = Some(s.at_ns);
+        }
+        if let (Some(t), Some((wav, d))) = (both, stall)
+            && s.at_ns - t >= STALL_AFTER.as_nanos() as u64
+        {
+            assert!(inject_wav_sink_stall(wav, d), "no WAV sink at {wav:?}");
+            eprintln!(
+                "inject: the WAV driver stalls for {d:?}, {STALL_AFTER:?} after both slots streamed"
+            );
+            stall = None;
+        }
         for (id, run) in (0..2u16).zip(&mut runs) {
             let t = s.slot(id);
             let key = t.and_then(run_key);
@@ -513,9 +548,13 @@ fn gate(samples: &mut Samples, clients: [&Client; 2], drift: [f64; 2]) -> Option
 /// to 0.25 s, inside the 0.5 s that the gate covers beyond both window ends.
 ///
 /// If the gate is missed, the test fails, except that a host stall of
-/// [`STALL`] during the attempt allows one more attempt on a fresh server
-/// with fresh clients. No other check is retried, and every check that does
-/// not need the window runs on a missed gate too.
+/// [`common::STALL`] during the attempt ([`host_stall`]: a 2 ms monitor
+/// sleep, or the server's WAV driver thread in one of its own sleeps or file
+/// writes, never in the server's render callback) allows one more attempt on
+/// a fresh server with fresh clients. No other check is retried, every check
+/// that does not need the window runs on a missed gate too, and a second
+/// miss fails. Each attempt prints the WAV driver's delay record, so a miss
+/// shows which part of the render thread's time was long (story 8e80f2).
 #[test]
 #[ignore = "timing-sensitive; run in release (CI job skeleton)"]
 fn two_clients_mix_to_the_wav() {
@@ -523,6 +562,40 @@ fn two_clients_mix_to_the_wav() {
         "two_clients_mix_to_the_wav",
         ["mix", "mix_retry"],
         NO_DRIFT_PPM,
+        None,
+    );
+}
+
+/// When the injected render stall happens: about where the stall of story
+/// 8e80f2's failed CI run was (17 s into the gate, both slots streaming from
+/// its first second).
+const STALL_AFTER: Duration = Duration::from_secs(15);
+/// The injected render stall: long enough to overrun the 1.2 s slot ring
+/// (`lanmixer_dsp::ringbuf::SLOT_RING_FRAMES`, 57,600 frames) by about as
+/// much as in that run (772 datagrams of 1 ms).
+const INJECTED_STALL: Duration = Duration::from_secs(2);
+
+/// [`two_clients_mix_to_the_wav`] with its first attempt's WAV driver
+/// stalled for [`INJECTED_STALL`] after a file write (the failure of story
+/// 8e80f2): the attempt misses the gate, is abandoned with a `RETRY` line
+/// that names the render-side stall, and the fresh attempt passes.
+///
+/// The miss is the server's documented recovery from such a stall (minutes,
+/// story a00397). If a00397 makes it fast enough for the gate, the first
+/// attempt passes and this test fails: it must then be changed with a00397.
+#[test]
+#[ignore = "timing-sensitive; run in release (CI job skeleton)"]
+fn two_clients_retry_after_a_render_stall() {
+    let why = two_clients(
+        "two_clients_retry_after_a_render_stall",
+        ["stall", "stall_retry"],
+        NO_DRIFT_PPM,
+        Some(INJECTED_STALL),
+    );
+    let why = why.expect("the stalled attempt missed the gate and was retried");
+    assert!(
+        why.contains("render-side stall: a WAV driver file write took"),
+        "the retry names the render-side stall: {why}"
     );
 }
 
@@ -539,28 +612,47 @@ fn two_clients_track_opposing_drift() {
         "two_clients_track_opposing_drift",
         ["drift", "drift_retry"],
         [DRIFT_A_PPM, DRIFT_B_PPM],
+        None,
     );
 }
 
-/// The body of both two-client tests: one attempt in scratch directory
-/// `dirs[0]`, and the retry, if a host stall allows it, in `dirs[1]`.
-fn two_clients(name: &'static str, dirs: [&str; 2], drift: [f64; 2]) {
+/// The body of the two-client tests: one attempt in scratch directory
+/// `dirs[0]` (with the WAV driver stalled once for `stall`, if given), and
+/// the retry, if a host stall allows it, in `dirs[1]`. Returns the reason
+/// of the retry, if there was one.
+fn two_clients(
+    name: &'static str,
+    dirs: [&str; 2],
+    drift: [f64; 2],
+    stall: Option<Duration>,
+) -> Option<String> {
     let _watchdog = watchdog(name, LIMIT_TWO_CLIENTS);
-    if let Err((took, worst)) = mix(dirs[0], drift) {
-        assert!(
-            worst >= STALL,
-            "gate missed after {took:?}, and the worst host stall was {worst:?}"
+    let miss = mix(dirs[0], drift, stall).err()?;
+    let Some(evidence) = miss.evidence else {
+        panic!(
+            "gate missed after {:?}, with no host stall of {:?} or more: {}",
+            miss.took,
+            common::STALL,
+            miss.record
         );
-        let why = format!("{name}: gate missed after {took:?}, worst host stall {worst:?}");
-        // Not captured by libtest, so it shows in a passing run.
-        let _ = writeln!(std::io::stderr(), "RETRY {why}");
-        if std::env::var_os("GITHUB_ACTIONS").is_some() {
-            let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
-        }
-        if let Err((took, worst)) = mix(dirs[1], drift) {
-            panic!("gate missed twice: after {took:?}, worst host stall {worst:?}");
-        }
+    };
+    let why = format!("{name}: gate missed after {:?}; {evidence}", miss.took);
+    // Not captured by libtest, so it shows in a passing run.
+    let _ = writeln!(std::io::stderr(), "RETRY {why}");
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
     }
+    if let Err(again) = mix(dirs[1], drift, None) {
+        panic!(
+            "gate missed twice: after {:?} ({}), then after {:?} ({}; {})",
+            miss.took,
+            evidence,
+            again.took,
+            again.evidence.as_deref().unwrap_or("no host stall"),
+            again.record
+        );
+    }
+    Some(why)
 }
 
 /// What one attempt leaves for the checks after the server has stopped.
@@ -568,23 +660,41 @@ struct Mixed {
     gate: Option<Vec<GateSample>>,
     gate_took: Duration,
     samples: Vec<TelemetrySample>,
+    /// The WAV driver's delay record over the gate (reset when B starts,
+    /// read when the gate closed).
+    driver: Option<DriverDelays>,
     start_ns: u64,
     end_ns: u64,
 }
 
-/// One attempt with every check; `Err` with the duration of the gate and the
-/// worst host stall if the gate was missed and every other check passed.
-fn mix(name: &str, drift: [f64; 2]) -> Result<(), (Duration, Duration)> {
+/// A missed gate, every other check of the attempt passed.
+struct Miss {
+    /// How long the gate waited.
+    took: Duration,
+    /// The host stall that allows the retry ([`host_stall`]), if any.
+    evidence: Option<String>,
+    /// The WAV driver's delay record and the monitor's worst overshoot.
+    record: String,
+}
+
+/// One attempt with every check (the WAV driver stalled once for `stall`, if
+/// given); a [`Miss`] if the gate was missed and every other check passed.
+fn mix(name: &str, drift: [f64; 2], stall: Option<Duration>) -> Result<(), Miss> {
     let wav = scratch_in("skeleton", name).join("out.wav");
     let done = AtomicBool::new(false);
     let (m, worst) = std::thread::scope(|s| {
         let monitor = s.spawn(|| monitor_stalls(&done));
         // Set on a panic too, so the scope ends.
         let end = SetOnDrop(&done);
-        let m = run_mix(&wav, drift);
+        let m = run_mix(&wav, drift, stall);
         drop(end);
         (m, monitor.join().unwrap().0)
     });
+    let record = format!(
+        "{}; worst monitor overshoot {worst:?}",
+        driver_text(m.driver, m.start_ns)
+    );
+    eprintln!("attempt {name}: {record}");
 
     // ---- the whole run
     // Each slot must have published a render part. A part may be absent from
@@ -661,7 +771,11 @@ fn mix(name: &str, drift: [f64; 2]) -> Result<(), (Duration, Duration)> {
 
     // ---- the measured window
     let Some(gate) = &m.gate else {
-        return Err((m.gate_took, worst));
+        return Err(Miss {
+            took: m.gate_took,
+            evidence: host_stall(worst, m.driver, m.start_ns),
+            record,
+        });
     };
     eprintln!(
         "gate after {:.1} s, worst host stall {worst:?}",
@@ -717,8 +831,9 @@ fn mix(name: &str, drift: [f64; 2]) -> Result<(), (Duration, Duration)> {
 }
 
 /// Runs the server and both clients, with client A's and B's mock captures
-/// at `drift` ppm, until the gate passes or its deadline, and stops them.
-fn run_mix(wav: &Path, drift: [f64; 2]) -> Mixed {
+/// at `drift` ppm, until the gate passes or its deadline (the WAV driver
+/// stalled once for `stall`, if given), and stops them.
+fn run_mix(wav: &Path, drift: [f64; 2], stall: Option<Duration>) -> Mixed {
     let cfg = server_config(wav, 2, (0, 0));
     let before = monotonic_ns();
     let h = Server::start(&cfg).expect("server starts");
@@ -742,9 +857,14 @@ fn run_mix(wav: &Path, drift: [f64; 2]) -> Mixed {
         .active(0, ACTIVE_WITHIN)
         .expect("slot 0 Active before B starts");
     let b = start_client(h.control_addr(), "b", &mock_b);
+    // The record covers the gate only: the first writes of a new WAV file
+    // can take tens of ms on Windows (24 ms seen on A), and nothing before
+    // the gate can cost it.
+    assert!(reset_wav_sink_delays(wav), "no WAV sink at {wav:?}");
     let t = Instant::now();
-    let gate = gate(&mut samples, [&a, &b], drift);
+    let gate = gate(&mut samples, [&a, &b], drift, stall.map(|d| (wav, d)));
     let gate_took = t.elapsed();
+    let driver = wav_sink_delays(wav);
 
     a.stop().expect("A stops");
     b.stop().expect("B stops");
@@ -757,6 +877,7 @@ fn run_mix(wav: &Path, drift: [f64; 2]) -> Mixed {
         gate,
         gate_took,
         samples,
+        driver,
         start_ns: before.midpoint(after),
         end_ns: monotonic_ns(),
     }
@@ -1445,4 +1566,51 @@ fn binaries_reach_a_streaming_summary() {
     all.kill_all();
     let logs = [server.finish(), client.finish()];
     assert!(logs.iter().all(|l| !l.is_empty()));
+}
+
+// ------------------------------------------------- 6. the retry's evidence
+
+/// The retry rule's evidence (story 8e80f2): a long WAV driver sleep or
+/// file write, or a long monitor sleep, allows the retry; a long render
+/// callback, which is the server's own code, never does.
+#[test]
+fn host_stall_evidence_is_never_the_render_callback() {
+    use lanmixer_audio::mock::WorstDelay;
+    let ms = |m: u64, at_s: u64| WorstDelay {
+        duration: Duration::from_millis(m),
+        at_ns: at_s * 1_000_000_000,
+    };
+    let short = DriverDelays {
+        wake: ms(3, 1),
+        callback: ms(2, 2),
+        output: ms(1, 3),
+    };
+    let none = host_stall(Duration::from_millis(5), Some(short), 0);
+    assert_eq!(none, None);
+    let callback = DriverDelays {
+        callback: ms(2000, 17),
+        ..short
+    };
+    assert_eq!(host_stall(Duration::ZERO, Some(callback), 0), None);
+    let write = DriverDelays {
+        output: ms(2000, 17),
+        ..short
+    };
+    assert_eq!(
+        host_stall(Duration::ZERO, Some(write), 0).as_deref(),
+        Some("render-side stall: a WAV driver file write took 2000.0 ms ending 17.0 s in")
+    );
+    let wake = DriverDelays {
+        wake: ms(20, 9),
+        ..short
+    };
+    assert_eq!(
+        host_stall(Duration::ZERO, Some(wake), 0).as_deref(),
+        Some("render-side stall: a WAV driver sleep overran by 20.0 ms ending 9.0 s in")
+    );
+    assert_eq!(
+        host_stall(Duration::from_millis(20), None, 0).as_deref(),
+        Some("host stall: a 2 ms monitor sleep overran by 20ms")
+    );
+    assert_eq!(host_stall(Duration::from_millis(19), None, 0), None);
 }

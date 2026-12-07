@@ -503,6 +503,13 @@ hardware:
   sink writes the RIFF header with placeholder sizes when it opens the
   file and **finalizes the RIFF and `data` chunk sizes on clean
   shutdown**. A file left by a crash may have unfinalized sizes.
+  Overdue blocks after a late wake-up are pulled back to back, each
+  stamped with its actual wake time, so the file keeps every frame. The
+  driver thread records, for tests, its worst sleep overshoot, longest
+  render callback and longest file write, with the time of each, and a
+  test can block it once after a file write (story `8e80f2`,
+  `lanmixer_audio::mock::wav_sink_delays` and `inject_wav_sink_stall`).
+  Neither changes the audio or the block timing of a run.
 * In unit tests, the same mock types run on the virtual clock from
   `lanmixer-audio::mock` instead of the wall clock.
 
