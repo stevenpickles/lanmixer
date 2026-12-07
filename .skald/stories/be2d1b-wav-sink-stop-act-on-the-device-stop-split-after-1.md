@@ -1,11 +1,12 @@
 ---
 title: "WAV sink stop: shared loaded batch at dev until the 1 s device stop recurs, then the fix its record selects"
-status: "ready"
-rank: 730
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734", "3148b6", "5286d5"]
+assignee: "opus-worker"
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-07T20:30:12Z"
+updated_at: "2026-12-07T21:59:28Z"
 ---
 ## Requirements
 
