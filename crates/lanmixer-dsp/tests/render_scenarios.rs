@@ -87,7 +87,7 @@ fn first_prime_is_silent_then_fades_in_aligned() {
     assert!(mod_diff(decode_phasor(o), want).abs() < 0.5);
     rig.run_ms(500);
     common(&rig);
-    assert_eq!(rig.ren.telemetry().underrun, 0);
+    assert_eq!(breaks(&rig), (0, 0, 0));
 }
 
 /// Loses three datagrams after `warm` ms and checks the gap envelope
@@ -260,6 +260,7 @@ fn same_generation_reset_plays_out_then_reprimes() {
         assert_eq!(rig.levels[pb.start + k], k as u32 + 1);
     }
     assert_eq!(rig.ren.telemetry().reacquires, 0);
+    assert_eq!(breaks(&rig), (0, 0, 1));
 }
 
 #[test]
@@ -328,7 +329,7 @@ fn low_watermark_conceals_then_resumes_on_the_timeline() {
             .all(|b| b.rep.before == StreamState::Concealing && b.rep.render_frames == 0)
     );
     let t = rig.ren.telemetry();
-    assert_eq!((t.underrun, t.rebuffers), (1, 0));
+    assert_eq!((t.underrun, t.rebuffers, t.restarts), (1, 0, 0));
     // The read position resumes where continuous playback would be: the
     // watermark block's start plus ρ·B for every block since (the debt).
     let w = rig.blocks[jw];
@@ -370,7 +371,7 @@ fn debt_limit_stalls_requests_restart_and_the_next_reset_primes() {
     let pb = rig.blocks[p];
     assert!(all_silent(&rig, rig.blocks[j].start, pb.start));
     assert!(pb.rep.asrc_reset.is_some_and(|r| r >= at));
-    assert_eq!(rig.ren.telemetry().underrun, 1);
+    assert_eq!(breaks(&rig), (1, 0, 0));
     assert_eq!(rig.ren.telemetry().state, Some(StreamState::Streaming));
 }
 
@@ -401,6 +402,7 @@ fn rebuffer_from_concealing_keeps_r_and_resumes_in_tracking() {
     );
     let t = rig.ren.telemetry();
     assert_eq!((t.underrun, t.rebuffers, t.reacquires), (1, 1, 0));
+    assert_eq!(t.restarts, 0);
     let p = find_cause(&rig, k, Cause::Primed);
     assert_eq!(rig.blocks[p].mode, Mode::Tracking);
 }
@@ -429,6 +431,7 @@ fn rebuffer_from_streaming_fades_keeps_r_and_resumes_in_tracking() {
     assert_eq!(rig.blocks[p].mode, Mode::Tracking);
     let t = rig.ren.telemetry();
     assert_eq!((t.underrun, t.rebuffers, t.reacquires), (0, 1, 0));
+    assert_eq!(t.restarts, 0);
 }
 
 #[test]
@@ -508,7 +511,7 @@ fn reopen_scenario(fs_out: u32, b: usize, downtime_ms: u64) -> Rig {
     }
     assert!(all_silent(&rig, first.start, pb.start));
     let t = rig.ren.telemetry();
-    assert_eq!((t.underrun, t.rebuffers), (0, 0));
+    assert_eq!((t.underrun, t.rebuffers, t.restarts), (0, 0, 0));
     rig
 }
 
@@ -630,7 +633,11 @@ fn target_fall_after_lock_ramps_the_setpoint_without_reacquire() {
     rig.run_ms(22_000);
     let t = rig.ren.telemetry();
     assert!(t.target_ms < high - 5.0, "{high} -> {}", t.target_ms);
-    assert_eq!((t.reacquires, t.rebuffers, t.underrun), (0, 0, 0), "{t:?}");
+    assert_eq!(
+        (t.reacquires, t.rebuffers, t.underrun, t.restarts),
+        (0, 0, 0, 0),
+        "{t:?}"
+    );
     assert_eq!(rig.ren.clock().mode(), Mode::Tracking);
     // The setpoint is still well above the new target and falling.
     assert!(t.setpoint_ms > t.target_ms + 5.0, "{t:?}");
@@ -643,4 +650,201 @@ fn target_fall_after_lock_ramps_the_setpoint_without_reacquire() {
     rig.check_levels();
     rig.check_ring_probe();
     assert_eq!(rig.faults(), 0);
+}
+
+// ---------------------------------------------------- timeline restarts (2161ad)
+
+/// `(underrun, rebuffers, restarts)` of the renderer.
+fn breaks(rig: &Rig) -> (u64, u64, u64) {
+    let t = rig.ren.telemetry();
+    (t.underrun, t.rebuffers, t.restarts)
+}
+
+/// A host stall of `ms` that freezes the sender and the render thread
+/// together (clients and server in one process, the 0e1b25 runs): no
+/// datagram is sent and no block is rendered, then the network thread's
+/// poll pass runs before the sender's next datagram.
+fn freeze_ms(rig: &mut Rig, ms: u64) {
+    rig.t_block += ms as f64 * 1e6;
+    let t = rig.now();
+    rig.deliver_until(t);
+    rig.t_send = rig.t_send.max(t as f64);
+}
+
+/// The sender sends nothing for `ms`; the renderer keeps running.
+fn sender_gap_ms(rig: &mut Rig, ms: u64) {
+    let t = rig.now() as f64;
+    rig.t_send = rig.t_send.max(t) + ms as f64 * 1e6;
+}
+
+/// Checks the restart of a stream that still had audio buffered: one
+/// Streaming → Priming block with cause `Reset` at or after block `from`,
+/// the only block that counted `restarts`, then level 0 until the next
+/// Priming exit, at least `min_ms` of it. Returns the index of that block.
+fn check_restart_dip(rig: &Rig, from: usize, min_ms: usize) -> usize {
+    let j = find(rig, from, |b| {
+        b.rep.cause == Some(Cause::Reset) && b.rep.before == StreamState::Streaming
+    })
+    .expect("a Streaming → Priming block with cause Reset");
+    let jb = rig.blocks[j];
+    assert_eq!(jb.rep.after, StreamState::Priming);
+    assert!(jb.rep.rebind.is_some_and(|r| !r.new_session));
+    let p = find_cause(rig, j + 1, Cause::Primed);
+    let start = jb.start + jb.rep.render_frames as usize;
+    let end = rig.blocks[p].start;
+    let zeros = rig.levels[start..end].iter().filter(|&&l| l == 0).count();
+    assert_eq!(zeros, end - start, "silent until the Priming exit");
+    eprintln!("restart dip: {zeros} frames of level 0 after block {j}");
+    assert!(zeros >= 48 * min_ms, "{zeros} frames of level 0");
+    // Exactly one block counted it.
+    let counted: Vec<usize> = (1..rig.blocks.len())
+        .filter(|&i| rig.blocks[i].tel.restarts != rig.blocks[i - 1].tel.restarts)
+        .collect();
+    assert_eq!(counted, [j]);
+    j
+}
+
+#[test]
+fn sender_gap_with_audio_left_counts_one_restart() {
+    // (a) A host stall freezes the sender and the renderer for 70 ms: the
+    // 50 ms rule fires, and the next datagram restarts the timeline while
+    // the ring still holds the target fill.
+    for ms in [60, 70, 100] {
+        let mut rig = Rig::new(Config::default());
+        rig.run_ms(1500);
+        assert_eq!(breaks(&rig), (0, 0, 0));
+        let from = rig.blocks.len();
+        freeze_ms(&mut rig, ms);
+        rig.run_ms(400);
+        common(&rig);
+        check_restart_dip(&rig, from, 10);
+        assert_eq!(breaks(&rig), (0, 0, 1), "freeze {ms} ms");
+        assert_eq!(rig.ing.counters().timeline_reset, 0);
+        assert_eq!(rig.ren.telemetry().state, Some(StreamState::Streaming));
+    }
+    // (b) A fill above the gap: a 100 ms target and a 60 ms sender gap.
+    let mut rig = Rig::new(Config {
+        target_latency_ms: Some(100.0),
+        ..Config::default()
+    });
+    rig.run_ms(1500);
+    assert!(rig.ren.telemetry().target_ms >= 99.0);
+    let from = rig.blocks.len();
+    sender_gap_ms(&mut rig, 60);
+    rig.run_ms(600);
+    common(&rig);
+    check_restart_dip(&rig, from, 10);
+    assert_eq!(breaks(&rig), (0, 0, 1));
+    assert_eq!(rig.ing.counters().timeline_reset, 0);
+}
+
+#[test]
+fn sender_gap_after_drain_counts_one_underrun() {
+    // At the normal fill the ring drains before the restart arrives: the
+    // break is the entry into Concealing, and the Reset that follows (in
+    // Concealing, or in Stalled after a 200 ms gap) adds nothing.
+    for ms in [60, 200] {
+        let mut rig = Rig::new(Config::default());
+        rig.run_ms(1500);
+        let from = rig.blocks.len();
+        sender_gap_ms(&mut rig, ms);
+        rig.run_ms(600);
+        common(&rig);
+        assert_eq!(breaks(&rig), (1, 0, 0), "gap {ms} ms");
+        let j = find(&rig, from, |b| b.rep.rebind.is_some()).expect("the restart");
+        let before = rig.blocks[j].rep.before;
+        if ms == 200 {
+            assert!(
+                rig.blocks[from..j]
+                    .iter()
+                    .any(|b| b.rep.after == StreamState::Stalled)
+            );
+        }
+        assert!(
+            matches!(before, StreamState::Concealing | StreamState::Stalled),
+            "gap {ms} ms: {before:?}"
+        );
+        assert_eq!(rig.ing.counters().timeline_reset, 0);
+        assert_eq!(rig.ren.telemetry().state, Some(StreamState::Streaming));
+    }
+}
+
+#[test]
+fn reset_stream_in_streaming_counts_one_restart() {
+    let mut rig = Rig::new(Config::default());
+    rig.run_ms(1500);
+    let from = rig.blocks.len();
+    rig.reset_stream_next();
+    rig.run_ms(300);
+    common(&rig);
+    check_restart_dip(&rig, from, 0);
+    assert_eq!(breaks(&rig), (0, 0, 1));
+    assert_eq!(rig.ing.counters().timeline_reset, 0);
+}
+
+#[test]
+fn forced_timeline_start_in_streaming_counts_restart_and_timeline_reset() {
+    // A frame-index jump past the gap limit G forces a start (§5.4 step
+    // 5): ingest counts the cause, the renderer the break.
+    let mut rig = Rig::new(Config::default());
+    rig.run_ms(1500);
+    let from = rig.blocks.len();
+    rig.fi = rig.fi.wrapping_add(10_000);
+    rig.run_ms(300);
+    rig.check_levels();
+    rig.check_ring_probe();
+    assert_eq!(rig.faults(), 0);
+    check_restart_dip(&rig, from, 0);
+    let t = rig.ren.telemetry();
+    assert_eq!((t.restarts, t.underrun, t.rebuffers), (1, 0, 0));
+    assert_eq!(rig.ing.counters().timeline_reset, 1);
+}
+
+#[test]
+fn session_start_eos_and_new_session_count_no_restart() {
+    let mut rig = Rig::new(Config::default());
+    // First prime.
+    assert!(rig.run_until(50, |r, _| r.cause == Some(Cause::Primed)));
+    rig.run_ms(400);
+    // EndOfStream, then a new timeline from Idle.
+    rig.eos_next(true);
+    rig.run_ms(200);
+    assert_eq!(rig.ren.telemetry().state, Some(StreamState::Idle));
+    rig.sending = true;
+    rig.t_send = rig.t_send.max(rig.now() as f64);
+    let from = rig.blocks.len();
+    rig.run_ms(400);
+    let j = find(&rig, from, |b| b.rep.rebind.is_some()).expect("new timeline");
+    assert_eq!(rig.blocks[j].rep.before, StreamState::Idle);
+    assert_eq!(rig.ren.telemetry().state, Some(StreamState::Streaming));
+    // A new session.
+    rig.new_session();
+    rig.run_ms(400);
+    common(&rig);
+    assert_eq!(rig.ren.telemetry().state, Some(StreamState::Streaming));
+    // No block of either session counted a restart. (The release block
+    // may count an underrun: ingest drops the old session's datagrams
+    // while the renderer fades out.)
+    assert!(rig.blocks.iter().all(|b| b.tel.restarts == 0));
+    assert_eq!(rig.ren.telemetry().rebuffers, 0);
+}
+
+#[test]
+fn final_segment_reset_counts_rebuffer_and_restart() {
+    let mut rig = Rig::new(Config::default());
+    rig.run_ms(1500);
+    rig.burst_override = Some((10_000_000, 1_000_000));
+    rig.ren.request_rebuffer();
+    assert!(rig.run_until(10, |r, _| r.cause == Some(Cause::Rebuffer)));
+    let j = rig.blocks.len() - 1;
+    rig.reset_stream_next();
+    rig.run_ms(300);
+    common(&rig);
+    let s = find_cause(&rig, j, Cause::FinalSegment);
+    let e = find(&rig, s, |b| b.rep.cause == Some(Cause::Reset)).expect("end of the segment");
+    assert_eq!(rig.blocks[e].rep.before, StreamState::Streaming);
+    assert_eq!(rig.blocks[e].tel.restarts, 1);
+    assert_eq!(rig.blocks[e - 1].tel.restarts, 0);
+    let t = rig.ren.telemetry();
+    assert_eq!((t.underrun, t.rebuffers, t.restarts), (0, 1, 1));
 }

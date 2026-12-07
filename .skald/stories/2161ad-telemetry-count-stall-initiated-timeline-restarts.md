@@ -1,11 +1,12 @@
 ---
 title: "Telemetry: count stall-initiated timeline restarts (uncounted breaks)"
-status: "ready"
-rank: 680
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-02T20:47:56Z"
-updated_at: "2026-12-07T10:51:16Z"
+updated_at: "2026-12-07T14:35:30Z"
 ---
 ## Requirements
 
@@ -42,14 +43,18 @@ Machines: A only. Tests 1 to 9 are deterministic and need no quiet machine; acce
 
 ## Acceptance
 
-- [ ] Mechanism confirmed or corrected in the handoff note, with the evidence of tests 1 and 2: `crates/lanmixer-dsp/tests/render_scenarios.rs` `sender_gap_with_audio_left_counts_one_restart` (a sender gap of 50 to 100 ms that fires the 50 ms rule while the ring still holds audio, by a fill above the gap or by no render block during the gap: `(underrun, rebuffers, restarts) == (0, 0, 1)`, `timeline_reset == 0`, a Streaming to Priming block with cause `Reset`, and at least 10 ms of level 0) and `sender_gap_after_drain_counts_one_underrun` (60 ms gap at the normal fill, and a 200 ms gap that passes through Stalled: `(1, 0, 0)` each)
-- [ ] No double count, same file: `reset_stream_in_streaming_counts_one_restart` (`RESET_STREAM`: `(0, 0, 1)`, `timeline_reset == 0`); `forced_timeline_start_in_streaming_counts_restart_and_timeline_reset` (`restarts == 1` and `timeline_reset == 1`, `underrun == 0`); `session_start_eos_and_new_session_count_no_restart` (first prime, EOS then a new timeline from Idle, a new session: `restarts == 0`); `final_segment_reset_counts_rebuffer_and_restart` (`rebuffers == 1`, `restarts == 1`); the existing re-buffer and underrun tests there assert `restarts == 0`
-- [ ] `plc.rs` unit tests: `restarted` is set in exactly one block per such `Reset`, and never for a `Reset` applied in Priming, Concealing, Stalled or Idle, a foreign-generation `Reset` or an `EndOfStream`; every existing plan assertion passes unchanged
-- [ ] Telemetry: `crates/lanmixer-dsp/src/telemetry/tests.rs` round-trips `restarts`, and it counts from 0 for a new generation (baseline test); `tests/telemetry_stress.rs` passes; the summary test in `crates/lanmixer/src/server/telemetry.rs` expects `rebuffers=9 restarts=N reacquires=10`
-- [ ] SPEC 5.12, 5.5.3 and 5.3.4 updated as in Requirements item 6; `docs/hw-report-template.md` has the field; the story has a `## Changelog` section
+- [x] Mechanism confirmed or corrected in the handoff note, with the evidence of tests 1 and 2: `crates/lanmixer-dsp/tests/render_scenarios.rs` `sender_gap_with_audio_left_counts_one_restart` (a sender gap of 50 to 100 ms that fires the 50 ms rule while the ring still holds audio, by a fill above the gap or by no render block during the gap: `(underrun, rebuffers, restarts) == (0, 0, 1)`, `timeline_reset == 0`, a Streaming to Priming block with cause `Reset`, and at least 10 ms of level 0) and `sender_gap_after_drain_counts_one_underrun` (60 ms gap at the normal fill, and a 200 ms gap that passes through Stalled: `(1, 0, 0)` each)
+- [x] No double count, same file: `reset_stream_in_streaming_counts_one_restart` (`RESET_STREAM`: `(0, 0, 1)`, `timeline_reset == 0`); `forced_timeline_start_in_streaming_counts_restart_and_timeline_reset` (`restarts == 1` and `timeline_reset == 1`, `underrun == 0`); `session_start_eos_and_new_session_count_no_restart` (first prime, EOS then a new timeline from Idle, a new session: `restarts == 0`); `final_segment_reset_counts_rebuffer_and_restart` (`rebuffers == 1`, `restarts == 1`); the existing re-buffer and underrun tests there assert `restarts == 0`
+- [x] `plc.rs` unit tests: `restarted` is set in exactly one block per such `Reset`, and never for a `Reset` applied in Priming, Concealing, Stalled or Idle, a foreign-generation `Reset` or an `EndOfStream`; every existing plan assertion passes unchanged
+- [x] Telemetry: `crates/lanmixer-dsp/src/telemetry/tests.rs` round-trips `restarts`, and it counts from 0 for a new generation (baseline test); `tests/telemetry_stress.rs` passes; the summary test in `crates/lanmixer/src/server/telemetry.rs` expects `rebuffers=9 restarts=N reacquires=10`
+- [x] SPEC 5.12, 5.5.3 and 5.3.4 updated as in Requirements item 6; `docs/hw-report-template.md` has the field; the story has a `## Changelog` section
 - [ ] On A with no other timing batch running: `cargo test --release -p lanmixer --test server_runtime` and `--test skeleton` pass 5 of 5 quiet runs each, and the tone test under the 7 s stall pattern of 0e1b25 is run 8 times; the handoff lists per run the gaps in the WAV and `underrun`, `rebuffers`, `restarts`, and states whether any gap is still uncounted (if one is, stop and report the run instead of widening a limit)
-- [ ] Mutants, each killed by a named test: `restarted` never set; set for a `Reset` applied in Concealing; `restarts` not baselined per generation; `restarts` missing from the summary line
+- [x] Mutants, each killed by a named test: `restarted` never set; set for a `Reset` applied in Concealing; `restarts` not baselined per generation; `restarts` missing from the summary line
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and the no-alloc tests (`no_alloc_smoke`, the `net.rs` `handler_and_poll_do_not_allocate`) green; CI green on the PR
+
+## Changelog
+
+The server's 1 Hz telemetry summary has a new per-client field, `restarts`: the number of times the stream's timeline was restarted while audio was still playing (for example after a sender or host stall of 50 ms or more with audio still buffered). Together with `underrun` and `rebuffers`, every audible break in a session is now counted exactly once.
 
 ## [fable] 2026-12-07 10:50 UTC · decision
 Gate 1 (Fable, 2026-12-07): APPROVE with a rewritten body. Checked against `dev` at 8277d17 plus PRs #115 to #129, by reading code only (machine A is reserved; nothing was built or run).
@@ -66,3 +71,17 @@ Decisions:
 7. Tagged `lane:a-load`: acceptance item 6 is timing-sensitive on A. Moved to `ready`; a worker starts when A is free.
 
 Read from the code, not measured: the mechanism section of the body. The worker's tests 1 and 2 confirm or correct it; the 0e1b25 figure (two uncounted silences of about 16 ms) is from that story's saved run.
+
+## [opus-worker] 2026-12-07 14:35 UTC
+Progress (opus-worker, 2026-12-07): code, SPEC, docs and deterministic tests done; acceptance items 1-5 and 7 met. Item 6 (loaded/quiet release batches on A) waits for machine A; item 8 needs CI on the PR (fmt, clippy -D warnings, doc -D warnings and `cargo test --workspace` are green locally, including no_alloc_smoke, net.rs handler_and_poll_do_not_allocate and telemetry_stress).
+
+Mechanism: confirmed as written at Gate 1, with one correction (below).
+* `sender_gap_with_audio_left_counts_one_restart`: a host freeze of 60, 70 and 100 ms (no render block, no datagram, then the network poll pass before the next datagram) and a 60 ms sender gap at a 100 ms target. Each gives (underrun, rebuffers, restarts) = (0, 0, 1), timeline_reset 0, one Streaming -> Priming block with cause Reset (non-new-session rebind), the only block whose restarts count changed, then level 0 until the Priming exit: 636 frames (13.3 ms) at 60 and 70 ms, 4956 frames at 100 ms, 3744 frames at the 100 ms target.
+* `sender_gap_after_drain_counts_one_underrun`: 60 ms and 200 ms (passes through Stalled) sender gaps at the default fill: (1, 0, 0) each; the Reset is applied in Concealing or Stalled.
+* Correction: the Requirements' case "a Reset applied while a low-watermark fade is latched but the state is still Streaming" cannot happen. A latched watermark fade always ends in Concealing (`finish_fade`, Pending::Conceal), and only a Front fade applies the event. The Reset then counts nothing more if `at <= R + debt` (`reset_during_a_latched_watermark_fade_counts_the_underrun_only`: underrun 1, restarts 0). If `at > R + debt`, check 1 resumes a final segment and the Reset ends it in Streaming: underrun then restarts, two dips (`resumed_final_segment_reset_counts_underrun_and_restart`).
+
+Implementation: `PlcCore::apply_event` sets `BlockPlan::restarted` when a Reset of the bound generation is applied while the state is Streaming (reachable only from `finish_fade`). The renderer counts it in a plain u64 next to underrun and rebuffers. The render telemetry cell now has 6 counters (restarts last); it is still 128 bytes (asserted). The 1 Hz summary prints restarts after rebuffers.
+
+Mutants (each killed): restarted never set (plc same_generation_reset_in_streaming_sets_restarted_in_one_block; render_scenarios sender_gap_with_audio_left_counts_one_restart); set in Concealing (plc restarted_only_for_a_same_generation_reset_in_streaming; render_scenarios sender_gap_after_drain_counts_one_underrun); restarts not baselined (telemetry counters_are_per_session_across_two_generations); missing from the summary (server telemetry formats_every_name_and_skips_free_slots).
+
+Side observation, not changed: in render_scenarios the release block of `new_session` can count an underrun (ingest drops the old session's datagrams while the renderer fades out); no restart is counted there.

@@ -794,7 +794,7 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     let end = 1 + levels.iter().rposition(|l| *l > LOUD).expect("a tone");
     // The tone's end is an underrun too, after everything checked here
     // (unless the stream was already concealing: then the log has it).
-    let count = |r: RenderSample| usize::try_from(r.underrun + r.rebuffers).unwrap();
+    let count = |r: RenderSample| usize::try_from(r.underrun + r.rebuffers + r.restarts).unwrap();
     let seen = log.last().and_then(render).map_or(0, count);
     let breaks = count(r).saturating_sub(1).max(seen);
     let loud_ms = 10 * levels.iter().filter(|l| **l > LOUD).count();
@@ -810,7 +810,8 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     );
     // Every silence has a cause: a break that telemetry counted, or a stall
     // event of 20 ms or more that the monitor or the sender saw (a sender gap
-    // of 50 ms restarts the timeline uncounted; [`stall_events`]). And it is
+    // of 50 ms restarts the timeline: `underrun` if the ring drained first,
+    // else `restarts`; [`stall_events`]). And it is
     // no longer than its cause: 50 ms, or the worst stall, plus 30 ms to
     // prime again ([`tone_gap_limit`]).
     let gaps: Vec<u32> = levels[first..end]
