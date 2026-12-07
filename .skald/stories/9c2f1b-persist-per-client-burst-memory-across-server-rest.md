@@ -1,12 +1,12 @@
 ---
 title: "Persist per-client burst memory across server restarts"
-status: "review"
-rank: 10
+status: "done"
+rank: 40
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T15:13:09Z"
-updated_at: "2026-12-07T00:33:48Z"
+updated_at: "2026-12-07T00:41:43Z"
 ---
 ## Background
 
@@ -105,7 +105,7 @@ Unit tests, `crates/lanmixer/src/server/burst_memory.rs` (and the store module, 
 - [x] `save_replaces_atomically_and_leaves_no_temp_file`: save over an existing file; the result decodes to the new table and `burst-memory.toml.tmp` does not exist; a missing directory is created.
 - [x] `a_failed_save_is_reported_and_not_fatal`: a state directory whose parent is a regular file gives an error value, no panic; a later save to a good directory works.
 - [x] `saves_are_rate_limited_and_only_when_changed`: with the time injected, no save for an unchanged table, one save for a changed one, none again before 10 s, and the shutdown save ignores the period; no file is created for an empty table when none existed.
-- [ ] `#[cfg(unix)] the_state_file_is_0600_and_a_created_directory_0700` (runs on the ubuntu CI job).
+- [x] `#[cfg(unix)] the_state_file_is_0600_and_a_created_directory_0700` (runs on the ubuntu CI job).
 
 Config tests, `crates/lanmixer/src/config.rs`:
 
@@ -126,7 +126,7 @@ Review items:
 - [x] `grep` shows file I/O for the state file only in the load path (before the control thread starts) and in `summary` / `stop_sequence` on the control thread; no change under the network or render thread code.
 - [x] No `unwrap`/`expect` on the load path outside tests; no path is built from a client name.
 - [x] SPEC §1.3, §2, §3.1, §3.3, §3.4, §5.6.5 and the Appendix B.1 burst-memory row are updated as in R6, and nothing in §4, §5.6.4 or §6.2 is touched.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on machine A; CI is green on Windows and Ubuntu.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on machine A; CI is green on Windows and Ubuntu.
 - [x] Smoke on machine A, run by an agent, no audio hardware (WAV backend server and a `capture_mode = "mock"` client on 127.0.0.1, `state_dir` left at its default): after at least 15 s `%LOCALAPPDATA%\lanmixer\burst-memory.toml` exists and holds the client's name; the server process is then killed (no clean stop) and started again, and its startup log reports one entry loaded from that path. The command lines and the log lines go into a story note. This creates that file in the user's profile on A; the agent deletes it afterwards if it did not exist before.
 
 ## Changelog
@@ -245,3 +245,6 @@ Choices the reviewer may question:
 * `burst_ns` and `version` are read as `i64` and range-checked, so `-1` and `50_000_001` are value errors, and `1.5` and `"1"` are type errors.
 
 Unticked: item 11 (Unix-only test, written but not run on A; check the ubuntu CI job) and item 23 (CI on Windows and Ubuntu, after the push). Everything else is ticked.
+
+## [fable] 2026-12-07 00:41 UTC · decision
+Gate 2 (fresh Fable, PR #103 head 38b4117, 2026-12-07): APPROVE, no blocking findings. CI green on all jobs; the ubuntu job ran `the_state_file_is_0600_and_a_created_directory_0700` (items 11 and 23 ticked by the orchestrator on that evidence). Checked: regular-file check before and after open, size cap on bytes read (`take(MAX+1)`), whole-file rejection with no unwrap/expect/indexing, no path built from a client name, toml 1.2.3 returns a recursion-limit error on 16 KiB of nesting (probed separately), rename over an existing target works on Windows, load only before the control thread and saves only in `summary`/`stop_sequence`, net and render threads untouched, no test resolves `"default"` against the real environment (all test configs are `none` or temp; CLI spawns redirect every per-user variable), SPEC hunks only in the listed sections. Non-blocking findings filed as a triage story: tmp-file symlink followed on open/chmod (security hardening), FIFO check-to-open race on Unix, shutdown depending on the filesystem, raw parser text in the warning, no deep-nesting test, skeleton spawn not redirecting HOME/USERPROFILE, and the "replaced by the next save" wording. Claim commit efc59f0 lacks a parsed `Skald-Story` trailer (orchestrator template, fixed from 630c8fc on).
