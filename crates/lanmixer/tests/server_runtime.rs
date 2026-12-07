@@ -42,7 +42,7 @@ use lanmixer::server::burst_state::{BURST_STATE_FILE_NAME, LoadOutcome};
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
 use lanmixer_audio::mock::{
-    inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays, wav_sink_stop_delays,
+    StopDelays, inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays, wav_sink_stop_delays,
 };
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::{IngestCounters, SlotState};
@@ -58,9 +58,10 @@ mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
     BREAKING_STALL, FS, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots,
-    SENDER_STALL, STALL, SetOnDrop, ToneCounts, WIN, driver_text, evidence_bounds,
-    host_stall_or_sender, ingest_verdict, levels, monitor_stalls, print_stalls, read_wav, rms,
-    scratch, stall_events, stop_server, wait_for,
+    ReopenRecord, ReopenWatch, SENDER_STALL, STALL, SetOnDrop, ToneCounts, WIN, driver_text,
+    evidence_bounds, host_stall_or_sender, ingest_verdict, levels, monitor_stalls, print_reopen,
+    print_stalls, read_wav, reopen_line, rms, scratch, stall_events, stop_server, test_label,
+    wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -1446,6 +1447,55 @@ fn shutdown_record_line_text() {
     );
 }
 
+/// Story 3148b6: the `REOPEN` line names the test, the outcome and every
+/// step of the record, with `none` for a part not seen.
+#[test]
+fn reopen_line_names_the_test_and_the_steps() {
+    let ms = Duration::from_millis;
+    let stop = StopDelays {
+        requested_ns: 1_000_000,
+        join: ms(40),
+        driver_exit: ms(30),
+        last_block: None,
+        lock: ms(1),
+        flush: ms(2),
+        sync: ms(3),
+        close: ms(4),
+        driver: Default::default(),
+    };
+    let record = ReopenRecord {
+        closed: Some(ms(10)),
+        stop: Some((stop, ms(60))),
+        requested: Some(ms(8)),
+        reopened: Some((ms(1100), 98)),
+        samples: Some(vec![
+            (ms(900), "no render part".to_owned()),
+            (ms(1900), "Streaming".to_owned()),
+        ]),
+        worst_gap: ms(7),
+    };
+    let line = reopen_line("t (f.rs:1)", "Streaming again after 1.9s", &record);
+    assert_eq!(
+        line,
+        format!(
+            "REOPEN t (f.rs:1): Streaming again after 1.9s; closed 10ms; stop ({stop}) requested 8ms \
+             seen 60ms; reopened 1.1s, service passes 98 (after the stop 1.042s); poller worst \
+             gap 7ms; samples 900ms no render part, 1.9s Streaming"
+        )
+    );
+    let empty = reopen_line("t", "reopened after 3s", &ReopenRecord::default());
+    assert_eq!(
+        empty,
+        "REOPEN t: reopened after 3s; closed none; stop none; reopened none (after the stop \
+         unknown); poller worst gap 0ns"
+    );
+    assert_eq!(
+        ReopenRecord::default().missing(),
+        ["closed", "stop", "reopened"]
+    );
+    assert!(record.missing().is_empty());
+}
+
 /// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
 /// name before it only when it has one other than "main".
 // The calls and their `line!()` must stay on one line each.
@@ -1811,25 +1861,32 @@ fn no_runtime_socket_has_a_receive_timeout() {
 }
 
 /// Device loss: no device, 10 ms service passes, reopen after about 1 s.
+/// The `REOPEN` line (story 3148b6, [`common::reopen_line`]) is in every
+/// limit's message.
 #[test]
 fn device_loss_runs_service_passes_and_reopens_after_1_s() {
-    let (h, _) = start("loss", 1);
+    const LIMIT: Duration = Duration::from_millis(2500);
+    let (h, wav) = start("loss", 1);
     assert_eq!(h.stats().device_opens, 1);
-    let t = Instant::now();
-    h.report_device_lost();
-    assert!(
-        wait_for(Duration::from_millis(500), || h
-            .device_rate()
-            .is_none()
-            .then_some(()))
-        .is_some()
-    );
-    let reopened = wait_for(Duration::from_secs(3), || h.device_rate()).expect("reopened");
-    let took = t.elapsed();
+    let (closed, reopened, took, record) = std::thread::scope(|s| {
+        let watch = ReopenWatch::start(s, &h, &wav);
+        let (t, t_ns) = (Instant::now(), monotonic_ns());
+        h.report_device_lost();
+        let closed = wait_for(Duration::from_millis(500), || {
+            h.device_rate().is_none().then_some(())
+        });
+        let reopened = wait_for(Duration::from_secs(3), || h.device_rate());
+        let took = t.elapsed();
+        (closed, reopened, took, watch.finish(t, t_ns))
+    });
+    let line = reopen_line(&test_label(), &format!("reopened after {took:?}"), &record);
+    print_reopen(&line, took, LIMIT);
+    assert!(closed.is_some(), "not closed; {line}");
+    let reopened = reopened.unwrap_or_else(|| panic!("not reopened; {line}"));
     assert_eq!(reopened, FS);
     assert!(
-        took >= Duration::from_millis(900) && took < Duration::from_millis(2500),
-        "reopen after {took:?}"
+        took >= Duration::from_millis(900) && took < LIMIT,
+        "reopen after {took:?}; {line}"
     );
     let st = h.stats();
     assert_eq!(st.device_opens, 2);
@@ -1839,7 +1896,15 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
         "{} service passes",
         st.service_passes
     );
+    assert_complete(&record, &line);
     stop_server(h);
+}
+
+/// Story 3148b6: fails naming each part missing from the record.
+#[track_caller]
+fn assert_complete(record: &ReopenRecord, line: &str) {
+    let missing = record.missing();
+    assert!(missing.is_empty(), "record lacks {missing:?}; {line}");
 }
 
 /// 06af49: a streaming session survives a device loss and the reopen. The
@@ -1847,13 +1912,14 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
 /// within 5 s of the loss, in a sample read after the reopen.
 #[test]
 fn a_session_survives_device_loss_and_reopen() {
-    let (h, _wav) = start("loss_session", 1);
+    const LIMIT: Duration = Duration::from_secs(5);
+    let (h, wav) = start("loss_session", 1);
     let to = h.audio_addr();
     let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (mut c, w) = admitted(h.control_addr(), UUID_A, "loss-c");
     let id = w.client_id;
     let done = AtomicBool::new(false);
-    let (generation, after) = std::thread::scope(|s| {
+    let (generation, after, record, line) = std::thread::scope(|s| {
         let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
         let end = SetOnDrop(&done);
         let streaming = |s: &TelemetrySample| {
@@ -1862,10 +1928,15 @@ fn a_session_survives_device_loss_and_reopen() {
         };
         let generation = poll_samples(&h, &mut c, Duration::from_secs(10), |s| streaming(&s))
             .expect("streaming before the loss");
+        let watch = ReopenWatch::start(s, &h, &wav);
         let t = Instant::now();
+        let t_ns = monotonic_ns();
         h.report_device_lost();
-        let mut reopened_ns = None;
-        let back = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
+        let (mut reopened_ns, mut samples) = (None, Vec::new());
+        let back = poll_samples(&h, &mut c, LIMIT, |s| {
+            if s.at_ns > t_ns {
+                samples.push((t.elapsed(), render_state(&s, id)));
+            }
             if reopened_ns.is_none() && h.stats().device_opens == 2 {
                 reopened_ns = Some(monotonic_ns());
             }
@@ -1873,17 +1944,25 @@ fn a_session_survives_device_loss_and_reopen() {
             (s.at_ns > r).then(|| streaming(&s)).flatten()
         });
         let after = t.elapsed();
+        let record = ReopenRecord {
+            samples: Some(samples),
+            ..watch.finish(t, t_ns)
+        };
         drop(end);
         sender.join().unwrap();
+        let not = if back.is_some() { "" } else { "not " };
+        let outcome = format!("{not}Streaming again after {after:?}");
+        let line = reopen_line(&test_label(), &outcome, &record);
+        print_reopen(&line, after, LIMIT);
         assert_eq!(
             back,
             Some(generation),
-            "not Streaming again after {after:?}"
+            "not Streaming again after {after:?}; {line}"
         );
-        (generation, after)
+        (generation, after, record, line)
     });
     eprintln!("generation {generation} Streaming again {after:?} after the loss");
-    assert!(after < Duration::from_secs(5), "{after:?}");
+    assert!(after < LIMIT, "{after:?}; {line}");
     let st = h.stats();
     assert_eq!(st.device_opens, 2);
     assert!(st.service_passes > 0);
@@ -1901,7 +1980,17 @@ fn a_session_survives_device_loss_and_reopen() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     goodbye(c, &w);
+    assert_complete(&record, &line);
     stop_server(h);
+}
+
+/// The slot's render state in `s` for the `REOPEN` line's samples.
+fn render_state(s: &TelemetrySample, id: u16) -> String {
+    match s.slot(id).map(|t| t.render) {
+        None => "no slot".to_owned(),
+        Some(None) => "no render part".to_owned(),
+        Some(Some(r)) => r.state.map_or("no state".to_owned(), |x| format!("{x:?}")),
+    }
 }
 
 /// Datagrams over the 1500 B receive buffer count as `malformed` (§4.B.3)
