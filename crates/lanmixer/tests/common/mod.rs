@@ -109,9 +109,21 @@ pub struct Overshoots {
     /// Each overshoot of [`BREAKING_STALL`] or more: when it ended (since
     /// [`Self::start`]) and how long it was.
     pub breaking: Vec<(Duration, Duration)>,
+    /// The number of 2 ms sleeps measured (the monitor's; 0 in a sender's
+    /// or a hand-made record).
+    pub sleeps: u32,
+    /// The summed length of those sleeps, each from just before the sleep
+    /// to just after it (nap plus overshoot).
+    pub slept: Duration,
 }
 
 impl Overshoots {
+    /// The mean length of the measured sleeps ([`Self::slept`] over
+    /// [`Self::sleeps`]): the monitor's mean period. `None` with no sleep.
+    pub fn mean_period(&self) -> Option<Duration> {
+        (self.sleeps > 0).then(|| self.slept / self.sleeps)
+    }
+
     /// The number and the sum of the overshoots of `min` or more.
     pub fn count_sum(&self, min: Duration) -> (usize, Duration) {
         let all = self.breaking.iter().filter(|(_, over)| *over >= min);
@@ -165,7 +177,10 @@ pub fn overshoots(stop: &AtomicBool) -> Overshoots {
     while !stop.load(Ordering::Acquire) {
         let t = Instant::now();
         std::thread::sleep(NAP);
-        let over = t.elapsed().saturating_sub(NAP);
+        let took = t.elapsed();
+        let over = took.saturating_sub(NAP);
+        o.sleeps += 1;
+        o.slept += took;
         o.worst = o.worst.max(over);
         if over >= BREAKING_STALL {
             o.breaking.push((start.elapsed(), over));
@@ -201,6 +216,16 @@ pub fn stall_events(a: &[(Duration, Duration)], b: &[(Duration, Duration)]) -> u
     }
     events
 }
+
+// ----------------------------------------------------------- idle loop
+
+/// The bound on the mean idle network-loop period, passes and polls
+/// (SPEC §4.D), on every host. The 2 ms monitor runs over the same window
+/// and is printed with it, but feeds no limit: on an all-core-loaded host
+/// the period exceeded the monitor's mean period by up to 13 ms while the
+/// monitor's sleeps ran on time (story d2a788), so the monitor does not
+/// see what slows the idle loop (the wake thread itself is not measured).
+pub const IDLE_PERIOD: Duration = Duration::from_millis(20);
 
 // ------------------------------------------------------------ shutdown
 
@@ -242,13 +267,14 @@ pub fn shutdown_limit(during: &Overshoots, returned: Duration) -> Duration {
 }
 
 /// A 2 ms sleep monitor ([`overshoots`]) on its own thread, for the length
-/// of one `ServerHandle::shutdown` call ([`check_shutdown`]).
-pub struct ShutdownWatch {
+/// of one `ServerHandle::shutdown` call ([`check_shutdown`]) or of the idle
+/// loop's 1 s window (`check_idle_loop` of `server_runtime.rs`).
+pub struct MonitorWatch {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Overshoots>,
 }
 
-impl ShutdownWatch {
+impl MonitorWatch {
     /// Starts the monitor and returns once it runs.
     pub fn start() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -267,7 +293,7 @@ impl ShutdownWatch {
     /// Stops the monitor and returns what it saw.
     pub fn stop(self) -> Overshoots {
         self.stop.store(true, Ordering::Release);
-        self.thread.join().expect("the shutdown monitor")
+        self.thread.join().expect("the 2 ms monitor")
     }
 }
 
@@ -325,7 +351,7 @@ pub fn check_shutdown(took: Duration, returned: Instant, during: &Overshoots) {
 
 /// Stops the server and checks the bound of [`check_shutdown`].
 pub fn stop_server(h: ServerHandle) {
-    let watch = ShutdownWatch::start();
+    let watch = MonitorWatch::start();
     let t = Instant::now();
     let stopped = h.shutdown();
     let returned = Instant::now();
