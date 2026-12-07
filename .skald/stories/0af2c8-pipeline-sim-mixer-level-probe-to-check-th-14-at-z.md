@@ -1,11 +1,11 @@
 ---
 title: "Pipeline sim: Mixer level probe to check TH-14 at zeroed-history frames"
-status: "review"
-rank: 10
+status: "done"
+rank: 210
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T12:32:51Z"
-updated_at: "2026-12-07T14:23:40Z"
+updated_at: "2026-12-07T14:31:06Z"
 ---
 ## Requirements
 
@@ -36,7 +36,7 @@ Machines: A only, no hardware, no human step. The release set loads every core, 
 - [x] Release set on A: `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture --exact release_set_control release_set_random_loss release_set_burst_loss release_set_injection release_set_tones release_set_render_stall` gives `6 passed`, with the wall time before and after the change in the handoff (no new runs are added; the `pipeline-sim` CI job stays inside its 20 minute timeout on both OSes)
 - [x] Mutant 1, the fade-in after an ASRC reset dropped (the entry into Streaming starts at full level): fails at least one release-set test on a new check; the handoff names the test and the check
 - [x] Mutant 2, the fade before `zero_from` dropped (full level kept up to the cut): fails at least one release-set test on a new check; the handoff names the test and the check. Each mutant is also run against the checks as they are on `dev`, and the handoff says whether it survived there (the story's premise)
-- [ ] SPEC §7 M1 item 5 updated; the two probe doc comments updated; no other change under `crates/lanmixer-dsp/src/`; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and CI green
+- [x] SPEC §7 M1 item 5 updated; the two probe doc comments updated; no other change under `crates/lanmixer-dsp/src/`; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and CI green
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.
@@ -107,3 +107,6 @@ Non-blocking findings:
 3. `harness.rs`: inner `fl` (window position) shadowed the outer `fl` (fade length). Renamed to `pos` by the orchestrator in this PR.
 4. Alignment evidence came from an uncommitted probe; an optional two-sided `|v − DC·level/F|` check on clean frames would pin it and catch a one-frame shift. Filed for triage.
 5. `zero_excess` also covers frames both in gap and in zero; stricter, passes. No action.
+
+## [orchestrator] 2026-12-07 14:30 UTC
+CI run 47841375254 on 3adaacc: all 10 checks green, ci-ok success.
