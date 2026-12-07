@@ -72,6 +72,16 @@ fn harness_with<H: HintSink>(
     cfg: SessionConfig,
     hints: impl FnOnce(Rc<NetSlots>) -> H,
 ) -> Harness<H> {
+    harness_loaded(max_clients, cfg, hints, BurstMemory::new())
+}
+
+/// [`harness_with`] over a manager built with `bursts` (a loaded table).
+fn harness_loaded<H: HintSink>(
+    max_clients: usize,
+    cfg: SessionConfig,
+    hints: impl FnOnce(Rc<NetSlots>) -> H,
+    bursts: BurstMemory,
+) -> Harness<H> {
     let (c, n, r) = SlotTable::new(max_clients).unwrap().split();
     let net = Rc::new(n);
     let now = Rc::new(Cell::new(1_000));
@@ -82,7 +92,8 @@ fn harness_with<H: HintSink>(
         scripted: scripted.clone(),
         fs_out: 48_000,
     };
-    let mgr = SessionManager::new(MixerState::new(c), cfg, env, hints(net.clone()));
+    let mgr = SessionManager::new(MixerState::new(c), cfg, env, hints(net.clone()))
+        .with_burst_memory(bursts);
     Harness {
         mgr,
         net,
@@ -1120,6 +1131,32 @@ fn admission_seeds_from_the_burst_memory_by_name() {
     h.connect(hello(2, "mac-b"));
     assert_eq!(*h.mgr.hints().seeds.borrow(), vec![23_500_000, 0]);
     assert_eq!(h.mgr.burst_memory().lookup("mac-b"), None);
+}
+
+#[test]
+fn a_loaded_burst_memory_seeds_admission() {
+    // 9c2f1b R5: a manager built with a loaded table seeds by name as
+    // before.
+    let loaded = crate::server::burst_memory::decode_state(
+        "version = 1\n[[entry]]\nname = \"win-c\"\nburst_ns = 23500000\n",
+    )
+    .expect("decode");
+    let mut h = harness_loaded(
+        2,
+        config(&[]),
+        |net| OrderSink {
+            net,
+            log: RefCell::new(Vec::new()),
+            seeds: RefCell::new(Vec::new()),
+        },
+        loaded,
+    );
+    h.render.set_device_open(true);
+    h.connect(hello(1, "win-c"));
+    h.connect(hello(2, "mac-b"));
+    assert_eq!(*h.mgr.hints().seeds.borrow(), vec![23_500_000, 0]);
+    let log = h.mgr.hints().log.borrow();
+    assert_eq!((log[0].0, log[0].1), (0, 480), "with the hint");
 }
 
 #[test]

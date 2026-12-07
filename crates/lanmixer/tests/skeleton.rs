@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use lanmixer::client::{self, Client, ClientParams, ClientStatsSnapshot};
 use lanmixer::config::{
     CaptureMode, ClientConfig, Config, MockConfig, Network, OutputBackend, Role, ServerAddr,
-    ServerConfig, WavConfig,
+    ServerConfig, StateDir, WavConfig,
 };
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
@@ -101,6 +101,7 @@ fn server_config(wav: &Path, max_clients: u8, (control_port, audio_port): Ports)
             limiter_ceiling_db: -0.3,
             api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_102),
             clients: BTreeMap::new(),
+            state_dir: StateDir::None,
             wav: Some(WavConfig {
                 path: wav.to_string_lossy().into_owned(),
                 sample_rate: FS,

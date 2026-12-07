@@ -135,13 +135,18 @@ accidents, stale sessions and resource exhaustion:
 * The M5 local HTTP API checks `Host` and `Origin` and accepts only JSON
   bodies, which defends against CSRF and DNS rebinding (§7, M5).
 * The burst memory (§5.6.5) is a fixed 64-entry table keyed by the
-  validated `client_name`, kept on the control thread and never written
-  to disk; names are compared as strings and never used to build a path.
-  A peer that uses a free name can change only that name's entry (raise
-  its next starting target by at most 50 ms of `observed_burst_ms`, never
-  above `server.max_target_ms` when it is set, or lower it); a full table
-  drops the least recently updated name without a live session, never a
-  live one.
+  validated `client_name`, kept on the control thread and saved to a
+  state file with a fixed name, `burst-memory.toml` under
+  `server.state_dir` (§3.1); names are compared as strings and never used
+  to build a path. A peer that uses a free name can change only that
+  name's entry (raise its next starting target by at most 50 ms of
+  `observed_burst_ms`, never above `server.max_target_ms` when it is set,
+  or lower it); a full table drops the least recently updated name
+  without a live session, never a live one. Through the file a peer can
+  therefore cause at most 64 names of at most 32 characters, with values
+  of at most 50 ms, to be stored. The file is untrusted input at startup:
+  at most 16 KiB is read, any defect rejects the whole file, and a bad
+  file is never fatal (§5.6.5 "State file").
 * PSK/HMAC authentication of control and audio is post-1.0 (story
   `fe8f85`). *Placeholder:* not specified in v1.
 
@@ -242,7 +247,8 @@ lanmixer/
     │   │   │   ├── session.rs    # sans-I/O control-session manager (§4.A.5, §4.A.6)
     │   │   │   ├── render_host.rs# device runtime around the mixer (§5.3.4, §6.1)
     │   │   │   ├── telemetry.rs  # 1 Hz summary line (§5.12)
-    │   │   │   ├── burst_memory.rs# per-client_name burst memory (§5.6.5)
+    │   │   │   ├── burst_memory.rs# per-client_name burst memory and its state file format (§5.6.5)
+    │   │   │   ├── burst_state.rs# state file load and save (§5.6.5)
     │   │   │   ├── mixer_state.rs# lock-free commands/telemetry between threads
     │   │   │   └── control_api.rs# M5 local HTTP/WS API (placeholder)
     │   │   └── client/
@@ -335,6 +341,23 @@ program exits with an error that lists the paths it tried.
 Exit codes: `0` success; `2` invalid config or CLI usage (`clap` already
 uses 2 for usage errors); `1` runtime failure.
 
+**State directory** (story `9c2f1b`). The server keeps the burst memory
+(§5.6.5) in one file, `burst-memory.toml`, in `server.state_dir`. Its
+default, `"default"`, is the per-user state directory:
+`%LOCALAPPDATA%\lanmixer` on Windows, `~/Library/Application
+Support/lanmixer` on macOS, and `$XDG_STATE_HOME/lanmixer` on Linux and
+others when that variable is an absolute path, else
+`~/.local/state/lanmixer`. If the variable it needs is missing, the server
+logs one warning and runs without a state file (never a startup error).
+`"none"` reads and writes no file; any other value is a directory, used
+as given (a relative path is relative to the working directory, like
+`server.wav.path`; a directory named `none` or `default` is written
+`./none`). The file name is fixed and no part of the path comes from a
+client name or the network. `"default"` is resolved only by the CLI; the
+library entry points (`Server::start`, `Server::bind`) use a state file
+only for an explicit directory. `--validate-config` and `--list-devices`
+do not touch the file.
+
 ### 3.2 Validation rules
 
 * Every table uses `deny_unknown_fields`. An unknown key is an error.
@@ -399,6 +422,7 @@ required.
 | `server.clients.<name>.gain_db` | float | `0.0` | −60.0–+12.0 | opt | server | Initial strip gain (§5.8). |
 | `server.clients.<name>.muted` | bool | `false` | — | opt | server | Initial mute state. |
 | `server.clients.<name>.pan` | float | `0.0` | −1.0–+1.0 | opt | server | Initial pan/balance (§5.8). *Ruled (Q2).* |
+| `server.state_dir` | string | `"default"` | 1–1024 chars: `"default"`, `"none"` or a directory path | opt | server | Directory of the burst memory's state file `burst-memory.toml` (§3.1 "State directory", §5.6.5). `"default"` is the per-user state directory, `"none"` uses no file. |
 | `server.wav.path` | string | — | Non-empty file path | Req if `output_backend = "wav"`; forbidden otherwise | server | WAV file the test sink writes (§3.6). |
 | `server.wav.sample_rate` | int | `48000` | §4.C rate set | opt | server | Test sink's `fs_out`. |
 | `server.wav.block_frames` | int | `480` | 16–4096, and `block_frames / sample_rate ≤ 40 ms` (≤ 1764 at 44.1 kHz, ≤ 1920 at 48 kHz) | opt | server | Test sink render block size. |
@@ -447,6 +471,7 @@ max_clients = 8                 # 1-16 pre-allocated slots
 master_gain_db = 0.0
 limiter_ceiling_db = -0.3       # dBFS
 api_bind = "127.0.0.1:55102"    # local API (M5), loopback only
+# state_dir = "default"         # burst memory file; "default", "none" or a directory
 
 # Optional per-client saved defaults, matched by client_name
 [server.clients."mac-b"]
@@ -2726,8 +2751,9 @@ order). It skips the update while the stream is Idle, so `target_frames`,
 
 The server remembers the last `observed_burst_ms` of each client name, so
 a client that reconnects starts with the target its path needed (human
-decision 2026-12-06: remembered across sessions, in the server process
-only).
+decision 2026-12-06: remembered across sessions). The table is saved to a
+state file and restored at startup (story `9c2f1b`), so it also outlives
+a server restart.
 
 * **Table.** A fixed table of 64 entries, allocated at startup and only
   on the control thread. Each entry holds a `client_name` (validated by
@@ -2747,10 +2773,11 @@ only).
   table is full it replaces the least recently updated entry whose name
   has no live session. With at most 16 sessions (§3.3) there is always
   one; if there were none the update would be dropped.
-* **Lifetime.** Entries have no time expiry. The table lives as long as
-  the server process: there is no state file, and a server restart
-  forgets every entry, so the first hold after a restart may cost one
-  dropout (a state file is a separate, later story). An entry falls only
+* **Lifetime.** Entries have no time expiry. The table is saved to the
+  state file while the server runs and restored when it starts (below),
+  so a restart keeps every entry; deleting the state file, or
+  `state_dir = "none"`, clears it, and the first hold after that may cost
+  one dropout. An entry falls only
   through a session of that name that outlasts the window: the burst seed
   counts in `observed_burst_ms` for the session's first 600 s of active
   time (§5.6.4), so a shorter session writes back at least its own seed,
@@ -2760,7 +2787,54 @@ only).
   session has 600 s of active time without an interval that long, the
   entry follows the lower value within about a second. This follows from
   "no time expiry" (D8) and the seed (D9) and is accepted (story
-  `ac9c71`); a server restart clears it.
+  `ac9c71`); deleting the state file, or `state_dir = "none"`, clears it.
+* **State file** (story `9c2f1b`). `<server.state_dir>/burst-memory.toml`
+  (§3.1 "State directory"), TOML in UTF-8:
+
+  ```toml
+  version = 1
+
+  [[entry]]
+  name = "win-c"
+  burst_ns = 23500000
+  ```
+
+  `version` is required and is 1; `entry` is optional (absent: an empty
+  table), at most 64 items; `name` follows the client-name rule (§3.3)
+  and is unique in the file; `burst_ns` is an integer in
+  0..=50 000 000. Unknown keys are errors. Entries are written least
+  recently updated first, and loading keeps that order as the recency
+  order, so replacement after a restart picks the same entry as before.
+  * *Load*, once at startup, before the control thread starts. A missing
+    file is an empty table, without a warning. The path must be a regular
+    file; at most 16 KiB (`BURST_STATE_MAX_BYTES`, provisional, Appendix
+    B.1) is read, counted on the bytes read; a longer file is ignored. Any
+    I/O error, invalid UTF-8 or TOML, unknown or missing key, wrong
+    `version`, more than 64 entries, invalid or duplicate name, or
+    `burst_ns` out of range ignores **the whole file**: values are
+    rejected, never clamped, and nothing is loaded partly. An ignored file
+    gives one warning naming the path and the reason, and an empty table;
+    it is never a startup error or a nonzero exit code, is left in place
+    and is replaced by the next save. A load logs the path and the entry
+    count.
+  * *Save*, on the control thread only: from the 1 Hz summary, when the
+    table's encoding differs from the file's (the loaded one, or the last
+    saved), at most once per 10 s (`BURST_STATE_SAVE_PERIOD`, provisional,
+    Appendix B.1), and once at the end of the stop sequence, after every
+    session has ended, ignoring the period. With no file at startup and an
+    empty table nothing is created. The text is written to
+    `burst-memory.toml.tmp` in the same directory, which is then renamed
+    over the file; there is no `fsync` (the file is advisory, and a torn
+    file after a power loss is ignored at the next load). A missing
+    directory is created; on Unix created directories get mode 0700 and
+    the file 0600; on Windows the file inherits the directory's ACL. A
+    failed save logs one warning when saving starts to fail, is retried
+    at the next period, and never stops the server or changes its exit
+    code.
+  * A server killed without a clean stop loses at most the last 10 s of
+    updates. Two servers that share a state directory overwrite each
+    other's file (the last writer wins; the file stays well formed).
+    Both are accepted.
 * **Use at admission** (§4.A.5 step 3). The burst seed of §5.6.4 is the
   entry of the hello's `client_name`, or 0 when there is none. It is
   stored with the hint word (Release) before the slot is admitted, and
@@ -2769,6 +2843,9 @@ only).
 * **Real-time rules** (§5.1). The table is read and written only on the
   control thread. The network thread receives the seed as one `u32` word
   per slot, as it receives the hint; the render thread is not involved.
+  The state file is read only before the control thread starts and
+  written only by the control thread (in the 1 Hz summary and at the end
+  of the stop sequence, never in the 5 ms tick).
 * **Trust** (§1.3). On the trusted LAN a peer that uses a free name (or
   the name of a client that is not connected) can change only that name's
   entry. It can raise that name's next starting target, by at most 50 ms
@@ -2777,7 +2854,10 @@ only).
   next first hold. A peer that streams under 64 or more new names can
   push out the entries of names with no live session, at the same cost.
   It cannot evict the entry of a name with a live session, grow the table
-  or reach the real-time threads.
+  or reach the real-time threads. The state file adds no power: a peer
+  still changes only table entries, and a local user who can write the
+  file can do at most what such a peer can, because the load rejects
+  anything a table could not hold.
 
 ### 5.7 ASRC (amendment 6)
 
@@ -3781,7 +3861,7 @@ update.
 | Setpoint rate (**PROVISIONAL**; story `c11f29` D5) | The PI setpoint moves towards the target by at most 0.05 ms/s (`fs_in × 5·10⁻⁵` frames per second of blocks with a PI update); the loop never re-acquires after the first lock. **`c11f29` "holds then quiet" (40 runs):** a 20.4 ms fall ramps in 382–408 s, `δ − d` peaks at 59.6–62.2 ppm (bound ±80 ppm), `|e_f|` ≤ 0.172 ms against the setpoint (bound 0.5 ms), TH-8 at the 8 ppm/s slew limit (bound 10 ppm/s); the last 60 s meet the steady TH-7 limits | §5.6.3 |
 | Setpoint-ramp window for TH-7 (**PROVISIONAL**; story `c11f29`) | while `setpoint_frames ≠ target_frames` and 30 s of render time after: `|δ − d| ≤ 80 ppm`, not in the TH-7 rms; TH-8 to TH-12 unchanged. Measured as in the setpoint-rate row; the burst-step run 60.1–63.8 ppm | §5.11 |
 | `max_target_ms` (human decision 2026-12-06; story `c11f29` D7) | optional, 10.0–120.0 ms, not below `target_latency_ms`; the applied target is `min(uncapped, max(cap, period floor))`. **`c11f29` "capped" (30 ms, 40 runs):** applied target ≤ 30.00 ms in every block; underruns only in clusters with `G` ≥ 20.0 ms, each after the first cluster resumed by the debt-covered rule with TH-15 recovery ≤ 0.01 s and `|δ − d|` ≤ 1.5 ppm in the 30 s after it; one re-buffer (or none) per run, in the first cluster | §3.3, §5.6.4 |
-| Burst memory (human decisions 2026-12-06; story `c11f29` D8, D9) | a fixed 64-entry table keyed by `client_name`, the last `observed_burst_ms` (≤ 50 ms) per name, updated about once a second and at session end, least recently updated entry without a live session replaced, no time expiry (an entry falls only through a session of that name with 600 s of active time, so shorter sessions keep at least their seed: accepted, story `ac9c71`), no state file; applied at admission as the burst seed (one interval in the cleared window). **`c11f29` "reconnect" (40 runs):** with the seed (26.3 ms) session 2 has no underrun, re-buffer or re-acquire, locks in 3.0–5.6 s; without it 1 to 5 underruns. The seeded pre-lock target is 47.02 ms (`required_frames` 1777 + the 10 ms head), inside the run's band of 46.5–47.5 ms (a Gate 1 correction by the human on 2026-12-06: the earlier 43.5–45.5 ms band was the A trace's, while 47.02 ms is the D9 arithmetic for the 26.3 ms seed) | §5.6.5 |
+| Burst memory (human decisions 2026-12-06; story `c11f29` D8, D9) | a fixed 64-entry table keyed by `client_name`, the last `observed_burst_ms` (≤ 50 ms) per name, updated about once a second and at session end, least recently updated entry without a live session replaced, no time expiry (an entry falls only through a session of that name with 600 s of active time, so shorter sessions keep at least their seed: accepted, story `ac9c71`), saved to the state file `burst-memory.toml` (at most 16 KiB read, saved at most every 10 s and at shutdown; story `9c2f1b`); applied at admission as the burst seed (one interval in the cleared window). **`c11f29` "reconnect" (40 runs):** with the seed (26.3 ms) session 2 has no underrun, re-buffer or re-acquire, locks in 3.0–5.6 s; without it 1 to 5 underruns. The seeded pre-lock target is 47.02 ms (`required_frames` 1777 + the 10 ms head), inside the run's band of 46.5–47.5 ms (a Gate 1 correction by the human on 2026-12-06: the earlier 43.5–45.5 ms band was the A trace's, while 47.02 ms is the D9 arithmetic for the 26.3 ms seed) | §5.6.5 |
 | "No output gap" run (**PROVISIONAL** bound; story `c11f29`) | at most one concealment gap before t = 35 s, shorter than 100 ms. **`c11f29` (seed 1, +21 ppm):** one gap of 36.96 ms at 30.01 s (the first hold's underrun and the re-buffer), none after; TH-14 level step ≤ 1/F; `render_faults == 0` | §7 M1 |
 | Held period floor of the cap (**PROVISIONAL**; story `c11f29` Gate 2) | the `max_target_ms` cap uses a period floor that rises at once and falls only past `round(fs_in / 1000)` frames (1 ms), reset on a new generation or `fs_in` change. **`c11f29` "capped 20 ms (below the floor)" (A trace, `max_target_ms = 20`, ±21 ppm, 20 seeds):** applied target 22.71–22.79 ms (the held floor), 1 to 3 target changes after the first Primed block, lock 3.13–5.77 s in 40 of 40 (TH-6: 15 s) | §5.6.4 |
 

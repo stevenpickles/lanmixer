@@ -129,6 +129,10 @@ Review items:
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on machine A; CI is green on Windows and Ubuntu.
 - [ ] Smoke on machine A, run by an agent, no audio hardware (WAV backend server and a `capture_mode = "mock"` client on 127.0.0.1, `state_dir` left at its default): after at least 15 s `%LOCALAPPDATA%\lanmixer\burst-memory.toml` exists and holds the client's name; the server process is then killed (no clean stop) and started again, and its startup log reports one entry loaded from that path. The command lines and the log lines go into a story note. This creates that file in the user's profile on A; the agent deletes it afterwards if it did not exist before.
 
+## Changelog
+
+The server now saves the hold size it has learned for each client to `burst-memory.toml` in a per-user state directory, so after a server restart a reconnecting client still starts covered. The new `server.state_dir` key moves the file or, with `"none"`, turns it off.
+
 ## [fable] 2026-12-07 00:11 UTC · decision
 Gate 1 verdict (Fable, 2026-12-06): APPROVED with the requirements and acceptance rewritten in the story body. Not split: config key, codec, load/save, wiring, SPEC and tests fit one PR and need no hardware. Checked against dev at d390e75 (SPEC §1.3, §3, §5.6.5 with ac9c71's Lifetime text; `burst_memory.rs`, `session.rs`, `runtime/control.rs`, `config.rs`). No question for the human.
 
