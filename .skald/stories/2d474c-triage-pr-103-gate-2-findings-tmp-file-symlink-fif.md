@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #103 Gate 2 findings (tmp-file symlink, FIFO race, shutdown on slow disk, warning text)"
-status: "review"
-rank: 10
+status: "done"
+rank: 60
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "security", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T00:41:36Z"
-updated_at: "2026-12-07T01:18:19Z"
+updated_at: "2026-12-07T01:29:31Z"
 ---
 ## Requirements
 
@@ -38,15 +38,15 @@ All code is in `crates/lanmixer/src/server/` unless a path is given. Update the 
 ## Acceptance
 
 - [x] `open_tmp` uses `create_new(true)` on every OS and `save` removes the temporary file first; no `truncate(true)` and no `set_permissions` remain in `burst_state.rs` (`grep -n "truncate(true)\|set_permissions" crates/lanmixer/src/server/burst_state.rs` prints nothing outside tests).
-- [ ] Unix test `save_never_writes_through_a_link_at_the_tmp_path` (`#[cfg(unix)]`, in `burst_state.rs`): with a symlink at the tmp path to a 0644 file holding known bytes, `save` succeeds, the target's bytes and mode are unchanged, the state file is a regular 0600 file with the new text, and no tmp name is left; the same with a hard link to that file; with a dangling symlink the link's target is not created.
+- [x] Unix test `save_never_writes_through_a_link_at_the_tmp_path` (`#[cfg(unix)]`, in `burst_state.rs`): with a symlink at the tmp path to a 0644 file holding known bytes, `save` succeeds, the target's bytes and mode are unchanged, the state file is a regular 0600 file with the new text, and no tmp name is left; the same with a hard link to that file; with a dangling symlink the link's target is not created.
 - [x] Test `open_tmp_is_exclusive` (all OSes): `open_tmp` on an existing regular file returns `ErrorKind::AlreadyExists` and leaves its bytes; on Unix also on a symlink (target unchanged). Test `a_leftover_tmp_file_is_replaced` (all OSes): a stale tmp file with other content does not stop `save`, and the state file holds only the new text.
 - [x] Test `a_directory_at_the_tmp_path_fails_the_save_without_harm` (all OSes): `save` returns `Err`, the directory and a file inside it are untouched, and `Saver::tick` reports the failure without a panic.
-- [ ] Unix test `load_does_not_block_on_a_fifo` (`#[cfg(unix)]`): a FIFO made with the `mkfifo` command at the state path; the function that opens and checks the file (called directly, without the `metadata()` pre-check) and `load` both return "not a regular file" within 5 s (run on a helper thread with `recv_timeout`), with no writer on the FIFO.
+- [x] Unix test `load_does_not_block_on_a_fifo` (`#[cfg(unix)]`): a FIFO made with the `mkfifo` command at the state path; the function that opens and checks the file (called directly, without the `metadata()` pre-check) and `load` both return "not a regular file" within 5 s (run on a helper thread with `recv_timeout`), with no writer on the FIFO.
 - [x] Test `the_ignored_reason_is_bounded_and_escaped` (`burst_state.rs`): for (a) a 9000-character unknown key, (b) a quoted key holding `\u001b[31m` and a newline escape, (c) an 8000-character garbage line with control characters, `load` gives `Ignored(r)` with `r.len() <= 200`, every byte of `r` in `0x20..=0x7e`, and `r` without a run of 100 characters of the source line.
 - [x] `state_decode_rejects_the_whole_file` has the two deep-nesting cases (8000 `[`, 4000 dotted segments) and passes.
 - [x] `Children::spawn` in `tests/skeleton.rs` sets `HOME` and `USERPROFILE` under the test directory.
 - [x] SPEC §5.6.5 Load and Save, the local-disk bullet, §3.1 and §9 are updated as in requirement 7; `burst_state.rs` module docs match.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check` pass on A (Windows); CI is green on Windows and Ubuntu, and the Ubuntu `check` log shows the three `cfg(unix)` tests above ran and passed.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check` pass on A (Windows); CI is green on Windows and Ubuntu, and the Ubuntu `check` log shows the three `cfg(unix)` tests above ran and passed.
 
 ## [fable] 2026-12-07 01:04 UTC · decision
 Gate 1 (Fable): PASS, no split. Requirements and acceptance rewritten against dev at d390e75; model:opus kept (security-sensitive file handling). All work runs on A and CI; nothing needs C or a human.
@@ -80,3 +80,6 @@ Not verified here: the Linux target is not installed on A (`rustup target list -
 
 ## [opus-worker] 2026-12-07 01:18 UTC
 Acceptance 2 and 5 left unticked: the tests are written, but they are cfg(unix) and have not run (no Linux target on A). Tick them with 10 once the Ubuntu CI log shows them passing.
+
+## [fable] 2026-12-07 01:29 UTC · decision
+Gate 2 (fresh Fable, PR #107 head ed4ca8b, 2026-12-07): APPROVE, no blocking findings. CI green on all 10 checks; the Ubuntu `check` log shows `save_never_writes_through_a_link_at_the_tmp_path`, `load_does_not_block_on_a_fifo` and `the_state_file_is_0600_and_a_created_directory_0700` passing (items 2, 5 and 10 ticked by the orchestrator on that evidence). Checked: remove-then-`create_new` is safe on Unix (O_CREAT|O_EXCL never follows a link) and for junctions on Windows (a dangling junction made both calls fail with access denied, no target created); the final rename replaces a link at the state path; `O_NONBLOCK` open with the handle check rejects FIFOs, sockets and devices before any read, with no EAGAIN path on a regular file; `excerpt` cuts by chars and `bounded_reason` works on ASCII escape output, so no panic at a UTF-8 boundary; every `Ignored` reason goes through one escaped path; no test touches the real profile. Findings: (1) on Windows, `CREATE_NEW` without `FILE_FLAG_OPEN_REPARSE_POINT` probably follows a dangling *file* symlink planted between the remove and the open (unverified: needs the symlink privilege), so the Windows claim in `burst_state.rs` and SPEC §5.6.5 Save may be wrong; filed as a follow-up story. (2) The 48-character cut also shortens the toml message's own text (usability only); in the same follow-up. (3) SPEC said "200 characters" where the code enforces bytes; fixed by the orchestrator in this PR.

@@ -2855,7 +2855,7 @@ a server restart.
     rejected, never clamped, and nothing is loaded partly. An ignored file
     gives one warning naming the path and the reason, and an empty table;
     it is never a startup error or a nonzero exit code. The reason is at
-    most 200 characters (`BURST_STATE_REASON_MAX`), escaped to printable
+    most 200 bytes (`BURST_STATE_REASON_MAX`), escaped to printable
     ASCII, and does not include the file's source line (a key or name it
     quotes is cut to 48 characters). The ignored file is left in place;
     the next successful save replaces it. A save happens only once the
