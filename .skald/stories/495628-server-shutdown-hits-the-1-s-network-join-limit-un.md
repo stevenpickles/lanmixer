@@ -5,7 +5,7 @@ rank: 640
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["d2a788", "f181a5"]
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T08:34:31Z"
+updated_at: "2026-12-07T08:59:24Z"
 ---
 ## Requirements
 
@@ -207,3 +207,6 @@ Amendments from the Gate 2 of PR #120 (d2a788, Fable), binding on the worker alo
 4. Batch 1's note also tabulates the `IDLE` lines (runs with a loop period above 10 ms while the monitor is on time), giving 498115 a rate.
 5. The CI occurrence (note above) was `raw_socket_session_writes_the_tone_to_the_wav`, a session with a stalled slot, not one of the three quick-stop tests; batch 2 (those three alone) does not cover that shape, batch 1 does.
 The order d2a788, then f181a5, then 495628 stands (f181a5 also edits `check_shutdown` and `stop_server`).
+
+## [agent] 2026-12-07 08:59 UTC
+Second occurrence on an idle CI runner (orchestrator): PR #122 (story f181a5, test code only) run 47784957975, job 146512756977, `check (ubuntu-latest)`: `raw_socket_session_writes_the_tone_to_the_wav` failed at `common/mod.rs:374`, "shutdown took 1.106957514s (limit 1s ...); 0 monitor overshoots of 20ms or more ...; 0 overshoots of 10ms or more, ... worst overshoot 67.901µs". No `STALLS tone` line (the attempt failed at the shutdown, before the line is printed). Log saved in the session scratchpad as `f181a5-ci-check-ubuntu.log`. Together with run 47773947753 (2.52 s), the same test failed this way in 2 of the last few Ubuntu check runs, so this is now a CI flake for every PR and the priority of this story rises. Both occurrences are the tone-session test (a session whose slot is stalled after the sender stops), not the quick-stop tests.
