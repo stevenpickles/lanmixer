@@ -1,12 +1,12 @@
 ---
 title: "Wake-timer test assumes at most one queued datagram; small 495628 nits"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T14:55:31Z"
+updated_at: "2026-12-07T15:06:07Z"
 ---
 ## Requirements
 
@@ -43,11 +43,11 @@ The warning "the network thread did not stop within 1 s; left behind" hardcodes 
 ## Acceptance
 
 - [ ] R1: the test's timer starts `run_wake_timer` only after `stop` is set, and the test asserts `wakes_sent >= 10`; `cargo test --locked -p lanmixer --lib the_wake_timer_runs_until_the_network_thread_exits` passes 200 times in a row on idle A (a shell loop; give the count in the handoff)
-- [ ] R1 under hold-back: with two temporary, uncommitted sleeps (50 ms in the fake network thread before its first receive, and 30 ms on the test thread between spawning the timer and `stop_threads`, so the timer's first wakes queue before the counter is read), the test as on `dev` fails its `wakes_sent >= 8` and the new test passes 20 of 20; the handoff quotes both
-- [ ] R1: `git diff origin/dev -- crates/lanmixer/src/server/runtime/net.rs` touches only `mod tests`
-- [ ] R2: the warning takes the limit from `net::JOIN_LIMIT`; `grep -n "within 1 s" crates/lanmixer/src/server/runtime.rs` finds no log string (doc comments may remain)
-- [ ] R3: unit test `test_label_names_the_call_site` (in `server_runtime.rs`, beside the `shutdown_verdict` tests): on a thread spawned with the name "main" and on an unnamed thread the label is the `file:line` of the call and contains neither "main" nor "?"; on a named thread it starts with the name and ends with the `file:line`
-- [ ] R3: one `server_runtime` test that calls `check_idle_loop`, run alone with `-- --test-threads=1 --nocapture`, prints an `IDLE` line whose label is a `file:line` and not "main" (command and line quoted in the handoff)
+- [x] R1 under hold-back: with two temporary, uncommitted sleeps (50 ms in the fake network thread before its first receive, and 30 ms on the test thread between spawning the timer and `stop_threads`, so the timer's first wakes queue before the counter is read), the test as on `dev` fails its `wakes_sent >= 8` and the new test passes 20 of 20; the handoff quotes both
+- [x] R1: `git diff origin/dev -- crates/lanmixer/src/server/runtime/net.rs` touches only `mod tests`
+- [x] R2: the warning takes the limit from `net::JOIN_LIMIT`; `grep -n "within 1 s" crates/lanmixer/src/server/runtime.rs` finds no log string (doc comments may remain)
+- [x] R3: unit test `test_label_names_the_call_site` (in `server_runtime.rs`, beside the `shutdown_verdict` tests): on a thread spawned with the name "main" and on an unnamed thread the label is the `file:line` of the call and contains neither "main" nor "?"; on a named thread it starts with the name and ends with the `file:line`
+- [x] R3: one `server_runtime` test that calls `check_idle_loop`, run alone with `-- --test-threads=1 --nocapture`, prints an `IDLE` line whose label is a `file:line` and not "main" (command and line quoted in the handoff)
 - [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green
 
 ## [fable] 2026-12-07 14:53 UTC · decision
@@ -61,3 +61,14 @@ Decisions:
 4. The story's path `crates/lanmixer/src/runtime/net.rs` was stale; corrected to `crates/lanmixer/src/server/runtime/net.rs`.
 5. Not split: one worker, one PR, `model:sonnet`. Finishable on A alone, all agent-run, no load batch and no exclusive slot needed. It touches `tests/common/mod.rs` and `runtime.rs`, which 11a734 also edits (different functions): merge whichever is second onto the first.
 6. No question for the human.
+
+## [sonnet-worker] 2026-12-07 15:05 UTC · handoff
+Files: crates/lanmixer/src/server/runtime/net.rs (mod tests only: the test's timer thread waits on `stop` with a 1 ms sleep loop, then runs run_wake_timer; assert wakes_sent >= 10, comment rewritten), crates/lanmixer/src/server/runtime.rs (join warning: field `limit = ?net::JOIN_LIMIT`, message "did not stop within the join limit"), crates/lanmixer/tests/common/mod.rs (`#[track_caller] test_label()`; stop_server, check_shutdown, shutdown_verdict track_caller; SHUTDOWN SLOW/ALLOWANCE use it), crates/lanmixer/tests/server_runtime.rs (check_idle_loop track_caller + test_label; new test test_label_names_the_call_site).
+
+Acceptance 2 (temporary uncommitted sleeps, 50 ms in the fake network thread before its first recv, 30 ms on the test thread before stop_threads): the test as on origin/dev failed 3 of 3 runs at `wakes_sent >= 8` (`NetStop { waited: 20.4ms, joined: true, ..., wakes_sent: 5, ... }`, also 5 twice more). New test with the same sleeps: 20 of 20 passed. Sleeps removed afterwards.
+Acceptance 3: net.rs diff is two hunks at lines 821 and 835, both inside mod tests (starts line 499).
+Acceptance 4: grep "within 1 s" in runtime.rs finds nothing.
+Acceptance 5: test_label_names_the_call_site passes (threads named "main", unnamed, and "worker_x").
+Acceptance 6: `cargo test --locked -p lanmixer --test server_runtime idle_network_loop_period_is_bounded -- --test-threads=1 --nocapture` printed `IDLE idle_network_loop_period_is_bounded (crates\lanmixer\tests\server_runtime.rs:1274): 187 passes, 5.35 ms each; ...`. Note: libtest still named the thread with the test name here (not "main"), so the label is "name (file:line)"; the file:line-only form is covered by the unit test.
+Acceptance 7: fmt --check, clippy -D warnings, doc -D warnings, cargo test --workspace --locked all pass on A (shared, loaded). CI not yet run (not pushed).
+UNMET: item 1 (200 consecutive runs on idle A) is waiting for an idle machine A; item 7 CI after push.

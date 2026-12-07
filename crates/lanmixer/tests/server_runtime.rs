@@ -1050,6 +1050,30 @@ fn shutdown_verdict_uses_the_record_clock() {
     }
 }
 
+/// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
+/// name before it only when it has one other than "main".
+#[test]
+fn test_label_names_the_call_site() {
+    let label = |name: Option<&str>| {
+        let mut b = std::thread::Builder::new();
+        if let Some(n) = name {
+            b = b.name(n.to_owned());
+        }
+        b.spawn(|| common::test_label()).unwrap().join().unwrap()
+    };
+    // `file:line` of the call above, whatever the path separator.
+    let here = |l: &str| l.contains("server_runtime.rs:") && !l.contains(' ');
+    for name in [Some("main"), None] {
+        let l = label(name);
+        assert!(here(&l) && !l.contains("main") && !l.contains('?'), "{l}");
+    }
+    let l = label(Some("worker_x"));
+    let at = l
+        .strip_prefix("worker_x (")
+        .and_then(|r| r.strip_suffix(')'));
+    assert!(at.is_some_and(here), "{l}");
+}
+
 /// Story f181a5: `on_clock` shifts a record's entries by how far its start
 /// is after the origin.
 #[test]
@@ -1194,6 +1218,7 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
 /// monitor's mean period by up to 13 ms while the monitor ran on time, so
 /// the monitor is not evidence of what slows the loop (the wake thread
 /// itself is not measured).
+#[track_caller]
 fn check_idle_loop(h: ServerHandle) {
     std::thread::sleep(Duration::from_millis(100));
     let watch = MonitorWatch::start();
@@ -1207,7 +1232,7 @@ fn check_idle_loop(h: ServerHandle) {
     let ms = |n: u64| dt.as_secs_f64() * 1000.0 / n as f64;
     let mean = monitor.mean_period().unwrap_or_default();
     let limit_ms = IDLE_PERIOD.as_secs_f64() * 1e3;
-    let test = std::thread::current().name().unwrap_or("?").to_owned();
+    let test = common::test_label();
     let line = format!(
         "IDLE {test}: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each; monitor {} \
          sleeps, mean period {:.2} ms, worst overshoot {:.2} ms; limit {limit_ms:.2} ms",

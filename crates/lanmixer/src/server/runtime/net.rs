@@ -818,14 +818,24 @@ mod tests {
                 }
             }
         });
-        let (w, d) = (Arc::clone(&waker), Arc::clone(&done));
-        let timer = std::thread::spawn(move || run_wake_timer(&w, &d));
+        // The timer starts only once the stop flag is set, which
+        // `request_stop` does after `stop_threads` has read the counter:
+        // every wake it sends is sent, and counted, inside the wait, and
+        // none is queued before it.
+        let (w, d, st) = (Arc::clone(&waker), Arc::clone(&done), Arc::clone(&stop));
+        let timer = std::thread::spawn(move || {
+            while !st.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            run_wake_timer(&w, &d)
+        });
         let stats = NetStats::default();
         let record = stop_threads(Some(net), Some(timer), &stop, &done, &waker, &stats);
         assert!(record.joined, "the timer stopped first");
-        // Ten receives after the stop: at most one datagram was queued
-        // before it, the stop wake is one, the timer sent the rest.
-        assert!(record.wakes_sent >= 8, "{record:?}");
+        // Ten receives after the stop, all of datagrams sent inside the
+        // wait: the stop wake is one and the timer sent at least nine, so
+        // at least ten were counted.
+        assert!(record.wakes_sent >= 10, "{record:?}");
         assert_eq!(record.send_failures, 0);
         // This thread is not `run`.
         assert!(!record.returned);
