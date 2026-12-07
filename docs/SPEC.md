@@ -235,9 +235,10 @@ lanmixer/
     ├── lanmixer/                 # lib + bin
     │   ├── src/
     │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
-    │   │   ├── lib.rs            # declares config, dscp, server, client
+    │   │   ├── lib.rs            # declares config, dscp, reopen_log, server, client
     │   │   ├── config.rs         # TOML schema + validation (§3)
     │   │   ├── dscp.rs           # DSCP EF marking of the control and audio sockets (§4.D)
+    │   │   ├── reopen_log.rs     # the reopen log rule shared by the server and the client (§6.1, §6.2)
     │   │   ├── server/
     │   │   │   ├── mod.rs        # declares the server modules
     │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
@@ -537,7 +538,10 @@ hardware:
   render callback and longest file write, with the time of each, and a
   test can block it once after a file write (story `8e80f2`,
   `lanmixer_audio::mock::wav_sink_delays` and `inject_wav_sink_stall`).
-  Neither changes the audio or the block timing of a run.
+  Neither changes the audio or the block timing of a run. The wait for the
+  device lock before a block fires, and the driver's own bookkeeping
+  between blocks, are not part of the record (a few microseconds on a
+  running stream; a host stall there is in no kind).
 * In unit tests, the same mock types run on the virtual clock from
   `lanmixer-audio::mock` instead of the wall clock.
 
@@ -2898,8 +2902,9 @@ a server restart.
     it is never a startup error or a nonzero exit code. The reason is at
     most 200 bytes (`BURST_STATE_REASON_MAX`), escaped to printable
     ASCII, and does not include the file's source line (a key or name it
-    quotes is cut to 48 characters). The ignored file is left in place;
-    the next successful save replaces it. A save happens only once the
+    quotes is cut to 48 characters, and the TOML parser's message to 96).
+    The ignored file is left in place; the next successful save replaces
+    it. A save happens only once the
     table is not empty, and it fails (with the save warning) while the
     path cannot be replaced, for example while it is a directory. A load
     logs the path and the entry count.
@@ -2913,11 +2918,19 @@ a server restart.
     over the file (the rename replaces a link at the file's path itself,
     never writing through it). Whatever is at the temporary name is
     removed first and the name is then created exclusively (`create_new`:
-    `O_CREAT | O_EXCL` on Unix, `CREATE_NEW` on Windows), so a symbolic or
-    hard link there is never written through or chmod-ed; if the name
-    cannot be created (a directory, a Windows junction or read-only file
-    that cannot be removed, or a link put back in between) the save fails
-    as any other. There is no `fsync` (the file is advisory, and a torn
+    `O_CREAT | O_EXCL` on Unix; `CREATE_NEW` with
+    `FILE_FLAG_OPEN_REPARSE_POINT` on Windows, a flag Rust's `create_new`
+    also adds by itself), so a symbolic or hard link there is never
+    written through or chmod-ed. Measured on the `windows-latest` CI
+    runner, that open of a dangling file symbolic link fails with
+    `AlreadyExists` and creates no target (`CREATE_NEW` without the flag
+    was not measured). The Windows-only test
+    `open_tmp_does_not_follow_a_file_symlink` asserts this; it needs the
+    symbolic-link privilege, and the `check (windows-latest)` CI step fails
+    unless it ran and passed. If the name cannot be created (a directory,
+    a Windows junction or read-only file that cannot be removed, or a link
+    put back in between) the save fails as any other. There is no
+    `fsync` (the file is advisory, and a torn
     file after a power loss is ignored at the next load). A missing
     directory is created; on Unix created directories get mode 0700 and
     the file 0600; on Windows the file inherits the directory's ACL. A
@@ -3548,6 +3561,8 @@ counter and gauge above under its name.
   format at epoch 0. A re-open with `capture_device = "default"` picks
   the default endpoint of that moment. Following a default-endpoint change
   that does not fault the stream is not implemented yet (story `95f520`).
+  A capture error at a requested stop (a fault that raced the request) is
+  logged at WARN and does not change the exit code.
 * The capture event loop pushes into the SPSC capture ring. The sender
   thread packetizes and sends (§6.5).
 * DSCP: best effort only (§4.D).

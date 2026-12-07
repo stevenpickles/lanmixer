@@ -37,7 +37,10 @@
 //!
 //! A stop request ends every wait at once. An open that hangs is not
 //! interrupted: a stop during it waits for the open's own timeout (about
-//! 20 s at most on Windows).
+//! 20 s at most on Windows). A capture error at the stop (a fault that
+//! raced the request, say) is logged at WARN with the same key as a fault
+//! and is not returned and not counted in `capture_faults`:
+//! [`Supervisor::stop`] returns `()`, so a requested stop never fails.
 //!
 //! The old ring's producer is dropped here, with the stopped capture's
 //! callback; its consumer is dropped on the session thread. Nothing is
@@ -55,7 +58,7 @@ use tracing::{info, warn};
 
 use super::ClientStats;
 use super::capture::{CaptureConsumer, WakeRegistrar, capture_ring};
-use crate::server::runtime::ReopenLog;
+use crate::reopen_log::ReopenLog;
 
 /// Opens a capture stream (not started). Called on the capture thread
 /// only; the stream it returns never leaves that thread.
@@ -207,23 +210,19 @@ pub fn open_capture(
 /// The running capture thread.
 pub struct Supervisor {
     stop: Arc<AtomicBool>,
-    handle: JoinHandle<Result<(), AudioError>>,
+    handle: JoinHandle<()>,
 }
 
 impl Supervisor {
     /// Stops the capture thread: it stops its capture (if one runs) and
-    /// exits. Returns the last capture's stop error. A panic on the thread
-    /// is re-raised.
-    ///
-    /// # Errors
-    ///
-    /// The capture's stop error.
-    pub fn stop(self) -> Result<(), AudioError> {
+    /// exits. A capture error at this stop (for example a fault that raced
+    /// the request) is logged at WARN by the thread and is not returned. A
+    /// panic on the thread is re-raised.
+    pub fn stop(self) {
         self.stop.store(true, Ordering::Release);
         self.handle.thread().unpark();
-        match self.handle.join() {
-            Ok(r) => r,
-            Err(p) => std::panic::resume_unwind(p),
+        if let Err(p) = self.handle.join() {
+            std::panic::resume_unwind(p);
         }
     }
 }
@@ -256,7 +255,7 @@ pub fn spawn_supervisor(
                 }
                 Err(e) => {
                     let _ = first_tx.send(Err(e));
-                    return Ok(());
+                    return;
                 }
             };
             drop(first_tx);
@@ -312,11 +311,14 @@ impl Supervise {
         }
     }
 
-    fn run(self, mut capture: Box<dyn AudioCapture>) -> Result<(), AudioError> {
+    fn run(self, mut capture: Box<dyn AudioCapture>) {
         loop {
             while !capture.is_faulted() {
                 if self.stopped() {
-                    return capture.stop();
+                    if let Err(e) = capture.stop() {
+                        warn!(key = CAPTURE_KEY, error = %e, "capture stop failed at shutdown");
+                    }
+                    return;
                 }
                 thread::park_timeout(self.timing.poll);
             }
@@ -330,7 +332,7 @@ impl Supervise {
             let _ = self.events.send(CaptureEvent::Lost);
             match self.reopen() {
                 Some(c) => capture = c,
-                None => return Ok(()),
+                None => return,
             }
         }
     }

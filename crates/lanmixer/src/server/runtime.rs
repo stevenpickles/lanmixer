@@ -116,15 +116,14 @@ use super::session::{CaptureHints, SessionConfig, SessionManager};
 use super::telemetry::TelemetrySample;
 use crate::config::{Config, LookupEnv, OutputBackend, ServerConfig, StateDir, default_state_dir};
 use crate::dscp::{self, Dscp};
+use crate::reopen_log::ReopenLog;
 
 /// Host tick: a service pass while no device is open.
 pub const HOST_TICK: Duration = Duration::from_millis(10);
 /// Reopen period while no device is open (SPEC §6.1): the least time
 /// between the begin of two attempts.
 pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
-/// A repeated reopen failure (same message) is logged at most this often
-/// (module docs, "Output device").
-pub const REOPEN_LOG_INTERVAL: Duration = Duration::from_secs(60);
+pub use crate::reopen_log::REOPEN_LOG_INTERVAL;
 /// When the start-up wake check runs: at the first host tick at least this
 /// long after [`Server::run`] began (module docs, "Wake check").
 pub const WAKE_CHECK_AFTER: Duration = Duration::from_millis(100);
@@ -337,62 +336,6 @@ fn wait_open(mut pending: PendingDevice) -> Result<Box<dyn AudioPlayback>, Strin
             return r;
         }
         std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-/// The reopen log rule (module docs, "Output device"; the client's capture
-/// supervisor uses it too), without a clock:
-/// the caller passes the time.
-#[derive(Debug)]
-pub(crate) struct ReopenLog {
-    /// When the device was lost.
-    lost_at: Instant,
-    /// Failed attempts since the loss.
-    failed: u64,
-    /// Failed attempts since the last logged line.
-    unlogged: u64,
-    /// The previous attempt's message.
-    last_message: Option<String>,
-    /// When a failure was last logged.
-    last_line: Option<Instant>,
-}
-
-impl ReopenLog {
-    pub(crate) fn new(lost_at: Instant) -> Self {
-        Self {
-            lost_at,
-            failed: 0,
-            unlogged: 0,
-            last_message: None,
-            last_line: None,
-        }
-    }
-
-    /// A failed attempt at `now`. Returns the attempts since the last
-    /// logged line (this one included) when this one is to be logged: its
-    /// message differs from the previous attempt's, or no failure was
-    /// logged for [`REOPEN_LOG_INTERVAL`].
-    pub(crate) fn failed(&mut self, message: &str, now: Instant) -> Option<u64> {
-        self.failed += 1;
-        self.unlogged += 1;
-        let changed = self.last_message.as_deref() != Some(message);
-        if changed {
-            self.last_message = Some(message.to_owned());
-        }
-        let due = self
-            .last_line
-            .is_none_or(|t| now.saturating_duration_since(t) >= REOPEN_LOG_INTERVAL);
-        if !(changed || due) {
-            return None;
-        }
-        self.last_line = Some(now);
-        Some(std::mem::take(&mut self.unlogged))
-    }
-
-    /// The device reopened at `now`: the failed attempts since the loss and
-    /// how long the device was away.
-    pub(crate) fn reopened(&self, now: Instant) -> (u64, Duration) {
-        (self.failed, now.saturating_duration_since(self.lost_at))
     }
 }
 
@@ -1558,32 +1501,6 @@ mod tests {
         assert!(ok);
         assert!(took < Duration::from_secs(1), "stop took {took:?}");
         assert_eq!(shared.stats().device_opens, 1);
-    }
-
-    /// R2, without a clock.
-    #[test]
-    fn reopen_failures_log_on_change_and_once_a_minute() {
-        let t0 = Instant::now();
-        let at = |s: u64| t0 + Duration::from_secs(s);
-        let mut log = ReopenLog::new(t0);
-        // Attempts every 1 s from 1 s after the loss.
-        assert_eq!(log.failed("gone", at(1)), Some(1), "the first is logged");
-        for s in 2..61 {
-            assert_eq!(log.failed("gone", at(s)), None, "repeat at {s} s");
-        }
-        // 60 s after the last line: logged with the attempts since then.
-        assert_eq!(log.failed("gone", at(61)), Some(60));
-        assert_eq!(log.failed("gone", at(62)), None);
-        // A changed message at once, and a change back too.
-        assert_eq!(log.failed("in use", at(63)), Some(2));
-        assert_eq!(log.failed("gone", at(64)), Some(1));
-        assert_eq!(log.failed("gone", at(65)), None);
-        let (failed, away) = log.reopened(at(66) + Duration::from_millis(250));
-        assert_eq!(failed, 65, "every failed attempt since the loss");
-        assert_eq!(away, Duration::from_millis(66_250));
-        // A fresh loss starts over.
-        let log = ReopenLog::new(at(100));
-        assert_eq!(log.reopened(at(101)), (0, Duration::from_secs(1)));
     }
 
     #[test]
