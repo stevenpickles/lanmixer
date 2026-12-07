@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #102 Gate 2 nits (epoch wrap test, untested R2 paths, stop racing a fault, ReopenLog module)"
-status: "ready"
-rank: 610
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-07T00:37:30Z"
-updated_at: "2026-12-07T01:05:57Z"
+updated_at: "2026-12-07T01:07:47Z"
 ---
 ## Requirements
 
