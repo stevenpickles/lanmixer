@@ -1,12 +1,12 @@
 ---
 title: "Tone test: the STALLS line carries the longest gap, the target and the burst (evidence for be2d1b's loaded batch)"
-status: "review"
-rank: 10
+status: "done"
+rank: 270
 tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T21:24:09Z"
+updated_at: "2026-12-07T21:31:31Z"
 ---
 ## Requirements
 
@@ -25,7 +25,7 @@ R4. **Docs.** `CONTRIBUTING.md`: the new fields where the `STALLS` line is descr
 - [x] One idle run and one run under 32 busy loops of `raw_socket_session_writes_the_tone_to_the_wav` (single test, not a batch): the two `STALLS tone` lines pasted in the handoff, with the fields filled
 - [x] The two injected-stall tests still print their `STALLS inject_300` and `STALLS inject_1500` lines with the fields
 - [x] `git diff dev -- crates/*/src` is empty; `tone_gap_limit` and the constants named in R3 are byte-identical
-- [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
+- [x] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## Background (from the filing, 2026-12-07)
 
@@ -127,3 +127,6 @@ Round 2 (head c237ea8): CHANGES REQUIRED. Round 1 resolved, mapping judged sound
 Round 3 (head c274092): APPROVE, conditional on CI. The bracket keeps the error as its margin; each sample prints its offset, state and an `after the tone` mark; the docs call the bound approximate. The required loaded single run failed the gap limit (110 ms against 80.0 ms, underrun only, worst overshoot 34.8 ms) under a much heavier host load than run 189 (1267 monitor overshoots of 20 ms or more, against 0); it is the 7fd335 class, not caused by this diff, and acceptable evidence for item 2, which asks for the line, not a pass. Its bracket: before none, after [+0.7 s, Streaming, target 41.7 ms, fill 42.2 ms]. A 112.8 ms mapping error under that load only widens the margin; the real coarseness is the 1 Hz telemetry.
 
 Non-blocking notes: `inject_1500` now brackets with before none and the post-tone sample (honestly marked); the round 1 loaded log was overwritten (its line survives in the handoff and PR body); find what else loaded A before be2d1b's batch.
+
+## [orchestrator] 2026-12-07 21:31 UTC · review
+CI at 3712970 (run 47922497140): green on Ubuntu and Windows, all jobs. `STALLS tone` lines carry the new fields (both idle: 0 gaps, longest gap 0 ms (limit 80.0 ms), target 22.0..22.0 ms).
