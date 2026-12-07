@@ -1,12 +1,12 @@
 ---
 title: "Shutdown record: stale detail after a device loss; two test-strength nits"
-status: "review"
-rank: 10
+status: "done"
+rank: 260
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "shutdown", "tests"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T18:50:19Z"
-updated_at: "2026-12-07T20:38:43Z"
+updated_at: "2026-12-07T20:47:37Z"
 ---
 ## Background
 Gate 2 of 11a734 (PR #132) found four non-blocking points in the device-stop record. Gate 1 (2026-12-07) checked them against `dev` at 1b6c3ac; all three code points still stand. Point 4 (stale text in a 11a734 note) is closed by a correction note on 11a734 in the Gate 1 commit and is not part of the worker's task.
@@ -33,7 +33,7 @@ Out of scope: any shutdown bound or allowance, the registry's retention, the rec
 - [x] R2: the guard and the removed assert as specified. The worker shows, by a temporary local edit that is not committed, that the test still fails on an unloaded host when the record's `last_block` is `None`, and when `join` and `driver_exit` are zero (both results in the handoff).
 - [x] R3: the new unit test (name contains `finalize_error` and `stop_record`) passes; it fails if the record is written only on `Ok` (temporary local edit, result in the handoff).
 - [x] `git diff origin/dev` touches none of `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP`, `SHUTDOWN_SLOW`, `JOIN_LIMIT`, `control::SHUTDOWN_WAIT`, and no statement on the WAV driver thread.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace --locked` pass on A (single runs; no load or timing batch); CI green on Ubuntu and Windows.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace --locked` pass on A (single runs; no load or timing batch); CI green on Ubuntu and Windows.
 
 ## [fable] 2026-12-07 20:24 UTC · decision
 Gate 1 (Fable): APPROVE with the requirements rewritten. No split: three small items in two crates, one worker, one PR; finishable on A alone, no hardware and no human step. Tagged `model:sonnet` (well-specified test work plus a three-line host-thread change).
@@ -67,3 +67,6 @@ Checked: fmt, clippy and doc clean; `finalize_error_still_leaves_the_stop_record
 Non-blocking findings:
 1. The away test could pass on the old code in a microsecond race: `fs_out = 0` is stored before `device_lost()` reads the loss stop's `requested_ns`, so a clock read in that gap would accept the loss's own record. Fixed by the orchestrator: the test waits for the loss stop's record at the path before reading the clock.
 2. `mock.rs` finalize-error test: the temp file name is unique only per process id; fine with one such test. Left as is.
+
+## [orchestrator] 2026-12-07 20:47 UTC · review
+CI at the Gate 2 fix commit (run 47913803324): green on Ubuntu and Windows, all jobs; no `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` lines.
