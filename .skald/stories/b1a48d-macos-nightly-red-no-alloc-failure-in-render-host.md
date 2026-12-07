@@ -5,7 +5,7 @@ rank: 240
 tags: ["epic:m4-macos", "model:opus", "release:0.4.0"]
 blocked_by: []
 created_at: "2026-12-03T03:00:02Z"
-updated_at: "2026-12-07T02:25:38Z"
+updated_at: "2026-12-07T03:48:33Z"
 ---
 ## Requirements
 
@@ -28,3 +28,8 @@ Add these to this story's acceptance at its Gate 1 (macOS is nightly-only until 
 
 ## [claude] 2026-12-07 02:25 UTC · context
 From the 80a844 Gate 1 (2026-12-07): the macOS nightly's 998.99 Hz in `client_rate_change_keeps_the_session` is the same test-design defect as the 995.006 Hz CI failures (a legitimate ±2000 ppm slew inside the pitch window); 80a844 fixes the test. The `wrong_epoch` +11 and client `dropped_frames` 960 in that macOS run are not explained by it and stay open here.
+
+## [claude] 2026-12-07 03:48 UTC · context
+2026-12-07, macOS nightly dispatch 47742699748 on dev f4e93d3 (after a00397 and 80a844).
+- **`check` job:** the lanmixer lib passed (182). `render_host.rs` still fails `loss_service_and_reopen_at_44k1_keeps_the_pitch` (line 279) and `virtual_callback_sets_ftz_daz_and_does_not_allocate` (line 322), which is this story's original no-alloc failure. `a_pending_reopen_does_not_pause_the_service_loop` passed this time.
+- **`skeleton` job:** `client_rate_change_keeps_the_session` passed (997.273 Hz; 80a844 fixed the pitch window). `two_clients_mix_to_the_wav` missed the gate twice. Both attempts had host-stall evidence (WAV driver sleep and 2 ms monitor overran by about 150 ms at 54.5 s), so the macOS runner stalls badly enough that two attempts are not enough. That is relevant to e00bda / ca92a3.

@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T01:45:37Z"
-updated_at: "2026-12-07T03:05:03Z"
+updated_at: "2026-12-07T03:48:32Z"
 ---
 ## Requirements
 
@@ -37,7 +37,7 @@ Change the test only. Do not change the clock loop, any SPEC §5 threshold or ga
 - [x] On A, `cargo test --workspace` (debug, the `check` job's command) passes 5 times in a row.
 - [x] The diff touches only `crates/lanmixer/tests/skeleton.rs` (the rate-change test and new items next to it), the `N passed` counts in `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`, and `.skald/`; nothing under `crates/*/src`, no change to `tests/common/mod.rs`, the gate section, or the two-client tests (requirement 6 excepted only if it needs no such change).
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; on the PR, `check`, `skeleton`, `clock-sim` and `pipeline-sim` are green on Windows and Ubuntu, and the `skeleton` logs show the requirement 5 line.
-- [ ] After the merge (not a blocker for the PR): the next macOS nightly or a dispatch of `macos-nightly.yml` is checked; if this test still fails there, the failing assertion and its log lines are recorded on b1a48d (macOS nightly red: no-alloc failure in render_host tests).
+- [x] After the merge (not a blocker for the PR): the next macOS nightly or a dispatch of `macos-nightly.yml` is checked; if this test still fails there, the failing assertion and its log lines are recorded on b1a48d (macOS nightly red: no-alloc failure in render_host tests).
 
 ## Evidence
 
@@ -115,3 +115,10 @@ Non-blocking findings, filed as a triage story:
 
 Merge order with PR #109: if this merges first, #109 must resolve its workflow conflict to `11 passed`, with three `--skip` lines and the comment saying "eleven".
 Item 8 (macOS after merge) remains for the orchestrator.
+
+## [claude] 2026-12-07 03:48 UTC · context
+Item 8 (orchestrator, 2026-12-07): macOS nightly dispatch 47742699748 on dev f4e93d3, after PRs #109 and #110 merged.
+- `client_rate_change_keeps_the_session` passed on macos-latest, with a settled window of 997.273 Hz at -20.00 dBFS and a largest step of 0.01307.
+- The run still failed, for reasons already tracked on b1a48d:
+  - The render_host no-alloc tests failed.
+  - `two_clients_mix_to_the_wav` missed the gate twice, with host-stall evidence (WAV driver sleep and 2 ms monitor overran by about 150 ms).
