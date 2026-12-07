@@ -2547,7 +2547,11 @@ and makes the loop warble.
   render-gap rule (§5.6.2) and the lock criterion above recover from a
   catch-up stall of 20 ms to 0.5 s with the first lock still within TH-6
   and the target unchanged (story `9a7ea3`; §7 M1 item 5, "pre-lock
-  render-stall run").
+  render-stall run"). A stall between two render blocks while the slot
+  is still in Priming (render loop started before the first datagram) is
+  covered by the same run (story `045908`). The frames-lost pattern (the
+  stalled frames stay in the ring) is not recovered before the lock: the
+  backlog is worked off at the acquisition clamp (story `709261`).
 * **Setpoint.** The PI error is taken against a setpoint
   `setpoint_frames` (f64, input frames; `setpoint_ms` is it in ms of
   `fs_in`). Before the first lock it equals `target_frames` (the applied
@@ -3988,11 +3992,23 @@ Exit gates are judged at Gate 3 (PLAN §3).
        stall of 20, 50, 99, 115, 150 or 500 ms at 0.3, 1.0 or 2.5 s; three
        115 ms stalls at 1.0, 2.5 and 4.0 s; the 115 ms stall at 1.0 s also
        at −100 ppm, at 44.1 kHz → 48 kHz and with render blocks 128 and
-       1024 (23 cases). Judged runs assert (a) the first lock at most 15 s
+       1024, and the four Priming cases below (27 cases). Judged runs assert (a) the first lock at most 15 s
        after the first Primed block (TH-6); (b) TH-9 over the whole run;
        (c) `rebuffers == 0` and `reacquires == 0`; (d) `target_ms` at the
-       end within 0.25 ms of the run without a stall. **Measured** (20
-       seeds, 460 runs, all judged, all pass): the first lock 4.73 to
+       end within 0.25 ms of the run without a stall. Every run of an
+       asserted case must be judged (the full test fails otherwise,
+       naming the case and the seeds). **Priming cases** (story
+       `045908`; render start 0.0 s, so the render loop runs before the
+       first datagram): one stall of 50, 115 or 500 ms at render 480 and
+       of 115 ms at render 128, beginning half a render period before the
+       first Primed block of the run without a stall, so that the block
+       that would have been the Primed one is the first one held. The
+       check "stall in Priming" (asserted with the bounds) requires at
+       least one render block before the stall's gap and none of them
+       Primed; the slot is in Priming after the last block before the
+       gap in all 20 seeds of every case (never Idle). **Measured** (20
+       seeds per case, 540 runs of the asserted set, all judged, all
+       pass; figures of the earlier 23 cases first): the first lock 4.73 to
        5.29 s (median per case) and at most 7.05 s; at most 1.46 s later
        than without the stall (500 ms at 2.5 s; three 115 ms stalls
        1.37 s; every stall of 150 ms or less at most 0.31 s); `δ` at the
@@ -4001,7 +4017,17 @@ Exit gates are judged at Gate 3 (PLAN §3).
        and no underrun; the end target at most 0.042 ms from the run
        without a stall; `|Ŷ − Y|` ≤ 0.088 ms from the stall on; after the
        lock TH-7 settle peaks ≤ 6.56 ppm, steady peaks ≤ 2.75 ppm and
-       `|e_f|` ≤ 0.017 ms from 5 s after it. Printed only: the frames-lost
+       `|e_f|` ≤ 0.017 ms from 5 s after it. The Priming cases: the first lock
+       (median / worst) 5.16 / 6.80 s (50 ms), 4.78 / 6.53 s (115 ms),
+       4.38 / 6.13 s (500 ms) and 4.60 / 6.88 s (115 ms, render 128),
+       counted from the stall run's own first Primed block, which the
+       stall delays by 45 ms (50 ms), 220 to 230 ms (115 ms), 620 ms
+       (500 ms) and 165 ms (render 128); the end target equal to that of
+       the run without a stall; no entry into Concealing and no underrun;
+       `δ` at the acquisition clamp for at most 0.22 s (0.04 to 0.13 s in
+       the others); `|Ŷ − Y|` ≤ 0.201 ms (50 ms; ≤ 0.024 ms in the
+       others) from the stall on; TH-7 settle peaks ≤ 3.81 ppm, steady
+       peaks ≤ 2.93 ppm and `|e_f|` ≤ 0.015 ms. Printed only: the frames-lost
        pattern (115 and 500 ms at 1.0 s) leaves the stalled frames in the
        ring as a backlog that the acquisition loop works off at its clamp
        (2 ms/s): `δ` at the clamp for 54.2 to 55.0 s (115 ms) and 58.2 to
@@ -4010,14 +4036,16 @@ Exit gates are judged at Gate 3 (PLAN §3).
        and none within 60 s for 500 ms (the same backlog after the lock
        is story `709261`); a 2 s catch-up stall at 1.0 s (overruns the
        ring) locks at most 14.87 s after the first Primed block (8.88 s
-       later); and the PR #74 pattern, three 115 ms stalls each 0.1 s
+       later) and ends outside bound (d) in 1 of the 20 seeds (largest
+       `|Δtarget|` 0.417 ms); and the PR #74 pattern, three 115 ms stalls each 0.1 s
        after a 40 ms network hold on an unseeded session, locks 20.8 to
        21.5 s after the first Primed block with the target raised to
        63.7 ms and 3 underruns, as the same holds without the stalls do
        (20.7 to 21.4 s, the same target and underruns): that is the
        arrival side (story `dcf2fb`), not the render stall. Seed 1 of the
        115 ms stall at 1.0 s is in the default set, 20 seeds of every
-       case in the full set (`full_prelock_render_stall`).
+       case, the Priming cases included, in the full set
+       (`full_prelock_render_stall`).
      * Durations follow **TH-16**.
   6. ASRC: TH-1 to TH-4, measured with `lanmixer-testkit::analysis` at
      the FFT lengths of §5.7. The loop-driven parts of TH-1/TH-2 apply the
