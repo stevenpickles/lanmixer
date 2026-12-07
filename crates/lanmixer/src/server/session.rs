@@ -36,6 +36,9 @@
 //! session end). A reading counts only once the session's render part has
 //! been in Streaming or Concealing: before the first datagram of a
 //! generation the burst word can still hold the previous session's value.
+//! The manager starts with the table loaded from the state file
+//! ([`SessionManager::with_burst_memory`]), and the control thread saves
+//! it (story 9c2f1b), so the memory outlives a server restart.
 //!
 //! Interpretations that the SPEC now states (§3.2, §4.A.4-§4.A.6):
 //!
@@ -391,6 +394,14 @@ impl<E: SessionEnv, H: HintSink> SessionManager<E, H> {
             bursts: BurstMemory::new(),
             burst_valid: [0; MAX_CLIENTS],
         }
+    }
+
+    /// This manager with `memory` as its burst memory (the table loaded
+    /// from the state file at startup, SPEC §5.6.5).
+    #[must_use]
+    pub fn with_burst_memory(mut self, memory: BurstMemory) -> Self {
+        self.bursts = memory;
+        self
     }
 
     /// The burst memory (SPEC §5.6.5).

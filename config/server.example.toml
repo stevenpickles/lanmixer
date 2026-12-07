@@ -16,6 +16,7 @@ max_clients = 8                 # 1-16 pre-allocated slots
 master_gain_db = 0.0
 limiter_ceiling_db = -0.3       # dBFS
 api_bind = "127.0.0.1:55102"    # local API (M5), loopback only
+# state_dir = "default"         # burst memory file; "default", "none" or a directory
 
 # Optional per-client saved defaults, matched by client_name
 [server.clients."mac-b"]

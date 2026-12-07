@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use lanmixer::config::{Config, Network, OutputBackend, Role, ServerConfig, WavConfig};
+use lanmixer::config::{Config, Network, OutputBackend, Role, ServerConfig, StateDir, WavConfig};
+use lanmixer::server::burst_memory::decode_state;
+use lanmixer::server::burst_state::{BURST_STATE_FILE_NAME, LoadOutcome};
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
 use lanmixer_audio::monotonic_ns;
@@ -50,6 +52,7 @@ fn config(wav: &Path, max_clients: u8) -> Config {
             limiter_ceiling_db: -0.3,
             api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_102),
             clients: BTreeMap::new(),
+            state_dir: StateDir::None,
             wav: Some(WavConfig {
                 path: wav.to_string_lossy().into_owned(),
                 sample_rate: FS,
@@ -64,6 +67,16 @@ fn start(name: &str, max_clients: u8) -> (ServerHandle, PathBuf) {
     let wav = scratch(name).join("out.wav");
     let h = Server::start(&config(&wav, max_clients)).expect("server starts");
     (h, wav)
+}
+
+/// A one-slot server whose WAV goes to `wav` and whose `server.state_dir`
+/// is `state_dir`.
+fn start_with_state(wav: &Path, state_dir: StateDir) -> ServerHandle {
+    let mut cfg = config(wav, 1);
+    if let Some(s) = cfg.server.as_mut() {
+        s.state_dir = state_dir;
+    }
+    Server::start(&cfg).expect("server starts")
 }
 
 /// Stops the server and checks the 1 s bound.
@@ -1035,23 +1048,18 @@ fn goodbye(mut c: Client, w: &ServerWelcome) {
     assert_eq!(c.until_eof(), None);
 }
 
-/// c11f29 (SPEC §5.6.5): a session whose telemetry shows a raised
-/// `burst_ms` ends; the next session with the same `client_name` shows a
-/// `burst_ms` at least that large in its first Streaming reading (the
-/// burst seed); a session with another name does not.
-#[test]
-fn burst_memory_seeds_the_next_session_with_the_same_name() {
-    let (h, _wav) = start("burst_memory", 1);
+/// Session of `name` with a 35 ms hold every 400 ms (below the 50 ms stall
+/// timer) until its telemetry shows a Streaming `burst_ms` of at least
+/// 30 ms; ends it with a goodbye. Returns that `burst_ms` and the
+/// session's generation.
+fn raise_burst(h: &ServerHandle, udp: &UdpSocket, uuid: &str, name: &str) -> (f64, u32) {
     let to = h.audio_addr();
-    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-
-    // Session 1: a 35 ms hold every 400 ms (below the 50 ms stall timer).
-    let (mut c, w) = admitted(h.control_addr(), UUID_A, "held-c");
+    let (mut c, w) = admitted(h.control_addr(), uuid, name);
     let done = AtomicBool::new(false);
     let raised = std::thread::scope(|s| {
         let sender = s.spawn(|| {
             send_tone_with(
-                &udp,
+                udp,
                 to,
                 &w,
                 &done,
@@ -1059,7 +1067,7 @@ fn burst_memory_seeds_the_next_session_with_the_same_name() {
             )
         });
         let end = SetOnDrop(&done);
-        let raised = poll_samples(&h, &mut c, Duration::from_secs(20), |s| {
+        let raised = poll_samples(h, &mut c, Duration::from_secs(20), |s| {
             let r = render(&s)?;
             let generation = s.slot(0)?.generation;
             (r.state == Some(StreamState::Streaming) && r.burst_ms >= 30.0)
@@ -1069,69 +1077,182 @@ fn burst_memory_seeds_the_next_session_with_the_same_name() {
         sender.join().unwrap();
         raised
     });
-    let (raised, gen1) = raised.expect("session 1 shows a raised burst_ms");
-    eprintln!("session 1 (gen {gen1}): burst_ms {raised:.3}");
+    let (raised, generation) = raised.expect("the session shows a raised burst_ms");
+    eprintln!("{name} (gen {generation}): burst_ms {raised:.3}");
     goodbye(c, &w);
+    (raised, generation)
+}
 
-    // Session 2, same name, no holds: seeded.
-    let (mut c, w) = admitted(h.control_addr(), UUID_A, "held-c");
+/// A fresh session of `name` (slot 0, a generation not in `seen`) sending
+/// the tone without holds: its first Streaming render part. Ends it with a
+/// goodbye and pushes its generation to `seen`.
+fn first_reading(
+    h: &ServerHandle,
+    udp: &UdpSocket,
+    uuid: &str,
+    name: &str,
+    seen: &mut Vec<u32>,
+) -> RenderSample {
+    let to = h.audio_addr();
+    let (mut c, w) = admitted(h.control_addr(), uuid, name);
     let done = AtomicBool::new(false);
-    let (r2, gen2) = std::thread::scope(|s| {
-        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+    let (r, generation) = std::thread::scope(|s| {
+        let sender = s.spawn(|| send_tone(udp, to, &w, &done));
         let end = SetOnDrop(&done);
-        let generation = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
+        let generation = poll_samples(h, &mut c, Duration::from_secs(5), |s| {
             s.slot(0)
-                .filter(|t| t.slot_state == SlotState::Active && t.generation != gen1)
+                .filter(|t| t.slot_state == SlotState::Active && !seen.contains(&t.generation))
                 .map(|t| t.generation)
         })
-        .expect("session 2 is live");
-        let r = first_streaming(&h, &mut c, generation);
+        .expect("the session is live");
+        let r = first_streaming(h, &mut c, generation);
         drop(end);
         sender.join().unwrap();
         (r, generation)
     });
-    eprintln!("session 2: first Streaming burst_ms {:.3}", r2.burst_ms);
+    seen.push(generation);
+    eprintln!("{name}: first Streaming burst_ms {:.3}", r.burst_ms);
+    goodbye(c, &w);
+    r
+}
+
+/// Sessions with up to three fresh names: at least one is below `limit`
+/// (not seeded). A host stall of `limit` or more in the first readings of
+/// an unseeded session is possible on a busy machine, so a wrong seed must
+/// show in every one of them (Gate 2 of PR #91).
+fn others_are_not_seeded(h: &ServerHandle, udp: &UdpSocket, seen: &mut Vec<u32>, limit: f64) {
+    let mut got = Vec::new();
+    for name in ["other-d", "other-e", "other-f"] {
+        let r = first_reading(h, udp, UUID_B, name, seen);
+        got.push(r.burst_ms);
+        if r.burst_ms < limit {
+            return;
+        }
+    }
+    panic!("other names were seeded: {got:?} >= {limit}");
+}
+
+/// c11f29 (SPEC §5.6.5): a session whose telemetry shows a raised
+/// `burst_ms` ends; the next session with the same `client_name` shows a
+/// `burst_ms` at least that large in its first Streaming reading (the
+/// burst seed); a session with another name does not.
+#[test]
+fn burst_memory_seeds_the_next_session_with_the_same_name() {
+    let (h, _wav) = start("burst_memory", 1);
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (raised, gen1) = raise_burst(&h, &udp, UUID_A, "held-c");
+    let mut seen = vec![gen1];
+    let r2 = first_reading(&h, &udp, UUID_A, "held-c", &mut seen);
     assert!(
         r2.burst_ms >= raised,
         "session 2 burst_ms {} < session 1's {raised}",
         r2.burst_ms
     );
-    goodbye(c, &w);
-
-    // Sessions with other names: no seed. A host stall of `raised` or more
-    // in the first readings of an unseeded session is possible on a busy
-    // machine, so up to three fresh names are tried; a wrong seed would
-    // show in every one of them (Gate 2 of PR #91).
-    let mut seen = Vec::new();
-    let mut gens = vec![gen1, gen2];
-    for name in ["other-d", "other-e", "other-f"] {
-        let (mut c, w) = admitted(h.control_addr(), UUID_B, name);
-        let done = AtomicBool::new(false);
-        let (r, generation) = std::thread::scope(|s| {
-            let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
-            let end = SetOnDrop(&done);
-            let generation = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
-                s.slot(0)
-                    .filter(|t| t.slot_state == SlotState::Active && !gens.contains(&t.generation))
-                    .map(|t| t.generation)
-            })
-            .expect("the session is live");
-            let r = first_streaming(&h, &mut c, generation);
-            drop(end);
-            sender.join().unwrap();
-            (r, generation)
-        });
-        gens.push(generation);
-        eprintln!("{name}: first Streaming burst_ms {:.3}", r.burst_ms);
-        seen.push(r.burst_ms);
-        goodbye(c, &w);
-        if r.burst_ms < raised {
-            break;
-        }
-    }
-    assert!(
-        seen.iter().any(|b| *b < raised),
-        "other names were seeded: {seen:?} >= {raised}"
-    );
+    others_are_not_seeded(&h, &udp, &mut seen, raised);
+    assert_eq!(h.burst_load(), &LoadOutcome::Disabled);
     stop(h);
+}
+
+/// 9c2f1b: the burst memory goes through the state file. Server 1 raises
+/// `held-c`'s entry and is shut down (within the 1 s bound, with the save);
+/// the file holds it; server 2 over the same directory seeds a `held-c`
+/// session with at least that value, and other names with none.
+#[test]
+fn burst_memory_survives_a_server_restart() {
+    let dir = scratch("burst_restart");
+    // Not yet there: the first save creates it.
+    let state = dir.join("state");
+    let file = state.join(BURST_STATE_FILE_NAME);
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+    let h = start_with_state(&dir.join("1.wav"), StateDir::Path(state.clone()));
+    assert_eq!(h.burst_load(), &LoadOutcome::Missing);
+    let (raised, _) = raise_burst(&h, &udp, UUID_A, "held-c");
+    stop(h);
+    let text = std::fs::read_to_string(&file).expect("the state file exists");
+    let saved = decode_state(&text).expect("the state file decodes");
+    let held = saved.lookup("held-c").expect("held-c is saved");
+    eprintln!("saved: held-c = {held} ns\n{text}");
+    assert_eq!(saved.len(), 1);
+    assert!(!state.join("burst-memory.toml.tmp").exists());
+
+    let h = start_with_state(&dir.join("2.wav"), StateDir::Path(state.clone()));
+    assert_eq!(h.burst_load(), &LoadOutcome::Loaded(1));
+    let mut seen = Vec::new();
+    let r = first_reading(&h, &udp, UUID_A, "held-c", &mut seen);
+    assert!(
+        r.burst_ms >= raised,
+        "after the restart burst_ms {} < {raised} before it",
+        r.burst_ms
+    );
+    others_are_not_seeded(&h, &udp, &mut seen, raised);
+    stop(h);
+    let saved = decode_state(&std::fs::read_to_string(&file).unwrap()).expect("decodes");
+    assert!(saved.lookup("held-c").is_some() && saved.len() >= 2);
+}
+
+/// 9c2f1b: a state file that is not valid (garbage after valid entries, or
+/// a valid file of 1 MiB) is ignored as a whole: the server starts, a
+/// session of a name it lists gets no seed, and the shutdown save replaces
+/// it with a file that decodes.
+#[test]
+fn a_corrupt_state_file_is_ignored_and_replaced() {
+    let entries: String = ["held-a", "held-b", "held-c"]
+        .iter()
+        .map(|n| format!("[[entry]]\nname = \"{n}\"\nburst_ns = 50000000\n"))
+        .collect();
+    let valid = format!("version = 1\n{entries}");
+    let garbage = format!("{valid}this is [[not toml\n");
+    let mut huge = format!("{valid}#");
+    huge.push_str(&"x".repeat((1 << 20) - huge.len() - 1));
+    huge.push('\n');
+    assert!(decode_state(&valid).is_ok() && decode_state(&huge).is_ok());
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    for (case, text) in [("garbage", garbage), ("1 MiB", huge)] {
+        let dir = scratch(&format!("burst_corrupt_{}", case.replace(' ', "_")));
+        let file = dir.join(BURST_STATE_FILE_NAME);
+        std::fs::write(&file, &text).unwrap();
+        let h = start_with_state(&dir.join("out.wav"), StateDir::Path(dir.clone()));
+        assert!(
+            matches!(h.burst_load(), LoadOutcome::Ignored(_)),
+            "{case}: {:?}",
+            h.burst_load()
+        );
+        // A seed would be the listed 50 ms; see `others_are_not_seeded`
+        // for why up to three names are tried.
+        let mut seen = Vec::new();
+        let mut got = Vec::new();
+        for name in ["held-a", "held-b", "held-c"] {
+            let r = first_reading(&h, &udp, UUID_A, name, &mut seen);
+            got.push(r.burst_ms);
+            if r.burst_ms < 50.0 {
+                break;
+            }
+        }
+        assert!(got.iter().any(|b| *b < 50.0), "{case}: seeded: {got:?}");
+        stop(h);
+        let saved = decode_state(&std::fs::read_to_string(&file).unwrap())
+            .unwrap_or_else(|e| panic!("{case}: the replaced file does not decode: {e}"));
+        assert_eq!(saved.len(), got.len(), "{case}");
+    }
+}
+
+/// 9c2f1b R1: the library entry points read and write no state file with
+/// `state_dir = "none"` or `"default"`; the session still works.
+#[test]
+fn no_state_file_without_an_explicit_state_dir() {
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    for (case, state_dir) in [("none", StateDir::None), ("default", StateDir::Default)] {
+        let dir = scratch(&format!("burst_no_state_{case}"));
+        let h = start_with_state(&dir.join("out.wav"), state_dir);
+        assert_eq!(h.burst_load(), &LoadOutcome::Disabled, "{case}");
+        let mut seen = Vec::new();
+        first_reading(&h, &udp, UUID_A, "held-c", &mut seen);
+        stop(h);
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(files, vec![std::ffi::OsString::from("out.wav")], "{case}");
+    }
 }
