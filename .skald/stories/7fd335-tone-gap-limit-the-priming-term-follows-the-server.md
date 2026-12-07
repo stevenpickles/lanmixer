@@ -5,7 +5,7 @@ rank: 750
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-07T20:30:10Z"
+updated_at: "2026-12-07T21:24:09Z"
 ---
 ## Requirements
 
@@ -26,3 +26,6 @@ R5. If the batch shows gaps that the SPEC terms do not explain (longer than the 
 - [ ] The deterministic reproduction of R2 is a committed test, named in the handoff
 - [ ] Every no-evidence longest gap of the batch is within the new limit; the smallest margin is reported
 - [ ] `CONTRIBUTING.md` and the test's doc comments state the rule; fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass; CI green on both OSes
+
+## [orchestrator] 2026-12-07 21:24 UTC · decision
+From 5286d5's Gate 2 (Fable): two shapes of over-limit gap now exist. Run 189: first sample after the gap fill_ms 22.23 against target_ms 34.42 (the stream did not prime to the raised target). 5286d5's round 3 loaded run (110 ms gap at 130 ms, much heavier load): first sample after the gap (+0.7 s) fill 42.2 ms against target 41.7 ms (it did). The priming term must cover both, and the deterministic reproduction should explain run 189's. The bracket's mapping error is about 50 to 113 ms under load and the telemetry is 1 Hz, so an exact target at the Priming exit must come from the reproduction, not from the STALLS line.

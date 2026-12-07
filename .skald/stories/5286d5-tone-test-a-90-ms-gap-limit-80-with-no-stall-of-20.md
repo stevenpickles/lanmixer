@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T21:22:27Z"
+updated_at: "2026-12-07T21:24:09Z"
 ---
 ## Requirements
 
@@ -118,3 +118,12 @@ Loaded single run (32 busy loops, debug, round 2), FAILED at the gap-limit check
 `STALLS tone: monitor 2721 >= 10ms, 1267 >= 20ms, worst 34.8 ms; sender 2677 >= 10ms, 1251 >= 20ms, worst 34.9 ms; WAV driver worst wake 37.9 ms, worst write 30.4 ms; 1273 stall events, 4 gaps, 4 breaks; longest gap 110 ms at 130 ms (limit 80.0 ms); target 41.7..60.6 ms, burst 36.8 ms; underrun 5, rebuffers 0, restarts 0; before the gap none, after it [+0.7 s, Streaming, target 41.7 ms, burst 17.9 ms, fill 42.2 ms, underrun 3, rebuffers 0, restarts 0] (mapping error 112.8 ms)`
 Panic: `a gap of 110 ms (limit 80ms) in [10, 60, 110, 10], worst host stall 34.8386ms, worst sender pause 34.8566ms; <same figures>`. Gaps 10, 60, 110, 10 ms; the first sample after the gap already had underrun 3 (three underruns before it), fill 42.2 ms against target 41.7 ms. Unlike run 189, the fill after the gap was at the target here, about 42 ms, so this gap fits the "prime to a raised target" reading. The mapping error (112.8 ms, the loaded driver's wake 37.9 + write 30.4 + callback + 10 ms) is about the gap's own size, so the bracket is coarse under this load. Second data point for 7fd335. Log kept at scratchpad/load5286d5/loaded-round2.log. All 32 busy loops stopped (none left). Not retried.
 Round 1's loaded run passed (longest gap 10 ms). CI item 5 stays unticked.
+
+## [fable] 2026-12-07 21:24 UTC · review
+Gate 2 rounds 2 and 3 (Fable), PR #141.
+
+Round 2 (head c237ea8): CHANGES REQUIRED. Round 1 resolved, mapping judged sound (the wall driver stamps actual wake times and its schedule does not accumulate lateness), but the bracket ignored its own mapping error, so a sample within the error of a gap edge could land on the wrong side. Non-blocking: the after-sample could be the post-tone sample; CONTRIBUTING overstated the bound; the bracket had never printed under load.
+
+Round 3 (head c274092): APPROVE, conditional on CI. The bracket keeps the error as its margin; each sample prints its offset, state and an `after the tone` mark; the docs call the bound approximate. The required loaded single run failed the gap limit (110 ms against 80.0 ms, underrun only, worst overshoot 34.8 ms) under a much heavier host load than run 189 (1267 monitor overshoots of 20 ms or more, against 0); it is the 7fd335 class, not caused by this diff, and acceptable evidence for item 2, which asks for the line, not a pass. Its bracket: before none, after [+0.7 s, Streaming, target 41.7 ms, fill 42.2 ms]. A 112.8 ms mapping error under that load only widens the margin; the real coarseness is the 1 Hz telemetry.
+
+Non-blocking notes: `inject_1500` now brackets with before none and the post-tone sample (honestly marked); the round 1 loaded log was overwritten (its line survives in the handoff and PR body); find what else loaded A before be2d1b's batch.
