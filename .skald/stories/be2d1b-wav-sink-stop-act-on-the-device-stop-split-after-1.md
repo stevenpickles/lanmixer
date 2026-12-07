@@ -1,31 +1,57 @@
 ---
-title: "WAV sink stop: act on the device-stop split (after 11a734 names the slow step)"
+title: "WAV sink stop: shared loaded batch at dev until the 1 s device stop recurs, then the fix its record selects"
 status: "ready"
 rank: 730
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
-blocked_by: ["11a734"]
+blocked_by: ["11a734", "3148b6", "5286d5"]
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-07T20:02:11Z"
+updated_at: "2026-12-07T20:30:12Z"
 ---
 ## Requirements
 
-Follow-up of 11a734, filed at its Gate 1 (Fable, 2026-12-07). 11a734 adds the stop record of the WAV sink (`lanmixer_audio::mock::StopDelays`: driver join, driver exit, last block, lock, flush, `sync_all`, close), prints it with the shutdown phase record, and runs one loaded batch on A. This story acts on what that record shows. **It is blocked by 11a734 and gets its own Gate 1 once 11a734's handoff note is in**, which fixes the branch below and the acceptance.
+Second Gate 1 (Fable, 2026-12-07), after 11a734's handoff and the recurrence in afbe54's batch. The step that makes a WAV device stop take 1.5 to 2.5 s is still not measured: 11a734's 250 loaded runs had the stop record and no event; afbe54's loaded run 31 had the event (eight device stops of 1.48 to 2.49 s in one run) on a base without the record. This story runs **one shared loaded batch on A at a `dev` head that has the record**, until the event recurs or a fixed bound is reached, and then applies the branch that the record selects. The same batch is the evidence for the device-loss reopen (3148b6 and its follow-up) and for the tone gap (5286d5 and its follow-up), so **it is blocked by 3148b6 and 5286d5**, whose records must be merged first.
 
-The 1 s device stop (five shutdowns together on loaded A, about 1 in 250 whole-binary `server_runtime` runs; two Ubuntu CI tone-test failures at 2.52 s and 1.107 s) has one of these causes. Gate 1 of 11a734 decided in advance what each allows:
+What is known (not repeated in the handoff):
 
-1. **`sync_all` (or the close) is slow.** Allowed fix: the WAV sink stops calling `File::sync_all` in `WavWriter::finalize` (`crates/lanmixer-audio/src/mock/wav.rs`). SPEC §3.6 and ruling Q2 require only that the sink "finalizes the RIFF and `data` chunk sizes on clean shutdown"; durability across a power loss is not required of a test and diagnostic backend, and a reader in the same machine sees the patched sizes without a sync. SPEC §3.6 then says so in one sentence. A slow close alone is the host's (a filter driver); record it and decide at this story's Gate 1.
-2. **The driver thread was inside a long render callback.** Not a shutdown defect: the cause is the callback's length, tracked in afbe54. Add the evidence to afbe54 and close this story with a note. No change to the stop.
-3. **The driver thread was in a long file write.** The host's file I/O on the audio thread of a test backend. Decide at this story's Gate 1 between leaving it (the shutdown allowance rule stays monitor-only) and moving the write off the driver thread; the second is a larger change and needs its own story.
-4. **The driver thread was between blocks and did not run, or the join returned late.** Host scheduling of a normal-priority thread, as in d2a788 and 498115. Allowed: nothing in the server. Add the evidence to 498115 and decide at this story's Gate 1 whether the tests' shutdown allowance needs a second evidence source; no bound is raised without one.
-5. **No event in 11a734's batch.** Use the distribution (which step has the long tail) and any CI `SHUTDOWN SLOW` lines since 11a734 merged. If there is still no record of a device stop of 500 ms or more, run one more loaded batch on A (250 whole-binary runs, method of 11a734 R5) and then close with the distribution if nothing shows.
+* The event is one host episode that hits several sinks at once while the 2 ms monitor stays within 10 to 20 ms: in run 31 the other shutdown phases took a few ms, and the tone test's WAV driver had one file write of 333.5 ms. That points to host file I/O (finalize flush, `sync_all`, close, or a block write), not to thread scheduling. It is a reading of the pattern.
+* 11a734's distribution (4750 stops): `sync` p99 30.3 ms, max 104.2 ms; `flush` max 309.3 ms once; join after driver exit max 78.5 ms; no stop of 500 ms or more.
+* Rate so far: one episode in 310 loaded runs with the whole binary (0 in 250, 1 in 60), and "about 1 in 250" before 11a734. The two Ubuntu CI failures (2.52 s and 1.107 s) predate the record.
+* The injected-stall caveat. In run 31 `an_injected_render_stall_overruns_the_ring_and_is_a_miss` (1.5 s) was live. Gate 1 read the code: the injection is `thread::sleep` on the injected device's own driver thread, armed through that device's own atomic (`Device::fire`, `crates/lanmixer-audio/src/mock/engine.rs`); the global sink registry (`WAV_SINKS`, `mock.rs`) is locked only for lookups. So no lock or code path links it to another sink's stop; the only possible link is through the host (about 150 catch-up blocks, 0.6 MB, written back to back). 11a734's 250 runs had no injection test and no event, afbe54's 60 had both, so the batch must separate the two.
 
-In every branch: `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP` and `JOIN_LIMIT` are not raised.
+R1. **Before the batch: CI records.** Search the CI logs of `dev` and of PRs since PR #132 merged (27a1268) for `SHUTDOWN SLOW` lines and shutdown failures with a device stop of 500 ms or more (`gh run list`, `gh run view --log`). Each has the stop detail now. Cite every one by run, OS and test. A CI record counts as an event for R4, for its OS.
+
+R2. **The batch** (A, debug, `--locked`, at `dev` after 3148b6 and 5286d5 merged; merge `dev` into this branch first and record the commit).
+   * Script in the session scratchpad, modelled on `batch11a734/run.sh` and `afbe54-loaded.sh`: build first (`cargo test --no-run`), start 32 busy loops (one per logical CPU), confirm about 100 % CPU, run, stop every loop and check that none is left (also on an interrupted run).
+   * Each run is the whole binary with the records on: `LANMIXER_TEST_SHUTDOWN_RECORDS=1 cargo test --locked --no-fail-fast -p lanmixer --test server_runtime`. **Odd runs** run every test. **Even runs** add `-- --skip an_injected` (both injected-stall tests off).
+   * Per run the summary has: UTC start, seconds, arm, exit code, failed tests, counts of `SHUTDOWN SLOW`, `REOPEN` and `OVERRUN` lines, and the number of device stops of 500 ms or more.
+   * Host side log, read-only: for the whole batch, `typeperf` at 1 s for `\PhysicalDisk(_Total)\Avg. Disk sec/Write`, `\PhysicalDisk(_Total)\Current Disk Queue Length` and `\Process(MsMpEng)\% Processor Time` into a CSV; once, the volume the worktree's `target\tmp` is on and `Get-MpComputerStatus` (real-time protection on or off). Nothing on the machine is changed: no Defender exclusion, no power or timer setting. If an episode's seconds can be matched to the CSV, say what the disk and Defender did.
+   * A must run no other load batch and no simulation during the batch (lane `a-load`); the orchestrator confirms that before the start, and the CPU load before the loops start is recorded (afbe54: 13 %).
+R3. **Bound on A's time.** Blocks of 100 runs (about 75 min each at 45 s a run), analysed after each block. Stop at the end of the first block where either holds:
+   * at least 300 runs are done and at least one episode (a run with a device stop of 500 ms or more) has its record; or
+   * 600 runs are done, or 8 h of batch wall time are used (in at most two sessions).
+   300 is the floor so that the tone-gap distribution and the reopen records have enough runs whenever the event comes early. At one episode per 280 runs, 600 runs catch at least one with a probability of about 88 %.
+R4. **Classify.** For every device stop of 500 ms or more (batch or CI), quote the `SHUTDOWN RECORD` or `SHUTDOWN SLOW` line and name the largest part: driver exit (and whether the last block's callback or its file write was long), join after driver exit, lock, `flush`, `sync`, `close`. The episode's step is the largest part in the majority of its slow records. Report each episode's arm (injection tests on or off) and which tests were running.
+R5. **Act on the step** (decided here; no further Gate 1 except where one is named):
+   * **S, `sync`.** The WAV sink stops calling `File::sync_all`: remove it from `WavWriter::finalize_timed` (`crates/lanmixer-audio/src/mock/wav.rs`), remove the `sync` step from `FinalizeTimes`, `StopDelays` and their `Display` (`mock/engine.rs`), from the server's shutdown record and its docs (`crates/lanmixer/src/server/runtime.rs`), from the tests that list the steps (`a_clean_shutdown_has_a_phase_record` and the record's unit tests) and from `CONTRIBUTING.md`. SPEC §3.6: drop `sync_all` from the stop record's step list and add one sentence: the sink finalizes the sizes and closes the file without syncing it to stable storage; durability across a power loss or an OS crash is not required of a test and diagnostic backend, and a reader on the same machine sees the final sizes once the stop returns. SPEC §3.6 and ruling Q2 require only the finalized sizes, so this is within the ruling. Then one regression batch of 250 loaded runs (every test on). The handoff says plainly that 250 runs cannot show the rate fell (about 41 % of such batches have no event without any fix): the proof is that the step no longer exists; the batch checks that the time did not move to `flush` or `close`.
+   * **F, `flush`, `close`, or the last block's file write.** Host file I/O in calls the sink cannot drop. No server change. File a story for the tests' evidence rule (whether the shutdown bound may credit file-system time that the stop record measured, and with what cap), with the records; that story gets its own Gate 1. If `sync` and another file step are both large in one episode, apply S and file this story too.
+   * **C, the driver was inside a long render callback.** Not a shutdown defect. File a story for the callback's length with the records (afbe54 is done).
+   * **W, join after driver exit, or the driver not running between blocks.** Host scheduling of a normal-priority thread. Add the records to 498115 as a note; no change.
+   * **N, no episode within R3's bound and no CI record.** No code change. Close with the distributions of both batches (850 loaded runs with the record). The record is permanent, so the next device stop of 500 ms or more, in CI or in any later batch, prints its step and is filed as a new story that cites this one. The `sync_all` removal is not applied without a record that names `sync`.
+   * **Injection link.** If there are three or more episodes and every one is in the injection arm, add a `--kind question` note (run the injected-stall tests apart from the rest?) and still act on the step.
+R6. In every branch `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP` and `JOIN_LIMIT` are not raised, and nothing on an RT thread changes (the stop runs on the host thread; the driver thread's block path is untouched).
+R7. **Hand the batch to the other stories.** Keep the logs in the session scratchpad and put in the handoff, because the scratchpad can be cleared: every `REOPEN` line that printed as near its limit and every failure of the two device-loss tests (for 3148b6's follow-up, 123304); the table of longest gap, limit, target, burst, worst overshoot and pause per run as a compact distribution plus every run with a longest gap over 60 ms (for 5286d5's follow-up, 7fd335); every other failure by run and test, not fixed here.
 
 ## Acceptance
 
-- [ ] Gate 1 of this story, after 11a734's handoff: the branch is named from the records, and this list is replaced by that branch's testable items
-- [ ] The change (or the note that closes it) cites each slow record by run and test
-- [ ] If a code change: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass; CI green; the loaded batch of 11a734 R5 repeated (250 runs) with no device stop of 500 ms or more from the fixed cause
+- [ ] R1: CI searched since 27a1268; every device stop of 500 ms or more cited by run, OS and test, or "none" with the number of runs searched
+- [ ] R2: the batch ran at a `dev` head with 3148b6 and 5286d5 merged (commit named), arms alternating, summary and host side log kept; busy loops left after the stop: 0
+- [ ] R3: the stop rule that ended the batch is named, with runs done and wall time (at most 600 runs and 8 h)
+- [ ] R4: every device stop of 500 ms or more quoted verbatim with its largest part, arm and run; the selected branch named in a `--kind decision` note
+- [ ] R7: the reopen records and the tone-gap table are in the handoff
+- [ ] Branch S only: no `sync_all` in `crates/lanmixer-audio/src/mock/` (`grep`), the WAV unit tests still read the finalized sizes back from the file, SPEC §3.6 has the sentence, the 250-run regression batch has no device stop of 500 ms or more and its `flush` and `close` p99 and max are reported beside 11a734's
+- [ ] Branches F, C and W: the follow-up story or the note on 498115 exists and cites the records; no file under `crates/` changed
+- [ ] Branch N: the closing note has both distributions; no file under `crates/` changed
+- [ ] If code changed: fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## [opus-worker] 2026-12-07 18:37 UTC · handoff
 Handoff for be2d1b (and Gate 2 of 11a734).
@@ -45,3 +71,15 @@ New evidence (2026-12-07): the 1 s event recurred in afbe54's loaded batch (run 
 
 ## [orchestrator] 2026-12-07 20:02 UTC · decision
 Caveat from afbe54's Gate 2 (Fable): in run 31 an injected 1.5 s WAV stall (test `an_injected_render_stall_overruns_the_ring_and_is_a_miss`, about 150 back-to-back catch-up writes after it) was live in the same run. The pattern points to a host file-I/O episode, but one run cannot exclude a link. Later batches should record whether a slow device stop occurs with no injection test running (for example, run with `--skip an_injected` in half of the runs).
+
+## [fable] 2026-12-07 20:30 UTC · decision
+Gate 1 (Fable), second pass: APPROVE with this plan. Decisions:
+
+1. One shared loaded batch on A at a `dev` head with the stop record, with the injected-stall tests skipped in every second run (`-- --skip an_injected`). Bound: blocks of 100 runs; stop after the first block with at least 300 runs done and one episode recorded, else at 600 runs or 8 h of batch time. About 88 % of such batches catch an episode at the observed rate of 1 in 280.
+2. If it never recurs within the bound: no code change, close with the two distributions; the permanent record names the step at the next occurrence, which is then a new story. The `sync_all` removal that 11a734's Gate 1 allowed is not applied on the distribution alone, because a later quiet batch could not show that it fixed anything.
+3. The branches are decided in the body, so no third Gate 1 is needed for `sync` (remove it), for scheduling (note on 498115) or for no event. A slow `flush`, `close` or block write is host file I/O that the sink cannot drop; whether the tests may credit it is a new story with its own Gate 1, because the events are 1.5 to 2.5 s and `SHUTDOWN_ALLOWANCE_CAP` is 500 ms.
+4. A fix is verified by the step's absence, not by a quiet batch: 250 runs have no event 41 % of the time with no fix. The 250-run batch after branch S is a regression check that the time did not move to `flush` or `close`.
+5. Injection caveat: read in the code, the injected stall is a sleep on the injected device's own driver thread and shares no lock with another sink; only the host can link them. The alternating arms measure that. Three or more episodes all in the injection arm become a question for the human.
+6. 3148b6 and 5286d5 share this batch and run none of their own. Each was rescoped to the record it needs and now blocks this story; their verdicts are follow-up stories (123304 and 7fd335, filed on their branches) blocked by this one. 5286d5 is not a file-I/O episode (worst write 16.1 ms), but the batch gives its distribution for nothing once the line prints the gap.
+7. The host side log (`typeperf` disk latency, queue and Defender CPU; Defender status) is read-only. Changing the machine to test a host cause (a Defender exclusion for the worktree, for example) is not in this story; if the record points at the host, that is the question to put to the human then.
+8. CI logs since PR #132 are searched first: an Ubuntu record that names `sync` selects branch S as well as an A record does (the two CI failures were on Ubuntu, where `fsync` under I/O load is a known slow call; that is a prior, not evidence).
