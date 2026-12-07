@@ -235,9 +235,10 @@ lanmixer/
     ├── lanmixer/                 # lib + bin
     │   ├── src/
     │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
-    │   │   ├── lib.rs            # declares config, dscp, server, client
+    │   │   ├── lib.rs            # declares config, dscp, reopen_log, server, client
     │   │   ├── config.rs         # TOML schema + validation (§3)
     │   │   ├── dscp.rs           # DSCP EF marking of the control and audio sockets (§4.D)
+    │   │   ├── reopen_log.rs     # the reopen log rule shared by the server and the client (§6.1, §6.2)
     │   │   ├── server/
     │   │   │   ├── mod.rs        # declares the server modules
     │   │   │   ├── runtime.rs    # sockets, threads and timers around the parts below
@@ -3516,6 +3517,8 @@ counter and gauge above under its name.
   format at epoch 0. A re-open with `capture_device = "default"` picks
   the default endpoint of that moment. Following a default-endpoint change
   that does not fault the stream is not implemented yet (story `95f520`).
+  A capture error at a requested stop (a fault that raced the request) is
+  logged at WARN and does not change the exit code.
 * The capture event loop pushes into the SPSC capture ring. The sender
   thread packetizes and sends (§6.5).
 * DSCP: best effort only (§4.D).

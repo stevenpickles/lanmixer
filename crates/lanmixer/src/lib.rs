@@ -6,4 +6,5 @@
 pub mod client;
 pub mod config;
 pub mod dscp;
+pub(crate) mod reopen_log;
 pub mod server;
