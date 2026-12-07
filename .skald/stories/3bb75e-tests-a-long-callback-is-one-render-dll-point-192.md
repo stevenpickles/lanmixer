@@ -1,11 +1,12 @@
 ---
 title: "Tests: a long callback is one render DLL point (192 kHz); unit test of the retry gate's early miss (PR #109 triage)"
-status: "ready"
-rank: 660
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["eb7b19"]
+assignee: "agent"
 created_at: "2026-12-07T07:09:43Z"
-updated_at: "2026-12-07T07:10:58Z"
+updated_at: "2026-12-07T08:26:31Z"
 ---
 ## Requirements
 
