@@ -53,7 +53,7 @@ use lanmixer_testkit::analysis::{thd_n_db_excluding, to_f64, tone_frequency_hz, 
 mod common;
 use common::parts::{SampleSource, fresh_session, until_parts};
 use common::{
-    FS, SetOnDrop, ShutdownWatch, WIN, check_shutdown, driver_text, evidence_bounds, host_stall,
+    FS, MonitorWatch, SetOnDrop, WIN, check_shutdown, driver_text, evidence_bounds, host_stall,
     levels, monitor_stalls, print_stalls, read_wav, rms, scratch_in, stop_server, wait_for,
 };
 
@@ -1330,7 +1330,7 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
 
     let again = server_config(&wav2, 1, ports);
     // The 1 s bound allows for the stalls seen during the call only.
-    let watch = ShutdownWatch::start();
+    let watch = MonitorWatch::start();
     let t = Instant::now();
     let (stopped, returned) = (h.shutdown(), Instant::now());
     // The re-bind: the statement after the shutdown, no sleep, no retry.

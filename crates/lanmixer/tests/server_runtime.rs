@@ -20,7 +20,12 @@
 //! for the sender and [`common::DRIVER_STALL`] (100 ms) for the WAV driver.
 //! The overshoots and pauses of [`BREAKING_STALL`] (10 ms) are the per-sleep
 //! delay of a loaded host: they are printed (one `STALLS` line per attempt)
-//! and feed no limit.
+//! and feed no limit of those rules.
+//!
+//! The idle network-loop period ([`check_idle_loop`], story d2a788) has
+//! the 2 ms monitor run over its window and prints its mean period beside
+//! the loop's (one `IDLE` line per run); the bound stays [`IDLE_PERIOD`]
+//! (20 ms) on every host.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -48,9 +53,9 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, Overshoots, SENDER_STALL, STALL, SetOnDrop, WIN, driver_text,
-    evidence_bounds, host_stall_or_sender, levels, monitor_stalls, print_stalls, read_wav, rms,
-    scratch, stall_events, stop_server, wait_for,
+    BREAKING_STALL, FS, IDLE_PERIOD, MonitorWatch, Overshoots, SENDER_STALL, STALL, SetOnDrop, WIN,
+    driver_text, evidence_bounds, host_stall_or_sender, levels, monitor_stalls, print_stalls,
+    read_wav, rms, scratch, stall_events, stop_server, wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -918,6 +923,7 @@ fn shutdown_limit_needs_a_stall() {
         start: None,
         worst: over.iter().copied().map(ms).max().unwrap_or_default(),
         breaking: over.iter().map(|o| (ms(2000), ms(*o))).collect(),
+        ..Overshoots::default()
     };
     let returned = ms(3000);
     let limit = |over: &[u64]| shutdown_limit(&seen(over), returned);
@@ -941,6 +947,7 @@ fn shutdown_limit_needs_a_stall() {
         start: None,
         worst: ms(300),
         breaking: vec![(ms(2000), ms(30)), (ms(3400), ms(300))],
+        ..Overshoots::default()
     };
     assert_eq!(shutdown_limit(&late, returned), ms(1030));
     assert_eq!(shutdown_limit(&late, ms(3200)), ms(1330));
@@ -978,6 +985,22 @@ fn stall_events_count_overlaps_once() {
     assert_eq!(stall_events(&chain, &list(&[(1020, 30)])), 1);
 }
 
+/// Story d2a788: the monitor's mean period is the mean length of its
+/// sleeps, and a record without sleeps has none.
+#[test]
+fn monitor_mean_period_is_the_mean_sleep() {
+    let us = Duration::from_micros;
+    let ms = Duration::from_millis;
+    // The monitor's mean period is the mean sleep length.
+    let o = Overshoots {
+        sleeps: 4,
+        slept: ms(70),
+        ..Overshoots::default()
+    };
+    assert_eq!(o.mean_period(), Some(us(17_500)));
+    assert_eq!(Overshoots::default().mean_period(), None);
+}
+
 #[test]
 fn malformed_and_unknown_session_datagrams_are_counted() {
     let (h, _) = start("drops", 2);
@@ -1008,23 +1031,53 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
 }
 
 /// The wake thread keeps an idle loop passing, and its stall poll running,
-/// at least every 20 ms on average, without spinning; no wake is counted.
+/// at least every [`IDLE_PERIOD`] (20 ms) on average over 1 s, without
+/// spinning; no wake is counted.
+///
+/// The 2 ms monitor runs over the same window, and every run writes one
+/// uncaptured `IDLE` line with the periods, the monitor's sleep count, mean
+/// period and worst overshoot, and the limit (story d2a788). The monitor
+/// feeds no limit: the wake thread runs at normal priority, like the
+/// monitor, but on an all-core-loaded host the loop period exceeded the
+/// monitor's mean period by up to 13 ms while the monitor ran on time, so
+/// the monitor is not evidence of what slows the loop (the wake thread
+/// itself is not measured).
 fn check_idle_loop(h: ServerHandle) {
     std::thread::sleep(Duration::from_millis(100));
+    let watch = MonitorWatch::start();
     let (s0, t0) = (h.stats(), Instant::now());
     std::thread::sleep(Duration::from_secs(1));
     let (s1, dt) = (h.stats(), t0.elapsed());
+    let monitor = watch.stop();
     let passes = s1.network_passes - s0.network_passes;
     let polls = s1.network_polls - s0.network_polls;
     assert!(passes > 0 && polls > 0, "{passes} passes, {polls} polls");
     let ms = |n: u64| dt.as_secs_f64() * 1000.0 / n as f64;
-    eprintln!(
-        "idle network loop: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each",
+    let mean = monitor.mean_period().unwrap_or_default();
+    let limit_ms = IDLE_PERIOD.as_secs_f64() * 1e3;
+    let test = std::thread::current().name().unwrap_or("?").to_owned();
+    let line = format!(
+        "IDLE {test}: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each; monitor {} \
+         sleeps, mean period {:.2} ms, worst overshoot {:.2} ms; limit {limit_ms:.2} ms",
         ms(passes),
+        ms(polls),
+        monitor.sleeps,
+        mean.as_secs_f64() * 1e3,
+        monitor.worst.as_secs_f64() * 1e3,
+    );
+    // Not captured by libtest, so it shows in a passing run.
+    let _ = writeln!(std::io::stderr(), "{line}");
+    let stalls = monitor.text();
+    assert!(
+        ms(passes) <= limit_ms,
+        "idle period {:.2} ms above the limit; {line}; {stalls}",
+        ms(passes)
+    );
+    assert!(
+        ms(polls) <= limit_ms,
+        "idle poll period {:.2} ms above the limit; {line}; {stalls}",
         ms(polls)
     );
-    assert!(ms(passes) <= 20.0, "idle period {:.2} ms", ms(passes));
-    assert!(ms(polls) <= 20.0, "idle poll period {:.2} ms", ms(polls));
     // One pass per wake, and a wake is at least 5 ms after the last.
     assert!(ms(passes) >= 4.0, "the idle loop spins: {passes} passes");
 
