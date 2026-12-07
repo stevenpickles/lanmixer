@@ -1053,26 +1053,48 @@ fn shutdown_verdict_uses_the_record_clock() {
 
 /// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
 /// name before it only when it has one other than "main".
+// The calls and their `line!()` must stay on one line each.
+#[rustfmt::skip]
 #[test]
 fn test_label_names_the_call_site() {
+    // The label and the `file:line` of the call, both on one line.
     let label = |name: Option<&str>| {
         let mut b = std::thread::Builder::new();
         if let Some(n) = name {
             b = b.name(n.to_owned());
         }
-        b.spawn(|| common::test_label()).unwrap().join().unwrap()
+        let (l, line) = b
+            .spawn(|| (common::test_label(), line!()))
+            .unwrap()
+            .join()
+            .unwrap();
+        (l, format!("{}:{line}", file!()))
     };
-    // `file:line` of the call above, whatever the path separator.
-    let here = |l: &str| l.contains("server_runtime.rs:") && !l.contains(' ');
     for name in [Some("main"), None] {
-        let l = label(name);
-        assert!(here(&l) && !l.contains("main") && !l.contains('?'), "{l}");
+        let (l, at) = label(name);
+        assert_eq!(l, at, "{name:?}");
+        assert!(!l.contains("main") && !l.contains('?'), "{l}");
     }
-    let l = label(Some("worker_x"));
-    let at = l
-        .strip_prefix("worker_x (")
-        .and_then(|r| r.strip_suffix(')'));
-    assert!(at.is_some_and(here), "{l}");
+    let (l, at) = label(Some("worker_x"));
+    assert_eq!(l, format!("worker_x ({at})"));
+    // Through a `#[track_caller]` helper: the allowance line of
+    // `shutdown_verdict` (a 1.2 s shutdown with a monitor overshoot before
+    // its return) names this call, not the helper.
+    let ms = Duration::from_millis;
+    let s = Instant::now();
+    let during = Overshoots {
+        start: Some(s),
+        worst: ms(300),
+        breaking: vec![(ms(3400), ms(300))],
+        ..Overshoots::default()
+    };
+    let run = move || (common::shutdown_verdict(ms(1200), s + ms(3350), &during), line!());
+    let (line, call) = std::thread::Builder::new().name("t".into()).spawn(run).unwrap().join().unwrap();
+    let line = line.unwrap().expect("the allowance was used");
+    assert!(
+        line.starts_with(&format!("t ({}:{call}): shutdown took", file!())),
+        "{line}"
+    );
 }
 
 /// Story f181a5: `on_clock` shifts a record's entries by how far its start

@@ -820,8 +820,8 @@ mod tests {
         });
         // The timer starts only once the stop flag is set, which
         // `request_stop` does after `stop_threads` has read the counter:
-        // every wake it sends is sent, and counted, inside the wait, and
-        // none is queued before it.
+        // every wake it sends is sent inside the wait, and none is queued
+        // before it, so each of the ten receives is of a wake sent then.
         let (w, d, st) = (Arc::clone(&waker), Arc::clone(&done), Arc::clone(&stop));
         let timer = std::thread::spawn(move || {
             while !st.load(Ordering::Acquire) {
@@ -832,10 +832,14 @@ mod tests {
         let stats = NetStats::default();
         let record = stop_threads(Some(net), Some(timer), &stop, &done, &waker, &stats);
         assert!(record.joined, "the timer stopped first");
-        // Ten receives after the stop, all of datagrams sent inside the
-        // wait: the stop wake is one and the timer sent at least nine, so
-        // at least ten were counted.
-        assert!(record.wakes_sent >= 10, "{record:?}");
+        // The record is read when the network thread has exited, before the
+        // timer is joined, and `Waker::wake` counts after its send: the
+        // last wake's count may land after the read, so the record holds at
+        // least nine. Both threads are joined now, so the waker's own
+        // count is exact: ten receives after the stop are ten wakes sent
+        // inside the wait (the stop wake and at least nine of the timer).
+        assert!(record.wakes_sent >= 9, "{record:?}");
+        assert!(waker.wakes_sent() >= 10, "{record:?}");
         assert_eq!(record.send_failures, 0);
         // This thread is not `run`.
         assert!(!record.returned);

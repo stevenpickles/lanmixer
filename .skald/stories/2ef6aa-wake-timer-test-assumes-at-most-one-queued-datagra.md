@@ -1,12 +1,12 @@
 ---
 title: "Wake-timer test assumes at most one queued datagram; small 495628 nits"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T15:22:07Z"
+updated_at: "2026-12-07T15:27:57Z"
 ---
 ## Requirements
 
@@ -83,3 +83,6 @@ Gate 2 round 1 (Fable, fresh reviewer), PR #134 at afba815: CHANGES REQUIRED (te
 2. NON-BLOCKING: `test_label_names_the_call_site` only checks `server_runtime.rs:` and calls `test_label()` directly; removing `#[track_caller]` from `stop_server`, `check_shutdown` or `shutdown_verdict` would pass. Fix: compare against `line!()` and add a case through a `#[track_caller]` helper (for example `shutdown_verdict` in the allowance range).
 
 Fine: the `runtime.rs` change is only the warn line's field and text on the shutdown thread; both `net.rs` hunks are in `mod tests`; the `#[track_caller]` chain is all direct calls; the origin/dev merge keeps PR #131's edits intact; scope matches R1-R3. fmt and clippy clean; the wake-timer test, `test_label_names_the_call_site` and the IDLE line check pass locally.
+
+## [sonnet-worker] 2026-12-07 15:27 UTC · handoff
+Gate 2 round 1 fixes (test-only). Finding 1: net.rs test now asserts record.wakes_sent >= 9 (comment: the record is read before the timer is joined and Waker::wake counts after its send) and, after stop_threads returns with both threads joined, waker.wakes_sent() >= 10; comments around the timer spawn and the assertions rewritten. Finding 2: test_label_names_the_call_site compares against file!() and the line!() of the call (threads "main", unnamed, "worker_x"), and adds a case through shutdown_verdict (1200 ms, monitor overshoot before the return) asserting the allowance line starts with "t (<file>:<line of the call>): shutdown took"; the test is #[rustfmt::skip] so each call and its line!() stay on one line. With #[track_caller] temporarily removed from shutdown_verdict the test fails (server_runtime.rs:1094); restored, common/mod.rs unchanged. Results: wake-timer test 20 of 20 passed; fmt, clippy -D warnings, doc -D warnings, cargo test --workspace --locked pass (machine shared with a reviewer's builds). The 200-run loop (200 of 200 earlier, before this change) was not repeated, as instructed. Item 7 (CI) is the coordinator's.
