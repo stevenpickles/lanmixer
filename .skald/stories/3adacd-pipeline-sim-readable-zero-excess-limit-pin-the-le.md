@@ -1,11 +1,12 @@
 ---
 title: "Pipeline sim: readable zero_excess limit; pin the level-probe alignment"
-status: "ready"
-rank: 720
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-07T14:23:40Z"
-updated_at: "2026-12-07T14:54:23Z"
+updated_at: "2026-12-07T14:55:48Z"
 ---
 ## Requirements
 
