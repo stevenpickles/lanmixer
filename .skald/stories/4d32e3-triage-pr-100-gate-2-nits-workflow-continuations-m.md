@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T23:34:58Z"
-updated_at: "2026-12-07T01:15:54Z"
+updated_at: "2026-12-07T01:18:12Z"
 ---
 ## Requirements
 
@@ -46,3 +46,6 @@ D4. Item 4: a doc line, not `#[doc(hidden)]`: SPEC §3.6 names the function, and
 
 ## [sonnet-worker] 2026-12-07 01:15 UTC · handoff
 Handoff (sonnet-worker). Files: .github/workflows/ci.yml, macos-nightly.yml (4 commands restored to ` \` continuations, whitespace and backslash only: word-for-word comparison of removed vs added text, ignoring `\`, is identical, 52 words); crates/lanmixer-audio/tests/mock.rs (wake upper bound and its comment removed); crates/lanmixer-audio/src/mock/engine.rs (comments/docs only, verified: git diff shows no non-comment line); crates/lanmixer-audio/src/mock.rs (inject_wav_sink_stall doc); crates/lanmixer/tests/common/mod.rs (driver_text, host_stall docs); docs/SPEC.md 3.6. No tests added. Results: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace all green (debug). `grep -nE '[^ ] {4,}--' .github/workflows/*.yml` prints nothing; `grep -n wake.duration tests/mock.rs` prints nothing; inject_wav_sink_stall in crates/*/src appears only as definition and doc references. Unmet by design: items 3 (CI) and 4 (macOS dispatch) are the orchestrator's. Note: my doc comment on DriverDelays avoids an intra-doc link to the pub(super) Device::delays.
+
+## [fable] 2026-12-07 01:18 UTC · decision
+Gate 2 (fresh Fable, PR #105, 2026-12-07): APPROVE on the diff, conditional on CI and the macOS dispatch (items 3 and 4). Checked: the four workflow commands differ only by whitespace and `\` (same flags, skips, tee targets; grep lines 7/1/1 untouched); every `engine.rs` addition is a comment; `wav_sink_driver_records_its_delays_by_kind` still fails if kinds are mixed or the injection is lost; the test-only docs and the "lock wait not recorded" statements match the code. Three non-blocking wording findings were applied by the orchestrator in the PR: `host_stall` doc now says the monitor can still supply evidence for a stall in the driver's unrecorded window; the `DriverDelays` list of unrecorded time adds the driver's own bookkeeping between blocks; the SPEC §3.6 sentence moved after the story reference.

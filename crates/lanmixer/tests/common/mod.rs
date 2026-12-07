@@ -158,7 +158,8 @@ pub fn driver_text(driver: Option<DriverDelays>, start_ns: u64) -> String {
 /// driver's render callback, which is the server's code, is never evidence.
 /// A stall in the driver's unrecorded window (the wait for the device lock,
 /// and the time from the due check to the block's timestamp) gives no
-/// evidence, so the attempt is not retried and fails: the conservative side.
+/// driver evidence; unless the monitor saw the same stall, the attempt is
+/// not retried and fails: the conservative side.
 /// A server defect can produce this evidence only by starving a whole CPU
 /// (as before) or by slowing the disk; see story 8e80f2.
 pub fn host_stall(

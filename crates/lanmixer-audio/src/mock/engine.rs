@@ -58,10 +58,11 @@ pub struct WorstDelay {
 ///   this is the host's file I/O.
 ///
 /// Not recorded in any kind: the wait for the device lock before a block
-/// fires, and the time from the due check to the block's timestamp. On a
+/// fires, the time from the due check to the block's timestamp, and the
+/// driver's own bookkeeping between a block's end and the next due check. On a
 /// running wall-clock stream the lock is uncontended (`stop` joins the
 /// driver first, `Device::delays` reads atomics, and a tap swap never
-/// applies to a WAV sink), so both windows are microseconds; a host stall
+/// applies to a WAV sink), so these windows are microseconds; a host stall
 /// that falls in one is in no kind, and so is no evidence for a test.
 ///
 /// On the virtual clock nothing is recorded.
