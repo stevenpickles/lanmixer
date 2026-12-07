@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T20:57:21Z"
+updated_at: "2026-12-07T21:01:41Z"
 ---
 ## Requirements
 
@@ -76,3 +76,13 @@ Results on A (debug):
   `STALLS inject_1500: ...; 0 stall events, 1 gaps, 1 breaks; longest gap 500 ms at 2190 ms (limit 80 ms); target 22.0..22.0 ms, burst 2.7 ms; underrun 1, rebuffers 0, restarts 1`
 * `git diff origin/dev -- 'crates/*/src'` empty; `tone_gap_limit`, `STALL`, `SENDER_STALL`, `DRIVER_STALL`, `BREAKING_STALL`, the gap count and the retry rule untouched.
 * fmt --check, clippy --all-targets -D warnings, doc -D warnings, `cargo test --workspace --locked` all pass on A (origin/dev merged). CI not run yet (item 5 left unticked).
+
+## [fable] 2026-12-07 21:01 UTC · review
+Gate 2 round 1 (Fable), PR #141 at de13ef7: CHANGES REQUIRED (a gap in the Gate 1 requirement, not a worker error).
+
+Checked: scope (two test files, CONTRIBUTING, story files; nothing under `crates/*/src`; `tone_gap_limit`, the stall constants, gap count and retry rules untouched); `stalls_line_carries_the_tone_counts`, `tone_gap_limit_needs_a_stall` and an idle tone run pass; the gap position arithmetic is right; the loaded log matches the handoff.
+
+1. BLOCKING: `target <min>..<max>` over the log does not give the target the stream primed to at the longest gap. Run 189: the 90 ms gap precedes the first 1 Hz sample (already underrun=1), which reads fill_ms=22.23 target_ms=34.42 burst_ms=10.67; the fill climbs about 2 ms/s to 43.6 by about sample 12. The stream primed to about 22 ms; 34.4 is the target after the rise. The new line would print `target 34.4..43.6`. The loaded single run has the same shape. A priming term built on the max would accept run 189 with about 20 ms to spare for a reason the log contradicts. Fix: print the render samples bracketing the longest gap (last before, or none; first after) with target, burst, fill and the counters; state the gap-to-telemetry clock mapping.
+2. The final `underrun` includes the tone's end; say so in CONTRIBUTING and the `counters` doc.
+3. `(limit N ms)` truncates; print one decimal.
+4. 7fd335's Requirements state the primed target as 22 / 34-44 ms; it is unmeasured, and the fill after the gap was about 22 ms.
