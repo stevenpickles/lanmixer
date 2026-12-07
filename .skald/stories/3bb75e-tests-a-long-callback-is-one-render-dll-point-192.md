@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["eb7b19"]
 assignee: "agent"
 created_at: "2026-12-07T07:09:43Z"
-updated_at: "2026-12-07T08:26:31Z"
+updated_at: "2026-12-07T08:32:40Z"
 ---
 ## Requirements
 
@@ -37,13 +37,13 @@ No human step; machine C is not needed.
 
 ## Acceptance
 
-- [ ] `long_callback_is_one_render_dll_point_at_192k` passes (`cargo test -p lanmixer-dsp --test mixer`), with the reference comparison, the `Live` phase, the growth of `points()` and the frame count as in requirement 1.
-- [ ] Mutation check, recorded in the handoff note and not committed: with `self.dll.on_block(t_ns, self.y)` moved into the sub-block loop of `Mixer::process` (`crates/lanmixer-dsp/src/mixer.rs`), the new test fails; the note quotes the failing assertion.
-- [ ] `gate()` decides through the pure helper, prints the same three lines as before, and the retry test uses the named `Stalls` constant.
-- [ ] `repeated_stalls_that_no_longer_fit_end_the_attempt` passes with the cases and the invariant of requirement 2.
+- [x] `long_callback_is_one_render_dll_point_at_192k` passes (`cargo test -p lanmixer-dsp --test mixer`), with the reference comparison, the `Live` phase, the growth of `points()` and the frame count as in requirement 1.
+- [x] Mutation check, recorded in the handoff note and not committed: with `self.dll.on_block(t_ns, self.y)` moved into the sub-block loop of `Mixer::process` (`crates/lanmixer-dsp/src/mixer.rs`), the new test fails; the note quotes the failing assertion.
+- [x] `gate()` decides through the pure helper, prints the same three lines as before, and the retry test uses the named `Stalls` constant.
+- [x] `repeated_stalls_that_no_longer_fit_end_the_attempt` passes with the cases and the invariant of requirement 2.
 - [ ] On A, release, with no load batch or other timing run on A, 3 times in a row: `cargo test --release -p lanmixer --test skeleton -- --ignored --exact two_clients_recover_after_a_render_stall two_clients_retry_after_a_render_stall --test-threads=1 --nocapture` gives `2 passed`. The handoff note gives, per run, the `RETRY` line of the retry test and whether `repeated stalls no longer fit` was printed (it need not be).
-- [ ] Both workflows expect one more test in the first skeleton step, and the comments say so.
-- [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass. The diff touches only `crates/lanmixer-dsp/tests/mixer.rs`, `crates/lanmixer/tests/skeleton.rs`, the two workflow files and `.skald/`.
+- [x] Both workflows expect one more test in the first skeleton step, and the comments say so.
+- [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass. The diff touches only `crates/lanmixer-dsp/tests/mixer.rs`, `crates/lanmixer/tests/skeleton.rs`, the two workflow files and `.skald/`.
 - [ ] CI is green on the PR (for the orchestrator, after the PR is open).
 
 ## [fable] 2026-12-07 07:10 UTC · decision
@@ -55,3 +55,8 @@ Decisions:
 2. **The early miss gets a unit test, not a forced run.** The branch is reached only when a stall falls due between 113 s and 120 s into the gate, which depends on start-up timing. A pure helper makes the rule testable in every `cargo test`; the three runs on A only confirm that the refactored `gate()` still behaves (both render-stall tests use it).
 3. **History.** The notes on 9d75c4 of 04:13, 04:22 and 06:42 UTC (2026-12-07) describe the hotfix (PR #113), why CI did not exercise it, and the 3 of 3 retry runs on A at 911a76e in which the early-miss line was not printed.
 4. **Blocked by eb7b19** only to keep two edits of `skeleton.rs` and of the workflow count lines from colliding, and to keep their timing runs on A apart.
+
+## [sonnet-worker] 2026-12-07 08:32 UTC
+Progress (Sonnet 5.5): code done, waiting for the A timing slot (acceptance 5 not run).
+Mutation check (not committed): with `self.dll.on_block(t_ns, self.y)` moved into the sub-block loop of Mixer::process, `long_callback_is_one_render_dll_point_at_192k` fails: "assertion `left == right` failed: spacing after long callback 0 / left: Some(0.009025) / right: Some(0.01)" (crates/lanmixer-dsp/tests/mixer.rs). Reverted.
+Unmutated: 192k test passes; fmt, clippy -D warnings, doc -D warnings, cargo test --workspace green. Workflows 13 -> 14 (ci.yml, macos-nightly.yml), `\` continuations unchanged (14 and 1 lines before and after).
