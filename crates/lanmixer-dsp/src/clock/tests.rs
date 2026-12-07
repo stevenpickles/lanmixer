@@ -1262,7 +1262,9 @@ fn mixed_burst_run(sizes: &[u64], block: u64, jitter: u64) -> Option<f64> {
 /// never earns. A point again within [`MIXED_BURST_AGAIN_S`] of the gap
 /// block in every row (option (a) of 87c19f, re-basing on the predecessor
 /// test alone, never had one again for [6, 9] at 480 frames). Uniform
-/// bursts are controls: each ends on the best point, so no credit is used.
+/// bursts are controls: without start jitter each ends on the best point,
+/// so no credit is used (the 3 ms rows, and [32] at 64 frames with 300 µs,
+/// use it).
 /// 5 at 960 frames runs without jitter only: with jitter some of its 100 ms
 /// burst intervals are render gaps (SPEC §5.6.2).
 #[test]

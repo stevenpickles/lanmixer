@@ -6,9 +6,11 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T08:34:00Z"
-updated_at: "2026-12-07T20:11:01Z"
+updated_at: "2026-12-07T20:20:36Z"
 ---
 ## Requirements
+
+**As built (Gate 2):** R1's credit trigger and constant count below are the Gate 1 form. The taken form (predecessor `0.05·S` or more from `catch_up_pause_best`, either way; second constant `CATCH_UP_PAUSE_CREDIT_SPACINGS`) is in the worker's decision note and was accepted at Gate 2.
 
 Rewritten at Gate 1 (2026-12-07, against `dev` at 8277d17; `clock.rs` `offer_catch_up` at lines 655-714, SPEC §5.6.2 "Render gap" at lines 2323-2460). The story is split: this one keeps the **close second pause** (a second pause of `pause_len` or more before the first is won back) and the two nits of PR #123 round 3; the **short pause in a slow catch-up** (a pause below `pause_len`) is story 3c5627, blocked by this one. Both are limits recorded by 87c19f (SPEC §5.6.2, the two *Limit* bullets); neither is a regression.
 
@@ -179,3 +181,22 @@ Every slower row is slower by at most its burst pattern (2.67 ms × 32 = 85 ms f
 - Acceptance item 9: CI has not run (nothing pushed).
 - `CATCH_UP_PAUSE_CREDIT_SPACINGS` is a second new `pub const`; the story allowed one.
 - Residual limit, in SPEC §5.6.2: a third pause before the gain, and a second pause on the exact won-back block.
+
+## [fable] 2026-12-07 20:20 UTC · review
+Gate 2 (Fable), PR #137 at 80ac2a9: APPROVE, no blocking findings, conditional on CI.
+
+The three points beyond Gate 1, each accepted as is:
+1. Credit trigger differs from the Gate 1 form. The worker's log of the Gate 1 form fails the R2 row "480, 9000 µs, 70 ms after 100 and 160" at −406.5 ms. Mutations pin the taken form: "behind only" and a 0.5·S threshold each fail the sweep test; threshold 0 fails `burst_callbacks_leave_the_catch_up`; unlimited credit fails 13 rows of `mixed_bursts_leave_the_catch_up`. Cost: D2's premise no longer holds (uniform bursts with jitter above 0.05·S use the credit; the limit of 1 bounds it). A random probe of about 3,800 burst patterns (1-4 bursts of 1-24 callbacks, 64-960 frames, jitter 0-20 ms) on base and branch: every pattern gets a point again on both, none faster on the branch; at jitter up to 5 ms branch max 0.594 s (base 0.497), largest slowdown +0.33 s; above 5 ms largest slowdown +0.42 s (12 ms), worst 0.73 s at 20 ms (base 0.37). Bounded and only after a render gap: accepted.
+2. Second `pub const` `CATCH_UP_PAUSE_CREDIT_SPACINGS`: follows from 1, provisional, documented in clock.rs, SPEC §5.6.2 and B.1.
+3. `marks` fix in `clock_sim/render_stall.rs`: the bug is real (seeds 5 and 12 of the new 128-frame case took the gap at 30.000 instead of 32.000 while Ŷ−Y was −0.006/−0.003 ms); the new rule matches the DLL's render-gap definition; the post-fix full log differs from base only by the two new cases.
+
+Verified: `cargo test -p lanmixer-dsp --lib clock` 79 pass (base 76), pre-existing tables identical; every story figure matches the logs and the reviewer's runs; default clock_sim and pipeline_sim logs identical to base; `offer_catch_up` O(1), no allocation, lock or log; new state cleared at render gap, re-phase, re-init and window close.
+
+Non-blocking findings, and what was done:
+1. SPEC §5.6.2 *Credit* cost wording held only up to 3 ms jitter. Fixed by the orchestrator: the measured range is now stated as up to 3 ms, with the probe's bounds for larger jitter.
+2. "On uniform bursts ... the credit is not used" (clock.rs, two places; the `mixed_bursts_leave_the_catch_up` doc) was wrong. Fixed by the orchestrator: "with start jitter below 0.05·S".
+3. SPEC B.1 "Render gap" row: the short-pause limit named story 7e8817 instead of 3c5627. Fixed by the orchestrator.
+4. Test gaps shown by mutation (all 79 tests pass with each): (a) removing the credit renewal on a gain-test re-base (`clock.rs` ~766); (b) a credit re-base that also sets `catch_up_pause_best`; (c) `CATCH_UP_PAUSE_CREDIT = 2`. Filed for triage.
+5. The 0.6 s bound of `mixed_bursts_leave_the_catch_up` has little margin outside its 40 rows (probe reached 0.594 s at 5 ms jitter); matters if 3c5627 adds a re-base path. Filed for triage.
+6. `clock.rs` ~743-744: the `if on_credit` arm in the window-not-open branch is unreachable. Filed for triage.
+7. The story's R1 still gave the Gate 1 form. Fixed by the orchestrator: a line in Requirements points to the decision note.

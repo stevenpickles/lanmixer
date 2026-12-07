@@ -138,8 +138,9 @@ pub const CATCH_UP_PAUSE_CREDIT: u32 = 1;
 /// ([`CATCH_UP_PAUSE_CREDIT`]) needs the pause point's predecessor to be
 /// this far or more, either way in `X − r·t` (`r·0.05·S`), from the best
 /// point of the last pause re-base the gain test allowed. On a device with
-/// uniform bursts every burst ends on that point, within its jitter, and
-/// the credit is not used; a catch-up's predecessor is on it only at the
+/// uniform bursts with start jitter below `0.05·S` every burst ends on that
+/// point and the credit is not used (with more jitter it is, at most
+/// [`CATCH_UP_PAUSE_CREDIT`] times between two gain-test re-bases); a catch-up's predecessor is on it only at the
 /// block where the backlog of the last pause is won back.
 pub const CATCH_UP_PAUSE_CREDIT_SPACINGS: f64 = 0.05;
 
@@ -685,8 +686,9 @@ impl Dll {
     /// back and a short burst after a long one are the same sequence; only
     /// later does the catch-up pass its best point while the burst device
     /// never does, so the benefit of the doubt is given once and renewed
-    /// only when the best point gains. On uniform bursts every burst ends on
-    /// the best point and the credit is not used.
+    /// only when the best point gains. On uniform bursts with start jitter
+    /// below `0.05·S` every burst ends on the best point and the credit is
+    /// not used.
     ///
     /// Termination: a re-base the gain test allows needs half a period of
     /// gain in the best point, which the backlog bounds; between two of them
