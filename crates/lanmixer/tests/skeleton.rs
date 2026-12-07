@@ -458,7 +458,9 @@ fn run_key(t: &SlotTelemetrySnapshot) -> Option<RunKey> {
 /// Waits until the last [`GATE_PAIRS`] sample pairs are clean and each
 /// slot's run had lasted [`SETTLE`] at the first sample of each of them, and
 /// returns them ([`GATE_PAIRS`] + 1 samples); `None` at [`GATE_DEADLINE`],
-/// or once [`Stalls::gate_within`] has passed since the first injected stall.
+/// once [`Stalls::gate_within`] has passed since the first injected stall,
+/// or as soon as a repeated stall ([`Stalls::every`]) no longer fits before
+/// the deadline ([`stall_fits`]).
 /// `drift` is each slot's client drift in ppm. With `stall`, the WAV sink at
 /// that path stalls as [`Stalls`] says; `injected` receives the at_ns of the
 /// sample at which the first stall was injected.
@@ -648,7 +650,9 @@ struct Stalls {
     /// The length of each stall.
     len: Duration,
     /// The first stall comes [`STALL_AFTER`] after both slots stream; with
-    /// `every`, another one every `every` after it until the gate closes.
+    /// `every`, another one every `every` after it while one still fits
+    /// before the deadline ([`stall_fits`]); the first that does not ends
+    /// the attempt as a miss.
     every: Option<Duration>,
     /// The gate counts as missed if it has not opened this long after the
     /// first stall.
@@ -697,7 +701,8 @@ fn two_clients_recover_after_a_render_stall() {
 
 /// [`two_clients_mix_to_the_wav`] with its first attempt's WAV driver
 /// stalled for [`INJECTED_STALL`] after a file write every [`STALL_EVERY`]
-/// from [`STALL_AFTER`] after both slots stream, until the gate deadline:
+/// from [`STALL_AFTER`] after both slots stream, while one still fits before
+/// the gate deadline (the attempt then ends as a miss at once):
 /// no settled run of clean pairs exists, so the attempt misses the gate, is
 /// abandoned with a `RETRY` line that names the render-side stall, and the
 /// fresh, unstalled attempt passes. This covers the retry path end to end
