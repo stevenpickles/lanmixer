@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T20:45:38Z"
+updated_at: "2026-12-07T20:55:50Z"
 ---
 ## Requirements
 
@@ -21,10 +21,10 @@ R4. **Docs.** `CONTRIBUTING.md`: the new fields where the `STALLS` line is descr
 
 ## Acceptance
 
-- [ ] `stalls_line_carries_the_tone_counts` (or a new unit test beside it) asserts the new fields from fixed values, including the no-gap form
+- [x] `stalls_line_carries_the_tone_counts` (or a new unit test beside it) asserts the new fields from fixed values, including the no-gap form
 - [ ] One idle run and one run under 32 busy loops of `raw_socket_session_writes_the_tone_to_the_wav` (single test, not a batch): the two `STALLS tone` lines pasted in the handoff, with the fields filled
-- [ ] The two injected-stall tests still print their `STALLS inject_300` and `STALLS inject_1500` lines with the fields
-- [ ] `git diff dev -- crates/*/src` is empty; `tone_gap_limit` and the constants named in R3 are byte-identical
+- [x] The two injected-stall tests still print their `STALLS inject_300` and `STALLS inject_1500` lines with the fields
+- [x] `git diff dev -- crates/*/src` is empty; `tone_gap_limit` and the constants named in R3 are byte-identical
 - [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## Background (from the filing, 2026-12-07)
