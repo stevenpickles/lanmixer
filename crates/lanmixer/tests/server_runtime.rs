@@ -1,6 +1,17 @@
 //! Server runtime (0a9415): `Server::start` / `ServerHandle` over real
 //! sockets on localhost with the wall-clock WAV sink. The client side is a
 //! raw-socket fake built from `lanmixer-protocol`.
+//!
+//! Timing checks and host load (story e00bda): a bound that assumes the
+//! host runs the test's threads on time allows for a stall only where the
+//! test itself measured one: the 2 ms sleep monitor ([`monitor_stalls`],
+//! and the one that runs during each shutdown, [`common::check_shutdown`]),
+//! the tone sender's record of its own pauses ([`send_tone_with`]), and,
+//! for the single retry of a missed gate only, the WAV driver's record of
+//! its own sleeps and file writes ([`common::host_stall`]). With none of
+//! them showing a stall, every limit is the unloaded one. A host that
+//! starves the server's own threads without any of these records showing
+//! it fails the test; no check is loosened for it.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -14,6 +25,7 @@ use lanmixer::server::burst_memory::decode_state;
 use lanmixer::server::burst_state::{BURST_STATE_FILE_NAME, LoadOutcome};
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
+use lanmixer_audio::mock::{reset_wav_sink_delays, wav_sink_delays};
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::{IngestCounters, SlotState};
 use lanmixer_dsp::plc::StreamState;
@@ -26,7 +38,10 @@ use lanmixer_protocol::packet::{Header, encode};
 
 mod common;
 use common::parts::{SampleSource, until_parts};
-use common::{FS, STALL, SetOnDrop, WIN, levels, monitor_stalls, read_wav, rms, scratch, wait_for};
+use common::{
+    BREAKING_STALL, FS, STALL, SetOnDrop, WIN, driver_text, host_stall_or_sender, levels,
+    monitor_stalls, read_wav, rms, scratch, stop_server, wait_for,
+};
 
 const FRAMES: u16 = 48;
 const TONE_HZ: f64 = 997.0;
@@ -77,14 +92,6 @@ fn start_with_state(wav: &Path, state_dir: StateDir) -> ServerHandle {
         s.state_dir = state_dir;
     }
     Server::start(&cfg).expect("server starts")
-}
-
-/// Stops the server and checks the 1 s bound.
-fn stop(h: ServerHandle) {
-    let t = Instant::now();
-    h.shutdown().expect("clean shutdown");
-    let took = t.elapsed();
-    assert!(took < Duration::from_secs(1), "shutdown took {took:?}");
 }
 
 // ------------------------------------------------------------ fake client
@@ -187,33 +194,71 @@ fn admitted(addr: SocketAddrV4, uuid: &str, name: &str) -> (Client, ServerWelcom
 
 // ------------------------------------------------- tone and host stalls
 
-/// Sends the tone as 1 ms datagrams paced by the wall clock until `stop`;
-/// returns the ms sent.
-fn send_tone(udp: &UdpSocket, to: SocketAddrV4, w: &ServerWelcome, stop: &AtomicBool) -> u32 {
-    send_tone_with(udp, to, w, stop, None)
+/// What a tone sender did.
+#[derive(Debug, Clone, Copy)]
+struct Sent {
+    /// The ms of tone sent.
+    ms: u32,
+    /// The worst pause of the sender ([`send_tone_with`]).
+    worst_pause: Duration,
+    /// The number of pauses of [`BREAKING_STALL`] or more.
+    pauses: usize,
+}
+
+/// Sends the tone as 1 ms datagrams paced by the wall clock until `stop`.
+fn send_tone(udp: &UdpSocket, to: SocketAddrV4, w: &ServerWelcome, stop: &AtomicBool) -> Sent {
+    send_tone_with(udp, to, w, stop, None, || ())
 }
 
 /// [`send_tone`] with an optional network hold (c11f29): every `every`, the
 /// sender sends nothing for `hold`, then the datagrams that came due, back
-/// to back.
+/// to back. Runs `first_sent` once the first datagram is sent.
+///
+/// The sender records its own pauses: a pause is the time by which one pass
+/// of the send loop came later than its 2 ms nap (and a designed hold, which
+/// is not a pause) asked, measured around the nap as [`monitor_stalls`]
+/// measures. It returns the worst and the number of [`BREAKING_STALL`] or
+/// more, and prints those as the monitor prints its stalls. A pause of the
+/// sender ends the stream's timeline after 50 ms of debt (SPEC §5.5.2), and
+/// the sender then sends everything that came due at once: the WAV has a
+/// gap about as long as the pause. The sender is test code on a test
+/// thread, so no server defect can lengthen its pauses short of one that
+/// hogs the CPUs (the caveat of the monitor). It is not evidence about the
+/// server's threads: a stall of those alone does not show here.
 fn send_tone_with(
     udp: &UdpSocket,
     to: SocketAddrV4,
     w: &ServerWelcome,
     stop: &AtomicBool,
     hold: Option<(Duration, Duration)>,
-) -> u32 {
+    first_sent: impl FnOnce(),
+) -> Sent {
+    const NAP: Duration = Duration::from_millis(2);
     let start = Instant::now();
     let mut next_hold = hold.map(|(every, _)| every);
     let mut buf = vec![0u8; 1500];
     let mut samples = Vec::with_capacity(usize::from(FRAMES) * 2);
     let mut seq = 0u32;
+    let mut first_sent = Some(first_sent);
+    // When the last nap started.
+    let mut napped: Option<Instant> = None;
+    let (mut worst, mut pauses) = (Duration::ZERO, Vec::new());
     while !stop.load(Ordering::Acquire) {
+        let mut asked = NAP;
         if let (Some((every, len)), Some(at)) = (hold, next_hold)
             && start.elapsed() >= at
         {
             std::thread::sleep(len);
+            asked += len;
             next_hold = Some(at + every);
+        }
+        if let Some(t) = napped {
+            let over = t.elapsed().saturating_sub(asked);
+            worst = worst.max(over);
+            if over >= BREAKING_STALL {
+                let (at, over) = (start.elapsed().as_millis(), over.as_millis());
+                pauses.push(format!("PAUSE at {at} over {over}"));
+            }
         }
         let due = u32::try_from(start.elapsed().as_millis()).unwrap();
         while seq < due.max(1) {
@@ -238,9 +283,26 @@ fn send_tone_with(
             udp.send_to(&buf[..n], to).unwrap();
             seq += 1;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        if let Some(f) = first_sent.take() {
+            f();
+        }
+        napped = Some(Instant::now());
+        std::thread::sleep(NAP);
     }
-    seq
+    eprintln!("sender pauses: {}", pauses.join(", "));
+    Sent {
+        ms: seq,
+        worst_pause: worst,
+        pauses: pauses.len(),
+    }
+}
+
+/// The longest silence allowed in the tone's WAV: the cause's length (the
+/// 50 ms after which a stream that gets no audio ends its timeline, or the
+/// worst stall that the 2 ms monitor or the sender saw, whichever is
+/// longest) plus 30 ms to prime again. With no stall observed it is 80 ms.
+fn tone_gap_limit(monitor: Duration, sender: Duration) -> Duration {
+    monitor.max(sender).max(Duration::from_millis(50)) + Duration::from_millis(30)
 }
 
 /// Consecutive clean 1 Hz sample pairs that count as "steady".
@@ -417,7 +479,7 @@ fn binds_only_bind_ip_and_reports_addresses() {
     assert_eq!(h.device_rate(), Some(FS));
     // The listener answers on the reported port.
     drop(TcpStream::connect(h.control_addr()).expect("listening"));
-    stop(h);
+    stop_server(h);
 }
 
 /// Story 1655a2 R2: the network thread reports its priority outcome to
@@ -439,7 +501,7 @@ fn net_thread_priority_is_reported() {
     } else {
         assert_eq!(p, Priority::Unsupported);
     }
-    stop(h);
+    stop_server(h);
 }
 
 #[test]
@@ -469,38 +531,75 @@ fn wav_open_failure_names_the_key() {
 /// Handshake plus a tone produces a WAV with the tone; goodbye frees the
 /// slot; shutdown finalizes the header.
 ///
-/// Host load cannot be told from a defect by the audio alone: a late WAV
-/// driver or sender moves the buffer target, and the clock loop then spends
-/// tens of seconds at its clamp (story 9a7ea3). So the steady-state checks
-/// apply to 3 s shortly before the tone ends, which it does only once
-/// telemetry has shown [`GATE_PAIRS`] s of steady trim without a break
+/// Host load cannot be told from a defect by the audio alone: a late sender
+/// (the arrival side) moves the buffer target, and the clock loop then
+/// spends tens of seconds at its clamp (story dcf2fb). So the steady-state
+/// checks apply to 3 s shortly before the tone ends, which it does only
+/// once telemetry has shown [`GATE_PAIRS`] s of steady trim without a break
 /// ([`gate`]). The checks on the whole run allow for the underruns that
-/// telemetry counted and the stalls that [`monitor_stalls`] saw. If the gate is missed, the test fails, except
-/// that a host stall of [`STALL`] allows one more attempt on a fresh server.
-/// No other check is retried, and none is skipped on a missed gate.
+/// telemetry counted and for the stalls that the test itself measured: the
+/// 2 ms monitor's ([`monitor_stalls`]) and the tone sender's own pauses
+/// ([`send_tone_with`]); see [`tone_session`]. If the gate is missed, the
+/// test fails, except that a host stall of [`STALL`] allows one more attempt
+/// on a fresh server. The evidence for that is [`host_stall_or_sender`]: the
+/// monitor, the sender's record, or the WAV driver's record of its own
+/// sleeps and file writes, never the server's render callback. A missed
+/// gate without such evidence fails, and so does a second miss. No other
+/// check is retried, and none is skipped on a missed gate.
 #[test]
 fn raw_socket_session_writes_the_tone_to_the_wav() {
-    if let Err((took, worst)) = tone_session("tone") {
-        assert!(
-            worst >= STALL,
-            "not steady after {took:?}, and the worst host stall was {worst:?}"
-        );
+    if let Err(miss) = tone_session("tone") {
+        let Some(evidence) = miss.evidence else {
+            panic!(
+                "not steady after {:?}, with no host stall of {STALL:?} or more: {}",
+                miss.took, miss.record
+            );
+        };
         // Not captured by libtest, so it shows in a passing run.
         let _ = writeln!(
             std::io::stderr(),
-            "raw_socket_session_writes_the_tone_to_the_wav: RETRY: not steady after {took:?}, \
-             worst host stall {worst:?}"
+            "raw_socket_session_writes_the_tone_to_the_wav: RETRY: not steady after {:?}; \
+             {evidence}",
+            miss.took
         );
-        if let Err((took, worst)) = tone_session("tone_retry") {
-            panic!("not steady twice: after {took:?}, worst host stall {worst:?}");
+        if let Err(again) = tone_session("tone_retry") {
+            panic!(
+                "not steady twice: after {:?} ({evidence}), then after {:?} ({}; {})",
+                miss.took,
+                again.took,
+                again.evidence.as_deref().unwrap_or("no host stall"),
+                again.record
+            );
         }
     }
 }
 
-/// One session with every check; `Err` with the duration and the worst host
-/// stall if the gate was missed and every check that does not depend on it
-/// passed.
-fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
+/// A missed gate of [`tone_session`], every other check passed.
+struct ToneMiss {
+    /// How long the gate waited.
+    took: Duration,
+    /// The host stall that allows the retry ([`host_stall_or_sender`]), if
+    /// any.
+    evidence: Option<String>,
+    /// The WAV driver's delay record, the monitor's worst overshoot and the
+    /// sender's worst pause.
+    record: String,
+}
+
+/// One session with every check; a [`ToneMiss`] if the gate was missed and
+/// every check that does not depend on it passed.
+///
+/// The gap checks of the whole run allow for a stall only where the test
+/// measured one: the 2 ms monitor ([`monitor_stalls`]) and the tone
+/// sender's record of its own pauses ([`send_tone_with`]), both test
+/// threads that observe nothing of the server. A gap longer than
+/// [`tone_gap_limit`] of those, or more gaps than the counted underruns and
+/// the stalls of [`BREAKING_STALL`] that they saw, fails. The WAV driver's
+/// record is not a cause of a gap (a late driver fires its overdue blocks
+/// back to back, which leaves no silence): it is used only as evidence for
+/// the retry of a missed gate.
+fn tone_session(name: &str) -> Result<(), ToneMiss> {
+    let start_ns = monotonic_ns();
     let (h, wav) = start(name, 1);
     let mut c = Client::connect(h.control_addr());
     c.hello(UUID_A, "fake-a");
@@ -517,15 +616,33 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
     let done = AtomicBool::new(false);
     let mut log = Vec::new();
     let started = Instant::now();
-    let (steady, sent_ms, (worst, stalls)) = std::thread::scope(|s| {
+    let (steady, driver, sent, (worst, stalls)) = std::thread::scope(|s| {
         let monitor = s.spawn(|| monitor_stalls(&done));
-        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+        // The record covers the gate only: the first writes of a new WAV
+        // file can take tens of ms (story 8e80f2).
+        let wav = &wav;
+        let reset = move || assert!(reset_wav_sink_delays(wav), "no WAV sink at {wav:?}");
+        let (udp, w, done) = (&udp, &w, &done);
+        let sender = s.spawn(move || send_tone_with(udp, to, w, done, None, reset));
         // Set on a panic too, so the scope ends.
-        let end = SetOnDrop(&done);
+        let end = SetOnDrop(done);
         let steady = gate(&h, &mut c, &mut log);
+        let driver = wav_sink_delays(wav);
         drop(end);
-        (steady, sender.join().unwrap(), monitor.join().unwrap())
+        (
+            steady,
+            driver,
+            sender.join().unwrap(),
+            monitor.join().unwrap(),
+        )
     });
+    let sent_ms = sent.ms;
+    let (pause, pauses) = (sent.worst_pause, sent.pauses);
+    let record = format!(
+        "{}; worst monitor overshoot {worst:?}; worst sender pause {pause:?}",
+        driver_text(driver, start_ns)
+    );
+    eprintln!("attempt {name}: {record}");
     let took = started.elapsed();
     // A sample read after the tone's end, so the last second counts too,
     // with both parts: a part absent from one sample (SPEC §5.12) is waited
@@ -580,7 +697,7 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
     assert_eq!(w2.client_id, 0);
     assert_ne!(w2.session_id, w.session_id);
 
-    stop(h);
+    stop_server(h);
     // The connection got `goodbye shutdown` before the close.
     let bye = c2.until_eof().expect("goodbye at shutdown");
     assert_eq!(bye.reason, GoodbyeReason::Shutdown);
@@ -607,10 +724,10 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
         (sent_ms as usize).abs_diff(span_ms) <= 100,
         "the tone spans {span_ms} ms for {sent_ms} ms sent"
     );
-    // Every silence has a cause: a break that telemetry counted, or a host
-    // stall (a sender gap of 50 ms restarts the timeline uncounted). And it
-    // is no longer than its cause: 50 ms, or the worst stall, plus 30 ms to
-    // prime again.
+    // Every silence has a cause: a break that telemetry counted, or a stall
+    // that the monitor or the sender saw (a sender gap of 50 ms restarts the
+    // timeline uncounted). And it is no longer than its cause: 50 ms, or the
+    // worst stall, plus 30 ms to prime again ([`tone_gap_limit`]).
     let gaps: Vec<u32> = levels[first..end]
         .split(|l| *l > LOUD)
         .filter(|g| !g.is_empty())
@@ -618,14 +735,16 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
         .collect();
     let longest = gaps.iter().copied().max().unwrap_or(0);
     eprintln!("gaps (ms): {gaps:?}");
-    let limit = worst.max(Duration::from_millis(50)) + Duration::from_millis(30);
+    let limit = tone_gap_limit(worst, pause);
     assert!(
         Duration::from_millis(longest.into()) <= limit,
-        "a gap of {longest} ms (limit {limit:?}) in {gaps:?}, worst host stall {worst:?}"
+        "a gap of {longest} ms (limit {limit:?}) in {gaps:?}, worst host stall {worst:?}, \
+         worst sender pause {pause:?}"
     );
     assert!(
-        gaps.len() <= breaks + stalls,
-        "{} gaps {gaps:?} ms for {breaks} underruns and {stalls} host stalls",
+        gaps.len() <= breaks + stalls + pauses,
+        "{} gaps {gaps:?} ms for {breaks} underruns, {stalls} host stalls and {pauses} sender \
+         pauses",
         gaps.len()
     );
     // The trim never passes the 2000 ppm acquisition clamp (TH-9), so
@@ -651,11 +770,16 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
     // ---- the steady part
     eprintln!(
         "tone: {sent_ms} ms sent, {loud_ms} ms loud, {breaks} underruns, {jumps} jumps, \
-         {} gaps, longest {longest} ms, {stalls} stalls, worst {worst:?}",
+         {} gaps, longest {longest} ms, {stalls} stalls, worst {worst:?}, {pauses} sender \
+         pauses, worst {pause:?}",
         gaps.len()
     );
     let Some(trim_ppm) = steady else {
-        return Err((took, worst));
+        return Err(ToneMiss {
+            took,
+            evidence: host_stall_or_sender(worst, Some(pause), driver, start_ns),
+            record,
+        });
     };
     // 3 s that end 1.3 s before the tone does: inside the gate pairs, and
     // inside what their meter readings (1 s late) covered.
@@ -690,6 +814,73 @@ fn tone_session(name: &str) -> Result<(), (Duration, Duration)> {
     Ok(())
 }
 
+/// Story e00bda: the gap limit grows only with a stall that the monitor or
+/// the sender saw.
+#[test]
+fn tone_gap_limit_needs_a_stall() {
+    let ms = Duration::from_millis;
+    assert_eq!(tone_gap_limit(Duration::ZERO, Duration::ZERO), ms(80));
+    assert_eq!(tone_gap_limit(Duration::ZERO, ms(9)), ms(80));
+    assert_eq!(tone_gap_limit(ms(9), Duration::ZERO), ms(80));
+    // The failure of story e00bda: a 930 ms gap, 214 ms on the monitor.
+    assert_eq!(tone_gap_limit(ms(214), ms(930)), ms(960));
+}
+
+/// Story e00bda: a sender pause of [`STALL`] is evidence for the retry and
+/// says so; a shorter one is not, and the render callback still never is.
+#[test]
+fn host_stall_names_the_sender() {
+    use lanmixer_audio::mock::{DriverDelays, WorstDelay};
+    let ms = Duration::from_millis;
+    let paused = host_stall_or_sender(Duration::ZERO, Some(ms(20)), None, 0);
+    let paused = paused.expect("a 20 ms sender pause is evidence");
+    assert!(paused.contains("sender"), "{paused}");
+    assert_eq!(
+        paused, "sender stall: the tone sender paused for 20ms",
+        "only the sender is named"
+    );
+    assert_eq!(
+        host_stall_or_sender(Duration::ZERO, Some(ms(19)), None, 0),
+        None
+    );
+    let callback = DriverDelays {
+        callback: WorstDelay {
+            duration: ms(2000),
+            at_ns: 17_000_000_000,
+        },
+        ..DriverDelays::default()
+    };
+    assert_eq!(
+        host_stall_or_sender(ms(5), Some(ms(9)), Some(callback), 0),
+        None
+    );
+    // No sender record is the rule of `host_stall`.
+    assert_eq!(
+        host_stall_or_sender(ms(20), None, None, 0),
+        common::host_stall(ms(20), None, 0)
+    );
+}
+
+/// Story e00bda: the shutdown bound grows only by the monitor's overshoots
+/// of [`BREAKING_STALL`] or more during the call, summed.
+#[test]
+fn shutdown_limit_needs_a_stall() {
+    use common::{Overshoots, shutdown_limit};
+    let ms = Duration::from_millis;
+    let seen = |over: &[u64]| Overshoots {
+        worst: over.iter().copied().map(ms).max().unwrap_or_default(),
+        breaking: over.iter().map(|o| (ms(100), ms(*o))).collect(),
+    };
+    assert_eq!(
+        shutdown_limit(&Overshoots::default()),
+        Duration::from_secs(1)
+    );
+    assert_eq!(shutdown_limit(&seen(&[])), Duration::from_secs(1));
+    assert_eq!(shutdown_limit(&seen(&[9, 9, 9])), Duration::from_secs(1));
+    assert_eq!(shutdown_limit(&seen(&[300, 500])), ms(1800));
+    assert_eq!(shutdown_limit(&seen(&[300, 9, 500])), ms(1800));
+}
+
 #[test]
 fn malformed_and_unknown_session_datagrams_are_counted() {
     let (h, _) = start("drops", 2);
@@ -716,7 +907,7 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
     assert_eq!((s.global.malformed, s.global.unknown_session), (1, 1));
     assert_eq!(s.slots.len(), 2);
     assert!(s.slots.iter().all(|(_, t)| t.slot_state == SlotState::Free));
-    stop(h);
+    stop_server(h);
 }
 
 /// The wake thread keeps an idle loop passing, and its stall poll running,
@@ -748,7 +939,7 @@ fn check_idle_loop(h: ServerHandle) {
     assert_eq!((g.malformed, g.unknown_session), (0, 0));
     assert_eq!(h.stats().recv_io_pending, 0);
     assert_eq!(h.stats().wake_send_failures, 0);
-    stop(h);
+    stop_server(h);
 }
 
 #[test]
@@ -820,7 +1011,7 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
         "{} service passes",
         st.service_passes
     );
-    stop(h);
+    stop_server(h);
 }
 
 /// 06af49: a streaming session survives a device loss and the reopen. The
@@ -882,7 +1073,7 @@ fn a_session_survives_device_loss_and_reopen() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     goodbye(c, &w);
-    stop(h);
+    stop_server(h);
 }
 
 /// Datagrams over the 1500 B receive buffer count as `malformed` (§4.B.3)
@@ -910,7 +1101,7 @@ fn oversized_datagrams_count_malformed_without_stalling() {
     let took = t.elapsed();
     assert_eq!(s.expect("burst counted").global.malformed, 1 + N);
     eprintln!("{N} oversized datagrams counted by the next 1 Hz sample ({took:?})");
-    stop(h);
+    stop_server(h);
 }
 
 /// Counting an oversized datagram costs the loop no sleep: a loop that naps
@@ -934,7 +1125,7 @@ fn oversized_datagrams_do_not_throttle_the_loop() {
         }
         assert!(ms < 10_000, "only {passes} passes in {ms} ms");
     }
-    stop(h);
+    stop_server(h);
 }
 
 /// A client that floods pings and never reads its pongs fills the out-buffer
@@ -983,7 +1174,7 @@ fn a_non_reading_ping_flooder_is_closed_and_its_slot_freed() {
     }
     let (_c2, w2) = admitted(h.control_addr(), UUID_B, "after-flood");
     assert_eq!(w2.client_id, w.client_id);
-    stop(h);
+    stop_server(h);
 }
 
 /// A peer that keeps the connection open (and keeps sending) after its
@@ -1020,7 +1211,7 @@ fn a_peer_that_never_closes_after_goodbye_is_dropped_in_about_1_s() {
         dropped_after >= Duration::from_millis(900) && dropped_after < Duration::from_millis(2000),
         "dropped after {dropped_after:?}"
     );
-    stop(h);
+    stop_server(h);
 }
 
 // ------------------------------------------------------------ burst memory
@@ -1064,6 +1255,7 @@ fn raise_burst(h: &ServerHandle, udp: &UdpSocket, uuid: &str, name: &str) -> (f6
                 &w,
                 &done,
                 Some((Duration::from_millis(400), Duration::from_millis(35))),
+                || (),
             )
         });
         let end = SetOnDrop(&done);
@@ -1150,7 +1342,7 @@ fn burst_memory_seeds_the_next_session_with_the_same_name() {
     );
     others_are_not_seeded(&h, &udp, &mut seen, raised);
     assert_eq!(h.burst_load(), &LoadOutcome::Disabled);
-    stop(h);
+    stop_server(h);
 }
 
 /// 9c2f1b: the burst memory goes through the state file. Server 1 raises
@@ -1168,7 +1360,7 @@ fn burst_memory_survives_a_server_restart() {
     let h = start_with_state(&dir.join("1.wav"), StateDir::Path(state.clone()));
     assert_eq!(h.burst_load(), &LoadOutcome::Missing);
     let (raised, _) = raise_burst(&h, &udp, UUID_A, "held-c");
-    stop(h);
+    stop_server(h);
     let text = std::fs::read_to_string(&file).expect("the state file exists");
     let saved = decode_state(&text).expect("the state file decodes");
     let held = saved.lookup("held-c").expect("held-c is saved");
@@ -1186,7 +1378,7 @@ fn burst_memory_survives_a_server_restart() {
         r.burst_ms
     );
     others_are_not_seeded(&h, &udp, &mut seen, raised);
-    stop(h);
+    stop_server(h);
     let saved = decode_state(&std::fs::read_to_string(&file).unwrap()).expect("decodes");
     assert!(saved.lookup("held-c").is_some() && saved.len() >= 2);
 }
@@ -1230,7 +1422,7 @@ fn a_corrupt_state_file_is_ignored_and_replaced() {
             }
         }
         assert!(got.iter().any(|b| *b < 50.0), "{case}: seeded: {got:?}");
-        stop(h);
+        stop_server(h);
         let saved = decode_state(&std::fs::read_to_string(&file).unwrap())
             .unwrap_or_else(|e| panic!("{case}: the replaced file does not decode: {e}"));
         assert_eq!(saved.len(), got.len(), "{case}");
@@ -1248,7 +1440,7 @@ fn no_state_file_without_an_explicit_state_dir() {
         assert_eq!(h.burst_load(), &LoadOutcome::Disabled, "{case}");
         let mut seen = Vec::new();
         first_reading(&h, &udp, UUID_A, "held-c", &mut seen);
-        stop(h);
+        stop_server(h);
         let files: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
