@@ -1,11 +1,12 @@
 ---
 title: "Clock: a second pause before the first is won back closes the post-catch-up window on a late point"
-status: "ready"
-rank: 670
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-07T08:34:00Z"
-updated_at: "2026-12-07T16:21:07Z"
+updated_at: "2026-12-07T18:44:24Z"
 ---
 ## Requirements
 
