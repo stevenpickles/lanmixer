@@ -568,8 +568,8 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
                 let level = levels.get(k).copied().unwrap_or(0);
                 let rendered = k < rep.render_frames as usize && !rep.fault;
                 let (in_gap, in_zero) = if rendered {
-                    let fl = (rep.phi + rep.rho * k as f64).floor() as u64 + rep.r;
-                    let (lo, hi) = (fl.saturating_add(1).saturating_sub(h), fl + h);
+                    let pos = (rep.phi + rep.rho * k as f64).floor() as u64 + rep.r;
+                    let (lo, hi) = (pos.saturating_add(1).saturating_sub(h), pos + h);
                     (
                         overlaps(&lost_ranges, lo, hi),
                         lo < zero_below || rep.zero_from.is_some_and(|z| hi >= z),

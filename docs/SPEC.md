@@ -3941,8 +3941,9 @@ Exit gates are judged at Gate 3 (PLAN §3).
        runs (DC), a frame whose ASRC window touches zeroed history (below
        an ASRC reset, or past `zero_from`) is bounded by its own applied
        level: `|out| ≤ DC · (level/F) · 1.15` (the kernel's step overshoot
-       times the level), so a missing fade-in after a reset or a missing
-       fade before `zero_from` fails.
+       times the level), so output louder than the recorded level fails.
+       A missing fade-in after a reset or a missing fade before
+       `zero_from` changes the level itself and fails the level step.
      * **Render-stall run** (story `a00397`; 48 kHz → 48 kHz at
        +100 ppm, capture and render blocks 480, 60 s). After the first
        lock the render side stops at t = 30 s for 0.15, 0.5, 1, 2 or 3 s.

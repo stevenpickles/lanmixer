@@ -5,7 +5,7 @@ rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T12:32:51Z"
-updated_at: "2026-12-07T14:19:05Z"
+updated_at: "2026-12-07T14:23:40Z"
 ---
 ## Requirements
 
@@ -93,3 +93,17 @@ The margin to 1.15 is about 12 %. `zero_excess` was 0 everywhere (no frame above
 **Note for Gate 2.** The level-scaled `zero_excess` check failed under none of the three mutants: wherever a fade is dropped in the plan, the probe records it too, so the level-step check fires first. `zero_excess` only guards against output louder than the recorded level times 1.15 (a gain applied out of step with the probe, or a kernel overshoot regression). That matches the story's derived bound but is not what caught the mutants.
 
 **Unmet.** Acceptance 6's "CI green" waits for the PR (not pushed). Everything else in item 6 is done.
+
+## [fable] 2026-12-07 14:23 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #130: APPROVE conditional on CI green; no blocking findings.
+
+Checked: scope (three `tests/pipeline_sim/` files, one SPEC paragraph, two doc comments, story file; no render-path change); fmt clean; default `pipeline_sim` 7 passed. Release-set and mutant logs in the scratchpad match the story (base 6 passed on both check sets, 31.07 s vs 31.53 s; M1 fails 6/6 new vs 1 dev; M2a fails render stall on level step 96 with the new checks and survives dev; M2b fails 2 new vs 1 dev). `level_step()` sits beside `render_faults == 0` in every check. Frame alignment of `out[2k]` and `last_levels()[k]` confirmed from `apply_gains`.
+
+`zero_excess` is meaningful: a reviewer-only mutant that records the fade but applies gain 1 fails `random_loss_default` on it (0.5271 vs 5e-7) while the level step stays silent; at start-up fade-in frames it is the only check tying output to the recorded level.
+
+Non-blocking findings:
+1. SPEC "TH-14 in `pipeline_sim`" bullet attributed missing fades to the scaled bound; they fail the level step. Fixed by the orchestrator in this PR.
+2. `zero_excess` limit 5e-7 prints as `<= 0.0000` in the failure table. Filed for triage.
+3. `harness.rs`: inner `fl` (window position) shadowed the outer `fl` (fade length). Renamed to `pos` by the orchestrator in this PR.
+4. Alignment evidence came from an uncommitted probe; an optional two-sided `|v − DC·level/F|` check on clean frames would pin it and catch a one-frame shift. Filed for triage.
+5. `zero_excess` also covers frames both in gap and in zero; stricter, passes. No action.
