@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T08:58:38Z"
+updated_at: "2026-12-07T09:03:59Z"
 ---
 ## Requirements
 
@@ -154,3 +154,13 @@ Handoff (Opus worker). Ready for Gate 2.
 **Acceptance 10.** fmt, clippy `-D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A (see below). CI is for the orchestrator after the PR (not ticked).
 
 Logs: scratch `wt/87c19f-logs/` (`before-unit.log`, `after-unit.log`, `base-*.log`, `branch-*.log`, `before-irregular.log`, `workspace-test.log`).
+
+## [fable] 2026-12-07 09:03 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #123: CHANGES REQUIRED.
+
+1. BLOCKING. A device that delivers callbacks in bursts of about 5 or more never gets a render-DLL point again after one render gap (`clock.rs` about :635 and :654, `if draining || pause`). The first callback of each burst follows its predecessor by about n·S, so it is a pause point and becomes the reference; each later callback is S less late, so it is draining and restarts the window; the window never closes. Before this PR the reference stayed the best point and the window closed after W. With either DLL lacking a point the PI loop stays frozen (§5.6.2) until the device reopens. Measured (public-API copy of `burst_run`, 500 ms frames-lost gap at 30 s, run to 60 s, 48 kHz +30 ppm, 1-12 µs jitter; base = pre-PR rule): bursts of 6/8/9 at 480, 7/8/9/12/16/32 at 128, 7/8/9/16 at 256, 8/9/16/32 at 64, 5/6/8 at 512, 6 at 441, 9/10/16 at 240, 5 at 960 recover in 0.03-0.27 s on base and never on the branch; bursts of 4 (and 3 at 1024, 5 at 480/441/240) recover on both. The effective threshold is below the nominal pause_len because S is frozen at the gap at the low point of the spacing average on a burst device (about 0.85·S for bursts of 7); bursts of 4 against 4.5·S keep about 4 % margin. Fix wanted: the pause re-base must terminate on any periodic pattern (one O(1) option: a pause point may re-base only if the best point has improved since the last pause re-base); extend `burst_callbacks_leave_the_catch_up` to n in {5, 6, 8, 9, 16} at 128, 256 and 480 and n = 5 at 960 with a bound on the time to a point; correct the termination text in SPEC §5.6.2, B.1 and the doc comments (clock.rs about 117-120, 623-626; the caught-up minimum is a third, not a quarter); P1-P7, `pause_on_period_costs_at_most_a_window` and the two sim cases must still pass.
+2. Non-blocking: the doc of `second_pause_keeps_the_device_line` quotes the PR #118 probe's before-values; this generator measures −407, −1011, −790, −1068, −754 ms.
+3. Non-blocking: SPEC "Bursts of up to 4 callbacks stay below pause_len at any period" should name the frozen-S effect and the real margin, or be replaced with the new rule.
+4. Non-blocking: overlong module-doc line in `tests/clock_sim/render_stall.rs:20`.
+
+What holds: 4.5·S over 2.5·S is right in direction; the corrected limit paragraph, B.1 and §7 M1 item 5 match the constants and the reviewer's runs; RT safety (O(1), no new state); `Dll::shift`; local fmt, clippy, clock::tests 75, clock_sim default 23, full_render_stall_irregular 200/200, mixer and no_alloc pass. Probe source: session scratchpad `zz_g2probe.rs`.
