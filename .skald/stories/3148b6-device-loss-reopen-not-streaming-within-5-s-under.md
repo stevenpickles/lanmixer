@@ -1,11 +1,12 @@
 ---
 title: "Device-loss tests: record the loss stop, the reopen and the samples after it (evidence for be2d1b's loaded batch)"
-status: "ready"
-rank: 740
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-07T19:52:52Z"
-updated_at: "2026-12-07T20:30:08Z"
+updated_at: "2026-12-07T20:31:25Z"
 ---
 ## Requirements
 
