@@ -1,12 +1,12 @@
 ---
 title: "Skeleton/server_runtime timing checks fail with every core busy (tone gap, 1 s shutdown)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["8e80f2"]
 assignee: "claude"
 created_at: "2026-12-04T17:24:38Z"
-updated_at: "2026-12-07T03:39:31Z"
+updated_at: "2026-12-07T05:05:09Z"
 ---
 ## Requirements
 
@@ -138,14 +138,14 @@ virtual time and are only slowed.
 
 ## Acceptance
 
-- [ ] Baseline on A before the change: 30 loaded runs (one busy loop per logical CPU) of `cargo test --locked -p lanmixer --test skeleton --test server_runtime`; a note gives, per check (tone gap, shutdown bound, any other), the number of failing runs and each message
-- [ ] `send_tone_with` returns its worst pause and its count of pauses of `BREAKING_STALL` or more (designed holds excluded) and prints them; the gap length and gap count checks of `tone_session` use them as in B, and the WAV driver record is not used by those two checks
-- [ ] Unit test `tone_gap_limit_needs_a_stall` (`server_runtime.rs`): with no monitor overshoot and no sender pause the limit is 80 ms; a 9 ms pause leaves it at 80 ms; a 930 ms sender pause with a 214 ms monitor overshoot gives 960 ms
-- [ ] The tone test's retry goes through `common::host_stall` with the sender kind added; unit test `host_stall_names_the_sender` (`server_runtime.rs`): a 20 ms sender pause is evidence and its text names the sender, 19 ms is not, and a long render callback alone is still `None`; `host_stall_evidence_is_never_the_render_callback` (`skeleton.rs`) passes with its assertions unchanged
-- [ ] One helper in `common/mod.rs` checks every server shutdown of the two files against `1 s + the sum of monitor overshoots of BREAKING_STALL or more during the call`; unit test `shutdown_limit_needs_a_stall`: no overshoot gives exactly 1 s, overshoots of 9 ms add nothing, overshoots of 300 ms and 500 ms give 1.8 s
-- [ ] Negative checks, unloaded, by temporary patches that are not committed (the handoff note gives each patch and the failing message): a 1.2 s sleep in the server's stop sequence fails the shutdown check; 200 ms of silence forced into the rendered tone fails the gap length check; a gate that never opens fails with "no host stall" and is not retried
-- [ ] After the change on A: 20 of 20 unloaded runs pass with no `RETRY` line from the tone test; 30 loaded runs are tabulated as in item 1, and every remaining failure of the two checks is listed with its evidence line (a failure whose stall no record shows stays a failure and is named as such)
-- [ ] The test docs state the scope as in E; the 9a7ea3 sentence is untouched; `git diff dev --stat` shows only `crates/lanmixer/tests/common/mod.rs`, `crates/lanmixer/tests/server_runtime.rs`, `crates/lanmixer/tests/skeleton.rs`, `.skald/` (and `CONTRIBUTING.md` if its text had to change)
+- [x] Baseline on A before the change: 30 loaded runs (one busy loop per logical CPU) of `cargo test --locked -p lanmixer --test skeleton --test server_runtime`; a note gives, per check (tone gap, shutdown bound, any other), the number of failing runs and each message
+- [x] `send_tone_with` returns its worst pause and its count of pauses of `BREAKING_STALL` or more (designed holds excluded) and prints them; the gap length and gap count checks of `tone_session` use them as in B, and the WAV driver record is not used by those two checks
+- [x] Unit test `tone_gap_limit_needs_a_stall` (`server_runtime.rs`): with no monitor overshoot and no sender pause the limit is 80 ms; a 9 ms pause leaves it at 80 ms; a 930 ms sender pause with a 214 ms monitor overshoot gives 960 ms
+- [x] The tone test's retry goes through `common::host_stall` with the sender kind added; unit test `host_stall_names_the_sender` (`server_runtime.rs`): a 20 ms sender pause is evidence and its text names the sender, 19 ms is not, and a long render callback alone is still `None`; `host_stall_evidence_is_never_the_render_callback` (`skeleton.rs`) passes with its assertions unchanged
+- [x] One helper in `common/mod.rs` checks every server shutdown of the two files against `1 s + the sum of monitor overshoots of BREAKING_STALL or more during the call`; unit test `shutdown_limit_needs_a_stall`: no overshoot gives exactly 1 s, overshoots of 9 ms add nothing, overshoots of 300 ms and 500 ms give 1.8 s
+- [x] Negative checks, unloaded, by temporary patches that are not committed (the handoff note gives each patch and the failing message): a 1.2 s sleep in the server's stop sequence fails the shutdown check; 200 ms of silence forced into the rendered tone fails the gap length check; a gate that never opens fails with "no host stall" and is not retried
+- [x] After the change on A: 20 of 20 unloaded runs pass with no `RETRY` line from the tone test; 30 loaded runs are tabulated as in item 1, and every remaining failure of the two checks is listed with its evidence line (a failure whose stall no record shows stays a failure and is named as such)
+- [x] The test docs state the scope as in E; the 9a7ea3 sentence is untouched; `git diff dev --stat` shows only `crates/lanmixer/tests/common/mod.rs`, `crates/lanmixer/tests/server_runtime.rs`, `crates/lanmixer/tests/skeleton.rs`, `.skald/` (and `CONTRIBUTING.md` if its text had to change)
 - [ ] No threshold listed under "Out of scope" changed (`git diff dev` shows it); `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; the `skeleton` CI job passes with its test counts unchanged
 
 ## [fable] 2026-12-06 20:24 UTC · decision
@@ -167,3 +167,57 @@ Gate 1 (Fable, 2026-12-06): APPROVE with the body rewritten. Checked against dev
 8. **Stale text fixed.** "about 4 loaded runs" is "2 failures in 2 loaded loops" (00f90a item 6); line numbers removed (they moved).
 
 No question for the human.
+
+## [opus-worker] 2026-12-07 05:04 UTC
+Baseline on A before the change (item 1). Branch base d88d2e7 (= dev f4e93d3 code), run from a detached worktree of that commit so the code under test could not change mid-batch. Command: `cargo test --locked -p lanmixer --test skeleton --test server_runtime` (debug, default test threads), 30 runs, with 32 busy loops (`bash -c 'while :; do :; done'`, one per logical CPU, normal priority) started before run 1 and stopped after run 30; 0 loops left afterwards. CPU load before the loops 12 %, with them 100 %. No cargo, clock_sim or pipeline_sim process of the 9a7ea3 worker was running at the start; no compile of mine ran during the batch.
+
+Result: 26 of 30 passed, 4 failed. Note: when `server_runtime` fails, cargo does not run `skeleton` (no `--no-fail-fast` in the story's command), so skeleton ran in 26 runs and passed in all 26.
+
+* Tone gap (`raw_socket_session_writes_the_tone_to_the_wav`, gap length check): 2 runs.
+  - run 6: `a gap of 1180 ms (limit 126.4605ms) in [10, 10, 10, 10, 10, 10, 10, 10, 110, 210, 130, 120, 50, 1180, 30, 40, 20, 30, 30, 50, 10], worst host stall 96.4605ms`
+  - run 9: `a gap of 600 ms (limit 160.0194ms) in [... 320, 10, 80, 90, 600, 170, 210, 50, 150], worst host stall 130.0194ms`
+* Shutdown bound: 2 runs (4 failures).
+  - run 10: `oversized_datagrams_do_not_throttle_the_loop`: `shutdown took 1.0807327s`
+  - run 29: `binds_only_bind_ip_and_reports_addresses` `shutdown took 1.2530645s`; `net_thread_priority_is_reported` `1.2265489s`; `oversized_datagrams_do_not_throttle_the_loop` `1.4851766s`
+* Other: run 10, `idle_network_loop_period_is_bounded`: `idle period 20.17 ms` (50 passes of 20.17 ms) against 20 ms. Out of scope; filed as d2a788.
+* RETRY lines: none in 30 runs.
+
+## [opus-worker] 2026-12-07 05:04 UTC
+After the change on A (item 7), commit 7028c79, same command and load as the baseline (32 busy loops, 0 left afterwards; CPU 4 % / 1 % before the batches, 100 % loaded; no 9a7ea3 process seen at the start; nothing else of mine ran during the batches).
+
+* Unloaded: 20 of 20 passed (23-30 s each), no `RETRY` line in any run.
+* Loaded: 29 of 30 passed, no `RETRY` line in any run.
+  - Tone gap: 0 failures (baseline 2 of 30).
+  - Shutdown bound: 1 run (run 24), the same three early tests as baseline run 29, and none of them has a stall in any record: `binds_only_bind_ip_and_reports_addresses`: `shutdown took 1.2213902s (limit 1s: 1 s plus 0ns of monitor overshoots of 10ms or more during the call, worst overshoot 523.2µs: )`; `net_thread_priority_is_reported`: `1.2027889s`, worst overshoot 548.5µs; `oversized_datagrams_do_not_throttle_the_loop`: `1.2133933s`, worst 522.6µs. These stay failures: a slow shutdown the monitor did not see. 1.2 s matches the network join limit (`JOIN_LIMIT` 1 s in `runtime/net.rs`) plus the stop sequence, i.e. no wake reached the network thread for 1 s in three servers at once. Filed as 495628 (not fixed here).
+  - Other: none (`idle_network_loop_period_is_bounded` passed in all 30).
+  - As in the baseline, skeleton did not run in the failing run (cargo stops at the first failed test binary); it ran and passed in 29 of 29.
+
+The rate of the tone-gap failure is low (2 of 30 before), so 0 of 30 after is consistent with the fix but does not by itself prove it; the per-run sender records were not printed in passing runs (libtest captures them), so I cannot say how many loaded runs had a sender pause. No gap in any run needed the WAV driver record (none failed).
+
+## [opus-worker] 2026-12-07 05:04 UTC · handoff
+Handoff (Opus worker). Commits 8bde3b3 (the change), 7028c79 (message line fix), plus this story commit.
+
+Files: `crates/lanmixer/tests/common/mod.rs`, `crates/lanmixer/tests/server_runtime.rs`, `crates/lanmixer/tests/skeleton.rs`, `.skald/`. `git diff dev...HEAD --stat` shows only those (plus the ca92a3 story file from Gate 1). CONTRIBUTING.md unchanged: its skeleton text is about the two-client tests and is still right.
+
+What changed
+* A. `send_tone_with` measures each pass around its 2 ms nap (the designed hold is added to what was asked, so it is not a pause), and returns `Sent { ms, worst_pause, pauses }` (pauses = count of `BREAKING_STALL` or more); it prints `sender pauses: PAUSE at T over N, ...` as the monitor prints its stalls. It also takes a `first_sent` closure, run once after the first datagram (used to reset the WAV driver record).
+* B. `tone_gap_limit(monitor, sender) = max(monitor, sender, 50 ms) + 30 ms`; gap count `gaps <= breaks + monitor stalls + sender pauses`. The WAV driver record is not used by either.
+* C. Retry: `common::host_stall` keeps its signature and now delegates to the new `common::host_stall_or_sender(monitor, sender, driver, start_ns)`, which adds "sender stall: the tone sender paused for ..." for a pause of `STALL` or more. The skeleton callers still call `host_stall` (no sender record, behaviour unchanged), so `host_stall_evidence_is_never_the_render_callback` is byte-for-byte unchanged. The tone test reads `wav_sink_delays` when the gate closes and resets it after the first datagram. A miss without evidence panics `not steady after ..., with no host stall of 20ms or more: <record>`; the RETRY line and the second-miss panic carry the evidence and the record.
+* D. `common::{ShutdownWatch, shutdown_limit, check_shutdown, stop_server}`: a 2 ms monitor (`overshoots`, the `monitor_stalls` loop without the print; `monitor_stalls` now wraps it) on its own thread, started (barrier) before `shutdown` and stopped after it; bound `1 s + sum of overshoots >= BREAKING_STALL`. Replaces `server_runtime.rs` `stop`, `skeleton.rs` `stop_server` and the restart test's inline check (there the re-bind stays the statement right after `shutdown`; the monitor is stopped after the second `Server::start`).
+* E. Docs: module docs of both files state the scope; doc comments of the tone test, `tone_session`, `send_tone_with`, `monitor_stalls`, `host_stall`/`host_stall_or_sender`, `check_shutdown` say what the evidence is and is not.
+* By the coordinator's instruction (9a7ea3 result), the 9a7ea3 sentence in the tone test's doc comment was edited: it now blames a late sender (the arrival side) and cites dcf2fb; "WAV driver" dropped. Item 8's "9a7ea3 sentence untouched" is therefore superseded by that instruction.
+
+Tests added: `tone_gap_limit_needs_a_stall`, `host_stall_names_the_sender`, `shutdown_limit_needs_a_stall` (all in `server_runtime.rs`; server_runtime 18 -> 21 tests). Skeleton test count unchanged (11 + 4 ignored).
+
+Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`, `cargo test --workspace` all pass (Windows, A). The skeleton CI job was not run (no push): item 9 is left unticked for that part only.
+
+Measurements: see the two notes above. Before: 4 of 30 loaded runs failed (tone gap 2, shutdown 2, idle loop 1 in a run also failing shutdown). After: 20 of 20 unloaded pass with no RETRY; 29 of 30 loaded pass, no RETRY; the one failure is the shutdown bound with no stall in the monitor (filed 495628).
+
+Negative checks (item 6), unloaded, temporary patches, all reverted (tree clean after each):
+1. `runtime.rs` `ServerHandle::stop_and_join`: `std::thread::sleep(Duration::from_millis(1200))` after `self.shared.stop.stop()`. `binds_only_bind_ip_and_reports_addresses`: `shutdown took 2.4006943s (limit 1s: 1 s plus 0ns of monitor overshoots of 10ms or more during the call, worst overshoot 983.6µs: )` (2.4 s: the patched function runs in `shutdown` and again in `Drop`). Same for `client_role_stops_on_request` (2.4007724s) and `client_reconnects_after_a_server_restart_on_the_same_port` (2.4004574s, the restart path).
+2. `lanmixer-audio/src/mock/wav.rs` `write_block`: zeros instead of samples while `data_bytes` is in 1,152,000..1,228,800 (200 ms from 3 s into the file). Tone test: `a gap of 200 ms (limit 80ms) in [200], worst host stall 1.6068ms, worst sender pause 1.65ms`.
+3. `server_runtime.rs` `clean_pair` returns false (gate never opens). With the 90 s deadline the first attempt had driver evidence (`render-side stall: a WAV driver file write took 21.2 ms ending 55.0 s in`, unloaded!), so it was retried and failed `not steady twice: ... then after 90.0106578s (no host stall; ...)`. Rerun with the patch also setting `GATE_DEADLINE` to 15 s: `not steady after 15.0065566s, with no host stall of 20ms or more: WAV driver: worst wake-up overshoot 2.5 ms ..., longest file write 4.0 ms ...; worst monitor overshoot 959.9µs; worst sender pause 1.083ms`, no RETRY line, not retried.
+
+Observation for ca92a3: an unloaded A had a 21.2 ms WAV driver file write within 90 s, i.e. the driver kind at 20 ms is near the noise of an idle host on A.
+
+Measurement scripts and logs (scratchpad, not committed): `e00bda-runs/measure.sh`, `before-loaded/`, `after-unloaded/`, `after-loaded/`, `neg-*.patch`.
