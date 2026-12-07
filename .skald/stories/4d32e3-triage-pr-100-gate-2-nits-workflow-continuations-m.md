@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #100 Gate 2 nits (workflow continuations, mock timing assertion, lock wait, stall hook)"
-status: "ready"
-rank: 610
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-06T23:34:58Z"
-updated_at: "2026-12-07T01:06:54Z"
+updated_at: "2026-12-07T01:07:55Z"
 ---
 ## Requirements
 
