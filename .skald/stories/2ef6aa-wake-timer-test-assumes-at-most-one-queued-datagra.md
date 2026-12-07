@@ -5,10 +5,58 @@ rank: 710
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T14:08:56Z"
+updated_at: "2026-12-07T14:53:17Z"
 ---
 ## Requirements
 
-From 495628 Gate 2 finding 3. `the_wake_timer_runs_until_the_network_thread_exits` (`crates/lanmixer/src/runtime/net.rs`, near line 827) asserts `record.wakes_sent >= 8`, resting on the comment that at most one datagram was queued before the stop. That is not an invariant: the wake timer starts before `stop_threads` snapshots the counter, so if the fake network thread is held back about 15 ms or more just then (d2a788 measured 13 ms hold-backs on loaded A), three or more wakes queue before the snapshot and fewer than 8 are sent in the wait.
+Gate 1 (Fable, 2026-12-07) rewrote this section. From 495628 Gate 2, findings 3 and 5. Three small changes, tests and one log line only; no server behaviour, wait or bound changes. Paths are as on `dev` after v0.2.0 (the story first named `crates/lanmixer/src/runtime/net.rs`; the file is `crates/lanmixer/src/server/runtime/net.rs`).
 
-Also fold in the Gate 2 nits from 495628: `runtime.rs` (near line 1087) hardcodes "within 1 s" in the join warning instead of formatting `JOIN_LIMIT`; the `SHUTDOWN SLOW` line takes the test name from the thread name, which prints "main" or "?" when a test runs on the main thread.
+### R1. `the_wake_timer_runs_until_the_network_thread_exits` (`crates/lanmixer/src/server/runtime/net.rs`, `mod tests`, near line 804)
+
+The test asserts `record.wakes_sent >= 8` on the comment "at most one datagram was queued before the stop". That is not an invariant: the test's timer thread runs `run_wake_timer` from its spawn, before `stop_threads` reads `waker.wakes_sent()`, so every wake it sends before that read is received after the stop without being counted. If the fake network thread or the test thread is held back about 15 ms there (d2a788 measured 13 ms hold-backs on loaded A), three or more wakes queue and fewer than 8 are counted.
+
+Make the count exact instead of loosening it:
+
+* The test's timer thread waits until the `stop` flag is set (a 1 ms sleep loop on `stop.load(Ordering::Acquire)`), and only then calls `run_wake_timer(&w, &d)`. `request_stop` sets the flag after `stop_threads` has read the counter, so every wake of the timer is sent, and counted, inside the wait, and none is queued before it.
+* The fake network thread is unchanged: it needs 10 receives after the stop. All 10 datagrams are then sent inside the wait (the stop wake and at least 9 of the timer), so assert `record.wakes_sent >= 10`, and rewrite the comment to say why this holds.
+* Keep `record.joined`, `send_failures == 0` and `!record.returned`.
+* Production code (`run_wake_timer`, `stop_threads`, `request_stop`, `Waker`) is not changed. What the test shows is unchanged: after a stop whose wake does not end the network thread, only the timer's later wakes can, and the timer runs until `done`.
+
+### R2. Join warning text (`crates/lanmixer/src/server/runtime.rs`, `join_workers`, near line 1087)
+
+The warning "the network thread did not stop within 1 s; left behind" hardcodes the limit. Take it from `net::JOIN_LIMIT`: either a field (`limit = ?net::JOIN_LIMIT`) with the message "the network thread did not stop within the join limit; left behind", or the limit formatted into the message. `JOIN_LIMIT` itself and the doc comments that say "1 s" in prose are not changed.
+
+### R3. Test name in the tests' log lines (`crates/lanmixer/tests/common/mod.rs`, `crates/lanmixer/tests/server_runtime.rs`)
+
+`SHUTDOWN SLOW`, `SHUTDOWN ALLOWANCE` (`check_shutdown`, `shutdown_verdict`) and the `IDLE` line (`check_idle_loop` in `server_runtime.rs`) take the test's name from `std::thread::current().name()`, which is "main" when libtest runs the test on the main thread (`--test-threads=1`) and missing on an unnamed thread, where the line prints "?".
+
+* Add `#[track_caller] pub fn test_label() -> String` to `common/mod.rs`: the thread name followed by the caller's `file:line` in parentheses, for example `a_clean_shutdown_has_a_phase_record (crates/lanmixer/tests/server_runtime.rs:547)`; when the thread has no name or is named "main", the `file:line` alone. The call site names the test (or its helper) on any thread.
+* Mark `stop_server`, `check_shutdown`, `shutdown_verdict` and `check_idle_loop` `#[track_caller]` so the location is the test's call, and use `test_label()` in the three places that read the thread name. The lines keep their shape: `SHUTDOWN SLOW <label>: ...`, `<label>: shutdown took ...`, `IDLE <label>: ...`.
+* No limit, evidence rule or other text changes.
+
+### Not included (decided at Gate 1)
+
+* Finding 5's "`render_shutdown` not asserted in the clean-stop test": no assertion is added. That phase is a drop that can measure 0 on a coarse clock, and `phases_sum() <= total` already covers it.
+* SPEC: no change (no behaviour, API or threshold changes).
+
+## Acceptance
+
+- [ ] R1: the test's timer starts `run_wake_timer` only after `stop` is set, and the test asserts `wakes_sent >= 10`; `cargo test --locked -p lanmixer --lib the_wake_timer_runs_until_the_network_thread_exits` passes 200 times in a row on idle A (a shell loop; give the count in the handoff)
+- [ ] R1 under hold-back: with two temporary, uncommitted sleeps (50 ms in the fake network thread before its first receive, and 30 ms on the test thread between spawning the timer and `stop_threads`, so the timer's first wakes queue before the counter is read), the test as on `dev` fails its `wakes_sent >= 8` and the new test passes 20 of 20; the handoff quotes both
+- [ ] R1: `git diff origin/dev -- crates/lanmixer/src/server/runtime/net.rs` touches only `mod tests`
+- [ ] R2: the warning takes the limit from `net::JOIN_LIMIT`; `grep -n "within 1 s" crates/lanmixer/src/server/runtime.rs` finds no log string (doc comments may remain)
+- [ ] R3: unit test `test_label_names_the_call_site` (in `server_runtime.rs`, beside the `shutdown_verdict` tests): on a thread spawned with the name "main" and on an unnamed thread the label is the `file:line` of the call and contains neither "main" nor "?"; on a named thread it starts with the name and ends with the `file:line`
+- [ ] R3: one `server_runtime` test that calls `check_idle_loop`, run alone with `-- --test-threads=1 --nocapture`, prints an `IDLE` line whose label is a `file:line` and not "main" (command and line quoted in the handoff)
+- [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green
+
+## [fable] 2026-12-07 14:53 UTC · decision
+Gate 1 (Fable): APPROVE with a rewritten body. Checked against the code on `dev` after v0.2.0 (`server/runtime/net.rs` `stop_threads` and the test near line 804, `server/runtime.rs` `join_workers`, `tests/common/mod.rs` `check_shutdown` and `shutdown_verdict`, `tests/server_runtime.rs` `check_idle_loop`), PLAN §5. No SPEC section applies: tests and one log string.
+
+Decisions:
+
+1. **R1 makes the count exact, it does not loosen it.** The uncounted wakes are the test timer's own, sent before `stop_threads` reads the counter. Holding the test's timer until the stop flag is set removes them, so all 10 receives are of wakes sent inside the wait and the assertion becomes `>= 10`. Rejected: lowering the bound (hides a timer that stops early) and draining the socket in the fake network thread (still a race with a send in flight). Production code is untouched.
+2. **R3 uses the call site, not a name argument.** `#[track_caller]` gives `file:line` on any thread without changing the 26 call sites of `stop_server` and `check_shutdown`. The `IDLE` line has the same defect and is included (same helper, one line).
+3. **`render_shutdown` gets no assertion** (finding 5, second nit): a drop can measure 0 on a coarse clock, and `phases_sum() <= total` covers the field.
+4. The story's path `crates/lanmixer/src/runtime/net.rs` was stale; corrected to `crates/lanmixer/src/server/runtime/net.rs`.
+5. Not split: one worker, one PR, `model:sonnet`. Finishable on A alone, all agent-run, no load batch and no exclusive slot needed. It touches `tests/common/mod.rs` and `runtime.rs`, which 11a734 also edits (different functions): merge whichever is second onto the first.
+6. No question for the human.
