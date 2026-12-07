@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T15:06:07Z"
+updated_at: "2026-12-07T15:14:26Z"
 ---
 ## Requirements
 
@@ -42,7 +42,7 @@ The warning "the network thread did not stop within 1 s; left behind" hardcodes 
 
 ## Acceptance
 
-- [ ] R1: the test's timer starts `run_wake_timer` only after `stop` is set, and the test asserts `wakes_sent >= 10`; `cargo test --locked -p lanmixer --lib the_wake_timer_runs_until_the_network_thread_exits` passes 200 times in a row on idle A (a shell loop; give the count in the handoff)
+- [x] R1: the test's timer starts `run_wake_timer` only after `stop` is set, and the test asserts `wakes_sent >= 10`; `cargo test --locked -p lanmixer --lib the_wake_timer_runs_until_the_network_thread_exits` passes 200 times in a row on idle A (a shell loop; give the count in the handoff)
 - [x] R1 under hold-back: with two temporary, uncommitted sleeps (50 ms in the fake network thread before its first receive, and 30 ms on the test thread between spawning the timer and `stop_threads`, so the timer's first wakes queue before the counter is read), the test as on `dev` fails its `wakes_sent >= 8` and the new test passes 20 of 20; the handoff quotes both
 - [x] R1: `git diff origin/dev -- crates/lanmixer/src/server/runtime/net.rs` touches only `mod tests`
 - [x] R2: the warning takes the limit from `net::JOIN_LIMIT`; `grep -n "within 1 s" crates/lanmixer/src/server/runtime.rs` finds no log string (doc comments may remain)
@@ -72,3 +72,6 @@ Acceptance 5: test_label_names_the_call_site passes (threads named "main", unnam
 Acceptance 6: `cargo test --locked -p lanmixer --test server_runtime idle_network_loop_period_is_bounded -- --test-threads=1 --nocapture` printed `IDLE idle_network_loop_period_is_bounded (crates\lanmixer\tests\server_runtime.rs:1274): 187 passes, 5.35 ms each; ...`. Note: libtest still named the thread with the test name here (not "main"), so the label is "name (file:line)"; the file:line-only form is covered by the unit test.
 Acceptance 7: fmt --check, clippy -D warnings, doc -D warnings, cargo test --workspace --locked all pass on A (shared, loaded). CI not yet run (not pushed).
 UNMET: item 1 (200 consecutive runs on idle A) is waiting for an idle machine A; item 7 CI after push.
+
+## [sonnet-worker] 2026-12-07 15:14 UTC · handoff
+Acceptance 1: on idle A (no other workers or builds), a shell loop of 200 runs of 'cargo test --locked -p lanmixer --lib the_wake_timer_runs_until_the_network_thread_exits' passed 200 of 200, 0 failures.
