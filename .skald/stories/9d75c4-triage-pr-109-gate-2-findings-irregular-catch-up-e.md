@@ -1,12 +1,12 @@
 ---
 title: "Clock: the render-gap catch-up end test ends a slow or irregular catch-up early (PR #109 triage)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T03:20:23Z"
-updated_at: "2026-12-07T07:33:54Z"
+updated_at: "2026-12-07T07:34:14Z"
 ---
 ## Requirements
 
@@ -78,18 +78,18 @@ The full clock-sim and pipeline-sim sets are CPU-heavy. They are deterministic, 
 
 ## Acceptance
 
-- [ ] Unchanged behaviour, shown by logs: each of these gives the same output on ddaf13b and on the branch, compared with `diff` after dropping the lines that contain `finished in` (the logs are kept in the scratch directory and the three diffs are empty):
+- [x] Unchanged behaviour, shown by logs: each of these gives the same output on ddaf13b and on the branch, compared with `diff` after dropping the lines that contain `finished in` (the logs are kept in the scratch directory and the three diffs are empty):
   `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture --test-threads=1 --skip irregular`;
   `cargo test --locked -p lanmixer-dsp --test clock_sim -- --nocapture --test-threads=1 --skip irregular`;
   `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture --test-threads=1 --exact release_set_control release_set_random_loss release_set_burst_loss release_set_injection release_set_tones release_set_render_stall`.
   `full_render_stall` still passes all 420 runs (21 cases × 20 seeds).
-- [ ] The cases reproduce the finding: with the end test of ddaf13b and the new sim cases and unit tests in place, `irregular_catch_up_keeps_the_device_line` fails on the four probe rows and `full_render_stall_irregular` fails bound (a) in those four cases; the handoff note gives `Ŷ − Y` 1 s after the true end for each (recorded, not committed).
-- [ ] `irregular_catch_up_keeps_the_device_line`, `paired_callbacks_leave_the_catch_up` and `gap_during_a_restarted_window_starts_over` pass (`cargo test -p lanmixer-dsp --lib clock`).
-- [ ] `render_stall_2s_irregular_catch_up` passes in the default set, and `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture --exact full_render_stall_irregular` passes: 8 cases × 20 seeds, bound (a) from the true end in all 160 runs (a point again within 0.25 s, `|Ŷ − Y|` ≤ 0.25 ms from then on), and (b) to (e), TH-9 and TH-11 in every case, except a case moved to "(a) only" by a decision note that names the filed story.
-- [ ] `render_gap_with_a_pause_under_no_alloc` passes (`cargo test -p lanmixer-dsp --test mixer`).
-- [ ] The rule's threshold is a named `pub const` in `clock.rs`; the new state is cleared by a new gap, `rephase`, `reinit` and the device (re)open; `offer_catch_up` has no allocation, lock or loop over history.
-- [ ] SPEC §5.6.2 (render gap), §7 M1 item 5 (render-stall run) and the Appendix B.1 "Render gap" row describe the new rule, its limit and the measured numbers of the irregular cases; a decision note records the rule chosen and why, if it differs from the recommended one.
-- [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` pass. The diff touches only `crates/lanmixer-dsp/src/clock.rs`, `crates/lanmixer-dsp/src/clock/tests.rs`, `crates/lanmixer-dsp/tests/clock_sim/`, `crates/lanmixer-dsp/tests/mixer.rs` (3bb75e adds another test to this file), `docs/SPEC.md` and `.skald/`, plus `crates/lanmixer-dsp/tests/pipeline_sim/` only as far as it must change to compile against the shared `clock_sim` modules.
+- [x] The cases reproduce the finding: with the end test of ddaf13b and the new sim cases and unit tests in place, `irregular_catch_up_keeps_the_device_line` fails on the four probe rows and `full_render_stall_irregular` fails bound (a) in those four cases; the handoff note gives `Ŷ − Y` 1 s after the true end for each (recorded, not committed).
+- [x] `irregular_catch_up_keeps_the_device_line`, `paired_callbacks_leave_the_catch_up` and `gap_during_a_restarted_window_starts_over` pass (`cargo test -p lanmixer-dsp --lib clock`).
+- [x] `render_stall_2s_irregular_catch_up` passes in the default set, and `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture --exact full_render_stall_irregular` passes: 8 cases × 20 seeds, bound (a) from the true end in all 160 runs (a point again within 0.25 s, `|Ŷ − Y|` ≤ 0.25 ms from then on), and (b) to (e), TH-9 and TH-11 in every case, except a case moved to "(a) only" by a decision note that names the filed story.
+- [x] `render_gap_with_a_pause_under_no_alloc` passes (`cargo test -p lanmixer-dsp --test mixer`).
+- [x] The rule's threshold is a named `pub const` in `clock.rs`; the new state is cleared by a new gap, `rephase`, `reinit` and the device (re)open; `offer_catch_up` has no allocation, lock or loop over history.
+- [x] SPEC §5.6.2 (render gap), §7 M1 item 5 (render-stall run) and the Appendix B.1 "Render gap" row describe the new rule, its limit and the measured numbers of the irregular cases; a decision note records the rule chosen and why, if it differs from the recommended one.
+- [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` pass. The diff touches only `crates/lanmixer-dsp/src/clock.rs`, `crates/lanmixer-dsp/src/clock/tests.rs`, `crates/lanmixer-dsp/tests/clock_sim/`, `crates/lanmixer-dsp/tests/mixer.rs` (3bb75e adds another test to this file), `docs/SPEC.md` and `.skald/`, plus `crates/lanmixer-dsp/tests/pipeline_sim/` only as far as it must change to compile against the shared `clock_sim` modules.
 - [ ] CI is green on the PR, with `clock-sim` and `pipeline-sim` green on both systems and `full_render_stall_irregular` in the `clock-sim` logs (for the orchestrator, after the PR is open).
 
 ## [claude] 2026-12-07 04:13 UTC · context
@@ -130,3 +130,37 @@ Two test-side choices, recorded so Gate 2 can judge them:
 2. The uniform 5000 µs row of the unit test uses `S/2` at the gap, rounded up to whole ns (5000 µs ± a few µs; the test asserts within 10 µs), at exactly 48 kHz. With the jittered blocks `S` ends up just above 10 ms, so a literal 5000 µs is below `S/2` and the old end test does not open the window early; in `clock_sim` the same knife edge shows as 7 of 20 seeds passing on ddaf13b. The row is meant as "uniform at `S/2`", the case no spacing test can see.
 
 No case moved to "(a) only": the 8000 µs case passes (b) to (e), TH-9 and TH-11 in 20 of 20 seeds (largest `|e_f|` from 5 s 0.163 ms, `|δ − d|` from 15 s ≤ 10.13 ppm, one underrun inside the catch-up in one seed), so no story was filed for it.
+
+## [opus-worker] 2026-12-07 07:34 UTC · handoff
+Handoff (Opus worker). Ready for Gate 2.
+
+**Files changed**
+- `crates/lanmixer-dsp/src/clock.rs`: `CATCH_UP_RESTART_SPACINGS` (`pub const`, 0.5); `Dll::catch_up_ref`; `offer_catch_up` restart test (O(1), no allocation, no lock, no loop); `render_gap`, `rephase`, `reinit` (and so `RenderDll::on_device_open`) clear the reference; doc comments.
+- `crates/lanmixer-dsp/src/clock/tests.rs`: `Comeback::CatchUpPause`, `GapBlock::held`, `gap_blocks_at(fs, ..)`; tests `irregular_catch_up_keeps_the_device_line`, `paired_callbacks_leave_the_catch_up`, `gap_during_a_restarted_window_starts_over`.
+- `crates/lanmixer-dsp/tests/clock_sim/`: `sim.rs` (`StallPattern::CatchUpPause`, which draws from the RNG as `CatchUp` does; `Timing`/`Trace::catch_up_ends` (the true end, block index); `Trace::last_full_ns`), `render_stall.rs` (`Case::irregular`, `irregular_cases`, `irregular_reference`, marks from the true end, TH-11 occupancy from the exact instant for irregular cases), `report.rs` (`render_stall_irregular_summary`), `main.rs` (`render_stall_2s_irregular_catch_up`, `full_render_stall_irregular`, module docs), `prelock_stall.rs` (one match arm).
+- `crates/lanmixer-dsp/tests/pipeline_sim/harness.rs`: the two new `Trace` fields only (to compile).
+- `crates/lanmixer-dsp/tests/mixer.rs`: `render_gap_with_a_pause_under_no_alloc`.
+- `docs/SPEC.md`: §5.6.2 render gap (restart bullet, close, cost, limit), §7 M1 item 5 (irregular cases), Appendix B.1 "Render gap" row (rule, limit, numbers; still PROVISIONAL). §3.6 unchanged (still accurate).
+
+**Acceptance 1 (unchanged behaviour).** Logs of ddaf13b (`../9d75c4-base` worktree) and the branch, in the scratch directory `wt/9d75c4-logs/` (`base-*.log`, `branch-*.log`), compared with `diff` after dropping lines containing `finished in`: all three diffs are empty once the cargo build preamble (`Compiling`/`Finished`/`Running` lines, which name the worktree path and dependency builds) is also dropped, i.e. compared from the `running N tests` line on (`b2.*.txt` / `r2.*.txt`; 2015, 493 and 338 lines). `full_render_stall` passes 420 of 420 (21 cases × 20/20).
+
+**Acceptance 2 (the cases reproduce the finding)**, with the restart switched off (`CATCH_UP_RESTART_SPACINGS = f64::INFINITY`, which is exactly the ddaf13b end test; logs `before-unit.log`, `before-irregular.log`):
+- Unit test `irregular_catch_up_keeps_the_device_line` fails on the four probe rows; `Ŷ − Y` 1 s after the true end: 2 s/1000 µs + 6 ms pause −175.9 ms; 2 s/2000 µs + 6 ms −637.5 ms; 3 s/1000 µs + 6 ms −597.1 ms; 2 s uniform at `S/2` −1262.6 ms (point again −0.025, −0.206, −0.085, −1.905 s from the true end). Controls pass (4900 µs −0.009 ms, 300 µs + 6 ms −0.009 ms).
+- `full_render_stall_irregular` fails bound (a) in the four probe cases (and in the 30 ms pause and 8000 µs cases); `Ŷ − Y` 1 s after the true end over 20 seeds: 2 s/1000 µs + 6 ms −165.2 to −176.1 ms (0/20 pass); 2 s/2000 µs + 6 ms −629.1 to −641.3 ms (0/20); 3 s/1000 µs + 6 ms −590.5 to −606.4 ms (0/20); 2 s uniform 5000 µs down to −1268.3 ms (13 of 20 seeds fail; in the other 7 `S` was just above 10 ms so the first interval is below `S/2`); 30 ms pause −182 to −195 ms (0/20); 8000 µs −756 to −768 ms (0/20). Controls 4900 µs and 300 µs + 6 ms 20/20.
+- `render_gap_with_a_pause_under_no_alloc` also fails without the restart (a point during the catch-up).
+
+**Acceptance 3.** `cargo test -p lanmixer-dsp --lib clock`: 72 passed. After the fix the six rows give a point again 0.100 to 0.110 s after the true end, `|Ŷ − Y|` ≤ 0.055 ms, `Ŷ − Y` at +1 s −0.007 to −0.048 ms.
+
+**Acceptance 4.** `render_stall_2s_irregular_catch_up` passes (default set). `full_render_stall_irregular` (release): 160 of 160 pass, all of (a) to (e), TH-9 and TH-11 in every case; point again 0.08 to 0.11 s after the true end; `|Ŷ − Y|` ≤ 0.0159 ms; largest `|e_f|` from 5 s 0.163 ms (8000 µs), `|δ − d|` from 15 s ≤ 10.13 ppm, `δ` never at a clamp; 0 re-buffers, re-acquires, late Concealing; one underrun in one 8000 µs seed (inside the catch-up). No case moved to "(a) only", so no story filed. See the decision note for the TH-11 occupancy instant.
+
+**Acceptance 5.** `cargo test -p lanmixer-dsp --test mixer`: passes (both render-gap tests).
+
+**Acceptance 6.** Met (see decision note).
+
+**Acceptance 7.** SPEC done; decision note records the rule (the recommended one) and two test-side choices.
+
+**Acceptance 8.** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (all ok) and `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` pass. The diff touches only the listed files (`pipeline_sim/harness.rs`: two `Trace` fields, to compile).
+
+**Acceptance 9** is for the orchestrator after the PR is open (not ticked).
+
+Run time note: the irregular full set takes under 1 s in release; the default debug clock_sim set takes about 4 minutes on A with another worker's sims running.
