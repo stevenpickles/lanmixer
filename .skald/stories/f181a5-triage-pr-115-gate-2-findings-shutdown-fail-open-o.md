@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #115 Gate 2 findings (shutdown fail-open, on_clock test, credited residual, event count)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["d2a788"]
 assignee: "agent"
 created_at: "2026-12-07T06:51:25Z"
-updated_at: "2026-12-07T08:46:03Z"
+updated_at: "2026-12-07T08:55:06Z"
 ---
 ## Requirements
 
@@ -31,13 +31,13 @@ Runs: machine A only, agent-run, no human step, no machine C. The two test binar
 
 ## Acceptance
 
-- [ ] `monitor_record_has_a_start` and `shutdown_verdict_uses_the_record_clock` exist and pass; with the old `Duration::MAX` mapping restored by a temporary patch, `shutdown_verdict_uses_the_record_clock` fails (failure text in the handoff, patch not committed)
-- [ ] A record with `start: None` makes the shutdown verdict an error for any `took`; `check_shutdown` and `stop_server` keep their signatures
-- [ ] `on_clock_shifts_by_the_record_start` exists and passes; with the shift forced to zero by a temporary patch it fails (failure text in the handoff)
-- [ ] `credited` credits `min(over, returned - begin)`; `shutdown_limit_needs_a_stall` asserts 1030, 1030, 1031, 1132 and 1330 ms for the `late` record at 3000, 3097, 3099, 3200 and 3400 ms, and its other rows are unchanged
-- [ ] `stalls_line_carries_the_tone_counts` passes, and a passing `cargo test --locked -p lanmixer --test server_runtime` shows one `STALLS tone:` line ending in `N stall events, N gaps, N underruns` (line pasted in the handoff); the `STALLS` lines of `skeleton` are unchanged
-- [ ] `skeleton.rs` counter deltas use `wrapping_sub`; no plain `-` between two published counter samples is left in `crates/lanmixer/tests` (grep result in the handoff)
-- [ ] The diff touches only `crates/lanmixer/tests/` and `.skald/`; no timing constant changed
+- [x] `monitor_record_has_a_start` and `shutdown_verdict_uses_the_record_clock` exist and pass; with the old `Duration::MAX` mapping restored by a temporary patch, `shutdown_verdict_uses_the_record_clock` fails (failure text in the handoff, patch not committed)
+- [x] A record with `start: None` makes the shutdown verdict an error for any `took`; `check_shutdown` and `stop_server` keep their signatures
+- [x] `on_clock_shifts_by_the_record_start` exists and passes; with the shift forced to zero by a temporary patch it fails (failure text in the handoff)
+- [x] `credited` credits `min(over, returned - begin)`; `shutdown_limit_needs_a_stall` asserts 1030, 1030, 1031, 1132 and 1330 ms for the `late` record at 3000, 3097, 3099, 3200 and 3400 ms, and its other rows are unchanged
+- [x] `stalls_line_carries_the_tone_counts` passes, and a passing `cargo test --locked -p lanmixer --test server_runtime` shows one `STALLS tone:` line ending in `N stall events, N gaps, N underruns` (line pasted in the handoff); the `STALLS` lines of `skeleton` are unchanged
+- [x] `skeleton.rs` counter deltas use `wrapping_sub`; no plain `-` between two published counter samples is left in `crates/lanmixer/tests` (grep result in the handoff)
+- [x] The diff touches only `crates/lanmixer/tests/` and `.skald/`; no timing constant changed
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green
 
 ## [agent] 2026-12-07 07:05 UTC
@@ -54,3 +54,12 @@ Decisions:
 * D5 (order): blocked_by d2a788 (renames `ShutdownWatch`, adds `Overshoots` fields; in progress). 495628 also edits `check_shutdown`/`stop_server` and is itself blocked by d2a788; no blocker is set between the two because 495628's Gate 1 lives on its own branch. Recommended order: d2a788, f181a5, 495628.
 
 No question for the human.
+
+## [sonnet-worker] 2026-12-07 08:54 UTC · handoff
+Files: crates/lanmixer/tests/common/mod.rs, server_runtime.rs, skeleton.rs (tests only; no timing constant changed).
+Done: shutdown_verdict (pure; Err for a record without start, any took); check_shutdown/stop_server keep signatures. credited = min(over, returned - begin), begin = at - (over+NAP) saturating, skipped when begin >= returned; docs follow; skeleton.rs comment reworded. shutdown_limit_needs_a_stall late record: 1030 at 3000/3097, 1031 at 3099, 1132 at 3200, 1330 at 3400 (and 5000). New ToneCounts struct; stalls_line/print_stalls take Option<ToneCounts>; tone_session prints once after the gaps are known; skeleton callers pass None. skeleton.rs counter deltas use wrapping_sub.
+Tests added (server_runtime.rs): monitor_record_has_a_start, shutdown_verdict_uses_the_record_clock, on_clock_shifts_by_the_record_start, stalls_line_carries_the_tone_counts.
+Mutations (not committed): start None mapped to a far-past origin (credit everything) -> shutdown_verdict_uses_the_record_clock panics "a record without a start is an error: None"; on_clock shift * 0 -> on_clock_shifts_by_the_record_start fails left [(490ms, 22ms)] right [(990ms, 22ms)].
+STALLS line: STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 1.0 ms; sender 0 >= 10ms, 0 >= 20ms, worst 0.9 ms; WAV driver worst wake 2.0 ms, worst write 0.2 ms; 0 stall events, 0 gaps, 0 underruns
+Counter-delta grep of crates/lanmixer/tests: only skeleton.rs 980-982 were published counter differences (fixed); other plain differences are at_ns timestamps (server_runtime 372, skeleton 352, 901) and float ppm values, left alone.
+Results on A: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace all pass (server_runtime 27 passed); no timing flake seen. CI not yet run (not pushed).

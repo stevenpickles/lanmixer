@@ -843,7 +843,7 @@ fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -
         drop(end);
         (m, monitor.join().unwrap())
     });
-    print_stalls(name, &monitor, None, m.driver);
+    print_stalls(name, &monitor, None, m.driver, None);
     let worst = monitor.worst;
     let record = format!(
         "{}; worst monitor overshoot {worst:?}",
@@ -977,9 +977,9 @@ fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -
         assert_eq!(a.generation, b.generation, "slot {id}");
         let (p, q) = (a.render.expect("render"), b.render.expect("render"));
         let delta = [
-            q.underrun - p.underrun,
-            q.rebuffers - p.rebuffers,
-            q.render_faults - p.render_faults,
+            q.underrun.wrapping_sub(p.underrun),
+            q.rebuffers.wrapping_sub(p.rebuffers),
+            q.render_faults.wrapping_sub(p.render_faults),
         ];
         eprintln!(
             "slot {id}: underrun, rebuffers, render_faults deltas {delta:?}, target {:.2} ms, \
@@ -1335,8 +1335,8 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
     let (stopped, returned) = (h.shutdown(), Instant::now());
     // The re-bind: the statement after the shutdown, no sleep, no retry.
     let second = Server::start(&again);
-    // The monitor runs on through the second start; only the overshoots
-    // whose sleep began before `shutdown` returned count (story 326842).
+    // The monitor runs on through the second start; only the part of each
+    // overshoot's sleep before `shutdown` returned counts (story 326842).
     let during = watch.stop();
     let took = returned - t;
     let h = second.expect("the same ports bind again at once");

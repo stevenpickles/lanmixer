@@ -238,28 +238,32 @@ pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(1);
 /// fails on every host.
 pub const SHUTDOWN_ALLOWANCE_CAP: Duration = Duration::from_millis(500);
 
-/// The 2 ms monitor's overshoots of [`STALL`] or more whose sleep began
-/// before `returned` (on the record's clock): those that the shutdown
-/// allowance credits.
+/// The part before `returned` (on the record's clock) of each of the 2 ms
+/// monitor's overshoots of [`STALL`] or more: the credit of the shutdown
+/// allowance. An entry `(at, over)` ended at `at` after a sleep that began
+/// `over + NAP` earlier; the stall can lie anywhere in that sleep, so the
+/// most of it that can have been before the return is `returned - begin`,
+/// and never more than `over`. A sleep that began at or after `returned`
+/// has no credit and is not listed.
 fn credited(during: &Overshoots, returned: Duration) -> impl Iterator<Item = Duration> + '_ {
-    during
-        .breaking
-        .iter()
-        .filter(move |(at, over)| *over >= STALL && at.saturating_sub(*over + NAP) < returned)
-        .map(|(_, over)| *over)
+    during.breaking.iter().filter_map(move |(at, over)| {
+        let begin = at.saturating_sub(*over + NAP);
+        (*over >= STALL && begin < returned).then(|| (*over).min(returned - begin))
+    })
 }
 
 /// The bound on one shutdown: [`SHUTDOWN_BOUND`] plus the sum of the 2 ms
-/// monitor's overshoots of [`STALL`] or more whose sleep began before the
-/// call returned (`returned`, on the record's clock), at most
-/// [`SHUTDOWN_ALLOWANCE_CAP`]. A stop sequence is a handful of waits (about
+/// monitor's overshoots of [`STALL`] or more, each counted for the part of
+/// its sleep before the call returned (`returned`, on the record's clock;
+/// [`credited`]), at most [`SHUTDOWN_ALLOWANCE_CAP`]. A stop sequence is a handful of waits (about
 /// 0.3 s in all); the per-sleep delay of a loaded host (overshoots of 10 to
 /// 15 ms) makes each of them late once and cannot use up the margin of the
 /// 1 s bound, so only a discrete stall adds to it. Shorter overshoots add
 /// nothing, so a host on which no stall is observed keeps exactly 1 s. The
 /// sum, not the worst: a shutdown is a chain of waits on several threads
 /// (story e00bda). Overshoots after the call (the restart test's monitor
-/// also runs through the second `Server::start`) add nothing (story
+/// also runs through the second `Server::start`) add nothing, and a sleep
+/// that spans the return adds only its part before it (story
 /// 326842).
 pub fn shutdown_limit(during: &Overshoots, returned: Duration) -> Duration {
     let allowance: Duration = credited(during, returned).sum();
@@ -297,9 +301,53 @@ impl MonitorWatch {
     }
 }
 
+/// The decision of [`check_shutdown`]: `Ok(None)` under [`SHUTDOWN_BOUND`],
+/// `Ok(Some(line))` when the allowance of [`shutdown_limit`] was used (the
+/// line to print), `Err(message)` over the limit. A record without a start
+/// has no clock to put `returned` on, so it is an error whatever `took` is.
+pub fn shutdown_verdict(
+    took: Duration,
+    returned: Instant,
+    during: &Overshoots,
+) -> Result<Option<String>, String> {
+    let Some(start) = during.start else {
+        return Err(format!(
+            "shutdown took {took:?}: the monitor's record has no start, so the overshoots              cannot be placed against the return"
+        ));
+    };
+    let on_clock = returned.saturating_duration_since(start);
+    let limit = shutdown_limit(during, on_clock);
+    let (n, sum, worst) = credited(during, on_clock).fold(
+        (0, Duration::ZERO, Duration::ZERO),
+        |(n, sum, worst), over| (n + 1, sum + over, worst.max(over)),
+    );
+    let credit = format!(
+        "{n} monitor overshoots of {STALL:?} or more during the call credited (the part before \
+         the return), sum {sum:?}, worst {worst:?}"
+    );
+    if took < limit {
+        if took < SHUTDOWN_BOUND {
+            return Ok(None);
+        }
+        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        return Ok(Some(format!(
+            "{test}: shutdown took {took:?} (limit {limit:?}); {credit}"
+        )));
+    }
+    let (n10, sum10) = during.count_sum(BREAKING_STALL);
+    Err(format!(
+        "shutdown took {took:?} (limit {limit:?}: {SHUTDOWN_BOUND:?} plus at most \
+         {SHUTDOWN_ALLOWANCE_CAP:?} of monitor overshoots of {STALL:?} or more, each for its \
+         part before the call returned); {credit}; {n10} overshoots of {BREAKING_STALL:?} or \
+         more, sum {sum10:?}, worst overshoot {:?}: {}",
+        during.worst,
+        during.text()
+    ))
+}
+
 /// Checks that a shutdown that took `took` and returned at `returned` kept
 /// the bound of [`shutdown_limit`] for what the monitor saw `during` the
-/// call.
+/// call ([`shutdown_verdict`]).
 ///
 /// The evidence is the 2 ms monitor only: a test thread that observes
 /// nothing of the server, so no server defect can lengthen the bound (short
@@ -309,24 +357,11 @@ impl MonitorWatch {
 /// more and passes writes one uncaptured line (and a `::warning` under
 /// GitHub Actions) with the allowance it used; the failure message also
 /// gives the overshoots of [`BREAKING_STALL`] or more, so a failure under a
-/// per-sleep delay is recognisable.
+/// per-sleep delay is recognisable. A record without a start fails.
 pub fn check_shutdown(took: Duration, returned: Instant, during: &Overshoots) {
-    let on_clock = during
-        .start
-        .map_or(Duration::MAX, |s| returned.saturating_duration_since(s));
-    let limit = shutdown_limit(during, on_clock);
-    let (n, sum, worst) = credited(during, on_clock).fold(
-        (0, Duration::ZERO, Duration::ZERO),
-        |(n, sum, worst), over| (n + 1, sum + over, worst.max(over)),
-    );
-    let credit = format!(
-        "{n} monitor overshoots of {STALL:?} or more during the call credited, sum {sum:?}, \
-         worst {worst:?}"
-    );
-    let test = std::thread::current().name().unwrap_or("?").to_owned();
-    if took < limit {
-        if took >= SHUTDOWN_BOUND {
-            let line = format!("{test}: shutdown took {took:?} (limit {limit:?}); {credit}");
+    match shutdown_verdict(took, returned, during) {
+        Ok(None) => {}
+        Ok(Some(line)) => {
             // Not captured by libtest, so it shows in a passing run.
             let _ = writeln!(std::io::stderr(), "SHUTDOWN ALLOWANCE {line}");
             if std::env::var_os("GITHUB_ACTIONS").is_some() {
@@ -336,17 +371,8 @@ pub fn check_shutdown(took: Duration, returned: Instant, during: &Overshoots) {
                 );
             }
         }
-        return;
+        Err(message) => panic!("{message}"),
     }
-    let (n10, sum10) = during.count_sum(BREAKING_STALL);
-    panic!(
-        "shutdown took {took:?} (limit {limit:?}: {SHUTDOWN_BOUND:?} plus at most \
-         {SHUTDOWN_ALLOWANCE_CAP:?} of monitor overshoots of {STALL:?} or more during the call); \
-         {credit}; {n10} overshoots of {BREAKING_STALL:?} or more, sum {sum10:?}, worst \
-         overshoot {:?}: {}",
-        during.worst,
-        during.text()
-    );
 }
 
 /// Stops the server and checks the bound of [`check_shutdown`].
@@ -435,17 +461,37 @@ pub fn driver_text(driver: Option<DriverDelays>, start_ns: u64) -> String {
     }
 }
 
+/// The tone test's counts for the `STALLS` line ([`stalls_line`]): the
+/// numbers of its gap-count assertion.
+#[derive(Debug, Clone, Copy)]
+pub struct ToneCounts {
+    /// Distinct stall events ([`stall_events`]).
+    pub events: usize,
+    /// Gaps found in the WAV.
+    pub gaps: usize,
+    /// Underruns and rebuffers counted by the server.
+    pub underruns: usize,
+}
+
 /// One line per attempt for the log of a passing run: "STALLS `name`:" and
 /// the 2 ms monitor's count of overshoots of [`BREAKING_STALL`] or more, of
 /// [`STALL`] or more and its worst; the same of the tone sender's pauses,
 /// if there is a sender; and the WAV driver's worst wake-up overshoot and
-/// longest file write. The lists of events stay in the captured output.
+/// longest file write. With the tone test's `counts` ([`ToneCounts`]) the
+/// line ends with them. The lists of events stay in the captured output.
 pub fn stalls_line(
     name: &str,
     monitor: &Overshoots,
     sender: Option<&Overshoots>,
     driver: Option<DriverDelays>,
+    counts: Option<ToneCounts>,
 ) -> String {
+    let counts = counts.map_or(String::new(), |c| {
+        format!(
+            "; {} stall events, {} gaps, {} underruns",
+            c.events, c.gaps, c.underruns
+        )
+    });
     let sender = sender.map_or(String::new(), |s| format!("; sender {}", s.summary()));
     let driver = driver.map_or("no WAV driver record".to_owned(), |d| {
         format!(
@@ -455,7 +501,7 @@ pub fn stalls_line(
         )
     });
     format!(
-        "STALLS {name}: monitor {}{sender}; {driver}",
+        "STALLS {name}: monitor {}{sender}; {driver}{counts}",
         monitor.summary()
     )
 }
@@ -467,11 +513,12 @@ pub fn print_stalls(
     monitor: &Overshoots,
     sender: Option<&Overshoots>,
     driver: Option<DriverDelays>,
+    counts: Option<ToneCounts>,
 ) {
     let _ = writeln!(
         std::io::stderr(),
         "{}",
-        stalls_line(name, monitor, sender, driver)
+        stalls_line(name, monitor, sender, driver, counts)
     );
 }
 
