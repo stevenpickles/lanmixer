@@ -905,10 +905,30 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
         .collect();
     let longest = gaps.iter().copied().max().unwrap_or(0);
     eprintln!("gaps (ms): {gaps:?}");
+    // For the `STALLS` line and the gap message (story 5286d5): where the
+    // longest gap starts, and the target and burst over the log.
+    let at = levels[first..end]
+        .split(|l| *l > LOUD)
+        .scan(0, |pos, g| {
+            let start = *pos;
+            *pos += g.len() + 1;
+            Some((10 * g.len() as u32, 10 * start as u32))
+        })
+        .find(|(len, _)| *len == longest)
+        .map_or(0, |(_, start)| start);
+    let target = log.iter().filter_map(render).fold(None, |acc, x| {
+        let (lo, hi, b) = acc.unwrap_or((x.target_ms, x.target_ms, x.burst_ms));
+        Some((lo.min(x.target_ms), hi.max(x.target_ms), b.max(x.burst_ms)))
+    });
+    let limit = tone_gap_limit(worst, pause);
     let counts = ToneCounts {
         events,
         gaps: gaps.len(),
         breaks,
+        longest: (longest, at),
+        limit,
+        target,
+        counters: (r.underrun, r.rebuffers, r.restarts),
     };
     print_stalls(name, &monitor, Some(&sent.pauses), driver, Some(counts));
     if overrun {
@@ -947,11 +967,11 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
         (sent_ms as usize).abs_diff(span_ms) <= 100,
         "the tone spans {span_ms} ms for {sent_ms} ms sent"
     );
-    let limit = tone_gap_limit(worst, pause);
     assert!(
         Duration::from_millis(longest.into()) <= limit,
         "a gap of {longest} ms (limit {limit:?}) in {gaps:?}, worst host stall {worst:?}, \
-         worst sender pause {pause:?}"
+         worst sender pause {pause:?}; {}",
+        counts.gap_text()
     );
     assert!(
         gaps.len() <= breaks + events,
@@ -1420,7 +1440,9 @@ fn on_clock_shifts_by_the_record_start() {
     assert_eq!(b.on_clock(late), b.breaking);
 }
 
-/// Story f181a5: the `STALLS tone` line ends with the tone test's counts.
+/// Story f181a5: the `STALLS tone` line ends with the tone test's counts;
+/// story 5286d5: then the longest gap, the target, the burst and the
+/// counters.
 #[test]
 fn stalls_line_carries_the_tone_counts() {
     let ms = Duration::from_millis;
@@ -1438,10 +1460,31 @@ fn stalls_line_carries_the_tone_counts() {
         events: 2,
         gaps: 3,
         breaks: 1,
+        longest: (90, 1230),
+        limit: ms(80),
+        target: Some((22.04, 43.6, 19.87)),
+        counters: (7, 0, 1),
     };
     assert_eq!(
         common::stalls_line("tone", &monitor, None, None, Some(counts)),
-        format!("{base}; 2 stall events, 3 gaps, 1 breaks")
+        format!(
+            "{base}; 2 stall events, 3 gaps, 1 breaks; longest gap 90 ms at 1230 ms (limit 80 \
+             ms); target 22.0..43.6 ms, burst 19.9 ms; underrun 7, rebuffers 0, restarts 1"
+        )
+    );
+    // Story 5286d5: no gap, and a log without a render part.
+    let none = ToneCounts {
+        gaps: 0,
+        longest: (0, 0),
+        target: None,
+        ..counts
+    };
+    assert_eq!(
+        common::stalls_line("tone", &monitor, None, None, Some(none)),
+        format!(
+            "{base}; 2 stall events, 0 gaps, 1 breaks; longest gap 0 ms (limit 80 ms); no \
+             render samples; underrun 7, rebuffers 0, restarts 1"
+        )
     );
 }
 

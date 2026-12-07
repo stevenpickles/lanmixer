@@ -170,7 +170,13 @@ pushes to `dev` and `main`:
   expected in every run (the test stalls the WAV driver on purpose); an
   `OVERRUN tone` or `OVERRUN tone_retry` line means that a host stall
   overran the slot ring and cost an attempt of the tone test (story
-  afbe54).
+  afbe54). Each tone attempt (`tone`, `tone_retry`, `inject_300`,
+  `inject_1500`) prints a `STALLS` line: the monitor's overshoots, the
+  sender's pauses, the WAV driver's worst wake and write, the stall
+  events, gaps and breaks, then the longest gap, where it starts after the
+  first loud window and the gap limit, the range of `target_ms` and the
+  largest `burst_ms` over the attempt's telemetry, and the final
+  `underrun`, `rebuffers` and `restarts` (story 5286d5).
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
   crate is a warning on a pull request into `dev` and on a push to `dev`
   (`yanked = "warn"` in `deny.toml`), so a crate yanked upstream does not turn

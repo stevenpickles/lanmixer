@@ -557,6 +557,40 @@ pub struct ToneCounts {
     /// Breaks counted by the server in the tone (`underrun`, `rebuffers`
     /// and `restarts`, without the tone's end).
     pub breaks: usize,
+    /// The longest gap and its start from the first loud window, in ms
+    /// (story 5286d5).
+    pub longest: (u32, u32),
+    /// The gap limit in force (`tone_gap_limit`).
+    pub limit: Duration,
+    /// `target_ms` (min, max) and the largest `burst_ms` of the slot's
+    /// render part over the attempt's telemetry log, if it had one.
+    pub target: Option<(f64, f64, f64)>,
+    /// The final `underrun`, `rebuffers` and `restarts`.
+    pub counters: (u64, u64, u64),
+}
+
+impl ToneCounts {
+    /// The gap, target and counter figures, for the `STALLS` line and the
+    /// gap assertion's message.
+    pub fn gap_text(&self) -> String {
+        let (len, at) = self.longest;
+        let at = if len == 0 {
+            String::new()
+        } else {
+            format!(" at {at} ms")
+        };
+        let target = self
+            .target
+            .map_or("no render samples".to_owned(), |(lo, hi, b)| {
+                format!("target {lo:.1}..{hi:.1} ms, burst {b:.1} ms")
+            });
+        let (u, rb, rs) = self.counters;
+        format!(
+            "longest gap {len} ms{at} (limit {} ms); {target}; underrun {u}, rebuffers {rb}, \
+             restarts {rs}",
+            self.limit.as_millis()
+        )
+    }
 }
 
 /// One line per attempt for the log of a passing run: "STALLS `name`:" and
@@ -574,8 +608,11 @@ pub fn stalls_line(
 ) -> String {
     let counts = counts.map_or(String::new(), |c| {
         format!(
-            "; {} stall events, {} gaps, {} breaks",
-            c.events, c.gaps, c.breaks
+            "; {} stall events, {} gaps, {} breaks; {}",
+            c.events,
+            c.gaps,
+            c.breaks,
+            c.gap_text()
         )
     });
     let sender = sender.map_or(String::new(), |s| format!("; sender {}", s.summary()));
