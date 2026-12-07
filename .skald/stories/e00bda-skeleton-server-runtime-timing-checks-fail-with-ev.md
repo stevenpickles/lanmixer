@@ -1,12 +1,12 @@
 ---
 title: "Skeleton/server_runtime timing checks fail with every core busy (tone gap, 1 s shutdown)"
-status: "review"
-rank: 10
+status: "done"
+rank: 110
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["8e80f2"]
 assignee: "claude"
 created_at: "2026-12-04T17:24:38Z"
-updated_at: "2026-12-07T05:05:09Z"
+updated_at: "2026-12-07T05:18:56Z"
 ---
 ## Requirements
 
@@ -146,7 +146,7 @@ virtual time and are only slowed.
 - [x] Negative checks, unloaded, by temporary patches that are not committed (the handoff note gives each patch and the failing message): a 1.2 s sleep in the server's stop sequence fails the shutdown check; 200 ms of silence forced into the rendered tone fails the gap length check; a gate that never opens fails with "no host stall" and is not retried
 - [x] After the change on A: 20 of 20 unloaded runs pass with no `RETRY` line from the tone test; 30 loaded runs are tabulated as in item 1, and every remaining failure of the two checks is listed with its evidence line (a failure whose stall no record shows stays a failure and is named as such)
 - [x] The test docs state the scope as in E; the 9a7ea3 sentence is untouched; `git diff dev --stat` shows only `crates/lanmixer/tests/common/mod.rs`, `crates/lanmixer/tests/server_runtime.rs`, `crates/lanmixer/tests/skeleton.rs`, `.skald/` (and `CONTRIBUTING.md` if its text had to change)
-- [ ] No threshold listed under "Out of scope" changed (`git diff dev` shows it); `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; the `skeleton` CI job passes with its test counts unchanged
+- [x] No threshold listed under "Out of scope" changed (`git diff dev` shows it); `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; the `skeleton` CI job passes with its test counts unchanged
 
 ## [fable] 2026-12-06 20:24 UTC · decision
 Gate 1 of 8e80f2 (Fable, 2026-12-06): this story stays separate from 8e80f2 (Skeleton two-client gate missed once on Windows CI) and is now blocked by it. 8e80f2 is one CI failure with a specific cause to find (a render-side stop of about a second that `monitor_stalls` did not see, then a slow recovery since c11f29); this story is a scope decision and a failure-rate measurement for two other checks under all-core saturation. The shared part is the stall signal: 8e80f2 must give the two-client tests evidence of a render-side stall that the 2 ms sleep monitor cannot see. Reuse that signal here for the tone-gap check (item 1) before designing another one; the 1 s shutdown bound (item 2) is not covered by it.
@@ -221,3 +221,24 @@ Negative checks (item 6), unloaded, temporary patches, all reverted (tree clean 
 Observation for ca92a3: an unloaded A had a 21.2 ms WAV driver file write within 90 s, i.e. the driver kind at 20 ms is near the noise of an idle host on A.
 
 Measurement scripts and logs (scratchpad, not committed): `e00bda-runs/measure.sh`, `before-loaded/`, `after-unloaded/`, `after-loaded/`, `neg-*.patch`.
+
+## [fable] 2026-12-07 05:18 UTC · decision
+Gate 2 (fresh Fable, PR #114 head 4e78213, 2026-12-07): APPROVE, no blocking findings. CI green, skeleton counts unchanged (item 9 ticked on that evidence).
+
+Checked:
+- Local runs pass, unloaded and with 6 loaded runs.
+- The diff is the three test files only.
+- The sender pause cannot excuse a server defect: `send_to` is outside the timed interval.
+- Skeleton callers of `host_stall` are unchanged, and `host_stall_evidence_is_never_the_render_callback` has no diff.
+- The remaining loaded shutdown failure (495628, zero allowance) is correctly left failing.
+- The dcf2fb doc sentence is consistent with the measurements.
+
+Item 8 note: its "9a7ea3 sentence untouched" clause was superseded by the orchestrator's authorised edit, which now cites dcf2fb.
+Item 6 note: the "gate never opens" negative check was met only with `GATE_DEADLINE` patched to 15 s, because at 90 s a 21.2 ms WAV driver write on an idle A counted as evidence.
+
+Non-blocking findings, filed as a follow-up story:
+1. The shutdown allowance (1 s + the sum of monitor overshoots ≥ 10 ms) is close to proportional on a saturated host. Loaded A showed 365–1700 overshoots of 10–15 ms per 41 s run, up to 0.83 s of allowance in a 1 s window, so a shutdown slowed to about 2–2.5 s could pass silently. With no overshoot the bound stays exactly 1 s.
+2. The gap count check is vacuous under load: thousands of stalls and pauses against 5–22 gaps.
+3. Retry evidence is nearly always present under load (sender ≥ 20 ms in 5 of 6 runs; driver in 3 of 6).
+4. The restart test's monitor also covers the re-bind.
+5. Nits.
