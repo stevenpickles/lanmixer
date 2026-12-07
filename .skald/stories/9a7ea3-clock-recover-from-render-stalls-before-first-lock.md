@@ -1,12 +1,12 @@
 ---
 title: "Clock: recover from render stalls before first lock"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 assignee: "claude"
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-07T03:57:26Z"
+updated_at: "2026-12-07T04:03:31Z"
 ---
 ## Requirements
 
@@ -123,14 +123,14 @@ each, on an unseeded session.
 
 ## Acceptance
 
-- [ ] Re-measurement on the fixed DLL (dev at or after f4e93d3): the "pre-lock render stall" run exists in `clock_sim` and a note gives, per case over seeds 1 to 20, the lock time (median, worst) and its difference from the run without a stall, the time at the acquisition clamp, Concealing entries, the end `target_ms` difference, and which of bounds (a) to (d) each case meets; the printed-only cases (frames lost, 2 s, the PR #74 pattern) are in the same note
-- [ ] The note states the outcome by the rule of step 2: "gone" (every judged run of the asserted set meets (a) to (d)) or "still there" (with the failing cases and seeds)
-- [ ] If gone: `prelock_render_stall_115ms` (default run, seed 1) and `full_prelock_render_stall` (`#[ignore]`, seeds 1 to 20, run by `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`) assert (a) to (d) and pass; SPEC §7 M1 item 5 and §5.6.3 are updated as in step 2; the story is closed with the note as evidence and no recovery rule
+- [x] Re-measurement on the fixed DLL (dev at or after f4e93d3): the "pre-lock render stall" run exists in `clock_sim` and a note gives, per case over seeds 1 to 20, the lock time (median, worst) and its difference from the run without a stall, the time at the acquisition clamp, Concealing entries, the end `target_ms` difference, and which of bounds (a) to (d) each case meets; the printed-only cases (frames lost, 2 s, the PR #74 pattern) are in the same note
+- [x] The note states the outcome by the rule of step 2: "gone" (every judged run of the asserted set meets (a) to (d)) or "still there" (with the failing cases and seeds)
+- [x] If gone: `prelock_render_stall_115ms` (default run, seed 1) and `full_prelock_render_stall` (`#[ignore]`, seeds 1 to 20, run by `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`) assert (a) to (d) and pass; SPEC §7 M1 item 5 and §5.6.3 are updated as in step 2; the story is closed with the note as evidence and no recovery rule
 - [ ] If still there: the same two tests pass with the failing bound printed, not asserted, for the named failing cases only; SPEC §7 M1 item 5 describes the run and the failure; a design note, a `--kind question` note for the human and a new story for the recovery rule (blocked on the answer) exist; no rule is implemented
-- [ ] The PR #74 pattern's numbers are copied into a note on dcf2fb
+- [x] The PR #74 pattern's numbers are copied into a note on dcf2fb
 - [ ] No regression: the `--nocapture` tables of every existing `clock_sim` release scenario are identical before and after (diff recorded in the handoff note); `report_is_deterministic` passes; the `clock-sim` and `pipeline-sim` CI jobs pass
-- [ ] `git diff dev --stat` shows only `crates/lanmixer-dsp/tests/`, `docs/SPEC.md` and `.skald/`: nothing under any `src`, nothing under `crates/lanmixer/tests`, no TH-* value changed
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+- [x] `git diff dev --stat` shows only `crates/lanmixer-dsp/tests/`, `docs/SPEC.md` and `.skald/`: nothing under any `src`, nothing under `crates/lanmixer/tests`, no TH-* value changed
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [fable] 2026-12-07 01:45 UTC · context
 From a00397's Gate 1 (Fable, 2026-12-07): blocked by a00397, which adds a render-gap rule to the render DLL (gaps of 100 ms or more). The 20 to 115 ms late wakes described here are below that bound and the mechanism here (pre-lock target ratchet, acquisition at the clamp) is separate, but re-measure the premise on the fixed DLL before designing; a00397's clock_sim render-stall generator can place the stall before the first lock. 709261 covers the same question after the first lock.
@@ -194,3 +194,19 @@ Printed-only cases:
 * **PR #74 pattern** (three 115 ms stalls at 1.0, 2.5 and 4.0 s, each 0.1 s after a 40 ms network hold, unseeded session, 48 kHz +100 ppm 480/480): first lock 20.80 to 21.49 s (median 21.07 s; 14.78 to 17.79 s later than without), `δ` at the acquisition clamp 17.33 to 17.79 s, target raised from about 26.5 ms to 63.73 ms in every seed (end target +37.08 to +37.58 ms), 3 Concealing entries and 3 underruns in every seed, no re-buffer or re-acquire. **The same three holds without the stalls** give the same numbers (lock 20.73 to 21.39 s, clamp 17.49 to 17.92 s, target 63.73 ms, 3 underruns): the PR #74 failure is the arrival side (dcf2fb), not the render stall. Numbers copied to dcf2fb.
 
 Consequence for step 2: no recovery rule, no design note, no question for the human, no new story. The set stays as a regression (`prelock_render_stall_115ms` in the default run, `full_prelock_render_stall` under `#[ignore]` in the clock-sim job); SPEC §7 M1 item 5 has the "pre-lock render-stall run" paragraph, §5.6.3 the sentence that a render stall before the first lock needs no rule of its own.
+
+## [opus-worker] 2026-12-07 04:02 UTC · handoff
+Handoff (opus-worker). Outcome by the step 2 rule: **gone** (measurement note above). No `src` change, no rule, no TH-* value.
+
+Files: `crates/lanmixer-dsp/tests/clock_sim/prelock_stall.rs` (new: cases, configs placed from the no-stall run's first Primed block, bounds (a) to (d), summary table); `main.rs` (`prelock_render_stall_115ms` default, `full_prelock_render_stall` `#[ignore]`, picked up by the clock-sim job's `--ignored`); `sim.rs` (`Config::render_stall: Option` -> `render_stalls: Vec`, per-stall state in `Timing`; `holds.rs`, `scenarios.rs`, `render_stall.rs` follow); `docs/SPEC.md` §5.6.3 (one bullet) and §7 M1 item 5 ("Pre-lock render-stall run" paragraph). Notes added on dcf2fb (PR #74 numbers, item 5) and 709261 (frames-lost backlog before the lock: lock about 58 s after first Primed for 115 ms, none in 60 s for 500 ms).
+
+Test design notes: the stall runs use the matrix cell's name so the RNG equals the no-stall run (checked: the "stall seen" harness check requires the first block at or after each stall's end to follow its predecessor by at least len - 1 ms; asserted on every run of the asserted set). Judging: all 460 asserted runs were pre-lock (judged).
+
+Results:
+* `full_prelock_render_stall` (release): ok, 0 failures; 23 asserted cases x 20 seeds all meet (a)-(d); worst lock 7.05 s, worst lock delay 1.46 s, worst end-target diff 0.042 ms, 0 Concealing/underruns.
+* Item 6 (no regression): before (dev at f4e93d3 + nothing) and after, `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture --test-threads=1`, the same without `--ignored`, and `pipeline_sim release_set_render_stall`: `diff` of the outputs (minus cargo's Finished/Running/"finished in" lines) shows only `running 5 tests` -> `running 6 tests` / `26` -> `28`, the new ignored-list line and the inserted blocks of the two new tests; 0 changed or removed table lines; pipeline_sim render-stall output identical. `report_is_deterministic` passes. Local pipeline-sim CI equivalent (all six `release_set_*`): 6 passed. CI jobs themselves not yet run (no push): item 6 left unticked until CI is green.
+* fmt --check, clippy --workspace --all-targets -D warnings, rustdoc -D warnings: clean. `cargo test --workspace --exclude lanmixer` plus `-p lanmixer --lib --bins --test config_cli --test config_examples`: 35 test binaries ok, 0 failures. Not run on purpose (instruction: e00bda's load runs; they are untouched by this diff): lanmixer `skeleton`, `server_runtime`, `render_host`.
+
+Not applicable: item 4 (the "still there" branch). Story moved to review, not done (worker rule).
+
+For triage: the doc comment of `raw_socket_session_writes_the_tone_to_the_wav` (`crates/lanmixer/tests/server_runtime.rs`, around line 472) says "a late WAV driver or sender moves the buffer target, and the clock loop then spends tens of seconds at its clamp (story 9a7ea3)". By this measurement a late WAV driver (catch-up render stall) before the lock does not move the target and costs at most about 1 s at the clamp; the sender side does (dcf2fb, holds alone reproduce PR #74). The sentence should cite dcf2fb and drop "WAV driver"; not edited here (e00bda owns the file).
