@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #110 Gate 2 nits (assert the stop delay, settle deadline after a00397)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T03:04:54Z"
-updated_at: "2026-12-07T07:12:31Z"
+updated_at: "2026-12-07T07:37:42Z"
 ---
 ## Requirements
 
@@ -33,12 +33,12 @@ Runs on A are timing runs: they must not overlap with a load batch (clock-sim, p
 
 ## Acceptance
 
-- [ ] `stop_miss` exists and the test panics with its message when the stop took `STOP_WITHIN` (400 ms) or more, before the WAV is read. `TAIL_GAP` (0.5 s) is the constant used to cut the tail, and a `const` assertion keeps `STOP_WITHIN` below it.
-- [ ] `stop_delay_keeps_the_tail_in_the_settled_window` passes: 0, 130 and 399 ms give no miss; 400 ms, 500 ms and 2 s give a message that contains the delay and the limit.
-- [ ] On A, release, with no load batch or other timing run on A: `cargo test --release -p lanmixer --test skeleton -- --exact client_rate_change_keeps_the_session --test-threads=1 --nocapture` passes 5 times in a row. The handoff note lists, per run, the settle wait (`settled window after ...`) and the stop delay (`stopped ... after the last sample`). Every wait is 12.5 s or less and every stop delay is under 200 ms; otherwise the worker stops and writes a blocker note with the lines instead of changing a limit.
-- [ ] `SETTLE_DEADLINE` is still 25 s and its doc comment gives the measured waits (4 to 10 s) and the margin.
-- [ ] `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`: the first skeleton step expects one more test than before (13 from 12), and the comments say so.
-- [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass. The diff touches only `crates/lanmixer/tests/skeleton.rs`, the two workflow files and `.skald/`.
+- [x] `stop_miss` exists and the test panics with its message when the stop took `STOP_WITHIN` (400 ms) or more, before the WAV is read. `TAIL_GAP` (0.5 s) is the constant used to cut the tail, and a `const` assertion keeps `STOP_WITHIN` below it.
+- [x] `stop_delay_keeps_the_tail_in_the_settled_window` passes: 0, 130 and 399 ms give no miss; 400 ms, 500 ms and 2 s give a message that contains the delay and the limit.
+- [x] On A, release, with no load batch or other timing run on A: `cargo test --release -p lanmixer --test skeleton -- --exact client_rate_change_keeps_the_session --test-threads=1 --nocapture` passes 5 times in a row. The handoff note lists, per run, the settle wait (`settled window after ...`) and the stop delay (`stopped ... after the last sample`). Every wait is 12.5 s or less and every stop delay is under 200 ms; otherwise the worker stops and writes a blocker note with the lines instead of changing a limit.
+- [x] `SETTLE_DEADLINE` is still 25 s and its doc comment gives the measured waits (4 to 10 s) and the margin.
+- [x] `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`: the first skeleton step expects one more test than before (13 from 12), and the comments say so.
+- [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass. The diff touches only `crates/lanmixer/tests/skeleton.rs`, the two workflow files and `.skald/`.
 - [ ] CI is green on the PR, with the skeleton job green on Windows and Ubuntu; the settle wait and the stop delay from both skeleton logs are recorded in a note (for the orchestrator, after the PR is open).
 
 ## [fable] 2026-12-07 07:08 UTC · decision
@@ -65,3 +65,15 @@ Decisions:
 4. **Item 3 (cover the live closure) is dropped**, with the reason in the body.
 5. **Workflow counts.** A new plain `#[test]` in `skeleton.rs` raises the `12 passed` of the first skeleton step in both workflows; this was missing from the story.
 6. **Sequencing.** The story filed from 9d75c4 for the retry gate's unit test also adds a test to `skeleton.rs` and changes the same count lines; it is blocked by this story so that the two do not collide. 9d75c4 itself is now in `crates/lanmixer-dsp` and SPEC only.
+
+## [sonnet-worker] 2026-12-07 07:37 UTC · handoff
+Files: crates/lanmixer/tests/skeleton.rs (TAIL_GAP, STOP_WITHIN + const assert, stop_miss, panic before read_wav, SETTLE_DEADLINE doc comment with measured range), .github/workflows/ci.yml and macos-nightly.yml (12 -> 13 passed, twelve -> thirteen). Test added: stop_delay_keeps_the_tail_in_the_settled_window (passes). fmt --check, clippy -D warnings, cargo test --workspace, cargo doc -D warnings all green. Commit 1e9bf3a (coordinator fixed a lost line continuation in the stop_miss message).
+
+Acceptance 3, A idle, release, 5 runs of client_rate_change_keeps_the_session, all passed (run via cargo test --release ... client_rate_change_keeps_the_session --nocapture, one test selected):
+1. wait 4.0 s, stop 31.1 ms
+2. wait 4.0 s, stop 31.9 ms
+3. wait 4.0 s, stop 33.2 ms
+4. wait 5.0 s, stop 36.0 ms
+5. wait 4.0 s, stop 24.3 ms
+Waits 4.0-5.0 s (limit 12.5), stops 24-36 ms (limit 200). No load on A during the runs.
+Unmet: acceptance 7 (CI on the PR), for the orchestrator after the PR is open.
