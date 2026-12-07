@@ -72,7 +72,7 @@ use lanmixer_audio::{AudioCapture, AudioError, monotonic_ns};
 use lanmixer_protocol::control::{ClientHello, Os, PROTOCOL_VERSION};
 
 use crate::config::{CaptureMode, ClientConfig, Config, Network, ServerAddr};
-use crate::server::runtime::ReopenLog;
+use crate::reopen_log::ReopenLog;
 
 use session::{SessionConfig, run_session_thread};
 use supervisor::{
@@ -387,7 +387,7 @@ impl Client {
                 client_uuid,
             }),
             Err(e) => {
-                let _ = supervisor.stop();
+                supervisor.stop();
                 Err(e)
             }
         }
@@ -464,7 +464,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The capture backend's stop error; the client is stopped anyway.
+    /// The capture backend's stop error of a client started with
+    /// [`Client::start`]; the client is stopped anyway. A supervised client
+    /// always returns `Ok(())`: the capture thread only logs a capture
+    /// error at the stop.
     pub fn stop(mut self) -> Result<(), AudioError> {
         self.shutdown()
     }
@@ -472,7 +475,10 @@ impl Client {
     fn shutdown(&mut self) -> Result<(), AudioError> {
         let captured = match self.capture.take() {
             Some(CaptureOwner::Owned(mut c)) => c.stop(),
-            Some(CaptureOwner::Supervised(s)) => s.stop(),
+            Some(CaptureOwner::Supervised(s)) => {
+                s.stop();
+                Ok(())
+            }
             None => Ok(()),
         };
         self.stop.store(true, Ordering::Release);

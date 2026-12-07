@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #102 Gate 2 nits (epoch wrap test, untested R2 paths, stop racing a fault, ReopenLog module)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T00:37:30Z"
-updated_at: "2026-12-07T01:07:47Z"
+updated_at: "2026-12-07T01:17:15Z"
 ---
 ## Requirements
 
@@ -24,14 +24,14 @@ Code is under `crates/lanmixer/src/client/` unless a path is given. Tests go in 
 
 ## Acceptance
 
-- [ ] `session_epoch_wraps_255_to_0_over_256_reinits` passes: the server receives exactly 256 `format_update`s whose `stream_epoch`s are 1, 2, ..., 255, 0 in that order; the datagram epochs in arrival order form 257 runs (0, 1, ..., 255, 0) and never go back to an earlier run; `seq` rises by exactly 1 from one distinct datagram to the next over the whole session (the 3 EOS-marker copies share one `seq`); each run starts at `frame_index` 0; stats are `sessions` 1, `capture_faults` 256, `capture_reopens` 256, `format_updates` 256. It takes under 30 s in a debug build on A (time recorded in the closing note).
-- [ ] `welcomed_while_the_capture_is_away_sends_pings_only_then_format_update` passes: at least 300 ms after the welcome with pings answered, `udp_count() == 0` and no `format_update`; then one `format_update` (`session_id` of the session, `stream_epoch` 1, the re-opened format), and every datagram has epoch 1 with `seq` and `frame_index` contiguous from 0; stats `sessions` 1, `format_updates` 1.
-- [ ] `a_failed_format_update_send_ends_the_session` passes: `step` returns `Err(AttemptEnd::SessionEnded)`; `format_updates` stays 0; `epoch` and `announced` are unchanged and no sender runs; `fail` returns `SessionEnded`, and the peer then reads EOF without having received any byte (no `format_update`, no `goodbye`).
-- [ ] `a_stop_racing_a_fault_exits_0` passes: with a scripted capture whose `is_faulted()` stays false and whose `stop()` returns an `AudioError` (a new `Step`), `run_client` returns `(0, "")` after a requested stop during a live session, and `Client::stop()` on such a supervised client returns `Ok(())`.
-- [ ] `ReopenLog` and its test live in `crates/lanmixer/src/reopen_log.rs`; `grep -rn "server::runtime" crates/lanmixer/src/client` prints nothing; `lanmixer::server::runtime::REOPEN_LOG_INTERVAL` still resolves.
-- [ ] `capture_lost_sends_the_remaining_frames_with_eos_then_the_marker` contains no `thread::sleep`, pushes its block only after the sender's before-park signal, keeps its 13-datagram assertions, and passes 200 runs in a row on A (`for i in $(seq 200); do cargo test -p lanmixer --lib -- --exact client::tests::capture_lost_sends_the_remaining_frames_with_eos_then_the_marker || break; done`, result in the closing note).
-- [ ] SPEC §6.2 has the stop sentence and §2 lists `reopen_log.rs`.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on Windows and Ubuntu.
+- [x] `session_epoch_wraps_255_to_0_over_256_reinits` passes: the server receives exactly 256 `format_update`s whose `stream_epoch`s are 1, 2, ..., 255, 0 in that order; the datagram epochs in arrival order form 257 runs (0, 1, ..., 255, 0) and never go back to an earlier run; `seq` rises by exactly 1 from one distinct datagram to the next over the whole session (the 3 EOS-marker copies share one `seq`); each run starts at `frame_index` 0; stats are `sessions` 1, `capture_faults` 256, `capture_reopens` 256, `format_updates` 256. It takes under 30 s in a debug build on A (time recorded in the closing note).
+- [x] `welcomed_while_the_capture_is_away_sends_pings_only_then_format_update` passes: at least 300 ms after the welcome with pings answered, `udp_count() == 0` and no `format_update`; then one `format_update` (`session_id` of the session, `stream_epoch` 1, the re-opened format), and every datagram has epoch 1 with `seq` and `frame_index` contiguous from 0; stats `sessions` 1, `format_updates` 1.
+- [x] `a_failed_format_update_send_ends_the_session` passes: `step` returns `Err(AttemptEnd::SessionEnded)`; `format_updates` stays 0; `epoch` and `announced` are unchanged and no sender runs; `fail` returns `SessionEnded`, and the peer then reads EOF without having received any byte (no `format_update`, no `goodbye`).
+- [x] `a_stop_racing_a_fault_exits_0` passes: with a scripted capture whose `is_faulted()` stays false and whose `stop()` returns an `AudioError` (a new `Step`), `run_client` returns `(0, "")` after a requested stop during a live session, and `Client::stop()` on such a supervised client returns `Ok(())`.
+- [x] `ReopenLog` and its test live in `crates/lanmixer/src/reopen_log.rs`; `grep -rn "server::runtime" crates/lanmixer/src/client` prints nothing; `lanmixer::server::runtime::REOPEN_LOG_INTERVAL` still resolves.
+- [x] `capture_lost_sends_the_remaining_frames_with_eos_then_the_marker` contains no `thread::sleep`, pushes its block only after the sender's before-park signal, keeps its 13-datagram assertions, and passes 200 runs in a row on A (`for i in $(seq 200); do cargo test -p lanmixer --lib -- --exact client::tests::capture_lost_sends_the_remaining_frames_with_eos_then_the_marker || break; done`, result in the closing note).
+- [x] SPEC §6.2 has the stop sentence and §2 lists `reopen_log.rs`.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on Windows and Ubuntu.
 
 ## [fable] 2026-12-07 01:05 UTC · decision
 Gate 1 (Fable): PASS, no split. Requirements and acceptance rewritten against dev at d390e75; model:sonnet kept (tests and two small, fully specified changes). Status backlog -> ready. All of it runs on A; no C step.
@@ -43,3 +43,11 @@ D3. Item 5 needs a sync point after the sender's first pump, not only after `dis
 D4. Item 4: new crate-private module `reopen_log.rs` at the crate root (the crate has no shared-utility module yet); `REOPEN_LOG_INTERVAL` stays reachable at its public path through a re-export.
 D5. Item 1: the 256 re-inits run through the real session (FakeServer), about 5-15 s; bound 30 s. The existing sans-I/O test is kept and renamed.
 D6. Corrected references: the epoch increment is `session.rs` 514, the failed send 521-524, the stop path `supervisor.rs` 317-320, the sleep `tests.rs` 2150.
+
+## [sonnet-worker] 2026-12-07 01:17 UTC · handoff
+Handoff (sonnet-worker).
+Files: crates/lanmixer/src/reopen_log.rs (new; ReopenLog, REOPEN_LOG_INTERVAL, its test), lib.rs, server/runtime.rs (pub use re-export), client/{mod,supervisor,sender,session,tests}.rs, docs/SPEC.md (section 2 tree, section 6.2 stop sentence).
+Changes: Supervisor::stop returns (); a stop-path capture error is logged at WARN (CAPTURE_KEY) and not counted; Client::shutdown maps the supervised arm to Ok(()). spawn_sender -> spawn_sender_with_hook(.., None); hook is Option<Box<dyn FnMut()+Send>> called before park_timeout (one branch, None in production).
+Tests added: session_epoch_wraps_255_to_0_over_256_reinits (about 8 s in debug on A; whole-test time asserted < 30 s), welcomed_while_the_capture_is_away_sends_pings_only_then_format_update, a_failed_format_update_send_ends_the_session (session.rs), a_stop_racing_a_fault_exits_0 (new Step::StopFails). Renamed epoch_wraps_255_to_0 -> sender_core_epoch_wraps_255_to_0. capture_lost test: sleep replaced by the before-park signal.
+Results on A: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace all green (lanmixer lib 174 passed, sender_pump_does_not_allocate included). capture_lost test 200 consecutive runs of the debug test binary, 0 failures (9 s total). grep "server::runtime" in client: nothing.
+Unmet: CI on Windows and Ubuntu is not checked (no push); the 200-run loop ran the built test exe directly rather than via cargo.

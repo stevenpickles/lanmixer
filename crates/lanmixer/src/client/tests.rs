@@ -1387,6 +1387,9 @@ enum Step {
     OsError,
     /// A capture whose `start` fails.
     StartFails,
+    /// A capture that never reports a fault but whose `stop` fails (a
+    /// fault that raced a requested stop).
+    StopFails,
 }
 
 /// A scripted opener: the steps in order (the last one repeats), the time
@@ -1424,9 +1427,10 @@ impl Script {
                 *steps.front().expect("a step")
             }
         };
-        let (rate, ch, block, fail_start) = match step {
-            Step::Open(r, c, b) => (r, c, b, false),
-            Step::StartFails => (FS, CH, 480, true),
+        let (rate, ch, block, fail_start, fail_stop) = match step {
+            Step::Open(r, c, b) => (r, c, b, false, false),
+            Step::StartFails => (FS, CH, 480, true, false),
+            Step::StopFails => (FS, CH, 480, false, true),
             Step::Unsupported => {
                 return Err(AudioError::UnsupportedFormat(
                     "mix format: 16-bit PCM, 48000 Hz, 2 channels".to_owned(),
@@ -1460,6 +1464,7 @@ impl Script {
             index,
             faults: Arc::clone(&self.faults),
             fail_start,
+            fail_stop,
         }))
     }
 
@@ -1481,6 +1486,7 @@ struct ScriptCapture {
     index: usize,
     faults: Arc<AtomicUsize>,
     fail_start: bool,
+    fail_stop: bool,
 }
 
 impl DeviceInfo for ScriptCapture {
@@ -1515,7 +1521,7 @@ impl AudioCapture for ScriptCapture {
     }
     fn stop(&mut self) -> Result<(), AudioError> {
         self.inner.stop()?;
-        if self.is_faulted() {
+        if self.is_faulted() || self.fail_stop {
             return Err(AudioError::Os {
                 call: "IAudioCaptureClient::GetNextPacketSize",
                 code: 0x8889_0004_u32 as i32,
@@ -1782,7 +1788,7 @@ fn reinit_to_mono_changes_channels() {
 /// 256 re-inits on the sender core: the epoch wraps to 0 and seq stays
 /// continuous across every epoch (sans I/O).
 #[test]
-fn epoch_wraps_255_to_0() {
+fn sender_core_epoch_wraps_255_to_0() {
     let (mut p, mut c, stats) = ring();
     let mut sink = VecSink::default();
     let mut epoch = 0u8;
@@ -2118,6 +2124,238 @@ fn start_failure_during_a_reinit_is_retried() {
     let _ = server_side.join();
 }
 
+/// Answers pings and collects every other message until `done` holds
+/// (checked every 5 ms) or `limit` passes.
+fn serve_until(
+    conn: &mut FakeConn,
+    limit: Duration,
+    what: &str,
+    mut done: impl FnMut(&[ControlMessage]) -> bool,
+) -> Vec<ControlMessage> {
+    let t0 = Instant::now();
+    let mut other = Vec::new();
+    while !done(&other) {
+        assert!(t0.elapsed() < limit, "{what}: not within {limit:?}");
+        match conn.recv(Duration::from_millis(5)) {
+            Got::Msg(ControlMessage::Ping(p)) => conn.send(&ControlMessage::Pong(Pong {
+                seq: p.seq,
+                client_monotonic_us: p.client_monotonic_us,
+            })),
+            Got::Msg(m) => other.push(m),
+            Got::Timeout => {}
+            closed @ (Got::Eof | Got::Err(_)) => panic!("{what}: connection ended: {closed:?}"),
+        }
+    }
+    other
+}
+
+/// The session's own epoch counter, driven through 256 real re-inits:
+/// the `format_update`s carry 1, 2, ..., 255, 0, the datagram epochs
+/// follow, and `seq` stays continuous across all of them.
+#[test]
+fn session_epoch_wraps_255_to_0_over_256_reinits() {
+    let t0 = Instant::now();
+    let server = FakeServer::new();
+    // 1 ms blocks so a datagram follows a re-open quickly.
+    let script = Script::new(&[Step::Open(FS, CH, 48)]);
+    let timing = RetryTiming {
+        poll: Duration::from_millis(3),
+        first_retry: Duration::from_millis(100),
+        retry: Duration::from_millis(100),
+    };
+    let client = start_supervised(&server, &script, timing);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let last_epoch = || {
+        server
+            .datagrams
+            .lock()
+            .expect("lock")
+            .last()
+            .map(|d| decode(d).expect("valid").0.stream_epoch)
+    };
+    let mut updates: Vec<FormatUpdate> = Vec::new();
+    for k in 0..=256usize {
+        let want = (k % 256) as u8;
+        // A datagram of epoch k has arrived (k format_updates before it).
+        let mut got = Vec::new();
+        let limit = Duration::from_secs(5);
+        serve_until(&mut conn, limit, &format!("epoch {k}"), |other| {
+            got.extend(other.iter().cloned());
+            updates.len() + got.len() >= k && last_epoch() == Some(want)
+        });
+        for m in got {
+            match m {
+                ControlMessage::FormatUpdate(f) => updates.push(f),
+                m => panic!("unexpected {m:?}"),
+            }
+        }
+        assert_eq!(updates.len(), k, "format_updates before epoch {k}");
+        if k < 256 {
+            script.fault();
+            // The next format_update arrives before any datagram of k+1.
+            let next = serve_until(&mut conn, limit, "format_update", |other| !other.is_empty());
+            for m in next {
+                match m {
+                    ControlMessage::FormatUpdate(f) => updates.push(f),
+                    m => panic!("unexpected {m:?}"),
+                }
+            }
+        }
+    }
+    let epochs: Vec<u8> = updates.iter().map(|f| f.stream_epoch).collect();
+    let expect: Vec<u8> = (1..=256u32).map(|e| (e % 256) as u8).collect();
+    assert_eq!(epochs, expect, "format_update epochs 1..=255 then 0");
+    assert!(updates.iter().all(|f| f.session_id == server.session_id));
+    let s = client.stats();
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    let _ = server_side.join();
+    let all = decoded(&server);
+    // Runs of equal epoch, in arrival order: 257 of them, never going back.
+    let mut runs: Vec<&[(Header, Vec<u8>)]> = Vec::new();
+    let mut from = 0;
+    for i in 1..=all.len() {
+        if i == all.len() || all[i].0.stream_epoch != all[from].0.stream_epoch {
+            runs.push(&all[from..i]);
+            from = i;
+        }
+    }
+    let run_epochs: Vec<u8> = runs.iter().map(|r| r[0].0.stream_epoch).collect();
+    let expect: Vec<u8> = (0..=256u32).map(|e| (e % 256) as u8).collect();
+    assert_eq!(run_epochs, expect, "257 runs: 0, 1, ..., 255, 0");
+    // seq: +1 per distinct datagram over the whole session (the marker's
+    // copies share one); every run starts at frame_index 0.
+    let mut prev: Option<u32> = None;
+    for run in &runs {
+        assert_eq!(run[0].0.frame_index, 0, "a run starts at frame_index 0");
+        for (h, _) in run.iter() {
+            match prev {
+                None => assert_eq!(h.seq, 0, "the first seq"),
+                Some(p) if h.seq == p => {
+                    assert_eq!(
+                        h.flags, FLAG_END_OF_STREAM,
+                        "only marker copies repeat a seq"
+                    );
+                }
+                Some(p) => assert_eq!(h.seq, p + 1, "seq +1"),
+            }
+            prev = Some(h.seq);
+        }
+    }
+    eprintln!("{s:?}; {} datagrams; took {:?}", all.len(), t0.elapsed());
+    assert_eq!(
+        (
+            s.sessions,
+            s.capture_faults,
+            s.capture_reopens,
+            s.format_updates
+        ),
+        (1, 256, 256, 256)
+    );
+    assert!(t0.elapsed() < Duration::from_secs(30), "{:?}", t0.elapsed());
+}
+
+/// The welcome comes while the capture is away (a fault after the hello,
+/// re-opens failing): the session sends pings only, then announces the
+/// re-opened capture with one `format_update` at epoch 1.
+#[test]
+fn welcomed_while_the_capture_is_away_sends_pings_only_then_format_update() {
+    let server = FakeServer::new();
+    let script = Script::new(&[
+        Step::Open(FS, CH, 480),
+        Step::OsError,
+        Step::Open(44_100, 2, 441),
+    ]);
+    // The failed re-open at once, the next one 900 ms later.
+    let timing = RetryTiming {
+        first_retry: Duration::from_millis(900),
+        ..FAST
+    };
+    let client = start_supervised(&server, &script, timing);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    script.fault();
+    wait_until(Duration::from_secs(3), "the failed re-open", || {
+        let s = client.stats();
+        s.capture_faults == 1 && s.capture_open_failures == 1
+    });
+    conn.welcome(server.udp_port(), 200);
+    let welcomed = Instant::now();
+    let (pings, other) = conn.serve_collect(Duration::from_millis(400), &server);
+    assert!(other.is_empty(), "pings only, no format_update: {other:?}");
+    assert!(!pings.is_empty(), "pings are answered");
+    assert_eq!(
+        server.udp_count(),
+        0,
+        "no datagram while the capture is away"
+    );
+    assert!(
+        script.calls()[2..].is_empty(),
+        "the re-open is still to come at {:?}",
+        welcomed.elapsed()
+    );
+    let (_, other) = conn.serve_collect(Duration::from_millis(1200), &server);
+    assert!(
+        matches!(
+            &other[..],
+            [(ControlMessage::FormatUpdate(f), 0)]
+                if f.session_id == server.session_id
+                    && f.stream_epoch == 1
+                    && (f.sample_rate, f.channels) == (44_100, 2)
+        ),
+        "exactly one format_update, before any datagram: {other:?}"
+    );
+    let hs: Vec<Header> = decoded(&server).iter().map(|(h, _)| *h).collect();
+    assert!(hs.len() > 100, "{} datagrams", hs.len());
+    assert!(hs.iter().all(|h| h.stream_epoch == 1));
+    assert_contiguous(&hs, 0, 0);
+    let s = client.stats();
+    assert_eq!((s.sessions, s.format_updates), (1, 1));
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    let _ = server_side.join();
+}
+
+/// A capture error at a requested stop (a fault that raced the request)
+/// is not an error: the supervised client's stop is `Ok`, and the role
+/// exits 0 with nothing on stderr.
+#[test]
+fn a_stop_racing_a_fault_exits_0() {
+    let server = FakeServer::new();
+    let script = Script::new(&[Step::StopFails]);
+    // Library: `Client::stop` on a supervised client.
+    let client = start_supervised(&server, &script, FAST);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let _ = conn.serve_collect(Duration::from_millis(200), &server);
+    assert!(server.udp_count() > 50, "a live session");
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client
+        .stop()
+        .expect("a stop racing a fault is not an error");
+    let _ = server_side.join();
+    // Role: `run_client` returns (0, "").
+    let stop = Arc::new(AtomicBool::new(false));
+    let role = run_client_thread(
+        client_params(&server, 100),
+        script.opener(),
+        Arc::clone(&stop),
+        FAST,
+    );
+    let mut conn = server.accept(Duration::from_secs(5)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let _ = conn.serve_collect(Duration::from_millis(200), &server);
+    stop.store(true, Ordering::Release);
+    let end = conn.serve_pings(Duration::from_secs(3)).1;
+    assert_eq!(expect_goodbye(end).reason, GoodbyeReason::Shutdown);
+    drop(conn);
+    assert_eq!(role.join().expect("role"), (0, String::new()));
+}
+
 /// The capture-lost ending on the sender thread with frames left in the
 /// ring (deterministic: the sender is never woken by the capture, its
 /// safety park is 60 s). In the localhost tests above the sender has
@@ -2135,7 +2373,10 @@ fn capture_lost_sends_the_remaining_frames_with_eos_then_the_marker() {
     }
     let (mut p, c, stats) = ring();
     let sink = Shared::default();
-    let sender = super::sender::spawn_sender(
+    // The sender signals just before it parks: it has then discarded
+    // (nothing) and made its first, empty pump.
+    let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+    let sender = super::sender::spawn_sender_with_hook(
         StreamParams {
             stream_epoch: 4,
             first_seq: 100,
@@ -2145,10 +2386,14 @@ fn capture_lost_sends_the_remaining_frames_with_eos_then_the_marker() {
         Box::new(sink.clone()),
         Arc::clone(&stats),
         Duration::from_secs(60),
+        Some(Box::new(move || {
+            let _ = parked_tx.send(());
+        })),
     )
     .expect("spawn");
-    // Let the sender discard (nothing) and park.
-    thread::sleep(Duration::from_millis(50));
+    parked_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the sender parks");
     p.push_block(&block(0, 480));
     let (_, next_seq) = sender.finish(super::sender::SenderMode::CaptureLost);
     let datagrams = sink.0.lock().expect("lock").clone();
