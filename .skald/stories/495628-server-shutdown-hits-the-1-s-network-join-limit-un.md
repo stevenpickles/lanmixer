@@ -1,12 +1,12 @@
 ---
 title: "Server shutdown takes over 1 s under all-core load with no stall seen: find the slow phase"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["d2a788", "f181a5"]
 assignee: "agent"
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T10:12:05Z"
+updated_at: "2026-12-07T14:00:11Z"
 ---
 ## Requirements
 
@@ -167,19 +167,19 @@ of none in the 150 runs of batch 1 alone is under 1 %).
 
 ## Acceptance
 
-- [ ] A shutdown phase record exists (control join, network stop with joined or left behind, wake join, device stop, render host shutdown, total; for the network stop also passes before and after, wake send failures, and whether `net::run` had returned) and a test can read it after `ServerHandle::shutdown`; `shutdown`'s signature is unchanged; the `server stopped` line carries the phase times
-- [ ] The network thread's part is one atomic store after `net::run` returns; the no-alloc tests of `runtime/net.rs` and `cargo test -p lanmixer --lib` pass
-- [ ] Unit test `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` (`runtime.rs`) also asserts the record: network stop at least `JOIN_LIMIT`, left behind, `net::run` not returned, passes unchanged
-- [ ] A test of a normal stop (`server_runtime.rs`, name of the worker's choice) asserts the record of a clean shutdown: joined, `net::run` returned, every phase present and their sum within the total
-- [ ] `check_shutdown`'s failure message and the `SHUTDOWN ALLOWANCE` line give the phases; a passing shutdown of 500 ms or more writes one uncaptured `SHUTDOWN SLOW <test>:` line; `shutdown_limit` and `shutdown_limit_needs_a_stall` are unchanged
-- [ ] Instrument check (temporary patch, not committed): a 1.2 s sleep before the WAV finalize fails `binds_only_bind_ip_and_reports_addresses` on idle A with a message that names the device stop phase; the message is in a note
-- [ ] Loaded A, 150 whole-binary runs and 500 three-test runs: a note gives per batch the number of runs, failures by test, every `check_shutdown` failure and every `SHUTDOWN SLOW` line with its phase record, and says "reproduced" or "not reproduced" by the definition above
-- [ ] If reproduced: a `--kind decision` note names the slow phase for each occurrence, classifies it (server-controlled wait, or one OS call) with the evidence, and says what was done: a fix with a named regression test, or a filed story id. If fixed: batch 1 again (150 runs) and the batch that reproduced show no shutdown of 1 s or more without credited overshoot, and the numbers are in the note
+- [x] A shutdown phase record exists (control join, network stop with joined or left behind, wake join, device stop, render host shutdown, total; for the network stop also passes before and after, wake send failures, and whether `net::run` had returned) and a test can read it after `ServerHandle::shutdown`; `shutdown`'s signature is unchanged; the `server stopped` line carries the phase times
+- [x] The network thread's part is one atomic store after `net::run` returns; the no-alloc tests of `runtime/net.rs` and `cargo test -p lanmixer --lib` pass
+- [x] Unit test `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` (`runtime.rs`) also asserts the record: network stop at least `JOIN_LIMIT`, left behind, `net::run` not returned, passes unchanged
+- [x] A test of a normal stop (`server_runtime.rs`, name of the worker's choice) asserts the record of a clean shutdown: joined, `net::run` returned, every phase present and their sum within the total
+- [x] `check_shutdown`'s failure message and the `SHUTDOWN ALLOWANCE` line give the phases; a passing shutdown of 500 ms or more writes one uncaptured `SHUTDOWN SLOW <test>:` line; `shutdown_limit` and `shutdown_limit_needs_a_stall` are unchanged
+- [x] Instrument check (temporary patch, not committed): a 1.2 s sleep before the WAV finalize fails `binds_only_bind_ip_and_reports_addresses` on idle A with a message that names the device stop phase; the message is in a note
+- [x] Loaded A, 150 whole-binary runs and 500 three-test runs: a note gives per batch the number of runs, failures by test, every `check_shutdown` failure and every `SHUTDOWN SLOW` line with its phase record, and says "reproduced" or "not reproduced" by the definition above
+- [x] If reproduced: a `--kind decision` note names the slow phase for each occurrence, classifies it (server-controlled wait, or one OS call) with the evidence, and says what was done: a fix with a named regression test, or a filed story id. If fixed: batch 1 again (150 runs) and the batch that reproduced show no shutdown of 1 s or more without credited overshoot, and the numbers are in the note
 - [ ] If not reproduced: the note says so with the two tables and the slowest phase seen per phase; no bound, constant or SPEC text changed
-- [ ] Idle A, 10 whole-binary runs pass; any `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` line in them is listed
-- [ ] Other failures in the loaded batches are listed with test, message and records (d2a788 named where it matches) and not fixed here
-- [ ] `git diff origin/dev --stat` shows only `crates/lanmixer/src/server/runtime.rs`, `runtime/net.rs`, `crates/lanmixer/tests/`, `.skald/`, plus the files of a fix within the limits of C and `docs/SPEC.md` only under D; `JOIN_LIMIT`, `SHUTDOWN_WAIT`, `CLOSE_DEADLINE`, `WAKE_INTERVAL`, `SHUTDOWN_BOUND` and `SHUTDOWN_ALLOWANCE_CAP` are unchanged
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
+- [x] Idle A, 10 whole-binary runs pass; any `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` line in them is listed
+- [x] Other failures in the loaded batches are listed with test, message and records (d2a788 named where it matches) and not fixed here
+- [x] `git diff origin/dev --stat` shows only `crates/lanmixer/src/server/runtime.rs`, `runtime/net.rs`, `crates/lanmixer/tests/`, `.skald/`, plus the files of a fix within the limits of C and `docs/SPEC.md` only under D; `JOIN_LIMIT`, `SHUTDOWN_WAIT`, `CLOSE_DEADLINE`, `WAKE_INTERVAL`, `SHUTDOWN_BOUND` and `SHUTDOWN_ALLOWANCE_CAP` are unchanged
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
 - [ ] After the PR's CI run (orchestrator): CI green; any `SHUTDOWN SLOW` line of the Windows and Ubuntu jobs is copied to a note with its phases
 
 ## [fable] 2026-12-07 07:08 UTC · decision
@@ -227,3 +227,64 @@ Reading of the two CI occurrences (before any run): in both Ubuntu logs (runs 47
 
 ## [opus-worker] 2026-12-07 10:12 UTC
 Idle reproduction on A (before the loaded batches; A was quiet at the start, 8 % CPU and no cargo or test process, but other workers may have built during the loop, so read it as "mostly idle"): 40 runs of `cargo test --locked -p lanmixer --test server_runtime -- raw_socket_session_writes_the_tone_to_the_wav --exact` at 3924a6c, with a temporary uncommitted patch that printed the time of the WAV finalize's `file.sync_all()` (`lanmixer-audio` `mock/wav.rs` `patch_sizes`). Result: 40 pass, 0 fail, no `SHUTDOWN SLOW` (>= 500 ms) or `SHUTDOWN ALLOWANCE` line. `sync_all` of the 5.4 MB WAV: 0.85 to 6.0 ms (median about 4.5 ms). So the tone-test shape does not reproduce on Windows/NTFS when idle, and fsync on A is fast; the fsync hypothesis for the Ubuntu cases (ext4 fsync waiting on other writeback right after cargo linked the binaries) is neither shown nor ruled out here. The phase record on this PR's own CI runs, and any later Ubuntu occurrence, decides it. Loaded batches 1 and 2 not started: waiting for the exclusive slot on A. Scripts: session scratchpad `495628-runs/loaded.sh` (326842's script, plus counts of `SHUTDOWN SLOW` and `IDLE` lines) and `495628-runs/tone-loop.sh`.
+
+## [opus-worker] 2026-12-07 13:56 UTC
+Runs on A (exclusive slot granted by the orchestrator), code at 7d614aa (3924a6c merged with origin/dev), debug, `--locked`. Load: 32 `bash -c 'while :; do :; done'` loops, trap-stopped. Every loaded batch showed 100 % CPU with load and 0 busy loops left afterwards. The bash process count was 8 before the first batch and 5 after the last, so nothing was left. Before each batch, no cargo, rustc or test binary was running that I had not started (`Get-Process`). Before load, CPU was 6 to 37 %, from desktop apps only. Scripts are in the session scratchpad, `495628-runs/`.
+
+| Batch | Runs | Pass | Fail | `check_shutdown` failures | `SHUTDOWN SLOW` (>= 500 ms) | `SHUTDOWN ALLOWANCE` | Verdict |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 1: loaded, whole `server_runtime` | 150 | 149 | 1 (run 27, tone test, not a shutdown) | 0 | 0 | 0 | not reproduced |
+| 2: loaded, `binds_only_bind_ip net_thread_priority oversized_datagrams_do_not_throttle` | 500 | 500 | 0 | 0 | 0 | 0 | not reproduced (slowest whole binary 0.38 s) |
+| 3a: loaded, whole binary, every record printed (temporary, uncommitted: `SHUTDOWN_SLOW` = 0) | 40 | 39 | 1 (run 15) | **5** | 0 | 0 | **reproduced** |
+| 3b: loaded, the three tests, every record printed | 100 | 100 | 0 | 0 | 0 | 0 | not reproduced (slowest 101 ms) |
+| 3c: loaded, whole binary, every record plus a split of the WAV sink's stop (temporary patch in `lanmixer-audio` `mock/engine.rs`, `mock/wav.rs`) | 60 | 60 | 0 | 0 | 0 | 0 | not reproduced |
+| 4: idle, whole binary | 10 | 10 | 0 | 0 | 0 | 0 | idle passes |
+
+**Reproduction (3a, run 15)**: five shutdowns failed at the same time. Each had 0 monitor overshoots of 20 ms or more, so none was credited:
+* `a_non_reading_ping_flooder_is_closed_and_its_slot_freed`: 1.0948 s; control join 200.2 ms; network stop 4.5 ms (joined, net::run returned, passes 78 -> 78, wakes sent 1, failures 0); wake join 11.9 ms; **device stop 868.3 ms**; render shutdown 2.8 ms; total 1.0877 s; outside 7.1 ms; monitor: 34 overshoots of 10 to 14.9 ms (the per-sleep delay), none of 20 ms.
+* `binds_only_bind_ip_and_reports_addresses`: 1.1889 s; control 57.9 ms; network 26.4 ms (joined, returned, 13 -> 13, sent 6, failures 0); wake 2.2 ms; **device stop 1.0897 s**; render 4.0 ms; total 1.1803 s; outside 8.6 ms; worst overshoot 0.53 ms.
+* `oversized_datagrams_do_not_throttle_the_loop`: 1.1986 s; control 64.1 ms; network 26.3 ms (joined, returned, 220 -> 220, sent 6, failures 0); wake 7.3 ms; **device stop 1.0836 s**; render 3.9 ms; total 1.1853 s; outside 13.3 ms; worst overshoot 0.56 ms.
+* `a_clean_shutdown_has_a_phase_record`: 1.1863 s; control 61.8 ms; network 16.0 ms (joined, returned, 43 -> 43, sent 4, failures 0); wake 6.1 ms; **device stop 1.0776 s**; render 0.3 ms; total 1.1619 s; outside 24.4 ms; worst overshoot 0.53 ms.
+* `net_thread_priority_is_reported`: 1.2165 s; control 67.9 ms; network 26.5 ms (joined, returned, 14 -> 14, sent 6, failures 0); wake 7.6 ms; **device stop 1.0841 s**; render 1.6 ms; total 1.1877 s; outside 28.7 ms; worst overshoot 0.52 ms.
+
+These are e00bda's three quick-stop tests plus two others that stop early, with the same 1.1 to 1.2 s shape as the original occurrences.
+
+**Slowest time of each phase over every printed record** (3a 754, 3b 299, 3c 1,139 passing records; the five failures are above):
+
+| Phase | 3a max | 3b max | 3c max | median (3a / 3b / 3c) |
+| :--- | ---: | ---: | ---: | :--- |
+| control join | 232.5 ms (tone) | 52.1 ms | 236.6 ms (ping flooder) | 1.8 / 6.6 / 2.7 ms |
+| network stop | 121.6 ms | 25.1 ms | 152.3 ms (joined; 30 wakes sent in the wait) | 1.6 / 1.5 / 1.5 ms |
+| wake join | 91.0 ms | 36.0 ms | 98.8 ms | 4.3 / 3.7 / 4.4 ms |
+| device stop | 193.1 ms (passing) / 1.0897 s (failing) | 49.4 ms | 74.2 ms | 10.1 / 5.6 / 10.1 ms |
+| render shutdown | 3.9 ms | 0.9 ms | 2.4 ms | 0.4 ms |
+| outside the record | 28.2 ms | 23.6 ms | 37.5 ms | 6.7 / 7.3 / 6.4 ms |
+
+No record in any batch had a network thread left behind or `net::run` not returned, and no wake send failed.
+
+**Split of the device stop (3c, 1,240 WAV sink stops, every server stop and device-loss stop)**: driver join plus lock median 4.6 ms, p99 137.8 ms, max 265.6 ms; finalize median 3.6 ms, p99 24.4 ms, max 54.8 ms; `sync_all` median 2.3 ms, max 45.7 ms. The idle tone loop gave 0.85 to 6.0 ms for `sync_all`.
+
+**IDLE lines (batch 1, for 498115)**: 150 lines (one per run). Period above 10 ms in 9 runs. In 6 of those the monitor was on time (worst overshoot at most 0.56 ms): run 11 10.98 ms, run 33 12.70, run 37 12.02, run 56 13.33, run 106 11.75, run 149 11.23. The other 3 had monitor stalls (run 12 13.58 ms with 13.4 ms overshoot, run 53 12.67 / 15.7, run 134 12.70 / 15.6). Maximum 13.58 ms, mean of the 150 periods 5.83 ms, none above 20 ms. Batch 4 (idle): 5.21 to 5.26 ms.
+
+**Idle batch 4**: 10 of 10 pass, no `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` line.
+
+**Other failures (acceptance 11)**: batch 1 run 27, `raw_socket_session_writes_the_tone_to_the_wav` at `server_runtime.rs:762`, "a sample after the tone: ingest counters IngestCounters { wrong_epoch: 0, lost: 249, late: 0, duplicate: 0, timeline_reset: 1, overrun: 249, event_overflow: 0 }, expected all 0". Same attempt: WAV driver longest render callback 615.1 ms, worst wake 27.6 ms; monitor worst overshoot 242 ms; sender worst pause 62 ms. This is a host stall, not the d2a788 shape. Not fixed here: filed as afbe54.
+
+## [opus-worker] 2026-12-07 13:56 UTC · decision
+Classification (495628 C), from the phase record:
+
+* **Loaded A, 3a run 15 (five failures): one OS call inside the device stop, not a server-controlled wait.** The time is in `RenderHost::device_lost`, which is `WavSink::stop`: 1.078 to 1.090 s in four records, and 868 ms after a 200 ms control join in the fifth. Every other phase is short, and no server-chosen wait ran out: every network thread was joined after `net::run` returned, no wake failed, and each control join stayed at or under `SHUTDOWN_WAIT` plus a tick. All five device stops ran together and ended together, so they waited on one shared thing in the process or machine. That stop is two steps: the driver-thread join and the WAV finalize (`sync_all` and close). The record of this story cannot tell them apart. A temporary split over 60 more loaded runs found a join tail up to 266 ms and finalize at or under 55 ms, but no 1 s event, so which step took the second is not shown.
+* **CI Ubuntu (2.52 s, 1.107 s; tone test alone in the binary)**: no phase record yet. 2.52 s is longer than all server-chosen waits together, so the time was outside them. The device stop is the most likely phase (the finalize's `sync_all` on ext4 right after cargo linked the binaries; see the earlier note). PR #128's CI and any later occurrence print the phases (acceptance 14).
+
+Done: no fix in this PR. The step is in `lanmixer-audio` `mock/engine.rs` / `mock/wav.rs`, outside the files C allows, and whether to drop or move the sync, or to look at the driver thread's scheduling, depends on which step it is. Filed **11a734** ("Shutdown device stop (WAV sink stop) takes 1.1 s at times: split driver join from finalize"). It carries the five records and proposes the measurement: driver join, finalize and `sync_all` recorded by the sink and printed with the phase record. Gate 1 decides. No bound, constant or SPEC text changed. The tone-test after-check failure of batch 1 is filed as afbe54.
+
+## [opus-worker] 2026-12-07 13:59 UTC · handoff
+Handoff (opus-worker), branch feature/495628/shutdown-join (draft PR #128; not pushed by me since the orchestrator's push).
+
+Files: `crates/lanmixer/src/server/runtime.rs` (`ShutdownTimings`, `ServerHandle::shutdown_with_timings`, phases timed in `Server::run` / `join_workers`, `server stopped` fields, module docs "Shutdown"); `runtime/net.rs` (`NetStop`, `NetStats::run_returned`, `Waker::wakes_sent` = the wake counter shared with 498115, `stop_threads` returns the record); `tests/common/mod.rs` (`check_shutdown` takes the record, `phases_text`, `SHUTDOWN_SLOW` = 500 ms and the `SHUTDOWN SLOW` line, `stop_server` uses the new method); `tests/server_runtime.rs` (new `a_clean_shutdown_has_a_phase_record`); `tests/skeleton.rs` (restart test passes the record). `shutdown_limit`, `shutdown_limit_needs_a_stall`, `JOIN_LIMIT`, `SHUTDOWN_WAIT`, `CLOSE_DEADLINE`, `WAKE_INTERVAL`, `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP` and SPEC are unchanged.
+
+Tests: no-wake unit test asserts the record (network stop >= JOIN_LIMIT, left behind, not returned, passes 1 -> 1, 0 wakes sent); `the_wake_timer_runs_until_the_network_thread_exits` asserts the wake count; the new clean-stop test asserts joined, returned, wakes sent >= 1, every phase above zero, sum <= total <= call.
+
+Results: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace` green on the merged tree (7d614aa). Instrument check, batches and classification are in the notes above. Batches 1 (150) and 2 (500) did not reproduce. A phase-print batch reproduced once (five shutdowns at 1.09 to 1.22 s, all in the **device stop**, the WAV sink's stop), which classifies it as one OS call inside the device stop, outside this story's file limits. Filed 11a734 (split driver join from finalize) and afbe54 (the tone test's after-tone ingest check under a 0.6 s render stall).
+
+Unmet / open: acceptance 9 does not apply (reproduced). Acceptance 14 is the orchestrator's: PR #128's CI `SHUTDOWN SLOW` lines, which should name the phase of the Ubuntu tone-test case. Note for the merge: origin/dev has moved since 7d614aa (CI, deny, SPEC, clock_sim changes); a merge before Gate 2 is needed, no conflict expected in these files.
