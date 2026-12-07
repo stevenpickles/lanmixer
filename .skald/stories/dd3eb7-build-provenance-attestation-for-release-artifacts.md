@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-07T09:50:56Z"
+updated_at: "2026-12-07T10:03:26Z"
 ---
 ## Requirements
 
@@ -84,3 +84,6 @@ Then on its dist (accept 4):
 Record run URL and exit codes in a note.
 
 Checks: cargo fmt --all --check OK; cargo clippy --workspace --all-targets --locked -D warnings OK; cargo test --workspace --locked: 22 test binaries reported "ok, 0 failed"; the last binary (`holds_no_output_gap`, a slow debug-mode sim test, with other workers' builds contending for CPU) had not finished after ~10 minutes of waiting, so the full run was not seen to complete. No Rust change in this branch. Acceptance 8 left unticked for that reason; PR CI will settle it. cargo doc not run (no Rust or doc-comment change).
+
+## [fable] 2026-12-07 10:03 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #126 head 801cbe0: APPROVE, conditional on the release dry run (acceptance 3/4, or 5 if Q1 is no). No blocking findings. Checked by reading (no actionlint or YAML parser available; the dry run will be the first real parse): permissions least-privilege (id-token and attestations write only in `attest`); the SHA pin matches the v4.2.2 tag (commit); the action with only `subject-path` makes SLSA build provenance; `if` logic for tag push v0.2.0+, attest failure, earlier failures, v0.1.* tags and workflow_dispatch; the tag-only switch comment; the verify step cannot pass vacuously (exactly one zip, both files, fails after 5 attempts, env-passed values); `\` continuations; docs claim no attestation for v0.2.0. PR CI green on all 10 checks. Findings fixed by the orchestrator: (1) CONTRIBUTING said unpublished builds are rejected by the verify command; only branch-ref dry runs are, an earlier unpublished build of the same tag passes (harmless, genuine build); (2) a dry run dispatched on a tag ref would also pass: docs and the workflow header now say to dispatch dry runs on a branch; (3) the verify loop no longer prints "retrying" and sleeps after the last attempt. For the dry run: check the attest log for any permission or `artifact-metadata` warning.

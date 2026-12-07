@@ -17,9 +17,10 @@ name: Release
 # without a verified attestation.
 #
 # workflow_dispatch is a dry run: it runs plan, ci, notices, build and attest
-# and never publishes (the release job only runs for a push). A dry run's
-# attestation names its own branch ref, so the documented verify command
-# (which requires the tag ref) rejects it. In a dry run the
+# and never publishes (the release job only runs for a push). A dry run
+# dispatched on a branch names that branch ref in its attestation, so the
+# documented verify command (which requires the tag ref) rejects it; do not
+# dispatch dry runs on a tag ref. In a dry run the
 # repository-state checks (main ancestry, Cargo version, CHANGELOG section)
 # only warn, because the dispatched ref is not a release commit.
 # A job that calls a reusable workflow (ci) cannot carry timeout-minutes; the
@@ -383,8 +384,10 @@ jobs:
                 ok=1
                 break
               fi
-              echo "Attempt $attempt for $f failed; retrying."
-              sleep 10
+              if [ "$attempt" -lt 5 ]; then
+                echo "Attempt $attempt for $f failed; retrying."
+                sleep 10
+              fi
             done
             if [ "$ok" != 1 ]; then
               echo "::error::Attestation for $f did not verify."

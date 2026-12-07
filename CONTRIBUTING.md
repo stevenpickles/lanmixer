@@ -362,8 +362,12 @@ fails part-way, a draft release may be left behind; nothing is public.
   bad tag and push a new one (a new patch version if the old one was ever
   public), after fixing what moved it.
 - A re-run that rebuilds makes a new zip with a new digest and a new
-  attestation. Attestations of unpublished builds and of dry runs exist and
-  are harmless: they name their own ref, so the verify command above rejects
-  them.
+  attestation. Attestations of dry runs exist and are harmless: a dry run
+  dispatched on a branch names that branch ref, so the verify command above
+  rejects it. Dispatch dry runs on a branch, not on a tag ref (a dry run on
+  a tag would name the tag ref and pass the command). An earlier build of
+  the same tag that was never published (for example before a re-run) also
+  passes: it is a genuine build of that tag whose file was simply not
+  released.
 - The tag is never deleted by the workflow. Removing a tag is a manual,
   deliberate step.
