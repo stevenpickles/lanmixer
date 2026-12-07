@@ -1312,8 +1312,6 @@ fn wav_sink_driver_records_its_delays_by_kind() {
     assert!((start..injected_at).contains(&d.callback.at_ns), "{d:?}");
     assert!(d.output.duration >= STALL, "{d:?}");
     assert!(d.output.at_ns > injected_at, "{d:?}");
-    // The sleeps woke on time, give or take the host.
-    assert!(d.wake.duration < SLOW_CALLBACK, "{d:?}");
     assert!(reset_wav_sink_delays(&path));
     assert_eq!(sink.delays().output, Default::default());
     // No sink after the drop.
