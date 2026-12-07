@@ -1,12 +1,12 @@
 ---
 title: "Tests: busy-host evidence rules (shutdown allowance, gap count, retry evidence per kind incl. WAV driver at 100 ms)"
-status: "review"
-rank: 10
+status: "done"
+rank: 130
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T05:18:46Z"
-updated_at: "2026-12-07T06:43:00Z"
+updated_at: "2026-12-07T06:51:43Z"
 ---
 ## Requirements
 
@@ -250,7 +250,7 @@ loop period) stay separate stories.
 - [x] Release, idle A: `two_clients_retry_after_a_render_stall` passes 3 of 3 with exactly one `RETRY` line that names a WAV driver file write; `two_clients_mix_to_the_wav` and `two_clients_track_opposing_drift` pass 10 of 10 (any `RETRY` line is listed with its evidence); a note on 9d75c4 says whether "repeated stalls no longer fit" was printed in each retry-test run
 - [x] Docs in the tests state the new rules (section E); `git diff dev --stat` shows only the three test files, `.skald/` and `CONTRIBUTING.md` if its text had to change; nothing under "Out of scope" changed
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
-- [ ] After the PR's CI run (orchestrator, or the worker with `gh` once the PR exists): CI green with the `skeleton` test counts unchanged; the `STALLS` lines of the `check` and `skeleton` jobs on Windows and Ubuntu are copied to a note, which says whether any runner showed a monitor overshoot of 10 ms or more
+- [x] After the PR's CI run (orchestrator, or the worker with `gh` once the PR exists): CI green with the `skeleton` test counts unchanged; the `STALLS` lines of the `check` and `skeleton` jobs on Windows and Ubuntu are copied to a note, which says whether any runner showed a monitor overshoot of 10 ms or more
 
 ## [fable] 2026-12-07 05:32 UTC · decision
 Gate 1 (Fable, 2026-12-07): APPROVE with the body rewritten. Checked against dev at 8277d17 (PR #114 merged) and the six loaded logs of the e00bda Gate 2 (tabulated in the body).
@@ -353,3 +353,19 @@ What changed:
 Results (details in the two measurement notes): premise 5/5 (gate 33 to 34 s, no RETRY); slow shutdown 3/3 fail loaded with the new rule (0 credited, 13 to 45 overshoots of 10 ms) and 3/3 fail at the base too (limits 1.16 to 1.35 s); gate-never-opens fails with "no host stall (...)" and no RETRY; idle 10/10 pass; loaded 30/30 pass, no RETRY, no shutdown-allowance line, worst sender pause 30.4 ms, worst driver wake 30.3 ms; release retry test 3/3 with one RETRY naming a 2000.5 ms file write, mix 10/10 and drift 10/10 with no RETRY. fmt, clippy -D warnings, doc -D warnings and `cargo test --workspace` pass.
 
 Unmet / for the orchestrator: acceptance 14 (CI `STALLS` lines after the PR's run). All negative-check patches were reverted and the tree is clean; every busy loop was stopped (0 left after each batch).
+
+## [agent] 2026-12-07 06:51 UTC
+Item 14, PR #115 CI run 47766071082 (all 10 checks green; the skeleton steps assert their test counts, so the counts are unchanged). `STALLS` lines:
+
+- check (ubuntu-latest), tone: monitor 0 >= 10ms, worst 1.1 ms; sender 0 >= 10ms, worst 1.4 ms; WAV driver wake 0.1 ms, write 0.1 ms
+- check (windows-latest), tone: monitor 0 >= 10ms, worst 0.8 ms; sender 0 >= 10ms, worst 0.8 ms; WAV driver wake 1.0 ms, write 0.3 ms
+- skeleton (ubuntu-latest): mix monitor worst 0.7 ms; drift 0.2 ms; recover 0.1 ms (driver write 2000.1 ms, the injected stall); stall 1.3 ms (write 2000.1 ms); stall_retry 1.2 ms. All monitor counts 0 >= 10ms.
+- skeleton (windows-latest): mix 0.8 ms; drift 0.8 ms; recover 9.6 ms (write 2000.4 ms); stall: **monitor 2 >= 10ms, 0 >= 20ms, worst 11.1 ms**, driver wake 12.4 ms (write 2000.5 ms); stall_retry 0.9 ms.
+
+Only the Windows skeleton runner showed monitor overshoots of 10 ms or more (2, in the `stall` attempt, worst 11.1 ms), below the 20 ms evidence bound. On both runners `two_clients_retry_after_a_render_stall` took one RETRY, on the injected 2000 ms driver write, and both first attempts ended at the 120 s deadline (no "repeated stalls no longer fit" line), as on A; 9d75c4 item 3 is still owed.
+
+## [agent] 2026-12-07 06:51 UTC
+Provenance (Gate 2 finding 4): the slow-shutdown runs in `326842-runs/neg-shutdown-new/` record `commit=5b611f8 dirty=4`. They ran on the uncommitted working tree about a minute before 911a76e was committed. Their messages are in the new format, so the new rule was in effect; the heading "after the change (commit 911a76e)" means the code that became 911a76e.
+
+## [fable] 2026-12-07 06:51 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #115: APPROVE, no blocking findings. CI green on all 10 checks. Diff is the three test files and `.skald/` only. Every change lowers a limit or raises an evidence bound; none widens one. The unit tests would fail on the plausible slips checked (crediting 10 ms overshoots, dropping the cap or the after-call rule, dropping the 20 ms filter or the overlap merge, moving any per-kind bound). The measured numbers match the worker's logs where sampled. Non-blocking findings: (1) `check_shutdown` fails open when a record has `start: None`, and its Instant conversion is untested; (2) `Overshoots::on_clock` has no unit test; (3) `credited` credits a whole overshoot whose sleep began before the return even if the stall fell after it; (4) provenance of the slow-shutdown runs (noted above); (5) the per-run merged event count is not printed. 1, 2, 3 and 5 are filed as a triage story.
