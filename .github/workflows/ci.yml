@@ -55,6 +55,17 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # Story 3bd216: creating a file symbolic link needs a privilege that
+      # the runner has. Fails unless the test ran (not renamed, filtered out,
+      # ignored or skipped) and passed.
+      - name: Test open_tmp does not follow a symlink (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --locked -p lanmixer --lib -- --exact server::burst_state::tests::open_tmp_does_not_follow_a_file_symlink --nocapture 2>&1 | tee symlink.log
+          grep -q "test result: ok. 1 passed; 0 failed; 0 ignored" symlink.log
+          if grep -q "SKIPPED open_tmp_does_not_follow_a_file_symlink" symlink.log; then echo "the symlink test was skipped"; exit 1; fi
+
       - name: Doc
         run: cargo doc --workspace --no-deps --locked
         env:

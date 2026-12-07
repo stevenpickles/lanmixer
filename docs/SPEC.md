@@ -2861,8 +2861,9 @@ a server restart.
     it is never a startup error or a nonzero exit code. The reason is at
     most 200 bytes (`BURST_STATE_REASON_MAX`), escaped to printable
     ASCII, and does not include the file's source line (a key or name it
-    quotes is cut to 48 characters). The ignored file is left in place;
-    the next successful save replaces it. A save happens only once the
+    quotes is cut to 48 characters, and the TOML parser's message to 96).
+    The ignored file is left in place; the next successful save replaces
+    it. A save happens only once the
     table is not empty, and it fails (with the save warning) while the
     path cannot be replaced, for example while it is a directory. A load
     logs the path and the entry count.
@@ -2876,11 +2877,19 @@ a server restart.
     over the file (the rename replaces a link at the file's path itself,
     never writing through it). Whatever is at the temporary name is
     removed first and the name is then created exclusively (`create_new`:
-    `O_CREAT | O_EXCL` on Unix, `CREATE_NEW` on Windows), so a symbolic or
-    hard link there is never written through or chmod-ed; if the name
-    cannot be created (a directory, a Windows junction or read-only file
-    that cannot be removed, or a link put back in between) the save fails
-    as any other. There is no `fsync` (the file is advisory, and a torn
+    `O_CREAT | O_EXCL` on Unix; `CREATE_NEW` with
+    `FILE_FLAG_OPEN_REPARSE_POINT` on Windows, a flag Rust's `create_new`
+    also adds by itself), so a symbolic or hard link there is never
+    written through or chmod-ed. Measured on the `windows-latest` CI
+    runner, that open of a dangling file symbolic link fails with
+    `AlreadyExists` and creates no target (`CREATE_NEW` without the flag
+    was not measured). The Windows-only test
+    `open_tmp_does_not_follow_a_file_symlink` asserts this; it needs the
+    symbolic-link privilege, and the `check (windows-latest)` CI step fails
+    unless it ran and passed. If the name cannot be created (a directory,
+    a Windows junction or read-only file that cannot be removed, or a link
+    put back in between) the save fails as any other. There is no
+    `fsync` (the file is advisory, and a torn
     file after a power loss is ignored at the next load). A missing
     directory is created; on Unix created directories get mode 0700 and
     the file 0600; on Windows the file inherits the directory's ACL. A
