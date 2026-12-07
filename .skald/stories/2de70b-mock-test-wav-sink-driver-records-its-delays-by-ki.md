@@ -1,11 +1,12 @@
 ---
 title: "Mock test wav_sink_driver_records_its_delays_by_kind flakes when a host write before the injection is the worst"
-status: "ready"
-rank: 680
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-07T08:55:44Z"
-updated_at: "2026-12-07T09:35:27Z"
+updated_at: "2026-12-07T09:40:48Z"
 ---
 ## Requirements
 
