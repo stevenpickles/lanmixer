@@ -1,12 +1,12 @@
 ---
 title: "Skeleton: client_rate_change_keeps_the_session pitch check fails during a legitimate rate-loop slew"
-status: "review"
-rank: 10
+status: "done"
+rank: 80
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T01:45:37Z"
-updated_at: "2026-12-07T02:56:16Z"
+updated_at: "2026-12-07T03:05:03Z"
 ---
 ## Requirements
 
@@ -36,7 +36,7 @@ Change the test only. Do not change the clock loop, any SPEC §5 threshold or ga
 - [x] On A, release build, `cargo test --release -p lanmixer --test skeleton -- --exact client_rate_change_keeps_the_session --test-threads=1 --nocapture`: 20 passes in a row idle, then 10 in a row with 32 busy-loop processes running (the load that failed 1 of 10 at Gate 1). If a loaded run fails at the deadline, do not loosen the settled rule or the deadline: record its telemetry in a `--kind question` note. The closing note gives the waits printed by requirement 5 (minimum, median, maximum) for both sets.
 - [x] On A, `cargo test --workspace` (debug, the `check` job's command) passes 5 times in a row.
 - [x] The diff touches only `crates/lanmixer/tests/skeleton.rs` (the rate-change test and new items next to it), the `N passed` counts in `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`, and `.skald/`; nothing under `crates/*/src`, no change to `tests/common/mod.rs`, the gate section, or the two-client tests (requirement 6 excepted only if it needs no such change).
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; on the PR, `check`, `skeleton`, `clock-sim` and `pipeline-sim` are green on Windows and Ubuntu, and the `skeleton` logs show the requirement 5 line.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; on the PR, `check`, `skeleton`, `clock-sim` and `pipeline-sim` are green on Windows and Ubuntu, and the `skeleton` logs show the requirement 5 line.
 - [ ] After the merge (not a blocker for the PR): the next macOS nightly or a dispatch of `macos-nightly.yml` is checked; if this test still fails there, the failing assertion and its log lines are recorded on b1a48d (macOS nightly red: no-alloc failure in render_host tests).
 
 ## Evidence
@@ -97,3 +97,21 @@ Results on A (Windows 11, 32 logical CPUs)
 
 Unmet / for the orchestrator
 - Acceptance 7 (PR CI jobs green, requirement 5 line in the `skeleton` logs) and 8 (macOS after merge) need the PR; not ticked.
+
+## [fable] 2026-12-07 03:04 UTC · decision
+Gate 2 (fresh Fable, PR #110 head ef96a51, 2026-12-07): APPROVE, no blocking findings. CI run 47738978531 is green on all ten checks. Both skeleton logs show `11 passed ... 2 filtered out` and the requirement 5 line (Ubuntu: settled after 5.0 s, 997.002 Hz; Windows: 4.0 s, 997.009 Hz); item 7 ticked on that evidence.
+
+Checked:
+- The settled rule cannot hide a real defect. The whole-run checks are unchanged. A wrong rate still fails the unchanged ±1 Hz / ±1 dBFS checks. A loop pinned at the clamp never settles and fails at the deadline. A missing re-announce is still caught by `format_updates == 1`.
+- The stop delay is harmless up to about 0.5 s (the tail ends 0.5 s before the WAV end).
+- The unit tests use the four CI timelines sample for sample.
+- `FaultingMock` adds only two relaxed atomics per block.
+- The scope is section 5 of `skeleton.rs` only.
+
+Non-blocking findings, filed as a triage story:
+- The 100 ms stop aim is printed, not asserted.
+- `SETTLE_DEADLINE` (25 s) would mask a much slower settle; compare the printed waits after a00397.
+- The deadline unit test covers `settle`'s dry-source path, not the live closure.
+
+Merge order with PR #109: if this merges first, #109 must resolve its workflow conflict to `11 passed`, with three `--skip` lines and the comment saying "eleven".
+Item 8 (macOS after merge) remains for the orchestrator.
