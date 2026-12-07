@@ -1,11 +1,11 @@
 ---
 title: "Pipeline sim: Mixer level probe to check TH-14 at zeroed-history frames"
-status: "ready"
-rank: 680
+status: "review"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T12:32:51Z"
-updated_at: "2026-12-07T10:52:04Z"
+updated_at: "2026-12-07T14:19:05Z"
 ---
 ## Requirements
 
@@ -31,11 +31,11 @@ Machines: A only, no hardware, no human step. The release set loads every core, 
 
 ## Acceptance
 
-- [ ] `check_control`, `check_impair` (all kinds), `check_render_stall`, `check_tones` and `check_no_gap` each assert "TH-14 level step" ≤ 1 together with `render_faults == 0`; the default tests (`cargo test -p lanmixer-dsp --test pipeline_sim`) pass
-- [ ] The loss and render-stall runs assert the level-scaled zeroed-history bound (`zero_excess <= 1e-6`); the tables show the largest level step and the worst zeroed-frame ratio; the handoff gives both figures per release-set test and confirms the frame alignment of output and levels
-- [ ] Release set on A: `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture --exact release_set_control release_set_random_loss release_set_burst_loss release_set_injection release_set_tones release_set_render_stall` gives `6 passed`, with the wall time before and after the change in the handoff (no new runs are added; the `pipeline-sim` CI job stays inside its 20 minute timeout on both OSes)
-- [ ] Mutant 1, the fade-in after an ASRC reset dropped (the entry into Streaming starts at full level): fails at least one release-set test on a new check; the handoff names the test and the check
-- [ ] Mutant 2, the fade before `zero_from` dropped (full level kept up to the cut): fails at least one release-set test on a new check; the handoff names the test and the check. Each mutant is also run against the checks as they are on `dev`, and the handoff says whether it survived there (the story's premise)
+- [x] `check_control`, `check_impair` (all kinds), `check_render_stall`, `check_tones` and `check_no_gap` each assert "TH-14 level step" ≤ 1 together with `render_faults == 0`; the default tests (`cargo test -p lanmixer-dsp --test pipeline_sim`) pass
+- [x] The loss and render-stall runs assert the level-scaled zeroed-history bound (`zero_excess <= 1e-6`); the tables show the largest level step and the worst zeroed-frame ratio; the handoff gives both figures per release-set test and confirms the frame alignment of output and levels
+- [x] Release set on A: `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture --exact release_set_control release_set_random_loss release_set_burst_loss release_set_injection release_set_tones release_set_render_stall` gives `6 passed`, with the wall time before and after the change in the handoff (no new runs are added; the `pipeline-sim` CI job stays inside its 20 minute timeout on both OSes)
+- [x] Mutant 1, the fade-in after an ASRC reset dropped (the entry into Streaming starts at full level): fails at least one release-set test on a new check; the handoff names the test and the check
+- [x] Mutant 2, the fade before `zero_from` dropped (full level kept up to the cut): fails at least one release-set test on a new check; the handoff names the test and the check. Each mutant is also run against the checks as they are on `dev`, and the handoff says whether it survived there (the story's premise)
 - [ ] SPEC §7 M1 item 5 updated; the two probe doc comments updated; no other change under `crates/lanmixer-dsp/src/`; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and CI green
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -54,3 +54,42 @@ Decisions:
 3. The level-step check goes into every pipeline check, not only the DC runs, since the levels do not depend on the signal.
 4. A failure of a new check on unmodified code is reported, not tuned away.
 5. No split and no blocker (7e8817, 017cf5, 0ceaa0 are near but independent). Kept `model:opus` because the two mutants edit the fade logic in `render.rs`/`plc.rs`. Tagged `lane:a-load`: the release set loads every core of A. Moved to `ready`; a worker starts when A is free.
+
+## [opus-worker] 2026-12-07 14:18 UTC · handoff
+Handoff (opus-worker): code in 8681a32 (tests, SPEC §7 M1 item 5, two probe doc comments; nothing else under `src/`).
+
+**Changed.** `tests/pipeline_sim/checks.rs`: a shared `level_step` check ("TH-14 level step" <= 1, no margin) in `check_control`, `check_impair` (all kinds), `check_render_stall`, `check_tones` and `check_no_gap`, each next to `render_faults == 0`. A `zero_excess` check ("TH-14 zeroed-window excess over level x 1.15" <= DC·1e-6) in `check_impair` (Random, Burst) and `check_render_stall`. The old zeroed-peak/DC check is now `reported`. `harness.rs`: new `Th14::zero_excess` = max over in_zero frames of `|v| − DC·(level/F)·(1+OVERSHOOT)` (floored at 0) and `Th14::zero_ratio` = max `|v|/(DC·level/F)` over in_zero frames with level >= 10. `level` comes from `mixer.last_levels()[k]` of the same block. `tables.rs`: a "level step" column in the control, impairment and tone tables, and "zeroed/(DC lvl/F)" in the loss tables. The render stall prints both in its info row. `report_is_deterministic` passes (the report text is not pinned anywhere).
+
+**Frame alignment.** `out[2k]` and `last_levels()[k]` are the same frame. Code: the strip at 0 dB/centre is unity with no ramp, `mix_into` is plain addition, the limiter is per-frame with no lookahead (fast path, unity below the knee) and B <= `MIXER_MAX_BLOCK`, so there is one sub-block. Measured with a temporary probe, not committed (default random and burst runs): `|v − DC·level/F|` <= 1.8e-7 over 254 and 117,958 partial-level clean frames. A one-frame shift would give about DC/F = 5.2e-3. No shift applied.
+
+**Checks.** fmt, clippy `-D warnings`, `cargo doc -D warnings` clean. `cargo test --workspace` green; the `pipeline_sim` default set gives 7 passed.
+
+**Release set on A (A to myself), 6 tests, wall time from `cargo test` start, build excluded:**
+- dev checks (cee46c6): `6 passed`, 32 s (test time 31.07 s)
+- new checks: `6 passed`, 33 s (test time 31.53 s). No new runs were added, so the CI job time is unchanged.
+
+**Figures per release-set test (new checks, unmodified code):**
+| test | max level step | worst zeroed ratio, level >= 10 | zeroed peak / DC |
+|---|---|---|---|
+| control (30 cells) | 1 | n/a | n/a |
+| random loss (30 cells × 20 seeds) | 1 | 1.0123 | 0.3542 |
+| burst loss (30 cells × 20 seeds) | 1 | 1.0123 | 0.3542 |
+| injection | 1 | n/a (TH-14 off) | n/a |
+| tones (40) | 1 | n/a | n/a |
+| render stall (3 seeds) | 1 | 1.0089 (1.0070 / 1.0089 / 1.0058) | 0.3333 |
+The margin to 1.15 is about 12 %. `zero_excess` was 0 everywhere (no frame above level x 1.15).
+
+**Mutants.** Patches were applied to `src/` for the run only and reverted; the tree is clean.
+- **M1, no fade-in on entry into Streaming** (`plc::Envelope::level`: up = F from `up_start`).
+  - New checks: fails all 6 tests on **"TH-14 level step"** (step 96, 1933 failures). Burst loss also fails "TH-14 DC step" (23 runs).
+  - Dev checks: **did not survive**. `release_set_burst_loss` fails the existing "TH-14 DC step" in 23 runs (C1024 B1024, step up to 0.39 against 0.0052). The re-entry after Concealing is not over zeroed history (no ASRC reset), so the DC step check already sees it. The story's premise holds for M1 only at the start-up reset, whose frames the dev 1.15 bound cannot catch.
+- **M2a, no fade before `zero_from`** (`render::apply_gains`: full level while `plan.zero_from` is set).
+  - New checks: fails `release_set_render_stall` (seeds 1 to 3) on **"TH-14 level step"** (step 96).
+  - Dev checks: **survived all 6 tests** (the premise holds). Only the render stall has a `zero_from` (`timeline_reset` = 1); the loss runs have none. Their only ASRC reset is the start-up one (debug probe: one reset at t = 0.061 s, no `zero_from`). Because M2a is caught, no follow-up story was filed.
+- **M2b, every fade-out cut** (`plc::Envelope::level`: down = F until `zero_at`).
+  - New checks: fails render stall and burst loss on **"TH-14 level step"** (505 failures). Burst loss also fails "TH-14 DC step" (502 failures).
+  - Dev checks: burst loss fails the existing "TH-14 DC step" (step 0.5).
+
+**Note for Gate 2.** The level-scaled `zero_excess` check failed under none of the three mutants: wherever a fade is dropped in the plan, the probe records it too, so the level-step check fires first. `zero_excess` only guards against output louder than the recorded level times 1.15 (a gain applied out of step with the probe, or a kernel overshoot regression). That matches the story's derived bound but is not what caught the mutants.
+
+**Unmet.** Acceptance 6's "CI green" waits for the PR (not pushed). Everything else in item 6 is done.
