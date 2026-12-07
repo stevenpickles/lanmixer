@@ -625,6 +625,21 @@ pub struct Blk {
     /// `Ŷ(t_j)` minus the device line at `t_j`, output frames (a00397);
     /// `None` while the render DLL has no point.
     pub yhat_err: Option<f64>,
+    /// The lock-criterion inputs after `post_block` (story 1b66e7): the
+    /// PI loop's hold, s, time in mode, s, and error average `ē`, ms
+    /// (`PiLoop::hold_s`, `time_in_mode_s`, `error_average`), and the lock
+    /// statistic and `d̂` its update of this block checked (fractions).
+    /// Read only by the `clock_sim_startup` target.
+    #[allow(dead_code)]
+    pub pi_hold_s: f64,
+    #[allow(dead_code)]
+    pub pi_t_mode_s: f64,
+    #[allow(dead_code)]
+    pub pi_e_avg_ms: Option<f64>,
+    #[allow(dead_code)]
+    pub lock_sigma: f64,
+    #[allow(dead_code)]
+    pub d_hat: f64,
 }
 
 /// A marked datagram.
@@ -1033,6 +1048,11 @@ pub fn run(cfg: &Config) -> Trace {
             fs_in: fs_in_pre,
             burst,
             yhat_err: render.eval(t_w).map(|v| v - timing.device_frames(t_w)),
+            pi_hold_s: slot.pi().hold_s(),
+            pi_t_mode_s: slot.pi().time_in_mode_s(),
+            pi_e_avg_ms: slot.pi().error_average(),
+            lock_sigma: slot.lock_statistic(),
+            d_hat: slot.drift_estimate(),
         });
         y += u64::from(b);
         j += 1;
