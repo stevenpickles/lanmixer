@@ -1,12 +1,12 @@
 ---
 title: "Clock: render DLL loses the device timeline after a render stall (fill far from the setpoint for minutes)"
-status: "review"
-rank: 10
+status: "done"
+rank: 90
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: ["8e80f2"]
 assignee: "claude"
 created_at: "2026-12-06T20:23:36Z"
-updated_at: "2026-12-07T03:06:36Z"
+updated_at: "2026-12-07T03:20:33Z"
 ---
 ## Requirements
 
@@ -265,3 +265,29 @@ Gate 2 fixes verified on A: two_clients_retry_after_a_render_stall 3 of 3 pass (
 
 ## [opus-worker] 2026-12-07 03:06 UTC
 Correction to the previous handoff note: the last stall in those 3 runs was injected 112 s after both slots streamed (about 113 s into the gate, inside the 113 s limit of stall_fits), not 105 s.
+
+## [fable] 2026-12-07 03:20 UTC · decision
+Gate 2 (fresh Fable, PR #109, 2026-12-07).
+
+**Round 1, CHANGES REQUIRED.** The clock change was sound. One blocking finding: `two_clients_retry_after_a_render_stall` could inject its last stall within the final 2 s of the gate. The stopped clients then met a still-blocked WAV driver, and `all_free` panicked; this failed ubuntu CI.
+
+Round 1 also checked:
+- No false trigger for a conforming device: a gap needs ≥ 100 ms with periods ≤ 40 ms.
+- No stuck catch-up: `S` never takes a ≥ 100 ms interval, so `S/2` < 50 ms.
+- The render-path code is branches and float arithmetic only, and `render_gap_under_no_alloc` passes.
+- No TH, gain, setpoint, target or re-buffer rule changed.
+- Byte-identical sim output, verified independently: clock_sim default 443 lines, `full_holds` 289 lines, pipeline_sim default 132 lines, 0 diff lines.
+- `full_render_stall` passes 420/420.
+- The TH-11 scoping (item 4) is a legitimate scoping of a new scenario, not a threshold change and not a human decision; it is stricter than the existing loss runs.
+- The 10 s retry period and the mixer-test adaptation are legitimate.
+
+**Round 2 on d1eefc4, APPROVE.** CI is green (item 7 ticked on that evidence).
+- The stall injection now fits before the deadline (`stall_fits`, unit-tested at 113 / 113.001 / 119 s).
+- The "overran iff stall > ring" check is added.
+- The `GATE_DEADLINE` doc is fixed.
+- The orchestrator's workflow merge (12 passed, three skips; 2 passed in the stall step) matches CI.
+
+**Non-blocking findings, filed as a triage story:**
+- (2) The `S/2` catch-up-end test ends a slow or irregular catch-up early. A probe gave a −740 to −1454 ms phase error, worse than dev. This is outside the acceptance matrix, and SPEC §5.6.2 overclaims.
+- (5) The `long_callbacks_split_and_short_ones_work` check is weak.
+- (6) The retry test's first attempt has a thin margin against opening its own gate after the last skipped injection.
