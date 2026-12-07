@@ -1,12 +1,12 @@
 ---
 title: "Tests: a long callback is one render DLL point (192 kHz); unit test of the retry gate's early miss (PR #109 triage)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["eb7b19"]
 assignee: "agent"
 created_at: "2026-12-07T07:09:43Z"
-updated_at: "2026-12-07T08:32:40Z"
+updated_at: "2026-12-07T08:44:59Z"
 ---
 ## Requirements
 
@@ -41,7 +41,7 @@ No human step; machine C is not needed.
 - [x] Mutation check, recorded in the handoff note and not committed: with `self.dll.on_block(t_ns, self.y)` moved into the sub-block loop of `Mixer::process` (`crates/lanmixer-dsp/src/mixer.rs`), the new test fails; the note quotes the failing assertion.
 - [x] `gate()` decides through the pure helper, prints the same three lines as before, and the retry test uses the named `Stalls` constant.
 - [x] `repeated_stalls_that_no_longer_fit_end_the_attempt` passes with the cases and the invariant of requirement 2.
-- [ ] On A, release, with no load batch or other timing run on A, 3 times in a row: `cargo test --release -p lanmixer --test skeleton -- --ignored --exact two_clients_recover_after_a_render_stall two_clients_retry_after_a_render_stall --test-threads=1 --nocapture` gives `2 passed`. The handoff note gives, per run, the `RETRY` line of the retry test and whether `repeated stalls no longer fit` was printed (it need not be).
+- [x] On A, release, with no load batch or other timing run on A, 3 times in a row: `cargo test --release -p lanmixer --test skeleton -- --ignored --exact two_clients_recover_after_a_render_stall two_clients_retry_after_a_render_stall --test-threads=1 --nocapture` gives `2 passed`. The handoff note gives, per run, the `RETRY` line of the retry test and whether `repeated stalls no longer fit` was printed (it need not be).
 - [x] Both workflows expect one more test in the first skeleton step, and the comments say so.
 - [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass. The diff touches only `crates/lanmixer-dsp/tests/mixer.rs`, `crates/lanmixer/tests/skeleton.rs`, the two workflow files and `.skald/`.
 - [ ] CI is green on the PR (for the orchestrator, after the PR is open).
@@ -60,3 +60,15 @@ Decisions:
 Progress (Sonnet 5.5): code done, waiting for the A timing slot (acceptance 5 not run).
 Mutation check (not committed): with `self.dll.on_block(t_ns, self.y)` moved into the sub-block loop of Mixer::process, `long_callback_is_one_render_dll_point_at_192k` fails: "assertion `left == right` failed: spacing after long callback 0 / left: Some(0.009025) / right: Some(0.01)" (crates/lanmixer-dsp/tests/mixer.rs). Reverted.
 Unmutated: 192k test passes; fmt, clippy -D warnings, doc -D warnings, cargo test --workspace green. Workflows 13 -> 14 (ci.yml, macos-nightly.yml), `\` continuations unchanged (14 and 1 lines before and after).
+
+## [sonnet-worker] 2026-12-07 08:44 UTC · handoff
+Handoff (Sonnet 5.5). Commit 124a32a plus this note.
+Files: crates/lanmixer-dsp/tests/mixer.rs (new long_callback_is_one_render_dll_point_at_192k, reference RenderDll compared exactly; Live phase, points growth >= 5, frames +16896 per callback, render_faults 0), crates/lanmixer/tests/skeleton.rs (StallStep, stall_step, REPEATED_STALLS, unit test repeated_stalls_that_no_longer_fit_end_the_attempt; gate() prints the same three lines), .github/workflows/ci.yml and macos-nightly.yml (13 -> 14, "fourteen"; `\` continuations unchanged).
+Mutation check (not committed): on_block moved into the sub-block loop -> new test fails: "spacing after long callback 0 / left: Some(0.009025) / right: Some(0.01)".
+Checks: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace green. Debug skeleton non-ignored: 13 passed (incl. the new one), so CI release run with --skip of 3 gives 14.
+Acceptance 5, on A alone (nothing else running), release, 3 of 3 `2 passed`:
+ run 1 (193.8 s): RETRY two_clients_retry_after_a_render_stall: gate missed after 120.008272s; render-side stall: a WAV driver file write took 2000.5 ms ending 62.0 s in. Early-miss line NOT printed.
+ run 2 (193.8 s): RETRY ... gate missed after 119.9969243s; ... took 2000.6 ms ending 81.0 s in. "gate: repeated stalls no longer fit; the attempt ends as a miss" printed.
+ run 3 (188.8 s): RETRY ... gate missed after 113.9935762s; ... took 2000.5 ms ending 95.0 s in. Early-miss line printed.
+So the early-miss branch was taken for the first time in a real run (runs 2 and 3), and the attempt ended as a miss and the retry passed.
+Unmet: acceptance 8 (CI on the PR) is for the orchestrator.
