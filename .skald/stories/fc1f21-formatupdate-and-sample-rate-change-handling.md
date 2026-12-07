@@ -1,12 +1,12 @@
 ---
 title: "FormatUpdate: client capture re-init and rate change"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-06T23:38:39Z"
+updated_at: "2026-12-07T00:03:41Z"
 ---
 ## Requirements
 
@@ -60,33 +60,33 @@ Out of scope: following a default-endpoint change (95f520); the §4.C downmix fo
 ## Acceptance
 
 Client unit tests (`crates/lanmixer/src/client/tests.rs`, fake server and scripted captures; no audio hardware):
-- [ ] `capture_fault_ends_the_timeline_and_keeps_the_session`: after a fault the fake server receives the remaining frames with `END_OF_STREAM` on the last datagram, then 3 byte-identical EOS-marker datagrams; no `goodbye`; pings keep arriving for at least 3 intervals; `sessions == 1`
-- [ ] `reinit_sends_format_update_then_new_epoch_datagrams`: 48000 Hz stereo, fault, opener returns 44100 Hz stereo. The control connection receives exactly one `format_update {stream_epoch: 1, sample_rate: 44100, channels: 2}` with the session's `session_id`; every datagram after it has `stream_epoch == 1`, 2 channels, the first has `frame_index == 0`, and `seq` continues without a gap or repeat from the marker's `seq` + 1; no old-epoch datagram follows the first new-epoch one
-- [ ] `reinit_with_the_same_format_still_sends_format_update` (epoch 1, same rate and channels)
-- [ ] `reinit_to_mono_changes_channels`: stereo -> mono; `format_update.channels == 1` and the datagram headers and payload sizes are mono
-- [ ] `epoch_wraps_255_to_0`: on `SenderCore`/the session's epoch counter, 256 re-inits end at epoch 0 with `seq` still continuous (a sans-I/O test, no sleeps)
-- [ ] `reinit_while_disconnected_changes_the_next_hello`: fault and reopen during backoff; no `format_update`; the next `client_hello` has the new `sample_rate`, `channels` and `capture_block_frames`, and its datagrams have epoch 0
-- [ ] `reinit_before_the_welcome_is_announced_after_it`: reopen between hello and welcome; nothing arrives before the welcome; after it `format_update` (epoch 1) arrives before the first datagram
-- [ ] `failed_reopens_follow_the_retry_schedule`: an opener that fails 3 times is called at 0, about 1 s and about 6 s after the fault (each within +-300 ms; the test may inject shorter delays through a test-only parameter, then the bounds scale), `capture_open_failures == 3`, the session stays up, and the 4th call's capture streams with `format_update`
-- [ ] `unsupported_format_at_startup_retries_without_connecting`: `run_client` (or its testable core) with an opener that returns `UnsupportedFormat` twice, then a capture: no TCP connect before the third call; then a normal session; a stop request during the wait returns exit code 0 within 1 s
-- [ ] `other_open_errors_at_startup_exit_1_naming_the_device_key` (`DeviceNotFound`), and `start_failure_names_the_device_key`: a capture whose `start` fails gives stderr starting `error: client.capture_device: capture failed to start`
-- [ ] `capture_callback_does_not_allocate` and `sender_pump_does_not_allocate` still pass, and `sender_pump_does_not_allocate` also runs a pump at a nonzero epoch and starting `seq`
-- [ ] The four new `ClientStats` counters have the expected values at the end of the tests above (at least in the first two)
+- [x] `capture_fault_ends_the_timeline_and_keeps_the_session`: after a fault the fake server receives the remaining frames with `END_OF_STREAM` on the last datagram, then 3 byte-identical EOS-marker datagrams; no `goodbye`; pings keep arriving for at least 3 intervals; `sessions == 1`
+- [x] `reinit_sends_format_update_then_new_epoch_datagrams`: 48000 Hz stereo, fault, opener returns 44100 Hz stereo. The control connection receives exactly one `format_update {stream_epoch: 1, sample_rate: 44100, channels: 2}` with the session's `session_id`; every datagram after it has `stream_epoch == 1`, 2 channels, the first has `frame_index == 0`, and `seq` continues without a gap or repeat from the marker's `seq` + 1; no old-epoch datagram follows the first new-epoch one
+- [x] `reinit_with_the_same_format_still_sends_format_update` (epoch 1, same rate and channels)
+- [x] `reinit_to_mono_changes_channels`: stereo -> mono; `format_update.channels == 1` and the datagram headers and payload sizes are mono
+- [x] `epoch_wraps_255_to_0`: on `SenderCore`/the session's epoch counter, 256 re-inits end at epoch 0 with `seq` still continuous (a sans-I/O test, no sleeps)
+- [x] `reinit_while_disconnected_changes_the_next_hello`: fault and reopen during backoff; no `format_update`; the next `client_hello` has the new `sample_rate`, `channels` and `capture_block_frames`, and its datagrams have epoch 0
+- [x] `reinit_before_the_welcome_is_announced_after_it`: reopen between hello and welcome; nothing arrives before the welcome; after it `format_update` (epoch 1) arrives before the first datagram
+- [x] `failed_reopens_follow_the_retry_schedule`: an opener that fails 3 times is called at 0, about 1 s and about 6 s after the fault (each within +-300 ms; the test may inject shorter delays through a test-only parameter, then the bounds scale), `capture_open_failures == 3`, the session stays up, and the 4th call's capture streams with `format_update`
+- [x] `unsupported_format_at_startup_retries_without_connecting`: `run_client` (or its testable core) with an opener that returns `UnsupportedFormat` twice, then a capture: no TCP connect before the third call; then a normal session; a stop request during the wait returns exit code 0 within 1 s
+- [x] `other_open_errors_at_startup_exit_1_naming_the_device_key` (`DeviceNotFound`), and `start_failure_names_the_device_key`: a capture whose `start` fails gives stderr starting `error: client.capture_device: capture failed to start`
+- [x] `capture_callback_does_not_allocate` and `sender_pump_does_not_allocate` still pass, and `sender_pump_does_not_allocate` also runs a pump at a nonzero epoch and starting `seq`
+- [x] The four new `ClientStats` counters have the expected values at the end of the tests above (at least in the first two)
 
 Server path under a format change:
-- [ ] `format_change_under_no_alloc` (`crates/lanmixer-dsp/tests/mixer.rs`, mixer rig): one slot streaming 48000 Hz stereo, then the §4.B.5 sequence with encoded datagrams to 44100 Hz stereo, then to 96000 Hz mono, with the ingest feed and every `process` call inside `assert_no_alloc`; `render_faults == 0`; old-epoch datagrams sent after the switch count in `wrong_epoch`; the slot is Streaming again within 500 ms of rig time after each change; the same generation throughout
-- [ ] `format_change_48_to_96_renders_at_the_new_ratio` and `th14_dc_across_scenarios` pass unchanged
+- [x] `format_change_under_no_alloc` (`crates/lanmixer-dsp/tests/mixer.rs`, mixer rig): one slot streaming 48000 Hz stereo, then the §4.B.5 sequence with encoded datagrams to 44100 Hz stereo, then to 96000 Hz mono, with the ingest feed and every `process` call inside `assert_no_alloc`; `render_faults == 0`; old-epoch datagrams sent after the switch count in `wrong_epoch`; the slot is Streaming again within 500 ms of rig time after each change; the same generation throughout
+- [x] `format_change_48_to_96_renders_at_the_new_ratio` and `th14_dc_across_scenarios` pass unchanged
 
 End to end on localhost (`crates/lanmixer/tests/skeleton.rs`, real `Server` with the WAV sink at 48000 Hz, real `Client`, scripted mock captures, 997 Hz at -20 dBFS):
-- [ ] `client_rate_change_keeps_the_session`: 3 s at 48000 Hz, fault, reopen at 44100 Hz, 5 s more. The client's `sessions == 1` and `format_updates == 1`; the server slot keeps its `client_id` and generation, is Streaming within 5 s of the change and stays Streaming; `render_faults == 0`; `wrong_epoch` rises by at most 50; in the WAV the tone in the last 2 s is 997 Hz +- 1 Hz at -20 dBFS +- 1 dB (the server adopted the new rate); and over the whole WAV the largest sample-to-sample step is at most 1.5 x 0.1 x 2 x pi x 997 / 48000 (= 0.0196; click-free, TH-14 at the output)
-- [ ] The test passes 10 times in a row on A (`cargo test -p lanmixer --test skeleton client_rate_change -- --nocapture`), numbers in the handoff note
+- [x] `client_rate_change_keeps_the_session`: 3 s at 48000 Hz, fault, reopen at 44100 Hz, 5 s more. The client's `sessions == 1` and `format_updates == 1`; the server slot keeps its `client_id` and generation, is Streaming within 5 s of the change and stays Streaming; `render_faults == 0`; `wrong_epoch` rises by at most 50; in the WAV the tone in the last 2 s is 997 Hz +- 1 Hz at -20 dBFS +- 1 dB (the server adopted the new rate); and over the whole WAV the largest sample-to-sample step is at most 1.5 x 0.1 x 2 x pi x 997 / 48000 (= 0.0196; click-free, TH-14 at the output)
+- [x] The test passes 10 times in a row on A (`cargo test -p lanmixer --test skeleton client_rate_change -- --nocapture`), numbers in the handoff note
 
 Docs and gates:
-- [ ] SPEC §6.2, §4.C, §4.B.5, §4.B.4, §4.A.5, §5.6.4 and Appendix B.1 are updated as R5; no SPEC sentence still says the client exits on a capture fault or that this story is pending
-- [ ] Module docs of `client/mod.rs`, `client/session.rs`, `client/sender.rs` and `win_capture.rs` match the code
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` pass on A
-- [ ] Smoke on A, agent-run, no device setting changed: server with `output_backend = "wav"` on 127.0.0.1 and a client with `capture_mode = "loopback"`, `capture_device = "Realtek"` for 30 s: the session streams, no capture fault, clean stop with exit 0 (the re-init path is not triggered; this checks the supervisor did not break the real backend). Log excerpt in the handoff note
-- [ ] A `## Changelog` section in this story (one or two sentences for users)
+- [x] SPEC §6.2, §4.C, §4.B.5, §4.B.4, §4.A.5, §5.6.4 and Appendix B.1 are updated as R5; no SPEC sentence still says the client exits on a capture fault or that this story is pending
+- [x] Module docs of `client/mod.rs`, `client/session.rs`, `client/sender.rs` and `win_capture.rs` match the code
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` pass on A
+- [x] Smoke on A, agent-run, no device setting changed: server with `output_backend = "wav"` on 127.0.0.1 and a client with `capture_mode = "loopback"`, `capture_device = "Realtek"` for 30 s: the session streams, no capture fault, clean stop with exit 0 (the re-init path is not triggered; this checks the supervisor did not break the real backend). Log excerpt in the handoff note
+- [x] A `## Changelog` section in this story (one or two sentences for users)
 
 ## Changelog
 
@@ -126,3 +126,25 @@ D11. Races fixed in the requirements: a re-init between hello and welcome (annou
 D12. Hardware. This session has no desktop control and must not change audio device settings on A without the human's OK, and the Mesh Card is absent (A's output is the Realtek endpoint at 48000 Hz). So the PR's acceptance is mock, unit and localhost tests plus one agent-run loopback smoke that changes no setting. The real rate change and device-away checks are c7b228, runnable on A alone with a loopback client against A's server on the WAV backend (no feedback loop, machine C not needed); it names the human steps and the agent-runnable alternative (`pnp-cycle.ps1`, one UAC prompt).
 
 Rubric (PLAN §5, SPEC §8): every acceptance item is a named test, a command or a measured bound; real-time rules are stated and the two no-alloc tests are kept and extended; no public trait changes are required (`AudioCapture` is used as is); SPEC sections to edit are listed in R5.
+
+## [opus-worker] 2026-12-07 00:03 UTC · handoff
+Handoff (opus-worker, 2026-12-07). Commit c624df0 on feature/fc1f21/format-rate-change.
+
+Files: new crates/lanmixer/src/client/supervisor.rs (capture thread, CaptureOpener, RetryTiming, CaptureEvent Lost/Ready, open/format/start checks, ReopenLog rule); client/mod.rs (Client::start_supervised[_with], CaptureOwner, ClientError::Open, 4 new counters, run_role builds an opener, run_client startup retry); client/session.rs (CaptureSide with capture generation, Stream with epoch/next_seq/announced generation, format_update, one UDP socket per session cloned per sender, counters on "session ended"); client/sender.rs (StreamParams.stream_epoch/first_seq, end_capture_lost, SenderMode::CaptureLost, finish returns next seq); server/runtime.rs (ReopenLog made pub(crate), no behaviour change); win_capture.rs docs; SPEC 4.A.5, 4.B.4 case 2, 4.B.5, 4.C, 5.6.4, 6.2, B.1 row. Client::start (owned, unsupervised capture) kept for existing tests and the skeleton.
+
+Tests added (all pass on A): capture_fault_ends_the_timeline_and_keeps_the_session, reinit_sends_format_update_then_new_epoch_datagrams, reinit_with_the_same_format_still_sends_format_update, reinit_to_mono_changes_channels, epoch_wraps_255_to_0, reinit_while_disconnected_changes_the_next_hello, reinit_before_the_welcome_is_announced_after_it, failed_reopens_follow_the_retry_schedule (real schedule: attempts at 0.046, 1.050, 6.053 s after the fault, 4th at ~11 s opens; capture_open_failures 3), unsupported_format_at_startup_retries_without_connecting (+ stop during 5 s wait returns 0 well within 1 s), other_open_errors_at_startup_exit_1_naming_the_device_key, start_failure_names_the_device_key, start_failure_during_a_reinit_is_retried, capture_lost_sends_the_remaining_frames_with_eos_then_the_marker; sender_pump_does_not_allocate extended (epoch 7, first_seq 0xFFFFFFF0, end_capture_lost); format_change_under_no_alloc (dsp mixer rig: Streaming again 40 ms after each change, wrong_epoch 2 per change from late marker copies, render_faults 0, same generation, 997 Hz at the end); skeleton client_rate_change_keeps_the_session. a_capture_fault_stops_the_client_with_exit_1_naming_the_device_key removed (R3).
+
+Note on acceptance 1: on localhost the sender has nearly always drained the ring before the fault is seen, so the localhost tests observe the marker alone after ordinary datagrams (the test accepts EOS on the last frame datagram or not, and checks contiguity, marker bytes, seq). The "remaining frames with END_OF_STREAM, then the marker" path is proven deterministically on the sender thread by capture_lost_sends_the_remaining_frames_with_eos_then_the_marker (13 datagrams: 9 plain, 1 EOS, 3 identical markers). Counters checked in tests 1, 2 and others.
+
+Acceptance 16, 10 runs in a row on A (debug, `cargo test -p lanmixer --test skeleton client_rate_change -- --nocapture`): 10/10 ok. Streaming at 44.1 kHz 0.99-1.00 s after the change (the 1 Hz telemetry cadence), wrong_epoch +0 every run, last-2-s tone 996.983-997.017 Hz at -20.00 dBFS, largest sample step 0.01305-0.01307 (bound 0.01958), client sessions 1, format_updates 1. No timing test failed during this work, so no reruns were needed.
+
+Gates on A: cargo fmt --check, clippy -D warnings, cargo test --workspace (all ok), cargo doc with RUSTDOCFLAGS=-D warnings ok.
+
+Smoke (acceptance 20), release build, no device setting changed: server output_backend wav on 127.0.0.1:55401, client capture_mode loopback capture_device "Realtek", 30 s, stopped with Ctrl-Break:
+  capture opened (WASAPI loopback with silent keepalive) device=Speakers (Realtek(R) Audio) default=true fs_in=48000 channels=2 ... capture_block_frames=480 mmcss=ok
+  session started client_id=0 ... sender_priority=ok dscp_ef=on
+  server telemetry: state=streaming underrun=0 rebuffers=0 render_faults=0 wrong_epoch=0 lost=0 late=0
+  session ended datagrams_sent=32833 send_errors=0 dropped_frames=0 capture_faults=0 capture_reopens=0 capture_open_failures=0 format_updates=0
+  client exited 0 after 923 ms, server exited 0 after 645 ms.
+
+Decisions: at startup a format that cannot be packetized (ClientError::Format) is retried like UnsupportedFormat (both are "unsupported format" per 4.C). The startup failure log uses the 06af49 rate-limit rule too. Not done (out of scope): real rate change / device away on hardware (c7b228), default-endpoint follow (95f520), a hung open still blocks stop up to the open's own timeout (documented).
