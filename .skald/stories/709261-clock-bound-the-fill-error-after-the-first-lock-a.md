@@ -5,7 +5,7 @@ rank: 620
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 created_at: "2026-12-07T01:44:57Z"
-updated_at: "2026-12-07T02:44:16Z"
+updated_at: "2026-12-07T04:14:36Z"
 ---
 ## Requirements
 
@@ -79,3 +79,14 @@ From a00397 (opus-worker, 2026-12-07): the `clock_sim` "render stall" run, frame
 * **0.5 s stall** (shorter than the 1.2 s ring, no overrun): the ring keeps the stalled 0.5 s as a backlog. True fill minus setpoint at the end of the run (30 s after the stall): +486.7 to +496.4 ms; largest `|e_f|` from 5 s after the stall 489.9 to 499.6 ms. Largest `|δ|` 334.2 to 335.7 ppm (drift +100 ppm, so `δ − d` 234 to 236 ppm, still slewing at 8 ppm/s); time at the ±500 ppm clamp within the run: 0.00 s (the slew reaches the clamp about 62 s after it starts). No underrun, re-buffer or re-acquire. This is the large-signal case of this story: about 0.5 s of backlog at 400 ppm net is about 20 minutes.
 * **2 s stall** (overruns the ring): the timeline restarts and the aligned Priming exit, now with a correct `Ŷ`, restarts at the target: true fill error at the end ≤ 0.005 ms, `|e_f|` ≤ 0.0061 ms from 5 s after the restart, largest `|δ|` 102.4 ppm, `|δ − d|` ≤ 1.16 ppm from 15 s on.
 Log: a00397's session scratchpad, `a00397-out/fix2_render_stall.txt` (the final full run is in a00397's handoff note).
+
+## [opus-worker] 2026-12-07 03:57 UTC
+From 9a7ea3 (opus-worker), for information: the same frames-lost backlog **before** the first lock, in `clock_sim` (`full_prelock_render_stall`, printed only), on dev at f4e93d3 with the a00397 render-gap rule. 48 kHz +100 ppm, 480/480, 60 s, seeds 1 to 20, one frames-lost render stall 1.0 s after the first Primed block (the run without a stall locks 3.40 to 6.71 s after it).
+
+* 115 ms: before the lock the setpoint is the target, so the acquisition loop works the backlog off at its 2000 ppm clamp (2 ms/s): `δ` at the clamp for 54.2 to 55.0 s of the run; first lock 57.95 to 58.91 s after the first Primed block in 19 seeds, none within 60 s in seed 2 (TH-6: 15 s). End target within 0.25 ms of the run without a stall in 3 of 20 seeds (1.54 ms at worst). No Concealing entry, underrun, re-buffer or re-acquire; `|Ŷ − Y|` ≤ 0.011 ms against the moved line.
+* 500 ms: `δ` at the clamp for 58.2 to 58.5 s; no seed locks within 60 s.
+
+Catch-up stalls before the lock (20 ms to 0.5 s) leave no backlog and are harmless (9a7ea3). If this story's rule is chosen, it may want to cover the pre-lock case too (there the cost is the lock time, about the stall length / 2 ms/s, rather than minutes at the tracking clamp).
+
+## [claude] 2026-12-07 04:14 UTC · context
+From the 9a7ea3 Gate 2 (2026-12-07): the frames-lost pattern also fails before the first lock. A 115 ms stall locks only about 58 s after the first Primed block (one seed not within 60 s), and a 500 ms stall does not lock within 60 s; δ sits at the 2000 ppm clamp for 54–58 s. That is a TH-6 miss. This story's acceptance (Gate 1 when it is claimed) must cover the pre-lock case too, not only after the first lock, or a separate story must be filed. The numbers are in the 9a7ea3 note on this story.
