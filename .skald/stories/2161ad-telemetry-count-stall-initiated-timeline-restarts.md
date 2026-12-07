@@ -1,12 +1,12 @@
 ---
 title: "Telemetry: count stall-initiated timeline restarts (uncounted breaks)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-02T20:47:56Z"
-updated_at: "2026-12-07T14:35:30Z"
+updated_at: "2026-12-07T14:45:11Z"
 ---
 ## Requirements
 
@@ -48,7 +48,7 @@ Machines: A only. Tests 1 to 9 are deterministic and need no quiet machine; acce
 - [x] `plc.rs` unit tests: `restarted` is set in exactly one block per such `Reset`, and never for a `Reset` applied in Priming, Concealing, Stalled or Idle, a foreign-generation `Reset` or an `EndOfStream`; every existing plan assertion passes unchanged
 - [x] Telemetry: `crates/lanmixer-dsp/src/telemetry/tests.rs` round-trips `restarts`, and it counts from 0 for a new generation (baseline test); `tests/telemetry_stress.rs` passes; the summary test in `crates/lanmixer/src/server/telemetry.rs` expects `rebuffers=9 restarts=N reacquires=10`
 - [x] SPEC 5.12, 5.5.3 and 5.3.4 updated as in Requirements item 6; `docs/hw-report-template.md` has the field; the story has a `## Changelog` section
-- [ ] On A with no other timing batch running: `cargo test --release -p lanmixer --test server_runtime` and `--test skeleton` pass 5 of 5 quiet runs each, and the tone test under the 7 s stall pattern of 0e1b25 is run 8 times; the handoff lists per run the gaps in the WAV and `underrun`, `rebuffers`, `restarts`, and states whether any gap is still uncounted (if one is, stop and report the run instead of widening a limit)
+- [x] On A with no other timing batch running: `cargo test --release -p lanmixer --test server_runtime` and `--test skeleton` pass 5 of 5 quiet runs each, and the tone test under the 7 s stall pattern of 0e1b25 is run 8 times; the handoff lists per run the gaps in the WAV and `underrun`, `rebuffers`, `restarts`, and states whether any gap is still uncounted (if one is, stop and report the run instead of widening a limit)
 - [x] Mutants, each killed by a named test: `restarted` never set; set for a `Reset` applied in Concealing; `restarts` not baselined per generation; `restarts` missing from the summary line
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and the no-alloc tests (`no_alloc_smoke`, the `net.rs` `handler_and_poll_do_not_allocate`) green; CI green on the PR
 
@@ -85,3 +85,32 @@ Implementation: `PlcCore::apply_event` sets `BlockPlan::restarted` when a Reset 
 Mutants (each killed): restarted never set (plc same_generation_reset_in_streaming_sets_restarted_in_one_block; render_scenarios sender_gap_with_audio_left_counts_one_restart); set in Concealing (plc restarted_only_for_a_same_generation_reset_in_streaming; render_scenarios sender_gap_after_drain_counts_one_underrun); restarts not baselined (telemetry counters_are_per_session_across_two_generations); missing from the summary (server telemetry formats_every_name_and_skips_free_slots).
 
 Side observation, not changed: in render_scenarios the release block of `new_session` can count an underrun (ingest drops the old session's datagrams while the renderer fades out); no restart is counted there.
+
+## [opus-worker] 2026-12-07 14:44 UTC · handoff
+Handoff (opus-worker, 2026-12-07). Branch feature/2161ad/restart-counter, code commit 2209bf9 (the earlier progress note has the mechanism evidence, implementation summary and mutants). Acceptance items 1 to 7 met. Item 8 is met locally; CI is pending on the PR, which has not been pushed.
+
+Files changed: crates/lanmixer-dsp/src/{plc.rs, render.rs, telemetry.rs, telemetry/tests.rs}, crates/lanmixer-dsp/tests/render_scenarios.rs, crates/lanmixer/src/server/telemetry.rs, crates/lanmixer/tests/{common/parts.rs, server_runtime.rs, skeleton.rs}, docs/SPEC.md (5.3.4 Output, 5.5.3, 5.6.2 device reopen sentence, 5.12), docs/hw-report-template.md, this story (Changelog).
+
+Tests added: plc.rs, 5 table tests plus a `restarted` invariant in the seeded TH-14 property test; render_scenarios.rs, 6 scenarios plus `restarts == 0` in the existing underrun and re-buffer tests; telemetry tests, the counter word layout plus `restarts` in the round-trip, baseline and seqlock stress tests; the summary test expects `rebuffers=9 restarts=13 reacquires=10`.
+
+Local checks: fmt, clippy -D warnings, doc -D warnings and `cargo test --workspace` are green (41 test binaries, 0 failed; includes no_alloc_smoke, net.rs handler_and_poll_do_not_allocate and telemetry_stress).
+
+Item 6, run on A with nothing else running (coordinator confirmed):
+* Quiet: `cargo test --release -p lanmixer --test server_runtime` passed 5 of 5 (12 to 19 s; the tone test's STALLS line showed 0 stalls, 0 gaps and 0 breaks each time). `--test skeleton` passed 5 of 5 (13 passed, 4 ignored, 11 s each).
+* Stall pattern: I wrote an injector in the scratchpad, not in the repo (`stallgen`, Rust). It starts the release `server_runtime` test exe (`raw_socket_session_writes_the_tone_to_the_wav --exact --nocapture`) with process affinity 0xF (CPUs 0 to 3). Every 7 s it runs 4 busy threads of its own process, each pinned to one of those CPUs at THREAD_PRIORITY_TIME_CRITICAL, for a random 30 to 70 ms. It changes no machine settings and no priority of any other process. Check: the test's own 2 ms monitor saw each injected stall at the 7 s spacing, at the target length within 2 ms or slightly under it (for example targets 31/69/34/52/61 ms gave monitor overshoots 30/67/32/51/60 ms in run 1). The only other overshoot in all 8 runs was one of 14 ms (run 1).
+* 8 of 8 runs passed, with no retry. The counters below are the final ones and include the one underrun for the tone's end; breaks in the tone = underrun + rebuffers + restarts - 1.
+
+| Run | Injected stalls (ms, every 7 s) | Gaps in WAV (ms) | underrun, rebuffers, restarts | Breaks in tone | Uncounted gap |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 31, 69, 34, 52, 61 | 20, 50, 10 | 3, 0, 1 | 3 | none |
+| 2 | 34, 69, 52, 67 | 20, 30 | 3, 0, 0 | 2 | none |
+| 3 | 57, 46, 56 | 60, 60 | 3, 1, 0 | 3 | none |
+| 4 | 60 (70 after the tone) | 50 | 2, 0, 0 | 1 | none |
+| 5 | 42, 38, 52, 49 | 30, 20, 30 | 3, 0, 1 | 3 | none |
+| 6 | 45, 64, 52 | 40, 40 | 2, 0, 1 | 2 | none |
+| 7 | 68, 49, 51 | 60, 60 | 3, 1, 0 | 3 | none |
+| 8 | 41, 61, 67, 47, 65, 68 | 30, 40, 20, 10 | 4, 0, 1 | 4 | none |
+
+No gap is uncounted: in every run, the number of gaps is at most the number of counted breaks. Runs 3 and 7 have one more break than gaps, because a re-buffer from Concealing follows an underrun inside the same silence (two counts, one gap; that is the existing re-buffer path, story 0ceaa0). `restarts` counted 4 breaks, in runs 1, 5, 6 and 8. Before this story those 4 would have been gaps with no count, the 0e1b25 signature.
+
+Unmet: CI on the PR (item 8). No human step is needed. Discovered, not filed (minor): in render_scenarios, the release block of `new_session` can count an underrun on the old session.
