@@ -106,6 +106,19 @@ pub const RENDER_GAP_NS: u64 = 100_000_000;
 /// r·CATCH_UP_RESTART_SPACINGS·S`) shows that the backlog is still
 /// draining: it restarts the window and becomes the reference.
 pub const CATCH_UP_RESTART_SPACINGS: f64 = 0.5;
+/// Catch-up pause (§5.6.2, *provisional*; 87c19f): a point that follows
+/// its predecessor by `pause_len = max(CATCH_UP_PAUSE_WINDOWS·W,
+/// CATCH_UP_PAUSE_SPACINGS·S)` or more, with `W = min(16·S, 0.1 s)` the
+/// window length, is a *pause point*: during the catch-up and the window
+/// after it, it (re)starts the window and becomes its reference; it never
+/// closes the window. 21.3 ms at 128 frames, 42.7 ms at 256, 50 ms at 480
+/// (48 kHz).
+pub const CATCH_UP_PAUSE_WINDOWS: f64 = 0.5;
+/// Catch-up pause floor in mean point spacings `S` (§5.6.2, *provisional*;
+/// 87c19f): see [`CATCH_UP_PAUSE_WINDOWS`]. Above bursts of 4 callbacks
+/// (an interval of about `4·S`) at any period, and at `RENDER_GAP` or more
+/// for periods of 22.2 ms or more, where the rule is off.
+pub const CATCH_UP_PAUSE_SPACINGS: f64 = 4.5;
 
 /// Acquisition bandwidth, Hz, and design damping (§5.6.3).
 pub const ACQ_F3DB_HZ: f64 = 1.0;
@@ -453,14 +466,20 @@ impl Dll {
         }
     }
 
-    /// Shift by `-fd` frames: `p`, the pending burst point and the window's
-    /// best point. Rate, gains, age, `S`, `σ_e²` and window are kept.
+    /// Shift by `-fd` frames: `p`, the pending burst point, the window's
+    /// best point and the catch-up reference. Rate, gains, age, `S`, `σ_e²`
+    /// and window are kept. Only the arrival DLL is shifted today and only
+    /// the render DLL is ever in [`DllPhase::CatchUp`], so the reference is
+    /// moved for the invariant's sake, not for a caller (87c19f).
     pub fn shift(&mut self, fd: f64) {
         self.p -= fd;
         if let Some(b) = &mut self.pending {
             b.x -= fd;
         }
         if let Some(b) = &mut self.best {
+            b.x -= fd;
+        }
+        if let Some(b) = &mut self.catch_up_ref {
             b.x -= fd;
         }
     }
@@ -590,21 +609,40 @@ impl Dll {
     /// less late than the reference shows that the backlog is still
     /// draining (a pause in the catch-up, or a catch-up slower than `S/2`
     /// per block): it restarts the window at that point and becomes the
-    /// reference. The point that closes the window sets the phase from the
-    /// best point collected since the gap (no loop step, `n` and `T`
-    /// unchanged) and opens the next ordinary window. O(1): one stored
-    /// reference, no history.
+    /// reference.
+    ///
+    /// A *pause point* (87c19f) follows its predecessor by `pause_len =
+    /// max(`[`CATCH_UP_PAUSE_WINDOWS`]`·W, `[`CATCH_UP_PAUSE_SPACINGS`]`·S)`
+    /// or more, `W` the window length. It is about the pause more late than
+    /// its predecessor, so a reference from before it would close the
+    /// window on a point late by the backlog left. A pause point that opens
+    /// the window is the reference itself; in the open window (if it is not
+    /// draining) it restarts the window and becomes the reference. It never
+    /// closes the window. Termination: a restart by a pause needs an
+    /// interval of `pause_len`, and the window closes once `W` passes
+    /// without a restart, so the DLL stays without a point only while
+    /// pauses of `pause_len` or more recur less than `W` apart.
+    ///
+    /// The point that closes the window sets the phase from the best point
+    /// collected since the gap (no loop step, `n` and `T` unchanged) and
+    /// opens the next ordinary window. O(1): one stored reference, no
+    /// history.
     fn offer_catch_up(&mut self, pt: Point) {
         let s = self.spacing.unwrap_or(0.0);
-        let prev = self.last_offer.replace(pt.t);
+        let win = (WINDOW_SPACINGS * s).min(WINDOW_MAX_S);
+        let pause_len = (CATCH_UP_PAUSE_WINDOWS * win).max(CATCH_UP_PAUSE_SPACINGS * s);
+        let interval = self.last_offer.replace(pt.t).map(|p| secs(pt.t, p));
+        let pause = interval.is_some_and(|d| d >= pause_len);
         match self.catch_up_win {
             None => {
                 // The gap point itself only starts the collection.
-                let opens = self.best.is_some() && prev.is_some_and(|p| secs(pt.t, p) >= 0.5 * s);
+                let opens = self.best.is_some() && interval.is_some_and(|d| d >= 0.5 * s);
                 self.keep_if_best(pt);
                 if opens {
                     self.catch_up_win = Some(pt.t);
-                    self.catch_up_ref = self.best;
+                    // A pause point is the reference itself: the best point
+                    // is from before the pause and less late by about it.
+                    self.catch_up_ref = if pause { Some(pt) } else { self.best };
                 }
                 return;
             }
@@ -613,13 +651,12 @@ impl Dll {
                     pt.x - rf.x - self.r * secs(pt.t, rf.t)
                         >= self.r * CATCH_UP_RESTART_SPACINGS * s
                 });
-                if draining {
+                if draining || pause {
                     self.catch_up_win = Some(pt.t);
                     self.catch_up_ref = Some(pt);
                     self.keep_if_best(pt);
                     return;
                 }
-                let win = (WINDOW_SPACINGS * s).min(WINDOW_MAX_S);
                 if secs(pt.t, ws) >= win {
                     if let Some(b) = self.best.take() {
                         self.p = b.x;

@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T08:26:17Z"
+updated_at: "2026-12-07T08:34:49Z"
 ---
 ## Requirements
 
@@ -107,3 +107,14 @@ Decisions:
 * D6: tagged `lane:a-load`: the full sim sets load every core of A and must not run beside the timing batches of d2a788 and 495628. Unit work can start at once.
 
 No question for the human.
+
+## [opus-worker] 2026-12-07 08:34 UTC · decision
+Decision (D4, on unit evidence): `CATCH_UP_PAUSE_SPACINGS` = 4.5, not Gate 1's 2.5. `CATCH_UP_PAUSE_WINDOWS` = 0.5 and the form of the rule are as Gate 1 wrote them.
+
+Why: Gate 1's claim "bursts of up to 4 callbacks at any period up to 20 ms do not reach `pause_len`" does not hold with 2.5. A burst of `n` has an interval of about `n·S`; with `pause_len = max(0.5·min(16·S, 0.1 s), 2.5·S)` a burst of 4 reaches it once `4·S ≥ 50 ms`, i.e. above 12.5 ms. Measured with `burst_run` (frames-lost gap, bursts of `n`, `clock/tests.rs`): with 2.5, bursts of 4 at 640, 720, 800, 960 and 1024 frames and bursts of 3 at 960 restart the open window at every burst, and since the bursts recur less than a window (0.1 s) apart the DLL never has a point again (termination statement D2: a liveness failure for as long as the device bursts). With 4.5 every one of those passes (point again 0.15 to 0.26 s after the gap block; 1024 frames 0.256 s, not asserted). Bursts of 4 at 1920 frames (160 ms) fail with either value because each burst interval is itself a render gap (pre-existing, not this rule).
+
+Cost of 4.5: `pause_len` is unchanged at 128, 256 and 480 frames (21.3, 42.7, 50 ms at 48 kHz), so every probe row and P6/P7 are unaffected; between 11.1 and 22.2 ms periods `pause_len = 4.5·S` (90 ms at 960 frames), and from 22.2 ms on it is `RENDER_GAP` or more, so the rule is off there (the 2.5 rationale "never more sensitive than the render gap at long periods" still holds). `burst_callbacks_leave_the_catch_up` asserts 960 frames as well as 480 and 128 so the constant is pinned.
+
+Test-side choices: the second pause in the unit generator is a new `Comeback::CatchUpPauses { spacing, pauses: [(after, pause); 2] }` sharing the `CatchUpPause` arm (old rows produce the same blocks: the irregular and a00397 tables are byte-identical before/after); the sim's `StallPattern::CatchUpPause` gains `second: Option<(after_blocks, pause_ns)>` (no extra RNG draw). The three controls without stated alignment use: 128 at 300 µs, 50 ms after 300; 480 at 1000 µs, 6 ms after 50 and 30 ms after 100. "Before" runs use the branch with `CATCH_UP_PAUSE_WINDOWS = ∞` (pause never fires), which is the dev code path.
+
+Residual limit (D5) is wide (any pause of 2+ spacings in a 1 ms/block catch-up at 10 ms fails, −400 to −1058 ms at +1 s), so it is filed as story 7e8817.
