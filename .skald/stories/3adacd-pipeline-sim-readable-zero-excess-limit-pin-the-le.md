@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:23:40Z"
-updated_at: "2026-12-07T15:19:20Z"
+updated_at: "2026-12-07T15:28:46Z"
 ---
 ## Requirements
 
@@ -62,3 +62,19 @@ Workspace: cargo test --workspace --locked green (no failures; pipeline_sim defa
 
 ## [sonnet-worker] 2026-12-07 15:19 UTC
 Acceptance 5 on A (quiet, alternating runs, release_set, test-reported time): dev (7d283e2) 31.64, 31.90, 32.01 s (mean 31.85); this branch 31.79, 32.36, 32.20 s (mean 32.12), +0.8 % (limit 10 %). cargo test --locked -p lanmixer-dsp --test clock_sim: 23 passed, 7 ignored (36.75 s). pipeline_sim default and release_set pass. git diff origin/dev lists no src/ or tests/clock_sim/ file.
+
+## [fable] 2026-12-07 15:28 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #133 at 7c453f1: APPROVE, conditional on CI green; no blocking findings.
+
+Checked: `pipeline_sim` 8 passed; release set 6 passed in 32.5 s; fmt and clippy clean; diff only `tests/pipeline_sim/{checks,harness,main}.rs`, SPEC and the story. Rescaled bounds are the same numbers (`zero_excess/DC·1e6 <= 1` is `zero_excess <= DC·1e-6`; `gap_peak·1e6 <= 1` is `gap_peak <= 1e-6`; both measure exactly 0 in all 1203 release-set runs). The printer guard is only in `pipeline_sim/main.rs::assert_passed` (clock_sim has its own); every limit reaching a pipeline result is 0 (exempt), infinite (exempt), or at least about 0.0052; the guard test fails if the guard is removed. The alignment limit is derived and tight against the one-frame-shift signature `1e6/F` = 10417 ppm.
+
+Reviewer's measurements (release set, largest measured vs limit, ppm of DC): 48 kHz 0.3775 vs 1.1118; 44.1 kHz 4.0134 vs 8.6294; 96 kHz 0.3179 vs 1.0663; render stall (3 seeds) 0.2583 vs 1.1118. `align_frames` at least 251 in every loss run and 191 in every render-stall run. One-frame-shift mutant (`levels.get(k + 1)` in the alignment computation): all 1203 runs fail, about 10416.8 ppm against 1.07 to 8.63, rows readable, e.g. `TH-14 level-probe alignment (ppm of DC) | 10416.8057 | <= 1.1118`.
+
+Non-blocking findings:
+1. The handoff lacked the R1/R2 mutant rows and per-test unmutated values called for by acceptance 1 and 4. The R2 numbers are recorded above; the worker's R1 mutant result (limit -1, rows print `-1.0000`, measured `0.0000`) is in its report and the orchestrator note below.
+2. SPEC used `dev` without defining it. Fixed by the orchestrator in this PR.
+3. The alignment value is not shown in a passing report (`.no_margin()`, no column); at 44.1 kHz it sits at 46 % of its limit. Filed as a follow-up.
+4. `manual_full_16_cells` now carries the alignment check but was not run; note for the next manual run. Filed with 3.
+
+## [orchestrator] 2026-12-07 15:28 UTC
+Evidence from the worker's report (recorded for acceptance 1 and 4). R1 mutant (limit set to -1, reverted): failure rows print a readable limit `-1.0000`; measured exactly `0.0000`. Unmutated alignment, max per set (limit): default random 0.3179 (1.1118), 117958 frames; default burst 0.1589 (1.1118), 254 frames; release random 4.0134 at 44.1k (8.6294), at least 112444 frames; release burst 3.8942, at least 251 frames; render stall seeds 1-3: 0.2583, 0.2583, 0.2384 (1.1118), 191 frames each. Shift mutant (`levels.get(k+1)`): default random 989583, default burst 10417, render stall about 10417 (limit 1.1118).
