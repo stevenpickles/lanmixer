@@ -1098,6 +1098,10 @@ impl Children {
             .arg("--config")
             .arg(config)
             .current_dir(dir)
+            // The per-user state directories, in case a config leaves
+            // `server.state_dir` at "default" (9c2f1b).
+            .env("LOCALAPPDATA", dir.join("localappdata"))
+            .env("XDG_STATE_HOME", dir.join("xdg-state"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1182,7 +1186,7 @@ fn spawn_server(all: &Children, dir: &Path, wav: &Path) -> (Process, SocketAddrV
         let text = format!(
             "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\ncontrol_port = {control}\n\
              audio_port = {audio}\nmdns_enabled = false\n[server]\noutput_backend = \"wav\"\n\
-             [server.wav]\npath = '{}'\n",
+             state_dir = \"none\"\n[server.wav]\npath = '{}'\n",
             wav.display()
         );
         std::fs::write(&config, text).unwrap();

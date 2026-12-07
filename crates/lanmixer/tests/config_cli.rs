@@ -19,16 +19,23 @@ fn scratch(name: &str) -> PathBuf {
     d
 }
 
-fn run(cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_lanmixer"))
-        .args(args)
-        .current_dir(cwd)
+/// The binary in `cwd`, with every per-user directory it could use (the
+/// config lookup of SPEC §3.1 and the default `server.state_dir`) moved
+/// under `cwd`: no test reads or writes the user's profile.
+fn lanmixer(cwd: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_lanmixer"));
+    c.current_dir(cwd)
         .env("APPDATA", cwd.join("appdata"))
         .env("XDG_CONFIG_HOME", cwd.join("xdg"))
+        .env("LOCALAPPDATA", cwd.join("localappdata"))
+        .env("XDG_STATE_HOME", cwd.join("xdg-state"))
         .env("HOME", cwd.join("home"))
-        .env("USERPROFILE", cwd.join("home"))
-        .output()
-        .unwrap()
+        .env("USERPROFILE", cwd.join("home"));
+    c
+}
+
+fn run(cwd: &Path, args: &[&str]) -> Output {
+    lanmixer(cwd).args(args).output().unwrap()
 }
 
 fn out(o: &Output) -> String {
@@ -372,6 +379,21 @@ fn free_port(udp: bool) -> u16 {
     }
 }
 
+/// The default state file under [`lanmixer`]'s environment for `cwd`.
+fn default_state_file(cwd: &Path) -> String {
+    let dir = if cfg!(windows) {
+        cwd.join("localappdata")
+    } else if cfg!(target_os = "macos") {
+        cwd.join("home").join("Library").join("Application Support")
+    } else {
+        cwd.join("xdg-state")
+    };
+    dir.join("lanmixer")
+        .join("burst-memory.toml")
+        .display()
+        .to_string()
+}
+
 fn wav_server_config(dir: &Path, wav: &Path) -> PathBuf {
     let f = dir.join("server.toml");
     let text = format!(
@@ -432,7 +454,9 @@ output_backend = \"wasapi\"
 /// `lanmixer --config <server.toml>` runs until Ctrl-C, which finalizes
 /// the WAV. SIGINT is sent with `kill` on Unix; on Windows a console
 /// control event cannot be sent to the child from a test, so the process
-/// is only checked to run and then killed.
+/// is only checked to run and then killed. The config leaves
+/// `server.state_dir` at `"default"`: the CLI resolves it to the per-user
+/// state directory of the (redirected) environment (9c2f1b).
 #[test]
 fn server_runs_until_ctrl_c() {
     use std::io::BufRead;
@@ -441,9 +465,8 @@ fn server_runs_until_ctrl_c() {
     let d = scratch("server_run");
     let wav = d.join("out.wav");
     let f = wav_server_config(&d, &wav);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lanmixer"))
+    let mut child = lanmixer(&d)
         .args(["--config", f.to_str().unwrap()])
-        .current_dir(&d)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -488,6 +511,8 @@ fn server_runs_until_ctrl_c() {
         let log = reader.join().unwrap();
         assert_eq!(status.code(), Some(0), "{log}");
         assert!(log.contains("server stopped"), "{log}");
+        assert!(log.contains("no burst memory state file"), "{log}");
+        assert!(log.contains(&default_state_file(&d)), "{log}");
         let b = std::fs::read(&wav).unwrap();
         let riff = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
         let data = u32::from_le_bytes(b[54..58].try_into().unwrap()) as usize;
@@ -497,7 +522,9 @@ fn server_runs_until_ctrl_c() {
         assert!(child.try_wait().unwrap().is_none(), "still running");
         child.kill().unwrap();
         let _ = child.wait();
-        let _ = reader.join();
+        let log = reader.join().unwrap();
+        assert!(log.contains("no burst memory state file"), "{log}");
+        assert!(log.contains(&default_state_file(&d)), "{log}");
         assert!(wav.is_file());
     }
 }
@@ -543,9 +570,8 @@ fn client_runs_until_ctrl_c() {
         ),
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lanmixer"))
+    let mut child = lanmixer(&d)
         .args(["--config", f.to_str().unwrap()])
-        .current_dir(&d)
         .spawn()
         .unwrap();
     listener.set_nonblocking(true).unwrap();
