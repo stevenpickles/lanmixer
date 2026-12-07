@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "security", "triage"
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T01:29:22Z"
-updated_at: "2026-12-07T01:57:30Z"
+updated_at: "2026-12-07T02:05:19Z"
 ---
 ## Requirements
 
@@ -105,7 +105,7 @@ thread and at startup only).
 - [x] `server::burst_state::tests::open_tmp_does_not_follow_a_file_symlink` (Windows only): `open_tmp` on a dangling file symlink fails with `AlreadyExists` and leaves the target absent; the control with a plain `create_new` open asserts the measured Windows behaviour
 - [x] Skip handling: on OS error 1314 the test panics when `GITHUB_ACTIONS` is set and otherwise prints a line starting `SKIPPED open_tmp_does_not_follow_a_file_symlink`; on A the worker runs it with `--nocapture` and records the output (expected: the SKIPPED line) in the handoff note
 - [x] `ci.yml` job `check` has a `windows-latest`-only step that runs exactly this test and fails unless the log shows `test result: ok. 1 passed; 0 failed; 0 ignored` and no `SKIPPED` line
-- [ ] (Orchestrator, at the PR) the `check (windows-latest)` log of the PR's CI run shows that step passed and what the control found; the run URL is recorded in a note. If the control's assertion had to be changed after the first CI run, the comment and SPEC text match the final result
+- [x] (Orchestrator, at the PR) the `check (windows-latest)` log of the PR's CI run shows that step passed and what the control found; the run URL is recorded in a note. If the control's assertion had to be changed after the first CI run, the comment and SPEC text match the final result
 - [x] The `burst_state.rs` module comment, the `open_tmp` doc comment and SPEC §5.6.5 *Save* state the Windows behaviour as verified
 - [x] New test `a_short_unknown_field_diagnostic_keeps_its_tail` in `burst_memory.rs`: for `version = 1\nfoo = 1\n` and for an unknown key inside an `[[entry]]`, the `decode_state` error contains the message's whole "expected ..." tail and no `...`; a 9000-character unknown key is still cut, to 96 characters plus `...`
 - [x] `the_ignored_reason_is_bounded_and_escaped` passes unchanged (200-byte cap, printable ASCII, no 100-character run of source text); SPEC §5.6.5 *Load* names both limits
@@ -132,3 +132,6 @@ Item 3 output on A (cargo test --locked -p lanmixer --lib -- --exact server::bur
 Results on A: fmt --check ok, clippy -D warnings ok, cargo test --workspace all ok (lanmixer lib 176 passed, 1 ignored), cargo doc -D warnings ok.
 Unverified here: the symlink assertions and the control (expected: plain create_new follows a dangling link and creates the target) never ran locally; comments and SPEC say the control's result is read from the check (windows-latest) CI log. If the control fails on CI, change the control assertion and the module comment, SPEC 5.6.5 Save and the open_tmp doc to say CREATE_NEW alone was enough (item 5).
 Unticked: 5 and 9 (CI part is the orchestrator's). Release-mode tests not needed. Linux build not run here (new code is cfg(windows) or portable).
+
+## [claude] 2026-12-07 02:05 UTC · decision
+Item 5 (orchestrator, 2026-12-07): first CI run on PR #108 (run 47732394927, `check (windows-latest)`) ran `open_tmp_does_not_follow_a_file_symlink` with the symlink privilege. `open_tmp` (with `FILE_FLAG_OPEN_REPARSE_POINT`) refused the link as asserted. The control printed `control: plain create_new on a dangling link: Err(Os { code: 80, kind: AlreadyExists, message: "The file exists." })`: a plain `CREATE_NEW` also refuses a dangling file symlink and creates no target. So the PR #107 Gate 2 finding 1 concern did not hold on the runner, and 2d474c's code was already safe there. The test failed only on the control's expectation. The orchestrator flipped the control assertion (plain open must fail with `AlreadyExists` and create no target) and reworded the module comment, the `open_tmp` doc and SPEC §5.6.5 Save to the measured result. The flag is kept as a second guard (decision: harmless, no `unsafe`, and it covers a future Windows behaviour change, which the control would flag).

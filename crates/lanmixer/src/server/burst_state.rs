@@ -42,18 +42,20 @@
 //!   between), the save fails with `AlreadyExists` like any other failed
 //!   save: one warning, a retry every 10 s, never fatal. Nothing removes a
 //!   directory and nothing retries in a loop. On Windows `remove_file`
-//!   deletes a file symbolic link itself, not its target, and the open
-//!   carries `FILE_FLAG_OPEN_REPARSE_POINT`, so a link put back between the
-//!   removal and the open is opened as itself and the exclusive create
-//!   fails instead of creating the link's target. The Windows-only test
+//!   deletes a file symbolic link itself, not its target. A link put back
+//!   between the removal and the open makes the exclusive create fail:
+//!   measured on the `windows-latest` CI runner (PR #108), a plain
+//!   `CREATE_NEW` open of a dangling file symbolic link already fails with
+//!   `AlreadyExists` (OS error 80) and creates no target. The open also
+//!   carries `FILE_FLAG_OPEN_REPARSE_POINT`, which opens a link as itself,
+//!   as a second guard. The Windows-only test
 //!   `open_tmp_does_not_follow_a_file_symlink` plants a dangling file
 //!   symbolic link and asserts that `open_tmp` fails with `AlreadyExists`
 //!   and creates no target, and (control) that a plain `create_new` open
-//!   of another dangling link does create its target. Creating a file
-//!   symbolic link needs a privilege: the test prints a `SKIPPED` line
-//!   without it, panics without it when `GITHUB_ACTIONS` is set, and the
-//!   `check (windows-latest)` CI step requires that it ran; the claim about
-//!   the plain open holds only as far as that CI log shows.
+//!   of another dangling link does the same. Creating a file symbolic link
+//!   needs a privilege: the test prints a `SKIPPED` line without it,
+//!   panics without it when `GITHUB_ACTIONS` is set, and the
+//!   `check (windows-latest)` CI step requires that it ran.
 //! * On Unix, directories created here get mode 0700 and the temporary
 //!   file is created 0600 (the mode of the open; the umask may only
 //!   remove bits), which the rename keeps. On Windows the file inherits the
@@ -254,11 +256,10 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// Creates the temporary file exclusively: fails with `AlreadyExists` on
 /// any existing name, a link included, and never opens a link's target.
-/// On Unix the new file gets mode 0600 from the open. On Windows the open
-/// carries `FILE_FLAG_OPEN_REPARSE_POINT`, so a link at the name is opened
-/// as itself and the exclusive create fails (test
-/// `open_tmp_does_not_follow_a_file_symlink`; whether the plain `CREATE_NEW`
-/// follows a dangling link is that test's control).
+/// On Unix the new file gets mode 0600 from the open. On Windows
+/// `CREATE_NEW` already fails on a dangling file symbolic link (measured on
+/// CI; the control in `open_tmp_does_not_follow_a_file_symlink`), and the
+/// open also carries `FILE_FLAG_OPEN_REPARSE_POINT` as a second guard.
 fn open_tmp(tmp: &Path) -> std::io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -717,9 +718,11 @@ mod tests {
             "the link is gone"
         );
 
-        // Control: without the flag, `CREATE_NEW` is expected to follow a
-        // dangling link and create its target, which is what the flag
-        // prevents.
+        // Control: without the flag, `CREATE_NEW` also refuses a dangling
+        // file symbolic link (measured on the windows-latest runner, PR
+        // #108: OS error 80) and creates no target. The flag is a second
+        // guard; if this control ever starts to succeed, the flag is the
+        // only one.
         let control_link = d.join("control-link");
         let control_target = d.join("control-target");
         assert!(link(&control_target, &control_link));
@@ -728,8 +731,14 @@ mod tests {
             .create_new(true)
             .open(&control_link);
         eprintln!("control: plain create_new on a dangling link: {plain:?}");
-        assert!(plain.is_ok(), "the plain open did not follow: {plain:?}");
-        assert!(control_target.exists(), "the plain open created no target");
+        assert!(
+            matches!(&plain, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "the plain open no longer refuses the link: {plain:?}"
+        );
+        assert!(
+            !control_target.exists(),
+            "the plain open created the target"
+        );
         drop(plain);
         let _ = std::fs::remove_dir_all(&d);
     }
