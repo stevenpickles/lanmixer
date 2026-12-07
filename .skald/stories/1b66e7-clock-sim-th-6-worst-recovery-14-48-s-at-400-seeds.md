@@ -1,11 +1,12 @@
 ---
 title: "Clock sim: TH-6 lock-time tail (worst 11.68 s at 400 seeds, bound 15 s): cause and margin"
-status: "ready"
-rank: 670
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-02T20:49:41Z"
-updated_at: "2026-12-07T06:51:25Z"
+updated_at: "2026-12-07T06:52:28Z"
 ---
 ## Requirements
 
