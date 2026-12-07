@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #100 Gate 2 nits (workflow continuations, mock timing assertion, lock wait, stall hook)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T23:34:58Z"
-updated_at: "2026-12-07T01:07:55Z"
+updated_at: "2026-12-07T01:15:54Z"
 ---
 ## Requirements
 
@@ -26,14 +26,14 @@ Non-blocking findings from the PR #100 (8e80f2, skeleton retry on a host stall) 
 
 ## Acceptance
 
-- [ ] `grep -nE '[^ ] {4,}--' .github/workflows/*.yml` prints nothing (it prints 4 lines on dev), and the two commands in each workflow use ` \` continuations like the drift step.
-- [ ] The workflow diff changes only whitespace and `\` in those four commands: `git diff dev -- .github/workflows | grep '^[-+]' | grep -v '^[-+][-+]' | sed 's/^[-+]//; s/\\$//' | tr -s ' \n' ' '` shows the removed and the added text as the same words in the same order (pasted in the closing note).
+- [x] `grep -nE '[^ ] {4,}--' .github/workflows/*.yml` prints nothing (it prints 4 lines on dev), and the two commands in each workflow use ` \` continuations like the drift step.
+- [x] The workflow diff changes only whitespace and `\` in those four commands: `git diff dev -- .github/workflows | grep '^[-+]' | grep -v '^[-+][-+]' | sed 's/^[-+]//; s/\\$//' | tr -s ' \n' ' '` shows the removed and the added text as the same words in the same order (pasted in the closing note).
 - [ ] On the PR, CI `skeleton` is green on Windows and Ubuntu, and its three step logs still end in `7 passed`, `1 passed` (drift) and `1 passed` (render-stall retry).
 - [ ] macOS (not a PR check): the orchestrator runs `gh workflow run macos-nightly.yml --ref <branch>` after the push and records the result of the skeleton steps in the story; a failure unrelated to this change does not block the merge.
-- [ ] `wav_sink_driver_records_its_delays_by_kind` has no upper bound on any `DriverDelays` duration (`grep -n "wake.duration" crates/lanmixer-audio/tests/mock.rs` prints nothing) and still passes; its other assertions are unchanged.
-- [ ] The `DriverDelays` doc, the `wall_thread` comment, the `driver_text` and `host_stall` docs and SPEC §3.6 say that the device-lock wait is not recorded; no code path in `engine.rs` changes (`git diff dev -- crates/lanmixer-audio/src/mock/engine.rs` shows comment lines only).
-- [ ] `inject_wav_sink_stall` and `Device::inject_output_stall` are documented as test only; `grep -rn "inject_wav_sink_stall" crates/*/src` shows the definition and doc references only (no caller outside `tests/`).
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` (no new warnings) pass on A.
+- [x] `wav_sink_driver_records_its_delays_by_kind` has no upper bound on any `DriverDelays` duration (`grep -n "wake.duration" crates/lanmixer-audio/tests/mock.rs` prints nothing) and still passes; its other assertions are unchanged.
+- [x] The `DriverDelays` doc, the `wall_thread` comment, the `driver_text` and `host_stall` docs and SPEC §3.6 say that the device-lock wait is not recorded; no code path in `engine.rs` changes (`git diff dev -- crates/lanmixer-audio/src/mock/engine.rs` shows comment lines only).
+- [x] `inject_wav_sink_stall` and `Device::inject_output_stall` are documented as test only; `grep -rn "inject_wav_sink_stall" crates/*/src` shows the definition and doc references only (no caller outside `tests/`).
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` (no new warnings) pass on A.
 
 ## [fable] 2026-12-07 01:06 UTC · decision
 Gate 1 (Fable): PASS, no split. Requirements and acceptance rewritten against dev at d390e75; model:sonnet kept (workflow whitespace, one assertion, comments). Status backlog -> ready. No C step and no human step.
@@ -43,3 +43,6 @@ D1. Item 1: the line references moved after fc1f21 and are now `ci.yml` 161 and 
 D2. Item 2: only the `wake` upper bound goes. The other assertions cannot fail on a host stall of the kind seen on CI: they are lower bounds, or orderings that only a stall inside a microsecond-long callback or a file write longer than the injected 150 ms could break.
 D3. Item 3: document as not recorded instead of recording. On a running wall-clock stream the device lock is uncontended (stop joins the driver before it locks, the record is read from atomics, set_tap is a pointer swap and never applies to a WAV sink), so the unrecorded time is two windows of microseconds. Recording it would need a fourth kind (a public struct change through the skeleton's evidence rule) or would blur `wake`, and a deterministic test of it needs a lower-bound timing test of its own. The consequence of the gap is conservative: a stall there gives no evidence, so the skeleton attempt fails instead of being retried.
 D4. Item 4: a doc line, not `#[doc(hidden)]`: SPEC §3.6 names the function, and its doc already starts "Test fault injection"; the missing part is the statement that shipped code never calls it and what the idle cost is.
+
+## [sonnet-worker] 2026-12-07 01:15 UTC · handoff
+Handoff (sonnet-worker). Files: .github/workflows/ci.yml, macos-nightly.yml (4 commands restored to ` \` continuations, whitespace and backslash only: word-for-word comparison of removed vs added text, ignoring `\`, is identical, 52 words); crates/lanmixer-audio/tests/mock.rs (wake upper bound and its comment removed); crates/lanmixer-audio/src/mock/engine.rs (comments/docs only, verified: git diff shows no non-comment line); crates/lanmixer-audio/src/mock.rs (inject_wav_sink_stall doc); crates/lanmixer/tests/common/mod.rs (driver_text, host_stall docs); docs/SPEC.md 3.6. No tests added. Results: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace all green (debug). `grep -nE '[^ ] {4,}--' .github/workflows/*.yml` prints nothing; `grep -n wake.duration tests/mock.rs` prints nothing; inject_wav_sink_stall in crates/*/src appears only as definition and doc references. Unmet by design: items 3 (CI) and 4 (macOS dispatch) are the orchestrator's. Note: my doc comment on DriverDelays avoids an intra-doc link to the pub(super) Device::delays.
