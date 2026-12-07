@@ -3,9 +3,9 @@ title: "Skeleton/server_runtime timing checks fail with every core busy (tone ga
 status: "backlog"
 rank: 300
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
-blocked_by: []
+blocked_by: ["8e80f2"]
 created_at: "2026-12-04T17:24:38Z"
-updated_at: "2026-12-04T17:24:38Z"
+updated_at: "2026-12-06T23:34:58Z"
 ---
 ## Requirements
 
@@ -41,3 +41,9 @@ proposed here.
   logical CPU
 - [ ] If in scope: the checks tolerate the load by a better stall signal,
   not by a larger limit; if out of scope: the test docs say so
+
+## [fable] 2026-12-06 20:24 UTC · decision
+Gate 1 of 8e80f2 (Fable, 2026-12-06): this story stays separate from 8e80f2 (Skeleton two-client gate missed once on Windows CI) and is now blocked by it. 8e80f2 is one CI failure with a specific cause to find (a render-side stop of about a second that `monitor_stalls` did not see, then a slow recovery since c11f29); this story is a scope decision and a failure-rate measurement for two other checks under all-core saturation. The shared part is the stall signal: 8e80f2 must give the two-client tests evidence of a render-side stall that the 2 ms sleep monitor cannot see. Reuse that signal here for the tone-gap check (item 1) before designing another one; the 1 s shutdown bound (item 2) is not covered by it.
+
+## [claude] 2026-12-06 23:34 UTC · context
+From the 8e80f2 (skeleton retry on a host stall) Gate 2, 2026-12-06: when this story reuses `common::host_stall`, consider a larger bound for the WAV driver evidence than 20 ms. The 8e80f2 analysis shows only a stall that overruns the 1.2 s slot ring explains the slow recovery, and under disk load 5 of 40 attempts had a file write of 20 ms or more.

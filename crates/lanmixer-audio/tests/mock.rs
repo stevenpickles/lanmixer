@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lanmixer_audio::mock::{
-    BlockSizes, MockCapture, MockCaptureParams, MockPlayback, MockPlaybackParams, Pacing,
-    VirtualClock, WavSink, WavSinkParams,
+    BlockSizes, DriverDelays, MockCapture, MockCaptureParams, MockPlayback, MockPlaybackParams,
+    Pacing, VirtualClock, WavSink, WavSinkParams, inject_wav_sink_stall, reset_wav_sink_delays,
+    wav_sink_delays,
 };
 use lanmixer_audio::{
-    AudioCapture, AudioError, AudioPlayback, BlockInfo, DeviceInfo, StreamFormat,
+    AudioCapture, AudioError, AudioPlayback, BlockInfo, DeviceInfo, StreamFormat, monotonic_ns,
 };
 use lanmixer_testkit::no_alloc::assert_no_alloc;
 
@@ -1254,5 +1255,99 @@ fn wall_clock_driver_smoke() {
     assert!(data > 0 && data.is_multiple_of(480 * 8), "{data}");
     assert_eq!(b.len(), 58 + data);
     assert_eq!(f32::from_le_bytes(b[58..62].try_into().unwrap()), 0.25);
+    let _ = std::fs::remove_file(path);
+}
+
+/// Story 8e80f2: the wall-clock WAV driver times its own blocks, and a stall
+/// injected after a file write lands in `output`, while a slow render
+/// callback lands in `callback`; neither is mistaken for the other. The
+/// overdue blocks after the stall are delivered back to back, so the file
+/// still has every frame.
+#[test]
+fn wav_sink_driver_records_its_delays_by_kind() {
+    const SLOW_CALLBACK: Duration = Duration::from_millis(60);
+    const STALL: Duration = Duration::from_millis(150);
+    let path = temp_path("delays");
+    let mut sink = WavSink::open(
+        WavSinkParams {
+            path: path.clone(),
+            sample_rate: 48_000,
+            block_frames: 480,
+        },
+        &Pacing::WallClock,
+    )
+    .unwrap();
+    assert_eq!(wav_sink_delays(&path), Some(DriverDelays::default()));
+    let blocks = Arc::new(AtomicU64::new(0));
+    let b = Arc::clone(&blocks);
+    sink.start(Box::new(move |out, _| {
+        out.fill(0.25);
+        // Block 10 is slow: the server's code, not the host.
+        if b.fetch_add(1, Ordering::Relaxed) == 10 {
+            std::thread::sleep(SLOW_CALLBACK);
+        }
+    }))
+    .unwrap();
+    let t0 = monotonic_ns();
+    let until = |n: u64| {
+        let t = Instant::now();
+        while blocks.load(Ordering::Relaxed) < n {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "blocks stopped at {n}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    until(30);
+    let injected_at = monotonic_ns();
+    assert!(inject_wav_sink_stall(&path, STALL));
+    until(60);
+    let d = sink.delays();
+    assert_eq!(wav_sink_delays(&path), Some(d));
+    sink.stop().unwrap();
+    let start = t0 - 1;
+    eprintln!("{d:?}");
+    assert!(d.callback.duration >= SLOW_CALLBACK, "{d:?}");
+    assert!((start..injected_at).contains(&d.callback.at_ns), "{d:?}");
+    assert!(d.output.duration >= STALL, "{d:?}");
+    assert!(d.output.at_ns > injected_at, "{d:?}");
+    // The sleeps woke on time, give or take the host.
+    assert!(d.wake.duration < SLOW_CALLBACK, "{d:?}");
+    assert!(reset_wav_sink_delays(&path));
+    assert_eq!(sink.delays().output, Default::default());
+    // No sink after the drop.
+    drop(sink);
+    assert_eq!(wav_sink_delays(&path), None);
+    assert!(!inject_wav_sink_stall(&path, STALL));
+    let frames = (std::fs::read(&path).unwrap().len() - 58) / 8;
+    assert!(frames >= 60 * 480, "{frames} frames");
+    let _ = std::fs::remove_file(path);
+}
+
+/// On the virtual clock nothing is recorded or injected.
+#[test]
+fn virtual_wav_sink_records_no_delays() {
+    let path = temp_path("virtual-delays");
+    let clock = VirtualClock::new();
+    let mut sink = WavSink::open(
+        WavSinkParams {
+            path: path.clone(),
+            sample_rate: 48_000,
+            block_frames: 480,
+        },
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    assert_eq!(wav_sink_delays(&path), None);
+    assert!(!inject_wav_sink_stall(&path, Duration::from_secs(1)));
+    sink.start(Box::new(|out, _| {
+        out.fill(0.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }))
+    .unwrap();
+    clock.run_for(SECOND / 10);
+    assert_eq!(sink.delays(), DriverDelays::default());
+    sink.stop().unwrap();
     let _ = std::fs::remove_file(path);
 }

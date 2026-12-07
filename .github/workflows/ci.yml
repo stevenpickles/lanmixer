@@ -125,7 +125,7 @@ jobs:
   skeleton:
     name: skeleton (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -148,17 +148,18 @@ jobs:
       - name: Build the end-to-end tests
         run: cargo test --release --locked -p lanmixer --test skeleton --no-run
 
-      # Two steps, so that each step's worst case (540 s and 300 s by the
-      # watchdogs) fits its 10 minutes (story 9d54f9). This one fails unless
-      # the five tests other than the drift test ran and passed.
+      # Three steps, so that each step's worst case (540 s, 300 s and 300 s
+      # by the watchdogs) fits its 10 minutes (stories 9d54f9, 8e80f2). This
+      # one fails unless the six tests other than the drift and render-stall
+      # tests ran and passed.
       - name: End-to-end tests (release)
         shell: bash
         timeout-minutes: 10
         run: |
           cargo test --release --locked -p lanmixer --test skeleton -- \
             --include-ignored --test-threads=1 --nocapture \
-            --skip two_clients_track_opposing_drift 2>&1 | tee skeleton.log
-          grep -q "test result: ok. 5 passed; 0 failed; 0 ignored" skeleton.log
+            --skip two_clients_track_opposing_drift             --skip two_clients_retry_after_a_render_stall 2>&1 | tee skeleton.log
+          grep -q "test result: ok. 6 passed; 0 failed; 0 ignored" skeleton.log
 
       # Fails unless the drift test ran and passed.
       - name: End-to-end drift test (release)
@@ -169,6 +170,15 @@ jobs:
             --ignored --exact two_clients_track_opposing_drift \
             --test-threads=1 --nocapture 2>&1 | tee skeleton-drift.log
           grep -q "test result: ok. 1 passed; 0 failed; 0 ignored" skeleton-drift.log
+
+      # Fails unless the render-stall retry test ran and passed (story
+      # 8e80f2): its first attempt misses the gate by design.
+      - name: End-to-end render-stall retry test (release)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          cargo test --release --locked -p lanmixer --test skeleton --             --ignored --exact two_clients_retry_after_a_render_stall             --test-threads=1 --nocapture 2>&1 | tee skeleton-stall.log
+          grep -q "test result: ok. 1 passed; 0 failed; 0 ignored" skeleton-stall.log
 
   deny:
     name: deny
