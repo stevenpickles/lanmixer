@@ -5,7 +5,7 @@ rank: 390
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-07T06:51:25Z"
-updated_at: "2026-12-07T06:51:25Z"
+updated_at: "2026-12-07T07:05:52Z"
 ---
 ## Requirements
 
@@ -22,3 +22,6 @@ Non-blocking Gate 2 findings on PR #115 (story 326842), all in `crates/lanmixer/
 - [ ] Item 3 fixed or documented
 - [ ] `STALLS tone` line carries the event and gap counts
 - [ ] fmt, clippy -D warnings, `cargo test --workspace` pass; CI green
+
+## [agent] 2026-12-07 07:05 UTC
+From Gate 2 of PR #116 (9a5119): `crates/lanmixer/tests/skeleton.rs` about lines 980-982 computes deltas of published counters with plain `-`; SPEC §5.12 says differences use wrapping subtraction. Switch to `wrapping_sub` in this story, since it touches the same test code.
