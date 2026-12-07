@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T15:27:57Z"
+updated_at: "2026-12-07T15:29:05Z"
 ---
 ## Requirements
 
@@ -86,3 +86,6 @@ Fine: the `runtime.rs` change is only the warn line's field and text on the shut
 
 ## [sonnet-worker] 2026-12-07 15:27 UTC · handoff
 Gate 2 round 1 fixes (test-only). Finding 1: net.rs test now asserts record.wakes_sent >= 9 (comment: the record is read before the timer is joined and Waker::wake counts after its send) and, after stop_threads returns with both threads joined, waker.wakes_sent() >= 10; comments around the timer spawn and the assertions rewritten. Finding 2: test_label_names_the_call_site compares against file!() and the line!() of the call (threads "main", unnamed, "worker_x"), and adds a case through shutdown_verdict (1200 ms, monitor overshoot before the return) asserting the allowance line starts with "t (<file>:<line of the call>): shutdown took"; the test is #[rustfmt::skip] so each call and its line!() stay on one line. With #[track_caller] temporarily removed from shutdown_verdict the test fails (server_runtime.rs:1094); restored, common/mod.rs unchanged. Results: wake-timer test 20 of 20 passed; fmt, clippy -D warnings, doc -D warnings, cargo test --workspace --locked pass (machine shared with a reviewer's builds). The 200-run loop (200 of 200 earlier, before this change) was not repeated, as instructed. Item 7 (CI) is the coordinator's.
+
+## [fable] 2026-12-07 15:29 UTC · review
+Gate 2 round 2 (Fable), PR #134 at 7efd226: APPROVE; no blocking findings. Finding 1 fixed: `record.wakes_sent >= 9` holds on any hold-back (the stop wake is counted on the stopping thread before the wait, and the timer's first eight counts land before its ninth send); `waker.wakes_sent() >= 10` asserted after `stop_threads` returns, both threads joined, so exact; comments correct; change still inside `mod tests`. Finding 2 fixed: label compared for equality with `file!()`:`line!()` of the call for "main", unnamed and "worker_x" threads, plus a case through `shutdown_verdict`; `#[rustfmt::skip]` justified and commented. Local: fmt and clippy clean; wake-timer test 10/10; `test_label_names_the_call_site` and `shutdown_verdict_uses_the_record_clock` pass. Non-blocking: `#[track_caller]` on `check_shutdown` and `stop_server` is still untested (would need a real slow shutdown); acceptable to leave.
