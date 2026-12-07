@@ -100,6 +100,12 @@ pub const SIGMA_E_TAU_S: f64 = 2.0;
 /// longer after the previous block's timestamp, ns. 100 ms is the largest
 /// min-delay window ([`WINDOW_MAX_S`]).
 pub const RENDER_GAP_NS: u64 = 100_000_000;
+/// Catch-up restart (§5.6.2, *provisional*; 9d75c4): while the window after
+/// a catch-up is open, a point that is this many mean point spacings `S`
+/// less late than the window's reference (`X − X_ref − r·(t − t_ref) ≥
+/// r·CATCH_UP_RESTART_SPACINGS·S`) shows that the backlog is still
+/// draining: it restarts the window and becomes the reference.
+pub const CATCH_UP_RESTART_SPACINGS: f64 = 0.5;
 
 /// Acquisition bandwidth, Hz, and design damping (§5.6.3).
 pub const ACQ_F3DB_HZ: f64 = 1.0;
@@ -288,6 +294,10 @@ pub struct Dll {
     /// [`DllPhase::CatchUp`]: the start of the window that follows the
     /// catch-up, once the catch-up is over.
     catch_up_win: Option<u64>,
+    /// [`DllPhase::CatchUp`] with the window open: the reference point of
+    /// the restart test ([`CATCH_UP_RESTART_SPACINGS`]), the best point
+    /// collected when the window (last) started.
+    catch_up_ref: Option<Point>,
 }
 
 impl Dll {
@@ -326,6 +336,7 @@ impl Dll {
             best: None,
             last_ls: false,
             catch_up_win: None,
+            catch_up_ref: None,
         }
     }
 
@@ -466,6 +477,7 @@ impl Dll {
                 self.pending = None;
                 self.best = None;
                 self.catch_up_win = None;
+                self.catch_up_ref = None;
             }
         }
     }
@@ -488,6 +500,7 @@ impl Dll {
         self.pending = None;
         self.best = None;
         self.catch_up_win = None;
+        self.catch_up_ref = None;
     }
 
     /// Re-initialise with nominal rate `nominal` (frames/s): clears the
@@ -569,22 +582,43 @@ impl Dll {
 
     /// A point after a render gap (§5.6.2). During the catch-up and the
     /// window after it, points are collected without a loop step and
-    /// without updating `S`. The catch-up is over at the first point that
-    /// follows its predecessor by `S/2` or more; that point opens a window
-    /// of `min(16·S, 0.1 s)`. The point that closes it sets the phase from
-    /// the best point collected since the gap (no loop step, `n` and `T`
-    /// unchanged) and opens the next ordinary window.
+    /// without updating `S`. The catch-up counts as over at the first point
+    /// that follows its predecessor by `S/2` or more; that point opens a
+    /// window of `min(16·S, 0.1 s)`, and the best point collected so far
+    /// (that point included) becomes the window's reference. While the
+    /// window is open, a point at least [`CATCH_UP_RESTART_SPACINGS`]`·S`
+    /// less late than the reference shows that the backlog is still
+    /// draining (a pause in the catch-up, or a catch-up slower than `S/2`
+    /// per block): it restarts the window at that point and becomes the
+    /// reference. The point that closes the window sets the phase from the
+    /// best point collected since the gap (no loop step, `n` and `T`
+    /// unchanged) and opens the next ordinary window. O(1): one stored
+    /// reference, no history.
     fn offer_catch_up(&mut self, pt: Point) {
         let s = self.spacing.unwrap_or(0.0);
         let prev = self.last_offer.replace(pt.t);
         match self.catch_up_win {
             None => {
                 // The gap point itself only starts the collection.
-                if self.best.is_some() && prev.is_some_and(|p| secs(pt.t, p) >= 0.5 * s) {
+                let opens = self.best.is_some() && prev.is_some_and(|p| secs(pt.t, p) >= 0.5 * s);
+                self.keep_if_best(pt);
+                if opens {
                     self.catch_up_win = Some(pt.t);
+                    self.catch_up_ref = self.best;
                 }
+                return;
             }
             Some(ws) => {
+                let draining = self.catch_up_ref.is_some_and(|rf| {
+                    pt.x - rf.x - self.r * secs(pt.t, rf.t)
+                        >= self.r * CATCH_UP_RESTART_SPACINGS * s
+                });
+                if draining {
+                    self.catch_up_win = Some(pt.t);
+                    self.catch_up_ref = Some(pt);
+                    self.keep_if_best(pt);
+                    return;
+                }
                 let win = (WINDOW_SPACINGS * s).min(WINDOW_MAX_S);
                 if secs(pt.t, ws) >= win {
                     if let Some(b) = self.best.take() {
@@ -593,6 +627,7 @@ impl Dll {
                     }
                     self.phase = DllPhase::Live;
                     self.catch_up_win = None;
+                    self.catch_up_ref = None;
                     self.win_start = pt.t;
                     self.best = Some(pt);
                     return;
@@ -1869,6 +1904,21 @@ impl SlotClock {
     #[must_use]
     pub fn arrival_snapshot(&self) -> DllSnapshot {
         self.snap
+    }
+
+    /// The DLL lock statistic `√(σ_r,W² + σ_r,Y²)` of the last
+    /// [`Self::pre_block`], which the loop update of the same block checks
+    /// (fraction; §5.6.3 lock criterion).
+    #[must_use]
+    pub fn lock_statistic(&self) -> f64 {
+        self.blk.sigma
+    }
+
+    /// The drift estimate `d̂` of the last [`Self::pre_block`] (fraction;
+    /// §5.6.2), which the loop update of the same block checks.
+    #[must_use]
+    pub fn drift_estimate(&self) -> f64 {
+        self.blk.d_hat
     }
 
     /// The output device was (re)opened at `fs_out` (§5.6.2 "Device

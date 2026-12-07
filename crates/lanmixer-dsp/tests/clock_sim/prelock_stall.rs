@@ -76,6 +76,7 @@ impl Case {
             .collect();
         let p = match self.pattern {
             StallPattern::CatchUp { spacing_ns } => format!("catch-up {}us", spacing_ns / 1000),
+            StallPattern::CatchUpPause { .. } => unreachable!("not a pre-lock case"),
             StallPattern::FramesLost => "frames lost".into(),
         };
         let h = if self.holds.is_empty() {

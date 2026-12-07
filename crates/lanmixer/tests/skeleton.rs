@@ -1514,8 +1514,18 @@ const LEVEL_TOLERANCE_DB: f64 = 1.0;
 const AFTER_FAULT: Duration = Duration::from_secs(5);
 /// The longest wait for a settled window, from Streaming at 44.1 kHz. A
 /// rise of `observed_burst` needs a new maximum each time, so slews die
-/// out; a loop still off after this is a lasting error.
+/// out; a loop still off after this is a lasting error. The waits measured
+/// (story eb7b19) are 4.0 to 10.0 s: six `dev` CI runs on both jobs after
+/// a00397, and A idle and loaded; 25 s is 2.5 times the largest, a margin
+/// kept for a noisy runner.
 const SETTLE_DEADLINE: Duration = Duration::from_secs(25);
+/// The gap between the end of the analysed tail and the end of the WAV.
+const TAIL_GAP: Duration = Duration::from_millis(500);
+/// The longest stop (from the last settled sample to the return of the
+/// server shutdown) that keeps the tail in the settled window. Measured
+/// 19 to 51 ms on CI and 21 to 130 ms on A (idle and loaded).
+const STOP_WITHIN: Duration = Duration::from_millis(400);
+const _: () = assert!(STOP_WITHIN.as_millis() < TAIL_GAP.as_millis());
 
 /// The indices of the last [`SETTLED_SAMPLES`] of `w` if they are settled:
 /// all Streaming, all within [`SETTLED_PPM`], one `target_ms`, and no new
@@ -1569,6 +1579,21 @@ fn tone_miss(f_hz: f64, level_dbfs: f64) -> Option<String> {
         (false, _) => Some(format!("{f_hz} Hz")),
         (true, false) => Some(format!("{level_dbfs} dBFS")),
     }
+}
+
+/// Why the stop took too long for the tail to stay in the settled window,
+/// if it did: the tone ends when the client stops and the WAV ends during
+/// the server shutdown, so `delay` bounds the time from the last settled
+/// sample to the end of the WAV (short only by the telemetry delivery
+/// latency, about a millisecond on loopback, which the 100 ms between
+/// [`STOP_WITHIN`] and [`TAIL_GAP`] absorbs).
+fn stop_miss(delay: Duration) -> Option<String> {
+    (delay >= STOP_WITHIN).then(|| {
+        format!(
+            "the stop took {delay:?}, not under {STOP_WITHIN:?}: the analysed tail ends \
+             {TAIL_GAP:?} before the end of the WAV and would leave the settled window"
+        )
+    })
 }
 
 /// Story fc1f21: a supervised client streams 3 s at 48 kHz, its capture
@@ -1713,10 +1738,11 @@ fn client_rate_change_keeps_the_session() {
     drop(samples);
     c.stop().expect("client stops");
     stop_server(h);
-    eprintln!(
-        "stopped {:?} after the last sample of the settled window",
-        t_settled.elapsed()
-    );
+    let stop_delay = t_settled.elapsed();
+    eprintln!("stopped {stop_delay:?} after the last sample of the settled window");
+    if let Some(miss) = stop_miss(stop_delay) {
+        panic!("{miss}");
+    }
     eprintln!(
         "client mock capture, longest interval between callbacks (10 ms blocks): \
          48 kHz {}; 44.1 kHz {}",
@@ -1727,8 +1753,11 @@ fn client_rate_change_keeps_the_session() {
     let fs = f64::from(FS);
     // In the settled window, which ends just before the stop (the WAV ends
     // a few ms after it): 2^16 frames (1.37 s, the analysis length) ending
-    // 0.5 s before it.
-    let end = x.left.len().saturating_sub((fs * 0.5) as usize);
+    // `TAIL_GAP` before it.
+    let end = x
+        .left
+        .len()
+        .saturating_sub((fs * TAIL_GAP.as_secs_f64()) as usize);
     let tail = |ch: &[f32]| to_f64(&ch[end - (1 << 16)..end]);
     for (name, ch) in [("left", &x.left), ("right", &x.right)] {
         let t = tail(ch);
@@ -1911,6 +1940,25 @@ fn tone_miss_keeps_the_one_hertz_bound() {
         (f64::NAN, -20.0),
     ] {
         assert!(tone_miss(f, level).is_some(), "{f} Hz at {level} dBFS");
+    }
+}
+
+/// Story eb7b19: a stop under 400 ms keeps the tail (which ends 0.5 s
+/// before the end of the WAV) in the settled window; 400 ms or more does not.
+#[test]
+fn stop_delay_keeps_the_tail_in_the_settled_window() {
+    for ms in [0, 130, 399] {
+        assert_eq!(stop_miss(Duration::from_millis(ms)), None, "{ms} ms");
+    }
+    for d in [
+        Duration::from_millis(400),
+        Duration::from_millis(401),
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    ] {
+        let miss = stop_miss(d).unwrap_or_else(|| panic!("{d:?} passes"));
+        assert!(miss.contains(&format!("{d:?}")), "{miss}");
+        assert!(miss.contains(&format!("{STOP_WITHIN:?}")), "{miss}");
     }
 }
 

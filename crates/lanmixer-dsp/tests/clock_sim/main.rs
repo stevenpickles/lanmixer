@@ -20,6 +20,11 @@
 //!   2 s stall with overdue blocks 100 µs apart in the default run; seeds 1
 //!   to 20 of every catch-up and frames-lost case in the full set
 //!   (`full_render_stall`).
+//! * Irregular render-stall runs (story 9d75c4, `render_stall.rs`): seed 1
+//!   of the 2 s stall with overdue blocks 1000 µs apart and one 6 ms pause
+//!   in the default run (`render_stall_2s_irregular_catch_up`); seeds 1 to
+//!   20 of the eight irregular cases in the full set
+//!   (`full_render_stall_irregular`).
 //! * Pre-lock render-stall runs (story 9a7ea3, `prelock_stall.rs`): seed 1
 //!   of the 115 ms stall 1.0 s after the first Primed block in the default
 //!   run; seeds 1 to 20 of the asserted set and the printed-only cases in
@@ -171,6 +176,41 @@ fn full_render_stall() {
         report::event_table(&c.name(), rs, &mut out);
     }
     report::render_stall_summary(&all, &mut out);
+    let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// 9d75c4: seed 1 of the 2 s render stall, overdue blocks 1000 µs apart
+/// with one 6 ms pause half-way; the catch-up ends at the true end.
+#[test]
+fn render_stall_2s_irregular_catch_up() {
+    let case = render_stall::irregular_reference();
+    let rs = render_stall_runs(&case, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    report::event_table(&case.name(), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// 9d75c4: the irregular catch-up cases (bounds (a) to (e), TH-9, TH-11,
+/// from the true end of the catch-up), seeds 1 to 20.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_render_stall_irregular() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(render_stall::Case, Vec<RunResult>)> = render_stall::irregular_cases()
+        .iter()
+        .map(|c| (*c, render_stall_runs(c, &seeds, true)))
+        .collect();
+    let mut out = String::new();
+    for (c, rs) in &all {
+        report::event_table(&c.name(), rs, &mut out);
+    }
+    report::render_stall_irregular_summary(&all, &mut out);
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");

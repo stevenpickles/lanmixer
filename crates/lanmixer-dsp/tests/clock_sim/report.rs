@@ -380,3 +380,63 @@ pub fn render_stall_summary(all: &[(Case, Vec<RunResult>)], out: &mut String) {
     }
     t.render(out);
 }
+
+/// Irregular render-stall summary (9d75c4): per case, the range of "point
+/// again after the true end" and the worst values over seeds.
+pub fn render_stall_irregular_summary(all: &[(Case, Vec<RunResult>)], out: &mut String) {
+    let _ = writeln!(
+        out,
+        "
+## Irregular render-stall summary (from the true end; worst over seeds)
+"
+    );
+    let mut t = Table::new(&[
+        "case",
+        "pass",
+        "point again s (min..max)",
+        "max |Yhat-Y| ms",
+        "|Yhat-Y| +1 s ms",
+        "e_f back s",
+        "max |e_f| +5 s ms",
+        "at clamp s",
+        "late conceal",
+        "UR",
+    ]);
+    for (c, rs) in all {
+        let worst = |key: &str, abs: bool| {
+            rs.iter()
+                .map(|r| info_num(r, key))
+                .map(|v| if abs { v.abs() } else { v })
+                .fold(f64::NEG_INFINITY, |m, v| {
+                    if v.is_nan() || m.is_nan() {
+                        f64::NAN
+                    } else {
+                        m.max(v)
+                    }
+                })
+        };
+        let again_min = rs
+            .iter()
+            .map(|r| info_num(r, "point again after end (s)"))
+            .fold(f64::INFINITY, f64::min);
+        let ur = rs.iter().map(|r| r.stats.underruns).max().unwrap_or(0);
+        let pass = rs.iter().filter(|r| r.passed()).count();
+        t.row(vec![
+            c.name(),
+            format!("{pass}/{}", rs.len()),
+            format!(
+                "{}..{}",
+                f(again_min, 3),
+                f(worst("point again after end (s)", false), 3)
+            ),
+            f(worst("max |Yhat-Y| (ms)", false), 4),
+            f(worst("Yhat-Y +1 s (ms)", true), 4),
+            f(worst("e_f back within 0.5 ms (s)", false), 2),
+            f(worst("max |e_f| from +5 s (ms)", false), 4),
+            f(worst("at clamp (s)", false), 2),
+            f(worst("late Concealing", false), 0),
+            ur.to_string(),
+        ]);
+    }
+    t.render(out);
+}
