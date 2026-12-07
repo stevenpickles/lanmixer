@@ -1,12 +1,12 @@
 ---
 title: "Clock: a second pause in the open post-catch-up window closes it on a late point (PR #118 Gate 2)"
-status: "review"
-rank: 10
+status: "done"
+rank: 180
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T09:26:44Z"
+updated_at: "2026-12-07T09:49:58Z"
 ---
 ## Requirements
 
@@ -89,7 +89,7 @@ Machine A only, agent-run; no human step and no machine C. The full sim sets use
 - [x] `Dll::shift` moves `catch_up_ref`, with a unit assertion; the TH-11 occupancy label of the irregular cases says what is measured
 - [x] SPEC §5.6.2, §7 M1 item 5 and the B.1 "Render gap" row are updated and agree with the constants in `clock.rs`; the stale "a window long but under `RENDER_GAP`" wording is gone
 - [x] `offer_catch_up` stays O(1) with no allocation, lock or blocking; the no-alloc tests pass
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green with the new cases in the clock-sim logs
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green with the new cases in the clock-sim logs
 
 ## [fable] 2026-12-07 08:23 UTC · decision
 Gate 1 verdict: APPROVE with the fix rewritten (dev at ad25531, `clock.rs` `offer_catch_up` and SPEC §5.6.2 read; no code run, machine A was in an exclusive timing slot). One PR, no split. Opus is right (clock math).
@@ -221,3 +221,6 @@ Handoff (Opus worker), Gate 2 round 3 (PR #123 round 2 CHANGES REQUIRED). Ready 
 
 ## [fable] 2026-12-07 09:26 UTC · review
 Gate 2 round 3 (Fable), head b7cd5aa: APPROVE, no blocking findings, conditional on green CI after the dev merge (deny needs PR #124). Fallback (b) is accepted: option (a) traded a bounded, documented accuracy limit for a permanent loss of the point on mixed-size burst devices, the worse failure; the reviewer has no rule that fixes both without knowing the device's burst structure (7e8817's job). The close-second-pause limit is not a regression (dev fails the same rows). Verified: `offer_catch_up` unchanged from 53141b9 apart from the doc; SPEC "Limit (close second pause)", B.1 and the doc match the reviewer's run (−1107.6, −1107.4, −1175.9, −400.4 ms); "three limits" right; five controls pass (0.043-0.100 s, |Ŷ−Y| ≤ 0.044 ms); burst rows 0.053-0.300 s; fmt, clippy, doc, clock::tests 75, clock_sim default 23. Non-blocking, moved to 7e8817: two of the five controls (480 at 1000 µs, 70 ms after 50 and 53 or 60) also pass on dev, so they do not test the gain gate; an overlong SPEC line in §5.6.2 Pause.
+
+## [agent] 2026-12-07 09:49 UTC
+Item 10: CI run 47790340417 on 664cc8c (dev merged in, including the serde_json hotfix) green on all 10 checks; `full_render_stall_irregular ... ok` appears in both clock-sim logs.
