@@ -111,6 +111,13 @@ impl WavWriter {
         self.data_bytes += bytes;
     }
 
+    /// Latches a write error, as a failed block write would: the finalize
+    /// then returns it (story 2c1a06).
+    #[cfg(test)]
+    pub(crate) fn latch_error(&mut self, e: io::Error) {
+        self.error = Some(e);
+    }
+
     /// Flushes, writes the final RIFF, `fact` and `data` sizes, and syncs.
     /// [`finalize_timed`](Self::finalize_timed) without the times.
     #[cfg(test)]

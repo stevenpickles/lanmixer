@@ -674,6 +674,19 @@ impl Device {
         self.delays.inject_ns.store(ns, Ordering::Release);
     }
 
+    /// Latches a write error in the WAV writer, if any, so the stop's
+    /// finalize fails (story 2c1a06). Test only.
+    #[cfg(test)]
+    pub(super) fn latch_wav_error(&self) -> bool {
+        match &mut lock(&self.state).kind {
+            Kind::Playback(Output::Wav(w)) => {
+                w.latch_error(std::io::Error::other("injected finalize error"));
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn next_due(&self) -> Option<u64> {
         match &lock(&self.state).phase {
             Phase::Running { schedule, .. } => Some(schedule.due),

@@ -95,8 +95,9 @@
 //! stop request and at the end of the wait, and the wakes sent and the wake
 //! send failures in that time), the wake thread join, the device stop
 //! ([`RenderHost::device_lost`]), the render host shutdown, and the total
-//! from the moment the host loop saw the stop. For the `wav` output backend
-//! the device stop's own record follows (story 11a734,
+//! from the moment the host loop saw the stop. For the `wav` output backend,
+//! when this shutdown stopped an open device (not one already away), the
+//! device stop's own record follows (story 11a734,
 //! [`ShutdownTimings::device_stop_detail`]): the WAV sink's
 //! [`StopDelays`], read by the configured path with
 //! [`wav_sink_stop_delays`] right after the device stop: the driver
@@ -348,7 +349,8 @@ pub struct ShutdownTimings {
     pub device_stop: Duration,
     /// The WAV sink's record of that stop, split into the driver join and
     /// the finalize's steps (story 11a734); `Some` for the `wav` output
-    /// backend, `None` otherwise. Read after [`Self::device_stop`] ended.
+    /// backend when this shutdown stopped an open device, `None` otherwise
+    /// (another backend, or the device was away). Read after [`Self::device_stop`] ended.
     pub device_stop_detail: Option<StopDelays>,
     /// [`RenderHost::shutdown`] and the drop of the `Mixer`.
     pub render_shutdown: Duration,
@@ -1012,13 +1014,21 @@ impl Server {
             );
         }
         self.shared.fs_out.store(0, Ordering::Release);
+        // The record exists only if this stop closed an open device; while
+        // the device is away `device_lost` is a no-op and the registry holds
+        // an earlier stop's record (story 2c1a06).
+        let was_open = host.is_open();
         let t = Instant::now();
         let result = host.device_lost().map_err(|source| RunError {
             key: self.device_key,
             source,
         });
         let device_stop = t.elapsed();
-        let device_stop_detail = self.wav_path.as_deref().and_then(wav_sink_stop_delays);
+        let device_stop_detail = if was_open {
+            self.wav_path.as_deref().and_then(wav_sink_stop_delays)
+        } else {
+            None
+        };
         if let Err(e) = &result {
             error!("{e}");
         }
