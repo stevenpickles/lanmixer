@@ -223,6 +223,13 @@ enum Comeback {
         pause: u64,
         after: u64,
     },
+    /// As [`Comeback::CatchUpPause`] with up to two pauses (87c19f): after
+    /// `pauses[k].0` overdue blocks the next one comes `pauses[k].1` ns after
+    /// its predecessor. An unused entry is `(u64::MAX, 0)`.
+    CatchUpPauses {
+        spacing: u64,
+        pauses: [(u64, u64); 2],
+    },
     /// One block at the end of the stall, then the period; `Y` carries on,
     /// so the device line moves by the stalled frames (WASAPI).
     FramesLost,
@@ -248,7 +255,12 @@ fn gap_blocks(stall: u64, comeback: Comeback) -> (Vec<GapBlock>, usize) {
 
 /// [`gap_blocks`] for a device rate of `fs` frames per second.
 fn gap_blocks_at(fs: f64, stall: u64, comeback: Comeback) -> (Vec<GapBlock>, usize) {
-    let period = GAP_B as f64 / fs;
+    gap_blocks_with(fs, GAP_B, stall, comeback)
+}
+
+/// [`gap_blocks_at`] with render blocks of `block` frames (87c19f).
+fn gap_blocks_with(fs: f64, block: u64, stall: u64, comeback: Comeback) -> (Vec<GapBlock>, usize) {
+    let period = block as f64 / fs;
     let mut lcg: u64 = 0x2545_f491_4f6c_dd1d;
     let mut jitter = || {
         lcg = lcg
@@ -288,14 +300,20 @@ fn gap_blocks_at(fs: f64, stall: u64, comeback: Comeback) -> (Vec<GapBlock>, usi
                         normal.max(last)
                     }
                 }
-                Comeback::CatchUpPause {
-                    spacing,
-                    pause,
-                    after,
-                } => {
+                Comeback::CatchUpPause { spacing, .. }
+                | Comeback::CatchUpPauses { spacing, .. } => {
+                    let pauses = match comeback {
+                        Comeback::CatchUpPause { pause, after, .. } => {
+                            [(after, pause), (u64::MAX, 0)]
+                        }
+                        Comeback::CatchUpPauses { pauses, .. } => pauses,
+                        _ => unreachable!(),
+                    };
                     let slot = if first_after.is_none() {
                         end
-                    } else if overdue == after {
+                    } else if let Some(&(_, pause)) =
+                        pauses.iter().find(|&&(after, _)| overdue == after)
+                    {
                         last + pause
                     } else {
                         last + spacing
@@ -322,7 +340,7 @@ fn gap_blocks_at(fs: f64, stall: u64, comeback: Comeback) -> (Vec<GapBlock>, usi
         if t >= GAP_AT && first_after.is_none() {
             first_after = Some(out.len());
         }
-        let y = j * GAP_B;
+        let y = j * block;
         let line = (t as f64 / 1e9 - if t >= GAP_AT { shift } else { 0.0 }) * fs;
         out.push(GapBlock { t, y, line, held });
         last = t;
@@ -626,7 +644,12 @@ fn paired_callbacks_leave_the_catch_up() {
         if t >= GAP_RUN {
             break;
         }
+        let win = d.dll.catch_up_win;
         d.on_block(t, j * GAP_B);
+        // 87c19f: once open, the window is never restarted.
+        if let (Some(w), Some(now)) = (win, d.dll.catch_up_win) {
+            assert_eq!(now, w, "the open window restarted at {t}");
+        }
         if t >= GAP_AT && gap_t.is_none() {
             gap_t = Some(t);
             assert_eq!(d.dll().phase(), DllPhase::CatchUp, "the gap is seen");
@@ -695,6 +718,396 @@ fn gap_during_a_restarted_window_starts_over() {
     assert_eq!(r.dll.phase(), DllPhase::Empty);
     assert_eq!(r.dll.catch_up_win, None);
     assert_eq!(r.dll.catch_up_ref, None);
+}
+
+// ---- a second pause in the catch-up (87c19f) ---------------------------------
+
+/// Judges `rows` as [`irregular_catch_up_keeps_the_device_line`] judges its
+/// rows (exact 48 kHz line, 2 s stall, from the true end); returns the
+/// printed table and the rows that fail.
+fn judge_irregular(rows: &[(&'static str, u64, Comeback)]) -> (String, Vec<&'static str>) {
+    let mut table = String::new();
+    let mut failed = Vec::new();
+    for &(what, block, comeback) in rows {
+        let (blocks, gap) = gap_blocks_with(48_000.0, block, 2000 * MS, comeback);
+        let end = true_end(&blocks, gap);
+        let o = outcome(&blocks, gap, end);
+        table.push_str(&format!(
+            "{what}: point again {:+.3} s after the true end, max |Yhat - Y| {:.4} ms, \
+             Yhat - Y at +1 s {:+.4} ms\n",
+            o.again_s,
+            o.worst / 48.0,
+            o.plus1_ms
+        ));
+        if !(0.0..=0.25).contains(&o.again_s) || o.worst > GAP_BOUND || o.stepped {
+            failed.push(what);
+        }
+    }
+    (table, failed)
+}
+
+/// A catch-up with pauses of `ms` ms after `after` overdue blocks each.
+fn pauses(spacing_us: u64, p: &[(u64, u64)]) -> Comeback {
+    let mut pauses = [(u64::MAX, 0); 2];
+    for (k, &(after, ms)) in p.iter().enumerate() {
+        pauses[k] = (after, ms * MS);
+    }
+    Comeback::CatchUpPauses {
+        spacing: spacing_us * US,
+        pauses,
+    }
+}
+
+/// The Gate 2 probe of PR #118 (P1 to P5), the rows Gate 1 predicted (P6,
+/// P7) and three controls: `RenderDll` alone, exact 48 kHz line, 2 s stall,
+/// a catch-up with a pause of `pause_len` or more. Before 87c19f the window
+/// closed on a point late by the backlog left: `Ŷ − Y` 1 s after the true
+/// end −407, −1011, −790, −1068 and −754 ms in P1 to P5 with this
+/// generator (the PR #118 probe, a different generator, had −362 to
+/// −527 ms). Judged as
+/// [`irregular_catch_up_keeps_the_device_line`]; also two pauses of
+/// `pause_len` or more where the second comes after the first is won back.
+/// The residual rows (a pause shorter than `pause_len` in a slow catch-up;
+/// a second pause of `pause_len` or more before the first is won back) are
+/// printed, not asserted (SPEC §5.6.2, the two *Limit* bullets).
+#[test]
+fn second_pause_keeps_the_device_line() {
+    let rows = [
+        (
+            "P1 480, 9000 us, 70 ms after 100",
+            480,
+            pauses(9000, &[(100, 70)]),
+        ),
+        (
+            "P2 480, 6000 us, 96 ms after 100",
+            480,
+            pauses(6000, &[(100, 96)]),
+        ),
+        (
+            "P3 128, 300 us, 5 ms after 200, 50 ms after 400",
+            128,
+            pauses(300, &[(200, 5), (400, 50)]),
+        ),
+        (
+            "P4 128, 1500 us, 50 ms after 300",
+            128,
+            pauses(1500, &[(300, 50)]),
+        ),
+        (
+            "P5 256, 300 us, 5 ms after 100, 90 ms after 200",
+            256,
+            pauses(300, &[(100, 5), (200, 90)]),
+        ),
+        (
+            "P6 128, 1000 us, 90 ms after 300",
+            128,
+            pauses(1000, &[(300, 90)]),
+        ),
+        (
+            "P7 480, 9000 us, 70 ms after 102",
+            480,
+            pauses(9000, &[(102, 70)]),
+        ),
+        (
+            "P7 480, 8000 us, 70 ms after 100",
+            480,
+            pauses(8000, &[(100, 70)]),
+        ),
+        (
+            "control 128, 300 us, 50 ms after 300",
+            128,
+            pauses(300, &[(300, 50)]),
+        ),
+        (
+            "control 480, 1000 us, 6 ms after 50, 30 ms after 100",
+            480,
+            pauses(1000, &[(50, 6), (100, 30)]),
+        ),
+        (
+            "control 480, uniform 9000 us",
+            480,
+            Comeback::CatchUp(9000 * US),
+        ),
+        // Two pauses of `pause_len` or more, the second after the first
+        // has been won back (Gate 2 round 2 of PR #123).
+        (
+            "two 128, 300 us, 50 ms after 200 and 225",
+            128,
+            pauses(300, &[(200, 50), (225, 50)]),
+        ),
+        (
+            "two 128, 300 us, 50 ms after 200 and 400",
+            128,
+            pauses(300, &[(200, 50), (400, 50)]),
+        ),
+        (
+            "two 480, 1000 us, 70 ms after 50 and 53",
+            480,
+            pauses(1000, &[(50, 70), (53, 70)]),
+        ),
+        (
+            "two 480, 1000 us, 70 ms after 50 and 60",
+            480,
+            pauses(1000, &[(50, 70), (60, 70)]),
+        ),
+        (
+            "two 480, 9000 us, 70 ms after 100 and 170",
+            480,
+            pauses(9000, &[(100, 70), (170, 70)]),
+        ),
+    ];
+    let residual = [
+        (
+            "residual 480, 9000 us, 20 ms after 100",
+            480,
+            pauses(9000, &[(100, 20)]),
+        ),
+        (
+            "residual 480, 9000 us, 30 ms after 100",
+            480,
+            pauses(9000, &[(100, 30)]),
+        ),
+        (
+            "residual 480, 9000 us, 45 ms after 100",
+            480,
+            pauses(9000, &[(100, 45)]),
+        ),
+        (
+            "residual 480, 8000 us, 30 ms after 100",
+            480,
+            pauses(8000, &[(100, 30)]),
+        ),
+        (
+            "residual 480, 8000 us, 45 ms after 100",
+            480,
+            pauses(8000, &[(100, 45)]),
+        ),
+        (
+            "residual 128, 1500 us, 10 ms after 300",
+            128,
+            pauses(1500, &[(300, 10)]),
+        ),
+        (
+            "residual 128, 1500 us, 20 ms after 300",
+            128,
+            pauses(1500, &[(300, 20)]),
+        ),
+        // A second pause of `pause_len` or more before the first is won
+        // back: refused the re-base (no gain yet), not draining.
+        (
+            "residual 128, 300 us, 50 ms after 200 and 210",
+            128,
+            pauses(300, &[(200, 50), (210, 50)]),
+        ),
+        (
+            "residual 256, 300 us, 90 ms after 100 and 110",
+            256,
+            pauses(300, &[(100, 90), (110, 90)]),
+        ),
+        (
+            "residual 480, 5000 us, 60 ms after 50 and 55",
+            480,
+            pauses(5000, &[(50, 60), (55, 60)]),
+        ),
+        (
+            "residual 480, 9000 us, 70 ms after 100 and 130",
+            480,
+            pauses(9000, &[(100, 70), (130, 70)]),
+        ),
+    ];
+    let (table, failed) = judge_irregular(&rows);
+    let (res_table, res_failed) = judge_irregular(&residual);
+    println!("{table}{res_table}residual rows outside the bounds: {res_failed:?}");
+    assert!(failed.is_empty(), "failed: {failed:?}\n{table}");
+}
+
+/// Moves the blocks from `i0` on as a device that pauses: block `i0` comes
+/// `pause` after its predecessor, then every block that is overdue fires
+/// 100 µs after the previous one; the device line follows the wake times.
+fn pause_at(blocks: &mut [GapBlock], fs: f64, i0: usize, pause: u64) {
+    let mut cursor = blocks[i0 - 1].t + pause;
+    for b in &mut blocks[i0..] {
+        if b.t >= cursor {
+            break;
+        }
+        b.line += (cursor - b.t) as f64 / 1e9 * fs;
+        b.t = cursor;
+        cursor += 100 * US;
+    }
+}
+
+/// A device back on its period (after a frames-lost gap, and after a
+/// catch-up that has caught up) that pauses once for 60 ms while the window
+/// after the catch-up is open, then fires the overdue blocks 100 µs apart:
+/// the pause restarts the window (one more window), and the DLL has a
+/// point again within 0.25 s of the true end, on the device line.
+#[test]
+fn pause_on_period_costs_at_most_a_window() {
+    for (what, comeback) in [
+        ("frames lost", Comeback::FramesLost),
+        ("caught-up catch-up", Comeback::CatchUp(100 * US)),
+    ] {
+        let (mut blocks, gap) = gap_blocks(2000 * MS, comeback);
+        let end = true_end(&blocks, gap);
+        // The window opens at the first block that is not held back (or
+        // at the block after the frames-lost gap block); pause 3 blocks on.
+        let i0 = end + 3;
+        let mut d = RenderDll::new(48_000);
+        for b in &blocks[..i0] {
+            d.on_block(b.t, b.y);
+        }
+        assert!(d.dll.catch_up_win.is_some(), "{what}: the window is open");
+        pause_at(&mut blocks, GAP_FS, i0, 60 * MS);
+        let o = outcome(&blocks, gap, end);
+        println!(
+            "{what}: point again {:+.3} s after the true end, max |Yhat - Y| {:.4} ms",
+            o.again_s,
+            o.worst / 48.0
+        );
+        assert!(
+            (0.0..=0.25).contains(&o.again_s),
+            "{what}: point again {} s",
+            o.again_s
+        );
+        assert!(
+            o.worst <= GAP_BOUND,
+            "{what}: |Yhat - Y| {} frames",
+            o.worst
+        );
+        assert!(!o.stepped, "{what}: a loop step before the phase was set");
+    }
+}
+
+/// Bursts longer than 4: a point again at most this long after the gap
+/// block, s. Measured 0.053 to 0.300 s; the rule before 87c19f took 0.03
+/// to 0.27 s (Gate 2 probe of PR #123).
+const BURST_AGAIN_S: f64 = 0.35;
+
+/// [`paired_callbacks_leave_the_catch_up`] with bursts of `n` callbacks
+/// (`n − 1` intervals of 50 µs, then `n` periods) of `block` frames at
+/// 48 kHz +30 ppm; returns the time from the gap block to the point
+/// again, s (`None` if there is none by the end of the run), and how often
+/// the open window restarted.
+fn burst_run(n: u64, block: u64) -> (Option<f64>, u32) {
+    let period = block as f64 / GAP_FS;
+    let stall = 500 * MS;
+    let mut d = RenderDll::new(48_000);
+    let mut shift = 0.0f64;
+    let mut gap_t = None;
+    let mut again = None;
+    let mut j = 0u64;
+    let mut restarts = 0;
+    loop {
+        let burst = j / n;
+        let mut due = (burst as f64 * n as f64 * period + shift) * 1e9;
+        if gap_t.is_none() && due as u64 >= GAP_AT {
+            shift += (GAP_AT + stall) as f64 / 1e9 - due / 1e9;
+            due = (burst as f64 * n as f64 * period + shift) * 1e9;
+        }
+        let t = due as u64 + (j % n) * 50 * US + (j * 7919 % 13) * US;
+        if t >= GAP_RUN {
+            break;
+        }
+        let win = d.dll.catch_up_win;
+        d.on_block(t, j * block);
+        if let (Some(w), Some(now)) = (win, d.dll.catch_up_win) {
+            restarts += u32::from(now != w);
+        }
+        if t >= GAP_AT && gap_t.is_none() {
+            gap_t = Some(t);
+            assert_eq!(d.dll().phase(), DllPhase::CatchUp, "the gap is seen");
+        }
+        if gap_t.is_some() && again.is_none() && d.has_point() {
+            again = Some(t);
+        }
+        j += 1;
+    }
+    let g = gap_t.expect("a gap");
+    (again.map(|a| (a - g) as f64 / 1e9), restarts)
+}
+
+/// A device that delivers its callbacks in bursts after a frames-lost gap
+/// (87c19f). Bursts of 4 at 480, 128 and 960 frames stay below `pause_len`:
+/// the window, once open, never restarts and the DLL has a point again
+/// within 0.25 s of the gap block. Longer bursts (5, 6, 8, 9 and 16 at
+/// 128, 256 and 480 frames, 5 at 960) start with a pause point, which
+/// re-bases the window once; the next burst's first point is a pause point
+/// too, but the best point has not gained on the burst before, so it does
+/// not re-base and the window closes. Without that gate (Gate 2 of PR
+/// #123) the window restarted at every burst and the DLL never had a point
+/// again. Bursts of 16 at 480 frames are left out: each burst interval
+/// (160 ms) is itself a render gap.
+#[test]
+fn burst_callbacks_leave_the_catch_up() {
+    let mut table = String::new();
+    for block in [480, 128, 960] {
+        let (after, restarts) = burst_run(4, block);
+        table.push_str(&format!(
+            "bursts of 4, B{block}: point again {after:?} s, {restarts} restarts\n"
+        ));
+        assert_eq!(
+            restarts, 0,
+            "bursts of 4, B{block}: the open window restarted"
+        );
+        assert!(
+            after.is_some_and(|a| a <= 0.25),
+            "bursts of 4, B{block}: point again {after:?} s after the gap block"
+        );
+    }
+    let mut rows: Vec<(u64, u64)> = Vec::new();
+    for block in [128, 256, 480] {
+        for n in [5, 6, 8, 9, 16] {
+            if n * block < 16 * 480 {
+                rows.push((n, block));
+            }
+        }
+    }
+    rows.push((5, 960));
+    let mut failed = Vec::new();
+    for (n, block) in rows {
+        let (after, restarts) = burst_run(n, block);
+        table.push_str(&format!(
+            "bursts of {n}, B{block}: point again {after:?} s, {restarts} restarts\n"
+        ));
+        if !after.is_some_and(|a| a <= BURST_AGAIN_S) {
+            failed.push((n, block));
+        }
+    }
+    println!("{table}");
+    assert!(
+        failed.is_empty(),
+        "no point within {BURST_AGAIN_S} s: {failed:?}\n{table}"
+    );
+}
+
+/// `Dll::shift` moves the catch-up reference and the pause re-base point
+/// with the best point (87c19f).
+#[test]
+fn shift_moves_the_catch_up_reference() {
+    let (blocks, gap) = gap_blocks(2000 * MS, Comeback::CatchUp(100 * US));
+    let end = true_end(&blocks, gap);
+    let mut d = RenderDll::new(48_000);
+    for b in &blocks[..=end] {
+        d.on_block(b.t, b.y);
+    }
+    let (rf, best) = (
+        d.dll.catch_up_ref.expect("a reference"),
+        d.dll.best.expect("a best"),
+    );
+    d.dll.catch_up_pause_best = Some(rf);
+    d.dll.shift(96.0);
+    assert_eq!(
+        d.dll.catch_up_pause_best.map(|p| (p.t, p.x)),
+        Some((rf.t, rf.x - 96.0))
+    );
+    assert_eq!(
+        d.dll.catch_up_ref.map(|p| (p.t, p.x)),
+        Some((rf.t, rf.x - 96.0))
+    );
+    assert_eq!(
+        d.dll.best.map(|p| (p.t, p.x)),
+        Some((best.t, best.x - 96.0))
+    );
 }
 
 #[test]
