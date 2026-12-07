@@ -18,6 +18,15 @@
 //!
 //! The printed-only cases (the frames-lost pattern, a 2 s catch-up stall
 //! and the PR #74 pattern with network holds) assert nothing.
+//!
+//! The Priming cases (story 045908) start the render loop at 0.0 s, before
+//! the first datagram, and begin the stall about half a render period
+//! before the first Primed block of the run without a stall (a negative
+//! offset), so the block that would have been the Primed one is the first
+//! one held. They add the check "stall in Priming": at least one render
+//! block comes before the stall's gap and none of the blocks before it is
+//! Primed. A late render start is `clock_sim_startup`'s
+//! `manual_render_start_sweep`.
 
 use std::fmt::Write as _;
 
@@ -51,12 +60,18 @@ pub const PR74_HOLD_BEFORE_S: f64 = 0.1;
 pub const LENGTHS_S: [f64; 6] = [0.020, 0.050, 0.099, 0.115, 0.150, 0.500];
 /// Stall offsets from the first Primed block, s.
 pub const OFFSETS_S: [f64; 3] = [0.3, 1.0, 2.5];
+/// Render start of the Priming cases, s: the render loop runs before the
+/// first datagram.
+pub const PRIMING_RENDER_START_S: f64 = 0.0;
 
 /// One pre-lock render-stall case.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Case {
     pub drift: Drift,
     pub render: u32,
+    /// Nominal render start, s ([`sim::RENDER_START_S`] unless a Priming
+    /// case).
+    pub render_start_s: f64,
     /// `(offset from the first Primed block, length)`, s, in time order.
     pub stalls: Vec<(f64, f64)>,
     pub pattern: StallPattern,
@@ -72,7 +87,10 @@ impl Case {
         let st: Vec<String> = self
             .stalls
             .iter()
-            .map(|(at, len)| format!("{:.0}ms@{at:.1}s", len * 1000.0))
+            .map(|(at, len)| {
+                let d = if at.abs() < 0.1 { 3 } else { 1 };
+                format!("{:.0}ms@{at:.d$}s", len * 1000.0)
+            })
             .collect();
         let p = match self.pattern {
             StallPattern::CatchUp { spacing_ns } => format!("catch-up {}us", spacing_ns / 1000),
@@ -90,11 +108,18 @@ impl Case {
         } else {
             format!("{} {p}", st.join(","))
         };
+        let rs = if self.priming() { " start 0.0s" } else { "" };
         format!(
-            "pre-lock stall {st}{h} {} C{CAPTURE} B{}",
+            "pre-lock stall {st}{h} {} C{CAPTURE} B{}{rs}",
             self.drift.name(),
             self.render
         )
+    }
+
+    /// A Priming case: the (first) stall begins before the first Primed
+    /// block of the run without a stall.
+    pub fn priming(&self) -> bool {
+        self.stalls.first().is_some_and(|st| st.0 < 0.0)
     }
 }
 
@@ -102,6 +127,7 @@ fn case(drift: Drift, render: u32, stalls: &[(f64, f64)]) -> Case {
     Case {
         drift,
         render,
+        render_start_s: sim::RENDER_START_S,
         stalls: stalls.to_vec(),
         pattern: StallPattern::CatchUp {
             spacing_ns: SPACING_NS,
@@ -117,10 +143,21 @@ pub fn reference() -> Case {
     case(Drift::Plus100, 480, &[(1.0, 0.115)])
 }
 
+/// A Priming case: render start 0.0 s, one stall of `len_s` beginning half
+/// a render period before the first Primed block of the run without a
+/// stall.
+fn priming_case(render: u32, len_s: f64) -> Case {
+    let half_period_s = f64::from(render) / f64::from(FS_OUT) / 2.0;
+    let mut c = case(Drift::Plus100, render, &[(-half_period_s, len_s)]);
+    c.render_start_s = PRIMING_RENDER_START_S;
+    c
+}
+
 /// The asserted set: every length at every offset (48 kHz +100 ppm,
-/// 480/480); three 115 ms stalls at 1.0, 2.5 and 4.0 s; and the 115 ms
+/// 480/480); three 115 ms stalls at 1.0, 2.5 and 4.0 s; the 115 ms
 /// stall at 1.0 s at −100 ppm, at 44.1 kHz and with render blocks 128 and
-/// 1024.
+/// 1024; and the Priming cases (50, 115 and 500 ms at render 480, 115 ms
+/// at render 128).
 pub fn asserted_cases() -> Vec<Case> {
     let mut out = Vec::new();
     for len in LENGTHS_S {
@@ -137,6 +174,9 @@ pub fn asserted_cases() -> Vec<Case> {
     out.push(case(Drift::In44k1, 480, &[(1.0, 0.115)]));
     out.push(case(Drift::Plus100, 128, &[(1.0, 0.115)]));
     out.push(case(Drift::Plus100, 1024, &[(1.0, 0.115)]));
+    for (render, len) in [(480, 0.05), (480, 0.115), (480, 0.5), (128, 0.115)] {
+        out.push(priming_case(render, len));
+    }
     out
 }
 
@@ -178,9 +218,12 @@ pub fn printed_cases() -> Vec<Case> {
 pub struct Base {
     pub drift: Drift,
     pub render: u32,
+    pub render_start_s: f64,
     pub seed: u64,
     /// The first Primed block, s.
     pub primed_s: f64,
+    /// Render blocks before the first Primed one.
+    pub blocks_before_primed: usize,
     /// The first block with the loop locked, s (absolute).
     pub lock_at_s: Option<f64>,
     /// [`Stats::lock_s`].
@@ -191,20 +234,27 @@ pub struct Base {
 }
 
 /// The config of the run without a stall: the loss-free matrix cell.
-pub fn base_config(drift: Drift, render: u32, seed: u64) -> Config {
+pub fn base_config(drift: Drift, render: u32, render_start_s: f64, seed: u64) -> Config {
     let mut cfg = matrix_config(drift, CAPTURE, render, seed);
+    cfg.render_start_s = render_start_s;
     cfg.duration_s = DURATION_S;
     cfg
 }
 
-pub fn base(drift: Drift, render: u32, seed: u64) -> Base {
-    let tr = sim::run(&base_config(drift, render, seed));
+pub fn base(drift: Drift, render: u32, render_start_s: f64, seed: u64) -> Base {
+    let tr = sim::run(&base_config(drift, render, render_start_s, seed));
     let (s, _) = stats(&tr, &classify(&tr, None), None);
     Base {
         drift,
         render,
+        render_start_s,
         seed,
         primed_s: first_primed_s(&tr).expect("the run without a stall primes"),
+        blocks_before_primed: tr
+            .blocks
+            .iter()
+            .take_while(|b| b.cause != Some(Cause::Primed))
+            .count(),
         lock_at_s: tr
             .blocks
             .iter()
@@ -219,7 +269,7 @@ pub fn base(drift: Drift, render: u32, seed: u64) -> Base {
 /// The config of `case` for `base`'s seed: the matrix cell with the stalls
 /// (and holds) placed from `base`'s first Primed block.
 pub fn config(case: &Case, base: &Base) -> Config {
-    let mut cfg = base_config(case.drift, case.render, base.seed);
+    let mut cfg = base_config(case.drift, case.render, case.render_start_s, base.seed);
     cfg.render_stalls = case
         .stalls
         .iter()
@@ -294,6 +344,14 @@ pub struct Measured {
     pub longest_gap_s: f64,
     /// Bounds (a) to (d).
     pub bounds: [bool; 4],
+    /// The stall began in Priming (see [`in_priming`]).
+    pub in_priming: bool,
+    /// Stream state after the last block before the stall's gap.
+    pub state_before_gap: Option<StreamState>,
+    /// The first Primed block of the stall run, s.
+    pub primed_s: Option<f64>,
+    /// ... minus that of the run without a stall, s.
+    pub primed_delay_s: Option<f64>,
 }
 
 /// One stall run's result: the checks (judged runs of the asserted set
@@ -315,6 +373,15 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
             .chain(case.holds.iter().copied())
             .fold(f64::INFINITY, f64::min);
     let judged = base.lock_at_s.is_none_or(|l| l >= first_at);
+    let before_gap = &tr.blocks[..tr
+        .blocks
+        .iter()
+        .position(|b| b.t_ns >= ns(first_at))
+        .unwrap_or(tr.blocks.len())];
+    let in_priming = base.blocks_before_primed > 0
+        && !before_gap.is_empty()
+        && before_gap.iter().all(|b| b.cause != Some(Cause::Primed));
+    let primed_s = first_primed_s(tr);
     let gap = tr
         .blocks
         .iter()
@@ -375,6 +442,10 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
         th7_steady: s.th7_peak,
         ef_ms,
         bounds,
+        in_priming,
+        state_before_gap: before_gap.last().map(|b| b.after),
+        primed_s,
+        primed_delay_s: primed_s.map(|p| p - base.primed_s),
     };
     (s, m)
 }
@@ -409,6 +480,9 @@ pub fn check(case: &Case, tr: &Trace, base: &Base) -> PreLock {
     if case.asserted {
         c.push(Check::yes("stall seen", stalls_seen(case, tr, base)));
     }
+    if case.asserted && case.priming() {
+        c.push(Check::yes("stall in Priming", m.in_priming));
+    }
     if case.asserted && m.judged {
         c.push(Check::le(
             "(a) TH-6 lock (s)",
@@ -425,6 +499,21 @@ pub fn check(case: &Case, tr: &Trace, base: &Base) -> PreLock {
         ));
     }
     let mut r = result(&tr.cfg, case.name(), s, c);
+    let mut prime_info = Vec::new();
+    if case.priming() {
+        prime_info = vec![
+            (
+                "state before gap",
+                m.state_before_gap
+                    .map_or("none".into(), |s| format!("{s:?}")),
+            ),
+            ("first Primed, stall (s)", fmt_opt(m.primed_s, 3)),
+            (
+                "first Primed delay (ms)",
+                fmt_opt(m.primed_delay_s.map(|d| d * 1000.0), 1),
+            ),
+        ];
+    }
     r.info = vec![
         ("judged", if m.judged { "yes" } else { "no" }.into()),
         ("first Primed (s)", format!("{:.3}", base.primed_s)),
@@ -453,6 +542,7 @@ pub fn check(case: &Case, tr: &Trace, base: &Base) -> PreLock {
         ("max |e_f| lock+5 s (ms)", f(m.ef_ms, 4)),
         ("bounds", bounds_str(m.bounds)),
     ];
+    r.info.extend(prime_info);
     PreLock { r, m }
 }
 
@@ -527,6 +617,45 @@ pub fn summary(all: &[(Case, Vec<PreLock>)], out: &mut String) {
             f(worst(&col(&|m| m.th7_steady)), 2),
             f(worst(&col(&|m| m.ef_ms)), 4),
             format!("{}/{}/{}/{}", n_ok(0), n_ok(1), n_ok(2), n_ok(3)),
+        ]);
+    }
+    t.render(out);
+    summary_priming(all, out);
+}
+
+/// Summary of the Priming cases: the stream state before the gap (counts
+/// over the seeds) and the first Primed block of the stall run.
+fn summary_priming(all: &[(Case, Vec<PreLock>)], out: &mut String) {
+    if !all.iter().any(|(c, _)| c.priming()) {
+        return;
+    }
+    let _ = writeln!(out, "\n## Priming-phase stall summary (over seeds)\n");
+    let mut t = Table::new(&[
+        "case",
+        "stall in Priming",
+        "state before gap Priming/Idle",
+        "first Primed delay med/worst ms",
+    ]);
+    for (c, ps) in all.iter().filter(|(c, _)| c.priming()) {
+        let n = |st: StreamState| {
+            ps.iter()
+                .filter(|p| p.m.state_before_gap == Some(st))
+                .count()
+        };
+        let mut d: Vec<f64> = ps
+            .iter()
+            .map(|p| p.m.primed_delay_s.map_or(f64::INFINITY, |d| d * 1000.0))
+            .collect();
+        let w = worst(&d);
+        t.row(vec![
+            c.name(),
+            format!(
+                "{}/{}",
+                ps.iter().filter(|p| p.m.in_priming).count(),
+                ps.len()
+            ),
+            format!("{}/{}", n(StreamState::Priming), n(StreamState::Idle)),
+            format!("{} / {}", f(median(&mut d), 1), f(w, 1)),
         ]);
     }
     t.render(out);

@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #112 Gate 2 nits (vacuous full run, Priming-phase stall, SPEC wording)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["87c19f"]
 assignee: "agent"
 created_at: "2026-12-07T04:14:37Z"
-updated_at: "2026-12-07T10:08:46Z"
+updated_at: "2026-12-07T10:16:27Z"
 ---
 ## Requirements
 
@@ -36,13 +36,13 @@ and of the default `prelock_render_stall_115ms`. Later items compare against it.
 
 ## Acceptance
 
-- [ ] `full_prelock_render_stall` fails when a run of an asserted case is not judged. Shown once by a temporary patch, not committed (an asserted case with its stall 6.0 s after the first Primed block, later than every no-stall lock): the failure message, naming the case and seeds, is in the handoff
-- [ ] Four Priming cases exist (50, 115, 500 ms at render 480; 115 ms at render 128; render start 0.0) with the "stall in Priming" check passing in all 20 seeds of each; the state before the gap (Priming or Idle) is printed and counted
-- [ ] The Priming cases' numbers are in a note (per case over 20 seeds: lock median/worst, first Primed delay, `|dtarget|` max, underruns, Concealing entries, bounds a/b/c/d). All pass and are asserted; or the failing case is printed-only and the filed story's id is in the note
-- [ ] The rows and summary lines of every existing case in the `full_prelock_render_stall` output are identical to the base log (diff in the handoff: only added tables, added summary rows and, if used, the new column of the Priming cases), and `prelock_render_stall_115ms` prints the same row as before
-- [ ] SPEC §7 M1 item 5 states the Priming cases with measured figures, the new case and run counts, and the 2 s catch-up (d) miss with its count and size from the log; every other figure in the bullet matches the base log (differences listed, or "none")
-- [ ] SPEC §5.6.3 bullet names the Priming coverage and points to `709261` for the frames-lost backlog
-- [ ] `git diff origin/dev --stat` lists only `prelock_stall.rs`, `main.rs` (clock_sim), `docs/SPEC.md` and `.skald/`
+- [x] `full_prelock_render_stall` fails when a run of an asserted case is not judged. Shown once by a temporary patch, not committed (an asserted case with its stall 6.0 s after the first Primed block, later than every no-stall lock): the failure message, naming the case and seeds, is in the handoff
+- [x] Four Priming cases exist (50, 115, 500 ms at render 480; 115 ms at render 128; render start 0.0) with the "stall in Priming" check passing in all 20 seeds of each; the state before the gap (Priming or Idle) is printed and counted
+- [x] The Priming cases' numbers are in a note (per case over 20 seeds: lock median/worst, first Primed delay, `|dtarget|` max, underruns, Concealing entries, bounds a/b/c/d). All pass and are asserted; or the failing case is printed-only and the filed story's id is in the note
+- [x] The rows and summary lines of every existing case in the `full_prelock_render_stall` output are identical to the base log (diff in the handoff: only added tables, added summary rows and, if used, the new column of the Priming cases), and `prelock_render_stall_115ms` prints the same row as before
+- [x] SPEC §7 M1 item 5 states the Priming cases with measured figures, the new case and run counts, and the 2 s catch-up (d) miss with its count and size from the log; every other figure in the bullet matches the base log (differences listed, or "none")
+- [x] SPEC §5.6.3 bullet names the Priming coverage and points to `709261` for the frames-lost backlog
+- [x] `git diff origin/dev --stat` lists only `prelock_stall.rs`, `main.rs` (clock_sim), `docs/SPEC.md` and `.skald/`
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass; CI green, with the Priming cases in the clock-sim job log on both OSes
 
 ## [fable] 2026-12-07 09:37 UTC · decision
@@ -56,3 +56,20 @@ D4. Finding 1 gets a named proof: a temporary asserted case at 6.0 s (after ever
 D5. The SPEC figures of the pre-lock bullet were measured before a00397, 9d75c4 and 87c19f changed the render DLL. The worker re-reads all of them against a fresh base log while editing the bullet; this is the same paragraph, so it is not scope creep, and the (d) miss count for the 2 s case is taken from the log, not from the review text.
 D6. The §5.6.3 pointer to 709261 (optional in the triage text) is required: the bullet says stalls "need no rule of their own", which is false for the frames-lost pattern.
 D7. Stays `model:sonnet`: the placement, the cases and the checks are fixed here.
+
+## [sonnet-worker] 2026-12-07 10:16 UTC · handoff
+Handoff (sonnet-worker). Files: crates/lanmixer-dsp/tests/clock_sim/prelock_stall.rs, clock_sim/main.rs, docs/SPEC.md (5.6.3 bullet, M1 item 5 bullet), .skald/. Nothing under src/, render_stall.rs, sim.rs, 5.6.2, B.1.
+
+1. Judged assertion: full_prelock_render_stall now asserts, after prelock_report, that every run of an asserted case is judged (message names case and seeds). Temporary patch (not committed): an asserted 115 ms case at 8.0 s (6.0 s is not later than every no-stall lock: worst is 7.05 s) failed with:
+  "unjudged runs of asserted cases:\n  pre-lock stall 115ms@8.0s catch-up 100us 48k +100ppm C480 B480: not judged (the run without a stall locked before the stall), seeds 1, 2, ..., 20"
+2. Priming cases: Case.render_start_s (default sim::RENDER_START_S); Base and the cells list keyed by it; four cases (render start 0.0, offset -half render period: -5 ms at B480, -1.33 ms at B128; 50/115/500 ms at 480, 115 ms at 128). Check "stall in Priming" (only on those cases; needs base.blocks_before_primed > 0, >=1 block before the gap, none Primed) passes 20/20 in every case. State after the block before the gap: Priming 20/0 (Priming/Idle) in all four. Extra info columns (Priming cases only): state before gap, first Primed (stall run), first Primed delay; plus a "Priming-phase stall summary" table.
+3. Numbers (20 seeds; lock med/worst s from own first Primed; first Primed delay med/worst ms; max |dtarget| 0; underruns 0; Concealing 0; bounds a/b/c/d 20/20/20/20 each; all asserted):
+  50 ms B480: lock 5.16/6.80, delay 45.0/45.0, clamp worst 0.22 s, max|Yhat-Y| 0.2003 ms
+  115 ms B480: lock 4.78/6.53, delay 220.0/230.0, clamp 0.04, Yhat 0.0218
+  500 ms B480: lock 4.38/6.13, delay 620.0/620.1, clamp 0.05, Yhat 0.0232
+  115 ms B128: lock 4.60/6.88, delay 165.3/165.4, clamp 0.13, Yhat 0.0150 (TH-7 steady 2.93 ppm)
+4. Existing rows: base log from origin/dev (b1bb346, identical tree to the branch base) vs new log: diff shows only added tables (4), 4 added summary rows, the Priming summary table, and the thinnest-margins list (it now includes the new cases; ties among 20ms/1.0s etc. reordered). prelock_render_stall_115ms output identical (diff empty apart from the Compiling line).
+5. SPEC figures vs base log. Differing, corrected: |Yhat-Y| <= 0.088 -> 0.087 ms; |e_f| <= 0.017 -> 0.016 ms. All other figures match (lock medians 4.73-5.29 and max 7.05, dlock 1.46/1.37/0.31, clamp 0.98/0.23, dtarget 0.042, TH-7 6.56/2.75, frames-lost 54.2-55.0/58.2-58.5/58.0-58.9, 2 s case 14.87/8.88, PR #74 20.8-21.5/20.7-21.4, 63.7 ms, 3 UR). Counts corrected: asserted set 23 -> 27 cases, 540 runs (was 460). 2 s catch-up (d) miss added: 1 of 20 seeds, largest |dtarget| 0.417 ms (matches the Gate 2 text).
+6. 5.6.3 bullet: Priming coverage and 709261 pointer added.
+Results: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace --locked (see below), full_prelock_render_stall --release passes in 1.5 s. Unmet: acceptance 8 CI-green on both OSes is for after the push.
+Workspace tests, clippy, doc, fmt all pass (cargo test --workspace --locked: all ok).
