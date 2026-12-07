@@ -1,11 +1,12 @@
 ---
 title: "Clock: the render-gap catch-up end test ends a slow or irregular catch-up early (PR #109 triage)"
-status: "ready"
-rank: 670
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-07T03:20:23Z"
-updated_at: "2026-12-07T07:11:11Z"
+updated_at: "2026-12-07T07:12:18Z"
 ---
 ## Requirements
 
