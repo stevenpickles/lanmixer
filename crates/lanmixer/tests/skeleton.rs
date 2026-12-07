@@ -590,10 +590,11 @@ fn gate(
 /// Two real clients are mixed to the WAV: frequency, level, THD+N and
 /// continuity of both tones in 10 s of audio, with zero counter deltas.
 ///
-/// The zero `underrun` and `rebuffers` deltas do not prove that there was no
-/// break: a timeline restart caused by a stall of the sender or of the host
-/// is counted nowhere (story 2161ad). The gate's meter condition on each
-/// slot, the 10 ms RMS check and THD+N are the checks that cover it.
+/// The zero `underrun`, `rebuffers` and `restarts` deltas cover every loss
+/// of an audible stream inside the session: an entry into Concealing, a
+/// re-buffer, or a timeline restart in Streaming (a stall of the sender or
+/// of the host, story 2161ad). The gate's meter condition on each slot, the
+/// 10 ms RMS check and THD+N check the audio itself.
 ///
 /// The gate needs [`GATE_PAIRS`] clean 1 Hz sample pairs, the first sample
 /// of each at least [`SETTLE`] (lock and post-lock settle) into an unbroken
@@ -1003,14 +1004,15 @@ fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -
         let delta = [
             q.underrun.wrapping_sub(p.underrun),
             q.rebuffers.wrapping_sub(p.rebuffers),
+            q.restarts.wrapping_sub(p.restarts),
             q.render_faults.wrapping_sub(p.render_faults),
         ];
         eprintln!(
-            "slot {id}: underrun, rebuffers, render_faults deltas {delta:?}, target {:.2} ms, \
-             trim {:+.2} to {:+.2} ppm",
+            "slot {id}: underrun, rebuffers, restarts, render_faults deltas {delta:?}, \
+             target {:.2} ms, trim {:+.2} to {:+.2} ppm",
             q.target_ms, p.delta_ppm, q.delta_ppm
         );
-        assert_eq!(delta, [0, 0, 0], "slot {id}");
+        assert_eq!(delta, [0, 0, 0, 0], "slot {id}");
     }
     let frame = |before_ns: u64| {
         let ns = last.at_ns - before_ns - m.start_ns;
