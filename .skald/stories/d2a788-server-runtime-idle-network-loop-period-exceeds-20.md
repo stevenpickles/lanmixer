@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T08:33:51Z"
+updated_at: "2026-12-07T08:34:07Z"
 ---
 ## Requirements
 
@@ -371,3 +371,6 @@ Item 11, CI (head 414811f): Ubuntu : 197 passes, 5.08 ms each; 197 polls; monito
 
 ## [agent] 2026-12-07 08:33 UTC · decision
 Blocker path of requirement D taken. Acceptance 2, 3 and 8 are withdrawn, not met: the host-scaled limit, its unit test and the SPEC §4.D change were dropped with it. Superseded by story 498115. The instrument (monitor over the idle window, IDLE line, MonitorWatch, mean_period) merges with the flat 20 ms check unchanged.
+
+## [agent] 2026-12-07 08:34 UTC
+Correction to the Gate 2 note above: three test names were lost from its item 11 paragraph (shell quoting). The lines are: Ubuntu `idle_network_loop_period_is_bounded` (197 passes, 5.08 ms each; monitor mean 2.06 ms, worst 0.14 ms; limit 20.00 ms); Ubuntu `idle_network_loop_period_is_bounded_on_0_0_0_0` (197 passes 5.08 ms, 196 polls 5.10 ms; monitor mean 2.06 ms, worst 0.14 ms); Windows `idle_network_loop_period_is_bounded` (189 passes, 5.29 ms each; monitor 452 sleeps, mean 2.22 ms, worst 0.75 ms; limit 20.00 ms). No runner's limit was above 20 ms.
