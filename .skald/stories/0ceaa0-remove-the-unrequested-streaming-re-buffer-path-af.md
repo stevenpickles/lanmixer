@@ -5,7 +5,7 @@ rank: 340
 tags: ["epic:m2-windows"]
 blocked_by: ["0db8ac"]
 created_at: "2026-12-06T15:52:06Z"
-updated_at: "2026-12-06T16:15:07Z"
+updated_at: "2026-12-07T15:08:02Z"
 ---
 ## Requirements
 
@@ -18,3 +18,6 @@ Since `c11f29` (D4, D12) the clock never requests a re-buffer in Streaming; the 
 
 ## [opus-worker] 2026-12-06 16:15 UTC
 Also from Gate 2 of PR #91 (c11f29), not added there: a capped burst-step clock_sim run (the 480 to 1024 step with max_target_ms set, including a cap below the new period floor) to show how the held cap floor and the Concealing re-buffer behave across a real size change. Add it with this story or file it separately.
+
+## [orchestrator] 2026-12-07 15:08 UTC
+From 2161ad Gate 2 round 2: when this story removes the underrun-then-re-buffer path, tighten `late_burst_with_a_reset_below_the_debt_counts_one_underrun` (render_scenarios) to also assert `rebuffers == 0` across its hold sweep (30 and 35 ms holds give (1, 1, 0) today).

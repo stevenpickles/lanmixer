@@ -535,8 +535,9 @@ pub struct ToneCounts {
     pub events: usize,
     /// Gaps found in the WAV.
     pub gaps: usize,
-    /// Underruns and rebuffers counted by the server.
-    pub underruns: usize,
+    /// Breaks counted by the server in the tone (`underrun`, `rebuffers`
+    /// and `restarts`, without the tone's end).
+    pub breaks: usize,
 }
 
 /// One line per attempt for the log of a passing run: "STALLS `name`:" and
@@ -554,8 +555,8 @@ pub fn stalls_line(
 ) -> String {
     let counts = counts.map_or(String::new(), |c| {
         format!(
-            "; {} stall events, {} gaps, {} underruns",
-            c.events, c.gaps, c.underruns
+            "; {} stall events, {} gaps, {} breaks",
+            c.events, c.gaps, c.breaks
         )
     });
     let sender = sender.map_or(String::new(), |s| format!("; sender {}", s.summary()));

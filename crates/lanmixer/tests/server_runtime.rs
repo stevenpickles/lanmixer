@@ -618,7 +618,7 @@ fn wav_open_failure_names_the_key() {
 /// spends tens of seconds at its clamp (story dcf2fb). So the steady-state
 /// checks apply to 3 s shortly before the tone ends, which it does only
 /// once telemetry has shown [`GATE_PAIRS`] s of steady trim without a break
-/// ([`gate`]). The checks on the whole run allow for the underruns that
+/// ([`gate`]). The checks on the whole run allow for the breaks that
 /// telemetry counted and for the stalls that the test itself measured: the
 /// 2 ms monitor's ([`monitor_stalls`]) and the tone sender's own pauses
 /// ([`send_tone_with`]); see [`tone_session`]. If the gate is missed, the
@@ -682,7 +682,7 @@ struct ToneMiss {
 /// sender's record of its own pauses ([`send_tone_with`]), both test
 /// threads that observe nothing of the server. A gap longer than
 /// [`tone_gap_limit`] of those fails, and so do more gaps than the counted
-/// underruns plus the distinct stall events of [`STALL`] or more that they
+/// breaks plus the distinct stall events of [`STALL`] or more that they
 /// saw ([`stall_events`]: a monitor overshoot and a sender pause that
 /// overlap are one event). A silence that telemetry does not count needs
 /// the stream's timeline to end, which takes 50 ms without audio (SPEC
@@ -809,7 +809,7 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     let end = 1 + levels.iter().rposition(|l| *l > LOUD).expect("a tone");
     // The tone's end is an underrun too, after everything checked here
     // (unless the stream was already concealing: then the log has it).
-    let count = |r: RenderSample| usize::try_from(r.underrun + r.rebuffers).unwrap();
+    let count = |r: RenderSample| usize::try_from(r.underrun + r.rebuffers + r.restarts).unwrap();
     let seen = log.last().and_then(render).map_or(0, count);
     let breaks = count(r).saturating_sub(1).max(seen);
     let loud_ms = 10 * levels.iter().filter(|l| **l > LOUD).count();
@@ -825,7 +825,8 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     );
     // Every silence has a cause: a break that telemetry counted, or a stall
     // event of 20 ms or more that the monitor or the sender saw (a sender gap
-    // of 50 ms restarts the timeline uncounted; [`stall_events`]). And it is
+    // of 50 ms restarts the timeline: `underrun` if the ring drained first,
+    // else `restarts`; [`stall_events`]). And it is
     // no longer than its cause: 50 ms, or the worst stall, plus 30 ms to
     // prime again ([`tone_gap_limit`]).
     let gaps: Vec<u32> = levels[first..end]
@@ -838,7 +839,7 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     let counts = ToneCounts {
         events,
         gaps: gaps.len(),
-        underruns: breaks,
+        breaks,
     };
     print_stalls(name, &monitor, Some(&sent.pauses), driver, Some(counts));
     let limit = tone_gap_limit(worst, pause);
@@ -849,7 +850,7 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     );
     assert!(
         gaps.len() <= breaks + events,
-        "{} gaps {gaps:?} ms for {breaks} underruns and {events} stall events of {STALL:?} or \
+        "{} gaps {gaps:?} ms for {breaks} breaks and {events} stall events of {STALL:?} or \
          more (monitor and sender; {stalls} monitor overshoots and {pauses} sender pauses of \
          {BREAKING_STALL:?} or more)",
         gaps.len()
@@ -870,13 +871,13 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
         .count();
     assert!(
         jumps <= 2 * breaks,
-        "{jumps} of {} phase steps outside the clamp, {breaks} underruns",
+        "{jumps} of {} phase steps outside the clamp, {breaks} breaks",
         steps.len()
     );
 
     // ---- the steady part
     eprintln!(
-        "tone: {sent_ms} ms sent, {loud_ms} ms loud, {breaks} underruns, {jumps} jumps, \
+        "tone: {sent_ms} ms sent, {loud_ms} ms loud, {breaks} breaks, {jumps} jumps, \
          {} gaps, longest {longest} ms, {events} stall events, {stalls} stalls, worst \
          {worst:?}, {pauses} sender pauses, worst {pause:?}",
         gaps.len()
@@ -1133,11 +1134,11 @@ fn stalls_line_carries_the_tone_counts() {
     let counts = ToneCounts {
         events: 2,
         gaps: 3,
-        underruns: 1,
+        breaks: 1,
     };
     assert_eq!(
         common::stalls_line("tone", &monitor, None, None, Some(counts)),
-        format!("{base}; 2 stall events, 3 gaps, 1 underruns")
+        format!("{base}; 2 stall events, 3 gaps, 1 breaks")
     );
 }
 
