@@ -1,12 +1,12 @@
 ---
 title: "Pipeline sim: readable zero_excess limit; pin the level-probe alignment"
-status: "review"
-rank: 10
+status: "done"
+rank: 230
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:23:40Z"
-updated_at: "2026-12-07T15:28:46Z"
+updated_at: "2026-12-07T15:37:06Z"
 ---
 ## Requirements
 
@@ -43,7 +43,7 @@ The level-scaled bound of 0af2c8 relies on `out[2k]` and `Mixer::last_levels()[k
 - [x] R2 mutant (temporary, not committed): reading the level one frame late (`levels.get(k + 1)`) in the alignment computation fails the alignment check in the default random and burst runs and, where frames exist, the render-stall run; the handoff gives measured and limit for each. The unmutated measured values per test (default and release set) and `align_frames` are in the handoff, each at most the limit
 - [x] `cargo test --locked -p lanmixer-dsp --test pipeline_sim` passes; `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set` passes on A with run time within 10 % of `dev` (both times in the handoff); `cargo test --locked -p lanmixer-dsp --test clock_sim` still passes (shared files untouched: `git diff origin/dev --stat` lists no `tests/clock_sim/` or `src/` file)
 - [x] SPEC §7 sentence added (R3)
-- [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green including the `pipeline-sim` job
+- [x] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green including the `pipeline-sim` job
 
 ## [fable] 2026-12-07 14:54 UTC · decision
 Gate 1 (Fable): APPROVE with a rewritten body. Checked against SPEC §7 ("TH-14 in `pipeline_sim`"), TH-14, PLAN §5, and the code on `dev` after v0.2.0 (`tests/pipeline_sim/checks.rs` `zero_excess` and `check_impair`, `harness.rs` `th14_on` loop, `main.rs` `assert_passed`, `tests/clock_sim/report.rs` `check_row`).
@@ -78,3 +78,6 @@ Non-blocking findings:
 
 ## [orchestrator] 2026-12-07 15:28 UTC
 Evidence from the worker's report (recorded for acceptance 1 and 4). R1 mutant (limit set to -1, reverted): failure rows print a readable limit `-1.0000`; measured exactly `0.0000`. Unmutated alignment, max per set (limit): default random 0.3179 (1.1118), 117958 frames; default burst 0.1589 (1.1118), 254 frames; release random 4.0134 at 44.1k (8.6294), at least 112444 frames; release burst 3.8942, at least 251 frames; render stall seeds 1-3: 0.2583, 0.2583, 0.2384 (1.1118), 191 frames each. Shift mutant (`levels.get(k+1)`): default random 989583, default burst 10417, render stall about 10417 (limit 1.1118).
+
+## [orchestrator] 2026-12-07 15:36 UTC
+CI run 47854591445 on 5fd152e: all 10 checks green, ci-ok success.
