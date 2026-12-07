@@ -15,6 +15,14 @@
 //!
 //! Each asserts that every run passes `check_matrix` (including zero
 //! start-up underruns) and prints the start-up details as tables.
+//!
+//! * `cargo test --release --locked -p lanmixer-dsp --test
+//!   clock_sim_startup -- --ignored --nocapture manual_lock_time_tail`
+//!   (story 1b66e7): the loss-free matrix over seeds 1 to 2000 (160,000
+//!   runs, about 6 min on 32 threads) with the TH-6 lock-time distribution
+//!   per cell, then the §5.6.3 lock-criterion probe of the 10 slowest runs
+//!   and of the 400-seed worst run. It asserts only TH-6 (every run locks
+//!   within 15 s); other failing checks are printed.
 
 #[allow(dead_code)]
 #[path = "../clock_sim/render_stall.rs"]
@@ -31,6 +39,7 @@ mod scenarios;
 #[path = "../clock_sim/sim.rs"]
 mod sim;
 
+mod lock_tail;
 mod startup;
 
 use scenarios::Drift;
@@ -41,6 +50,10 @@ const STARTUP_SEEDS: std::ops::RangeInclusive<u64> = 1..=400;
 const OFFSET_SEEDS: std::ops::RangeInclusive<u64> = 1..=100;
 /// Render start offsets of the render-start sweep, s.
 const OFFSETS: [f64; 7] = [0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5];
+/// Seeds of the lock-time tail run.
+const TAIL_SEEDS: std::ops::RangeInclusive<u64> = 1..=2000;
+/// TH-6 bound, s (§5.11).
+const TH6_S: f64 = 15.0;
 
 /// Panics with the failing checks of `rows`.
 fn assert_passed(rows: &[startup::Row]) {
@@ -87,4 +100,31 @@ fn manual_render_start_sweep() {
     startup::summary("Render start sweep, seeds 1-100", &rows, 100, &mut out);
     println!("{out}");
     assert_passed(&rows);
+}
+
+/// The TH-6 lock-time tail (story 1b66e7): seeds 1 to 2000 of the
+/// loss-free matrix, and the lock-criterion probe of the slowest runs.
+#[test]
+#[ignore = "manual: 160,000 runs, release"]
+fn manual_lock_time_tail() {
+    let seeds: Vec<u64> = TAIL_SEEDS.collect();
+    let rows = lock_tail::sweep(&seeds);
+    let mut out = String::new();
+    lock_tail::summary("Loss-free matrix, seeds 1-2000", &rows, 20, &mut out);
+    let mut probe = lock_tail::slowest(&rows, 10);
+    // The 400-seed worst run (139eac; Gate 1 of 1b66e7).
+    probe.push((Drift::Ramp, 1024, 480, 352));
+    lock_tail::cause_report(&probe, &mut out);
+    println!("{out}");
+    let late: Vec<String> = rows
+        .iter()
+        .filter(|r| r.lock_s() > TH6_S)
+        .map(|r| format!("\n  {}: lock {:.3} s", startup::cell(&r.row), r.lock_s()))
+        .collect();
+    assert!(
+        late.is_empty(),
+        "TH-6: {} runs lock later than {TH6_S} s or not at all:{}",
+        late.len(),
+        late.concat()
+    );
 }

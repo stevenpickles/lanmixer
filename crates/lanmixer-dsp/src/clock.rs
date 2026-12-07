@@ -1871,6 +1871,21 @@ impl SlotClock {
         self.snap
     }
 
+    /// The DLL lock statistic `√(σ_r,W² + σ_r,Y²)` of the last
+    /// [`Self::pre_block`], which the loop update of the same block checks
+    /// (fraction; §5.6.3 lock criterion).
+    #[must_use]
+    pub fn lock_statistic(&self) -> f64 {
+        self.blk.sigma
+    }
+
+    /// The drift estimate `d̂` of the last [`Self::pre_block`] (fraction;
+    /// §5.6.2), which the loop update of the same block checks.
+    #[must_use]
+    pub fn drift_estimate(&self) -> f64 {
+        self.blk.d_hat
+    }
+
     /// The output device was (re)opened at `fs_out` (§5.6.2 "Device
     /// (re)open", §5.6.3; provisional, Appendix B.1). `ρ_nom`, `T_block`,
     /// `W_low` and `required_frames` use the new `fs_out` from the next
