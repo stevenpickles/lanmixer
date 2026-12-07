@@ -5,7 +5,7 @@ rank: 670
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-07T08:34:00Z"
-updated_at: "2026-12-07T09:21:12Z"
+updated_at: "2026-12-07T09:26:44Z"
 ---
 ## Requirements
 
@@ -32,3 +32,6 @@ Not a regression (fails before 87c19f too). Wide: at a 10 ms period any pause of
 - [ ] Bursts of 4 callbacks at 128, 480 and 960 frames still never restart the open window; every existing clock test and clock_sim table is unchanged
 - [ ] SPEC §5.6.2 and Appendix B.1 updated
 - [ ] The four close-second-pause rows of `second_pause_keeps_the_device_line` pass the asserted bounds, and every burst row of `burst_callbacks_leave_the_catch_up` and of the 87c19f Gate 2 probe `zz_g2probe2.rs` (mixed sizes, 3 ms start jitter) still recovers
+
+## [agent] 2026-12-07 09:26 UTC
+From Gate 2 round 3 of PR #123 (87c19f): (1) two of the five asserted two-pause controls in `second_pause_keeps_the_device_line` ("480, 1000 us, 70 ms after 50 and 53" and "...and 60") also pass on dev (draining restarts carry them), so they do not test the gain gate; say so in the comment or replace them. (2) Rewrap the overlong line in SPEC §5.6.2 *Pause* ("...alternating 5 and 8 at 480 frames, 0.31 s). Two stored points, O(1). Cost: a").

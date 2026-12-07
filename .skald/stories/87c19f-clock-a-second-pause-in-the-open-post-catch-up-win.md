@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T09:25:04Z"
+updated_at: "2026-12-07T09:26:44Z"
 ---
 ## Requirements
 
@@ -218,3 +218,6 @@ Handoff (Opus worker), Gate 2 round 3 (PR #123 round 2 CHANGES REQUIRED). Ready 
 **Unchanged**: P1 to P7, controls, the earlier residual rows, every burst row, `pause_on_period_costs_at_most_a_window` and every other unit table print exactly as at 53141b9; `clock::tests` 75 pass. Sims not re-run: `clock.rs` code is byte-identical to 53141b9 (only a doc comment changed) and no sim file changed, so the round-2 logs (`branch2-*.log`) stand.
 
 **Checks**: fmt, clippy `-D warnings`, `cargo doc` `-D warnings`, `cargo test --workspace` on A (see report). Not pushed. CI `deny` red is the serde_json advisory outside this PR (hotfix PR #124).
+
+## [fable] 2026-12-07 09:26 UTC · review
+Gate 2 round 3 (Fable), head b7cd5aa: APPROVE, no blocking findings, conditional on green CI after the dev merge (deny needs PR #124). Fallback (b) is accepted: option (a) traded a bounded, documented accuracy limit for a permanent loss of the point on mixed-size burst devices, the worse failure; the reviewer has no rule that fixes both without knowing the device's burst structure (7e8817's job). The close-second-pause limit is not a regression (dev fails the same rows). Verified: `offer_catch_up` unchanged from 53141b9 apart from the doc; SPEC "Limit (close second pause)", B.1 and the doc match the reviewer's run (−1107.6, −1107.4, −1175.9, −400.4 ms); "three limits" right; five controls pass (0.043-0.100 s, |Ŷ−Y| ≤ 0.044 ms); burst rows 0.053-0.300 s; fmt, clippy, doc, clock::tests 75, clock_sim default 23. Non-blocking, moved to 7e8817: two of the five controls (480 at 1000 µs, 70 ms after 50 and 53 or 60) also pass on dev, so they do not test the gain gate; an overlong SPEC line in §5.6.2 Pause.
