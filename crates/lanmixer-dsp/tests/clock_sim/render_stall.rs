@@ -15,9 +15,12 @@
 //! pause (`StallPattern::CatchUpPause`), at 48 kHz +100 ppm, 480/480, and
 //! (story 87c19f) two catch-ups with a pause of `pause_len` or more: render
 //! 128 at 300 µs with pauses of 5 and 50 ms, render 480 at 8000 µs with a
-//! 70 ms pause. Seed 1 of the 2 s stall at 1000 µs with a 6 ms pause runs
-//! in the default run (`render_stall_2s_irregular_catch_up`), seeds 1 to 20
-//! of all ten cases in `full_render_stall_irregular`. Their checks measure
+//! 70 ms pause; and (story 7e8817) two with a second such pause before the
+//! first is won back: render 128 at 300 µs with 50 ms pauses after 200 and
+//! 210 overdue blocks, render 480 at 8000 µs with 70 ms pauses after 100
+//! and 120. Seed 1 of the 2 s stall at 1000 µs with a 6 ms pause runs in
+//! the default run (`render_stall_2s_irregular_catch_up`), seeds 1 to 20 of
+//! all twelve cases in `full_render_stall_irregular`. Their checks measure
 //! "the catch-up ends" from the true end the sim records (the first block
 //! not held back by the backlog), not from the first interval of half a
 //! period.
@@ -174,7 +177,10 @@ pub fn irregular_reference() -> Case {
 /// catch-up at 8000 µs; and two cases with a pause of `pause_len` or more
 /// (87c19f): render 128 at 300 µs with a 5 ms pause after 200 overdue
 /// blocks and a 50 ms pause after 400 (Gate 2 probe P3 of PR #118), and
-/// render 480 at 8000 µs with one 70 ms pause after 100.
+/// render 480 at 8000 µs with one 70 ms pause after 100; and two cases with
+/// a second such pause before the first is won back (7e8817): render 128
+/// at 300 µs with 50 ms pauses after 200 and 210 overdue blocks, render 480
+/// at 8000 µs with 70 ms pauses after 100 and 120.
 pub fn irregular_cases() -> Vec<Case> {
     vec![
         irregular(2.0, 1000, Some(6)),
@@ -187,6 +193,8 @@ pub fn irregular_cases() -> Vec<Case> {
         irregular(2.0, 8000, None),
         paused(128, 300, &[(200, 5), (400, 50)]),
         paused(480, 8000, &[(100, 70)]),
+        paused(128, 300, &[(200, 50), (210, 50)]),
+        paused(480, 8000, &[(100, 70), (120, 70)]),
     ]
 }
 

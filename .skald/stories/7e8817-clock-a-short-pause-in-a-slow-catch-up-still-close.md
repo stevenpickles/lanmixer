@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T08:34:00Z"
-updated_at: "2026-12-07T18:44:24Z"
+updated_at: "2026-12-07T18:59:57Z"
 ---
 ## Requirements
 
@@ -110,3 +110,19 @@ Decisions:
 * D7, scope: these catch-ups come only from a render side that fires its overdue blocks (the wall-clock WAV sink, SPEC §3.6); a WASAPI loop loses the frames and carries on. So this is test-host robustness on loaded A, not a C or DAC matter: A alone, agent-run, no human step. The `RENDER_GAP`-interval burst note stays recorded, not required.
 
 No question for the human.
+
+## [opus-worker] 2026-12-07 18:59 UTC · decision
+Changed the credit's predecessor test (D5). The Gate 1 form (credit only if the pause point's predecessor is half a period or more behind the best point) fixes the four close rows but leaves a dead zone of about one period of drained backlog around the block where the first pause is won back: there the predecessor is within half a period of the best point and the best point has not yet gained half a period, so neither test fires. One of the eight R2 alignment rows falls in it: 480 at 9000 µs, 70 ms after 100 and 160 (`Ŷ − Y` −407 ms at +1 s, as on the base). Sweep of every second-pause position (2 s stall, exact 48 kHz, unit generator), positions that fail:
+
+| row | base | Gate 1 form | taken form |
+|---|---|---|---|
+| 128, 300 µs, 50 ms after 200, second after 201..260 | 201-221 (21) | 221 | 221 |
+| 256, 300 µs, 90 ms after 100, second after 101..160 | 101-118 (18) | 118 | none |
+| 480, 5000 µs, 60 ms after 50, second after 51..90 | 51-62 (12) | 60-62 | 61 |
+| 480, 8000 µs, 70 ms after 100, second after 101..160 | 101-133 (33) | 129-133 | 131 |
+| 480, 9000 µs, 70 ms after 100, second after 101..190 | 101-166 (66) | 156-166 | 161 |
+| 128, 1000 µs, 90 ms after 300, second after 301..360 | 301-354 (54) | 353-354 | none |
+
+Taken form: the credit needs the predecessor to be `CATCH_UP_PAUSE_CREDIT_SPACINGS·S` = 0.05·S or more off, either way in `X − r·t`, the best point at the last re-base the gain test allowed (`catch_up_pause_best`), instead of half a period behind the current best point. Why: before the first pause is won back the predecessor is behind that point, just after it the best point has moved ahead of it; a uniform burst ends on it within its jitter. The only failing position left is the block where the backlog of the first pause is won back exactly (the predecessor ties that point: the same points as a uniform burst with no jitter, so no test on the points so far can tell them apart); it is now a printed residual row and part of the SPEC limit. Cost: uniform bursts whose start jitter exceeds 0.05·S (the 3 ms rows of `mixed_bursts_leave_the_catch_up`, and [32] at 64 frames with 300 µs) use the credit once and are up to one pattern later (+0.02 to +0.09 s); the burst table of `burst_callbacks_leave_the_catch_up` (12 µs jitter) is identical to the base. `CATCH_UP_PAUSE_CREDIT` stays 1. This adds a second `pub const` (`CATCH_UP_PAUSE_CREDIT_SPACINGS`, provisional), beside `CATCH_UP_PAUSE_CREDIT`; the requirement allowed one. New committed test `second_pause_fails_only_where_the_first_is_won_back` asserts at most one failing position per row of the sweep.
+
+Nit of PR #123 round 3: confirmed by refusing every second pause: "two 480, 1000 us, 70 ms after 50 and 53" and "... 60" still pass (draining restarts carry them), the other three "two" rows fail. Kept, with a comment that says so.
