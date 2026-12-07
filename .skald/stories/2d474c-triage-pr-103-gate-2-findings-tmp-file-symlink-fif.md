@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #103 Gate 2 findings (tmp-file symlink, FIFO race, shutdown on slow disk, warning text)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "security", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T00:41:36Z"
-updated_at: "2026-12-07T01:07:39Z"
+updated_at: "2026-12-07T01:18:19Z"
 ---
 ## Requirements
 
@@ -37,15 +37,15 @@ All code is in `crates/lanmixer/src/server/` unless a path is given. Update the 
 
 ## Acceptance
 
-- [ ] `open_tmp` uses `create_new(true)` on every OS and `save` removes the temporary file first; no `truncate(true)` and no `set_permissions` remain in `burst_state.rs` (`grep -n "truncate(true)\|set_permissions" crates/lanmixer/src/server/burst_state.rs` prints nothing outside tests).
+- [x] `open_tmp` uses `create_new(true)` on every OS and `save` removes the temporary file first; no `truncate(true)` and no `set_permissions` remain in `burst_state.rs` (`grep -n "truncate(true)\|set_permissions" crates/lanmixer/src/server/burst_state.rs` prints nothing outside tests).
 - [ ] Unix test `save_never_writes_through_a_link_at_the_tmp_path` (`#[cfg(unix)]`, in `burst_state.rs`): with a symlink at the tmp path to a 0644 file holding known bytes, `save` succeeds, the target's bytes and mode are unchanged, the state file is a regular 0600 file with the new text, and no tmp name is left; the same with a hard link to that file; with a dangling symlink the link's target is not created.
-- [ ] Test `open_tmp_is_exclusive` (all OSes): `open_tmp` on an existing regular file returns `ErrorKind::AlreadyExists` and leaves its bytes; on Unix also on a symlink (target unchanged). Test `a_leftover_tmp_file_is_replaced` (all OSes): a stale tmp file with other content does not stop `save`, and the state file holds only the new text.
-- [ ] Test `a_directory_at_the_tmp_path_fails_the_save_without_harm` (all OSes): `save` returns `Err`, the directory and a file inside it are untouched, and `Saver::tick` reports the failure without a panic.
+- [x] Test `open_tmp_is_exclusive` (all OSes): `open_tmp` on an existing regular file returns `ErrorKind::AlreadyExists` and leaves its bytes; on Unix also on a symlink (target unchanged). Test `a_leftover_tmp_file_is_replaced` (all OSes): a stale tmp file with other content does not stop `save`, and the state file holds only the new text.
+- [x] Test `a_directory_at_the_tmp_path_fails_the_save_without_harm` (all OSes): `save` returns `Err`, the directory and a file inside it are untouched, and `Saver::tick` reports the failure without a panic.
 - [ ] Unix test `load_does_not_block_on_a_fifo` (`#[cfg(unix)]`): a FIFO made with the `mkfifo` command at the state path; the function that opens and checks the file (called directly, without the `metadata()` pre-check) and `load` both return "not a regular file" within 5 s (run on a helper thread with `recv_timeout`), with no writer on the FIFO.
-- [ ] Test `the_ignored_reason_is_bounded_and_escaped` (`burst_state.rs`): for (a) a 9000-character unknown key, (b) a quoted key holding `\u001b[31m` and a newline escape, (c) an 8000-character garbage line with control characters, `load` gives `Ignored(r)` with `r.len() <= 200`, every byte of `r` in `0x20..=0x7e`, and `r` without a run of 100 characters of the source line.
-- [ ] `state_decode_rejects_the_whole_file` has the two deep-nesting cases (8000 `[`, 4000 dotted segments) and passes.
-- [ ] `Children::spawn` in `tests/skeleton.rs` sets `HOME` and `USERPROFILE` under the test directory.
-- [ ] SPEC §5.6.5 Load and Save, the local-disk bullet, §3.1 and §9 are updated as in requirement 7; `burst_state.rs` module docs match.
+- [x] Test `the_ignored_reason_is_bounded_and_escaped` (`burst_state.rs`): for (a) a 9000-character unknown key, (b) a quoted key holding `\u001b[31m` and a newline escape, (c) an 8000-character garbage line with control characters, `load` gives `Ignored(r)` with `r.len() <= 200`, every byte of `r` in `0x20..=0x7e`, and `r` without a run of 100 characters of the source line.
+- [x] `state_decode_rejects_the_whole_file` has the two deep-nesting cases (8000 `[`, 4000 dotted segments) and passes.
+- [x] `Children::spawn` in `tests/skeleton.rs` sets `HOME` and `USERPROFILE` under the test directory.
+- [x] SPEC §5.6.5 Load and Save, the local-disk bullet, §3.1 and §9 are updated as in requirement 7; `burst_state.rs` module docs match.
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check` pass on A (Windows); CI is green on Windows and Ubuntu, and the Ubuntu `check` log shows the three `cfg(unix)` tests above ran and passed.
 
 ## [fable] 2026-12-07 01:04 UTC · decision
@@ -58,3 +58,25 @@ D3. Item 3 (shutdown on a hung disk): document only. Bounding the control join w
 D4. Item 4 (warning text): use `toml::de::Error::message()` so the source line is not quoted at all, and bound and escape every `Ignored` reason in one place (`escape_default`, 200 bytes). The story's line reference (`burst_memory.rs` about 107) was stale; the format call is in `decode_state` (about 197), the log line in `burst_state.rs` 73-75.
 D5. Item 5: also pin the dotted-key recursion limit (toml 1.2.3 guards both, `de/parser/mod.rs` and `key.rs`).
 D6. Corrected references: skeleton spawn is at `tests/skeleton.rs` 1399-1407; SPEC Load 2833-2844, Save 2845-2858.
+
+## [opus-worker] 2026-12-07 01:17 UTC · decision
+Item 4, beyond the letter of requirement 4: `toml::de::Error::message()` drops the source excerpt, but serde's own messages still quote file text (`unknown field `<key>``, and our own `name {:?}` errors quote the name). With a 9000-character unknown key the 200-byte reason would still hold about 165 characters of the key, which fails acceptance 6 ("no run of 100 characters of the source line"). So `decode_state` cuts every quoted piece of file text (the toml message and the entry name) to 48 characters plus `...` (private `excerpt`, `STATE_ERROR_EXCERPT_CHARS`). SPEC §5.6.5 Load says so. The 200-byte escape-and-cut in `burst_state.rs` is unchanged from the spec.
+
+## [opus-worker] 2026-12-07 01:17 UTC · handoff
+Handoff (opus-worker). All 10 requirements done; acceptance 1-9 ticked, 10's Windows half done. The CI half (Ubuntu shows the three cfg(unix) tests ran and passed) is left for the orchestrator.
+
+Files changed:
+* `crates/lanmixer/src/server/burst_state.rs`: `save` removes the tmp name (result ignored), then `open_tmp` creates it with `write + create_new` (Unix `.mode(0o600)`); no `truncate(true)` and no `set_permissions` outside tests. New `open_regular` (Unix `O_NONBLOCK`, then the handle's regular-file check), used by `read_state` after the `metadata()` pre-check (Missing unchanged). New `BURST_STATE_REASON_MAX = 200` and `bounded_reason` (`escape_default`, cut to 200 bytes with `...`), applied in the `ignored` closure. Module docs rewritten for all of it, including the Windows notes and the local-disk advice.
+* `crates/lanmixer/src/server/burst_memory.rs`: `decode_state` uses `e.message()`, and every quoted piece of file text (toml message, entry name) goes through `excerpt` (48 chars + `...`); see the decision note: without that, serde's "unknown field `<key>`" would fail acceptance 6. Two deep-nesting cases added to `state_decode_rejects_the_whole_file`.
+* `crates/lanmixer/tests/skeleton.rs` `Children::spawn`: `HOME` and `USERPROFILE` set to `<dir>/home`.
+* `Cargo.toml` (`libc = "0.2"` in workspace deps), `crates/lanmixer/Cargo.toml` (`[target.'cfg(unix)'.dependencies] libc`), `Cargo.lock` (one line: libc in lanmixer's dependency list, still 0.2.191).
+* `docs/SPEC.md`: §3.1 one sentence; §5.6.5 Load (O_NONBLOCK, Windows accepted note, symlink followed, reason bound/escape/excerpt, ignored-file wording), Save (remove + create_new, rename never writes through), new local-disk bullet; §9 libc.
+
+Tests added (burst_state.rs): `save_never_writes_through_a_link_at_the_tmp_path` (unix), `open_tmp_is_exclusive`, `a_leftover_tmp_file_is_replaced`, `a_directory_at_the_tmp_path_fails_the_save_without_harm`, `load_does_not_block_on_a_fifo` (unix, `mkfifo`, 5 s `recv_timeout`), `the_ignored_reason_is_bounded_and_escaped`.
+
+Results on A (Windows): `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` all green (lanmixer lib 174 passed, 1 ignored; the 20 burst_* tests pass; no failures in any binary); `cargo doc --workspace --no-deps` with `-D warnings` clean; `cargo deny check`: advisories, bans, licenses, sources ok. `%LOCALAPPDATA%\lanmixer` absent before and after the run.
+
+Not verified here: the Linux target is not installed on A (`rustup target list --installed` shows only the Windows targets), so the `cfg(unix)` code was not compiled locally; the first Ubuntu CI run is its first compile. I reviewed it by hand (imports used, `custom_flags(libc::O_NONBLOCK)` takes c_int, `mode(0o600)` on OpenOptionsExt).
+
+## [opus-worker] 2026-12-07 01:18 UTC
+Acceptance 2 and 5 left unticked: the tests are written, but they are cfg(unix) and have not run (no Linux target on A). Tick them with 10 once the Ubuntu CI log shows them passing.
