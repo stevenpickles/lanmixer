@@ -570,10 +570,22 @@ pub struct ToneCounts {
     /// read after the tone: they include the underrun at the tone's end.
     pub counters: (u64, u64, u64),
     /// The render parts that bracket the longest gap on the telemetry clock
-    /// (`at_ns`): the last sample before the gap and the first after it
-    /// (`None` where there is none), and the error bound of the mapping from
-    /// WAV time to that clock. `None` without a gap or a stop record.
-    pub bracket: Option<(Option<RenderSample>, Option<RenderSample>, Duration)>,
+    /// (`at_ns`): the last sample at least `error` before the gap and the
+    /// first at least `error` after it (`None` where there is none), and
+    /// the approximate error of the mapping from WAV time to that clock.
+    /// `None` without a gap or a stop record.
+    pub bracket: Option<(Option<GapSample>, Option<GapSample>, Duration)>,
+}
+
+/// One render sample of [`ToneCounts::bracket`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapSample {
+    /// The slot's render part.
+    pub render: RenderSample,
+    /// Its time from the gap's start (the sample before) or end (after), s.
+    pub offset_s: f64,
+    /// The sample read after the tone: its counters include the tone's end.
+    pub post_tone: bool,
 }
 
 impl ToneCounts {
@@ -593,15 +605,18 @@ impl ToneCounts {
                 format!("target {lo:.1}..{hi:.1} ms, burst {b:.1} ms")
             });
         let (u, rb, rs) = self.counters;
-        let sample = |s: Option<RenderSample>| {
-            s.map_or("none".to_owned(), |r| {
+        let sample = |s: Option<GapSample>| {
+            s.map_or("none".to_owned(), |g| {
+                let r = g.render;
+                let state = r.state.map_or("gate off".to_owned(), |s| format!("{s:?}"));
+                let post = if g.post_tone { ", after the tone" } else { "" };
                 let fill = r
                     .fill_ms
                     .map_or("none".to_owned(), |f| format!("{f:.1} ms"));
                 format!(
-                    "[target {:.1} ms, burst {:.1} ms, fill {fill}, underrun {}, rebuffers {}, \
-                     restarts {}]",
-                    r.target_ms, r.burst_ms, r.underrun, r.rebuffers, r.restarts
+                    "[{:+.1} s{post}, {state}, target {:.1} ms, burst {:.1} ms, fill {fill}, \
+                     underrun {}, rebuffers {}, restarts {}]",
+                    g.offset_s, r.target_ms, r.burst_ms, r.underrun, r.rebuffers, r.restarts
                 )
             })
         };

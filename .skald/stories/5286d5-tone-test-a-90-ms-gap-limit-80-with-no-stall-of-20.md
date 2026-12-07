@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T21:12:27Z"
+updated_at: "2026-12-07T21:22:27Z"
 ---
 ## Requirements
 
@@ -102,3 +102,19 @@ Results on A after merging origin/dev (no conflicts): fmt, clippy -D warnings, d
 * Idle single run: `STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 1.1 ms; sender 0 >= 10ms, 0 >= 20ms, worst 2.2 ms; WAV driver worst wake 2.3 ms, worst write 0.2 ms; 0 stall events, 0 gaps, 0 breaks; longest gap 0 ms (limit 80.0 ms); target 22.5..23.0 ms, burst 4.4 ms; underrun 1, rebuffers 0, restarts 0`
 * inject_1500 (workspace run), the bracket in use: `...; longest gap 500 ms at 2180 ms (limit 80.0 ms); target 22.5..22.5 ms, burst 2.8 ms; underrun 1, rebuffers 0, restarts 1; before the gap [target 22.5 ms, burst 2.6 ms, fill 22.6 ms, underrun 0, rebuffers 0, restarts 0], after it [target 22.5 ms, burst 2.8 ms, fill 22.5 ms, underrun 0, rebuffers 0, restarts 1] (mapping error 1502.9 ms)`. The restarts change 0 to 1 across the bracket (timeline-end path).
 No loaded run this round. CI item 5 stays unticked.
+
+## [opus-worker] 2026-12-07 21:22 UTC · handoff
+Gate 2 round 2 fixes (opus-worker).
+
+1. The bracket respects its own error: before = last sample with `at_ns < from - error`, after = first with `at_ns >= to + error`. Each bracket sample prints its time from the gap's start (before) or end (after), e.g. `[-1.2 s, ...]`, `[+0.4 s, ...]`.
+2. Each bracket sample prints its stream state (`Streaming`, `Stalled`, ... or `gate off`), and the sample read after the tone is marked `after the tone` (new `GapSample { render, offset_s, post_tone }` in `tests/common/mod.rs`).
+3. The error now includes the 10 ms level window in code (`wake + callback + write + 10 ms`), which is also the bracket's margin. CONTRIBUTING and the code comment say it approximately bounds the mapping (consecutive overrunning blocks or the unrecorded lock wait can exceed it).
+4. Unit test `stalls_line_carries_the_tone_counts` updated: offsets, state, `gate off`, the `after the tone` marker, plus the existing no-stop-record and no-gap forms.
+
+Checks on A after `git merge origin/dev` (already up to date at 93d8831): fmt, clippy -D warnings (after `cargo clean -p lanmixer`, so a real check), doc -D warnings, `cargo test --workspace --locked` (41 result lines, 0 failed) pass.
+* inject_1500 now: `...; before the gap none, after it [+2.3 s, after the tone, Stalled, target 22.5 ms, burst 2.9 ms, fill 988.2 ms, underrun 1, rebuffers 0, restarts 1] (mapping error 1513.8 ms)`. The injected 1.5 s write is in the driver record, so the error is 1.5 s and pushes the bracket out to the post-tone sample, which is marked.
+
+Loaded single run (32 busy loops, debug, round 2), FAILED at the gap-limit check, the same class as run 189 (7fd335), not caused by this change (no limit or rule changed). The host was far more loaded than in round 1 (1267 monitor overshoots >= 20 ms against 1), so there may have been other load on A:
+`STALLS tone: monitor 2721 >= 10ms, 1267 >= 20ms, worst 34.8 ms; sender 2677 >= 10ms, 1251 >= 20ms, worst 34.9 ms; WAV driver worst wake 37.9 ms, worst write 30.4 ms; 1273 stall events, 4 gaps, 4 breaks; longest gap 110 ms at 130 ms (limit 80.0 ms); target 41.7..60.6 ms, burst 36.8 ms; underrun 5, rebuffers 0, restarts 0; before the gap none, after it [+0.7 s, Streaming, target 41.7 ms, burst 17.9 ms, fill 42.2 ms, underrun 3, rebuffers 0, restarts 0] (mapping error 112.8 ms)`
+Panic: `a gap of 110 ms (limit 80ms) in [10, 60, 110, 10], worst host stall 34.8386ms, worst sender pause 34.8566ms; <same figures>`. Gaps 10, 60, 110, 10 ms; the first sample after the gap already had underrun 3 (three underruns before it), fill 42.2 ms against target 41.7 ms. Unlike run 189, the fill after the gap was at the target here, about 42 ms, so this gap fits the "prime to a raised target" reading. The mapping error (112.8 ms, the loaded driver's wake 37.9 + write 30.4 + callback + 10 ms) is about the gap's own size, so the bracket is coarse under this load. Second data point for 7fd335. Log kept at scratchpad/load5286d5/loaded-round2.log. All 32 busy loops stopped (none left). Not retried.
+Round 1's loaded run passed (longest gap 10 ms). CI item 5 stays unticked.

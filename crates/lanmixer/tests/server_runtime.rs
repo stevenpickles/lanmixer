@@ -57,10 +57,10 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots, SENDER_STALL, STALL,
-    SetOnDrop, ToneCounts, WIN, driver_text, evidence_bounds, host_stall_or_sender, ingest_verdict,
-    levels, monitor_stalls, print_stalls, read_wav, rms, scratch, stall_events, stop_server,
-    wait_for,
+    BREAKING_STALL, FS, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots,
+    SENDER_STALL, STALL, SetOnDrop, ToneCounts, WIN, driver_text, evidence_bounds,
+    host_stall_or_sender, ingest_verdict, levels, monitor_stalls, print_stalls, read_wav, rms,
+    scratch, stall_events, stop_server, wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -960,8 +960,11 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
     // schedule does not accumulate lateness, so block i was due (blocks - 1
     // - i) windows before the last block, whose start the stop record
     // stamps. The mapping is late by the last block's lateness and early by
-    // block i's: each at most about the driver's worst wake plus its longest
-    // callback and write, which is the error printed.
+    // block i's: each about the driver's worst wake plus its longest
+    // callback and write (not a strict bound: several overrunning blocks in
+    // a row, or the unrecorded lock wait, can exceed it). The error used
+    // adds one 10 ms window (the level windows' granularity), and the
+    // bracket keeps that far from the gap on both sides.
     let bracket = wav_sink_stop_delays(&wav)
         .and_then(|s| Some((s.last_block?, s.driver)))
         .filter(|_| longest > 0)
@@ -973,16 +976,31 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
                     .start_ns
                     .saturating_sub((blocks - 1 - i as u64) * window_ns)
             };
+            let error = d.wake.duration
+                + d.callback.duration
+                + d.output.duration
+                + Duration::from_millis(10);
+            let error_ns = u64::try_from(error.as_nanos()).unwrap();
             let g0 = first + at as usize / 10;
             let (from, to) = (due(g0), due(g0 + longest as usize / 10));
+            // (time, render part, read after the tone)
             let samples = || {
                 log.iter()
-                    .chain([&last])
-                    .filter_map(|s| Some((s.at_ns, render(s)?)))
+                    .map(|s| (s, false))
+                    .chain([(&last, true)])
+                    .filter_map(|(s, post)| Some((s.at_ns, render(s)?, post)))
             };
-            let before = samples().rfind(|(t, _)| *t < from).map(|s| s.1);
-            let after = samples().find(|(t, _)| *t >= to).map(|s| s.1);
-            let error = d.wake.duration + d.callback.duration + d.output.duration;
+            let near = |(t, render, post_tone): (u64, RenderSample, bool), edge: u64| GapSample {
+                render,
+                offset_s: (t as f64 - edge as f64) * 1e-9,
+                post_tone,
+            };
+            let before = samples()
+                .rfind(|s| s.0 < from.saturating_sub(error_ns))
+                .map(|s| near(s, from));
+            let after = samples()
+                .find(|s| s.0 >= to + error_ns)
+                .map(|s| near(s, to));
             (before, after, error)
         });
     let limit = tone_gap_limit(worst, pause);
@@ -1523,12 +1541,17 @@ fn stalls_line_carries_the_tone_counts() {
         base
     );
     // Story 5286d5: the run 189 shape, no sample before the gap.
-    let after = RenderSample {
-        underrun: 1,
-        fill_ms: Some(22.23),
-        target_ms: 34.42,
-        burst_ms: 10.67,
-        ..RenderSample::default()
+    let after = GapSample {
+        render: RenderSample {
+            underrun: 1,
+            state: Some(StreamState::Streaming),
+            fill_ms: Some(22.23),
+            target_ms: 34.42,
+            burst_ms: 10.67,
+            ..RenderSample::default()
+        },
+        offset_s: 0.43,
+        post_tone: false,
     };
     let counts = ToneCounts {
         events: 2,
@@ -1538,34 +1561,49 @@ fn stalls_line_carries_the_tone_counts() {
         limit: Duration::from_micros(80_260),
         target: Some((22.04, 43.6, 19.87)),
         counters: (7, 0, 1),
-        bracket: Some((None, Some(after), Duration::from_micros(2_460))),
+        bracket: Some((None, Some(after), Duration::from_micros(12_460))),
     };
     let head = format!(
         "{base}; 2 stall events, 3 gaps, 1 breaks; longest gap 90 ms at 1230 ms (limit 80.3 \
          ms); target 22.0..43.6 ms, burst 19.9 ms; underrun 7, rebuffers 0, restarts 1"
     );
+    let after_text = "[+0.4 s, Streaming, target 34.4 ms, burst 10.7 ms, fill 22.2 ms, underrun \
+                      1, rebuffers 0, restarts 0]";
     assert_eq!(
         common::stalls_line("tone", &monitor, None, None, Some(counts)),
-        format!(
-            "{head}; before the gap none, after it [target 34.4 ms, burst 10.7 ms, fill 22.2 \
-             ms, underrun 1, rebuffers 0, restarts 0] (mapping error 2.5 ms)"
-        )
+        format!("{head}; before the gap none, after it {after_text} (mapping error 12.5 ms)")
     );
-    // Both samples, one without a fill.
-    let before = RenderSample {
-        fill_ms: None,
-        ..after
+    // Both samples: one with the gate off and no fill, and the sample read
+    // after the tone.
+    let before = GapSample {
+        render: RenderSample {
+            state: None,
+            fill_ms: None,
+            ..after.render
+        },
+        offset_s: -1.24,
+        post_tone: false,
+    };
+    let post = GapSample {
+        render: RenderSample {
+            state: Some(StreamState::Stalled),
+            fill_ms: Some(1003.0),
+            ..after.render
+        },
+        offset_s: 0.96,
+        post_tone: true,
     };
     let both = ToneCounts {
-        bracket: Some((Some(before), Some(after), ms(1))),
+        bracket: Some((Some(before), Some(post), ms(11))),
         ..counts
     };
     assert_eq!(
         common::stalls_line("tone", &monitor, None, None, Some(both)),
         format!(
-            "{head}; before the gap [target 34.4 ms, burst 10.7 ms, fill none, underrun 1, \
-             rebuffers 0, restarts 0], after it [target 34.4 ms, burst 10.7 ms, fill 22.2 ms, \
-             underrun 1, rebuffers 0, restarts 0] (mapping error 1.0 ms)"
+            "{head}; before the gap [-1.2 s, gate off, target 34.4 ms, burst 10.7 ms, fill none, \
+             underrun 1, rebuffers 0, restarts 0], after it [+1.0 s, after the tone, Stalled, \
+             target 34.4 ms, burst 10.7 ms, fill 1003.0 ms, underrun 1, rebuffers 0, restarts \
+             0] (mapping error 11.0 ms)"
         )
     );
     // A gap without the stop record.

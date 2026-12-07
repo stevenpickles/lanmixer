@@ -178,15 +178,20 @@ pushes to `dev` and `main`:
   largest `burst_ms` over the attempt's telemetry, and the final
   `underrun`, `rebuffers` and `restarts` (which include the underrun at
   the tone's end). For a gap it then gives the render samples that
-  bracket it on the telemetry clock: the last before the gap and the
-  first after it (`none` if there is none), each with `target_ms`,
-  `burst_ms`, `fill_ms` and the three counters. The whole-log target range
-  is not the target the stream primed to at the gap; the after-sample's
-  `fill_ms` bounds that, and the counter change shows which path the gap
-  took. The gap's time comes from the WAV: window i is the driver's block
-  i, mapped back from the last block's start in the sink's stop record;
-  the printed mapping error (the driver's worst wake plus its longest
-  callback and write) bounds it (story 5286d5).
+  bracket it on the telemetry clock: the last at least the mapping error
+  before the gap and the first at least that after it (`none` if there is
+  none), each with its time from the gap's start or end, its stream
+  state, `target_ms`, `burst_ms`, `fill_ms` and the three counters. A
+  sample marked `after the tone` is the one read after the tone ended: its
+  state and fill are those of the ended stream and its counters include
+  the tone's end. The whole-log target range is not the target the stream
+  primed to at the gap; the after-sample's `fill_ms` bounds that, and the
+  counter change shows which path the gap took. The gap's time comes from
+  the WAV: window i is the driver's block i, mapped back from the last
+  block's start in the sink's stop record. The printed mapping error (the
+  driver's worst wake plus its longest callback and write, plus one 10 ms
+  level window) approximately bounds it: several overrunning blocks in a
+  row, or the driver's unrecorded lock wait, can exceed it (story 5286d5).
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
   crate is a warning on a pull request into `dev` and on a push to `dev`
   (`yanked = "warn"` in `deny.toml`), so a crate yanked upstream does not turn
