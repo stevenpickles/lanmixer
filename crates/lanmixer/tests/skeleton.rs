@@ -1198,10 +1198,42 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
 
 /// A wall-clock mock capture that faults once `faults` exceeds its index,
 /// like a WASAPI loopback whose device was invalidated by a rate change.
+/// It records the longest interval between two of its capture callbacks in
+/// `gaps` (story 80a844).
 struct FaultingMock {
     inner: MockCapture,
     index: usize,
     faults: Arc<AtomicUsize>,
+    gaps: Arc<CaptureGaps>,
+}
+
+/// The longest interval between the wake-up times of two consecutive
+/// capture callbacks, per opening of the client's mock (0: 48 kHz, 1: the
+/// re-open at 44.1 kHz), and the `monotonic_ns` at its end. Both mocks run
+/// 10 ms blocks; an interval well over 10 ms is a late wake-up of the mock's
+/// driver thread, which is the host's scheduling, not the client's code
+/// (diagnostic, story 80a844). `lanmixer-audio` keeps a `DriverDelays`
+/// record for the WAV sink only, so this is read from the callback.
+#[derive(Default)]
+struct CaptureGaps {
+    worst_ns: [std::sync::atomic::AtomicU64; 2],
+    at_ns: [std::sync::atomic::AtomicU64; 2],
+}
+
+impl CaptureGaps {
+    /// `"N ms ending T s after the fault"` for opening `i`.
+    fn text(&self, i: usize, fault_ns: u64) -> String {
+        let ns = self.worst_ns[i].load(Ordering::Relaxed);
+        if ns == 0 {
+            return "no interval recorded".to_owned();
+        }
+        let at = self.at_ns[i].load(Ordering::Relaxed) as f64 - fault_ns as f64;
+        format!(
+            "{:.2} ms ending {:.2} s after the fault",
+            ns as f64 * 1e-6,
+            at * 1e-9
+        )
+    }
 }
 
 impl lanmixer_audio::DeviceInfo for FaultingMock {
@@ -1225,9 +1257,22 @@ impl lanmixer_audio::AudioCapture for FaultingMock {
     }
     fn start(
         &mut self,
-        callback: lanmixer_audio::CaptureCallback,
+        mut callback: lanmixer_audio::CaptureCallback,
     ) -> Result<(), lanmixer_audio::AudioError> {
-        self.inner.start(callback)
+        let (gaps, i) = (Arc::clone(&self.gaps), self.index.min(1));
+        let mut last_ns = None;
+        // Two relaxed loads or stores per block; no allocation or lock.
+        self.inner.start(Box::new(move |x, info| {
+            if let Some(last) = last_ns {
+                let gap = info.timestamp_ns.saturating_sub(last);
+                if gap > gaps.worst_ns[i].load(Ordering::Relaxed) {
+                    gaps.worst_ns[i].store(gap, Ordering::Relaxed);
+                    gaps.at_ns[i].store(info.timestamp_ns, Ordering::Relaxed);
+                }
+            }
+            last_ns = Some(info.timestamp_ns);
+            callback(x, info);
+        }))
     }
     fn stop(&mut self) -> Result<(), lanmixer_audio::AudioError> {
         self.inner.stop()
@@ -1237,9 +1282,116 @@ impl lanmixer_audio::AudioCapture for FaultingMock {
     }
 }
 
+/// Slot 0's render side in one 1 Hz sample, as the settled-window rule
+/// reads it (story 80a844).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RateSample {
+    streaming: bool,
+    target_ms: f64,
+    burst_ms: f64,
+    delta_ppm: f64,
+    /// `underrun`, `rebuffers`, `reacquires`.
+    counts: [u64; 3],
+}
+
+impl RateSample {
+    /// An absent slot or render part (SPEC §5.12) reads as not Streaming.
+    fn of(t: Option<&SlotTelemetrySnapshot>) -> Self {
+        match t.and_then(|t| t.render) {
+            Some(r) => Self {
+                streaming: t.is_some_and(is_streaming),
+                target_ms: r.target_ms,
+                burst_ms: r.burst_ms,
+                delta_ppm: r.delta_ppm,
+                counts: [r.underrun, r.rebuffers, r.reacquires],
+            },
+            None => Self {
+                streaming: false,
+                target_ms: f64::NAN,
+                burst_ms: f64::NAN,
+                delta_ppm: f64::NAN,
+                counts: [0; 3],
+            },
+        }
+    }
+}
+
+/// Consecutive settled samples that make a settled window. At 1 Hz they
+/// span about 2 s, more than the 1.37 s analysis tail plus its 0.5 s gap.
+const SETTLED_SAMPLES: usize = 3;
+/// The largest `|delta_ppm|` of a settled sample: TH-9's tracking clamp,
+/// half of the ±1 Hz pitch tolerance (±1003 ppm at 997 Hz). A test
+/// condition, not a product threshold.
+const SETTLED_PPM: f64 = 500.0;
+/// The tone's pitch and level tolerances in the settled window.
+const PITCH_TOLERANCE_HZ: f64 = 1.0;
+const LEVEL_TOLERANCE_DB: f64 = 1.0;
+/// The shortest time from the capture fault to the stop: the "stays
+/// Streaming" check covers at least this long.
+const AFTER_FAULT: Duration = Duration::from_secs(5);
+/// The longest wait for a settled window, from Streaming at 44.1 kHz. A
+/// rise of `observed_burst` needs a new maximum each time, so slews die
+/// out; a loop still off after this is a lasting error.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(25);
+
+/// The indices of the last [`SETTLED_SAMPLES`] of `w` if they are settled:
+/// all Streaming, all within [`SETTLED_PPM`], one `target_ms`, and no new
+/// underrun, re-buffer or re-acquisition between them.
+fn settled_tail(w: &[RateSample]) -> Option<std::ops::Range<usize>> {
+    let at = w.len().checked_sub(SETTLED_SAMPLES)?;
+    let first = w[at];
+    w[at..]
+        .iter()
+        .all(|s| {
+            s.streaming
+                && s.delta_ppm.abs() <= SETTLED_PPM
+                && s.target_ms == first.target_ms
+                && s.counts == first.counts
+        })
+        .then_some(at..w.len())
+}
+
+/// Takes samples from `next` (`None` once [`SETTLE_DEADLINE`] has passed)
+/// until the last ones are a settled window ([`settled_tail`]) and
+/// `ready()`; returns that window. The error holds every line taken.
+fn settle(
+    mut next: impl FnMut() -> Option<(RateSample, String)>,
+    ready: impl Fn() -> bool,
+) -> Result<Vec<RateSample>, String> {
+    let (mut seen, mut lines) = (Vec::new(), Vec::new());
+    while let Some((s, line)) = next() {
+        seen.push(s);
+        lines.push(line);
+        if ready()
+            && let Some(r) = settled_tail(&seen)
+        {
+            return Ok(seen[r].to_vec());
+        }
+    }
+    Err(format!(
+        "no settled window ({SETTLED_SAMPLES} samples Streaming, |delta_ppm| <= {SETTLED_PPM}, \
+         one target_ms, no new underrun, rebuffer or reacquire) within {SETTLE_DEADLINE:?} of \
+         Streaming at 44.1 kHz; the samples since then:\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// Why the tone in the settled window misses 997 Hz ±1 Hz at -20 dBFS
+/// ±1 dB, if it does.
+fn tone_miss(f_hz: f64, level_dbfs: f64) -> Option<String> {
+    let pitch = (f_hz - TONE_A).abs() <= PITCH_TOLERANCE_HZ;
+    let level = (level_dbfs + 20.0).abs() <= LEVEL_TOLERANCE_DB;
+    match (pitch, level) {
+        (true, true) => None,
+        (false, _) => Some(format!("{f_hz} Hz")),
+        (true, false) => Some(format!("{level_dbfs} dBFS")),
+    }
+}
+
 /// Story fc1f21: a supervised client streams 3 s at 48 kHz, its capture
-/// faults and re-opens at 44.1 kHz, and it streams 5 s more in the same
-/// session; the server adopts the new rate without a click.
+/// faults and re-opens at 44.1 kHz, and it streams in the same session
+/// until the clock loop has settled (at least 5 s; story 80a844); the
+/// server adopts the new rate without a click.
 #[test]
 fn client_rate_change_keeps_the_session() {
     let _watchdog = watchdog("client_rate_change_keeps_the_session", LIMIT);
@@ -1247,8 +1399,9 @@ fn client_rate_change_keeps_the_session() {
     let h = Server::start(&server_config(&wav, 1, (0, 0))).expect("server starts");
     let faults = Arc::new(AtomicUsize::new(0));
     let opened = Arc::new(AtomicUsize::new(0));
+    let gaps = Arc::new(CaptureGaps::default());
     let opener: client::supervisor::CaptureOpener = {
-        let (faults, opened) = (Arc::clone(&faults), Arc::clone(&opened));
+        let (faults, opened, gaps) = (Arc::clone(&faults), Arc::clone(&opened), Arc::clone(&gaps));
         Arc::new(move || {
             let index = opened.fetch_add(1, Ordering::Relaxed);
             let params = if index == 0 {
@@ -1261,6 +1414,7 @@ fn client_rate_change_keeps_the_session() {
                 inner,
                 index,
                 faults: Arc::clone(&faults),
+                gaps: Arc::clone(&gaps),
             }) as Box<dyn lanmixer_audio::AudioCapture>)
         })
     };
@@ -1290,7 +1444,7 @@ fn client_rate_change_keeps_the_session() {
         .find_map(|s| s.slot(0)?.ingest)
         .expect("an ingest part before the change");
 
-    let t_change = Instant::now();
+    let (t_change, fault_ns) = (Instant::now(), monotonic_ns());
     faults.fetch_add(1, Ordering::Relaxed);
     wait_for(Duration::from_secs(2), || {
         (c.stats().format_updates == 1).then_some(())
@@ -1314,11 +1468,37 @@ fn client_rate_change_keeps_the_session() {
         })
         .map(|()| t_change.elapsed());
     let back = back.expect("Streaming at 44.1 kHz within 5 s of the change");
+    let t_back = Instant::now();
     eprintln!("Streaming at 44.1 kHz {back:?} after the change");
     let streaming_again = samples.log.len();
-    samples.until(Duration::from_secs(6), |_| {
-        (t_change.elapsed() >= Duration::from_secs(5)).then_some(())
-    });
+    // Story 80a844: the pitch is measured only in a settled window, which
+    // ends with the latest sample; the stop follows at once.
+    let window = {
+        let line = |s: &TelemetrySample| (RateSample::of(s.slot(0)), s.summary_line());
+        let mut first = samples.log.last().map(line);
+        settle(
+            || {
+                first.take().or_else(|| {
+                    let left = SETTLE_DEADLINE.checked_sub(t_back.elapsed())?;
+                    samples.until(left, |s| Some(line(s)))
+                })
+            },
+            || t_change.elapsed() >= AFTER_FAULT,
+        )
+    };
+    let t_settled = Instant::now();
+    let window = window.unwrap_or_else(|e| panic!("{e}"));
+    eprintln!(
+        "settled window after {:?} from Streaming at 44.1 kHz ({:?} after the change); \
+         target_ms/burst_ms/delta_ppm: {}",
+        t_settled - t_back,
+        t_settled - t_change,
+        window
+            .iter()
+            .map(|w| format!("{:.2}/{:.2}/{:.0}", w.target_ms, w.burst_ms, w.delta_ppm))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     for s in &samples.log[streaming_again..] {
         let t = s.slot(0).expect("slot 0");
         assert_eq!(
@@ -1350,19 +1530,31 @@ fn client_rate_change_keeps_the_session() {
     drop(samples);
     c.stop().expect("client stops");
     stop_server(h);
+    eprintln!(
+        "stopped {:?} after the last sample of the settled window",
+        t_settled.elapsed()
+    );
+    eprintln!(
+        "client mock capture, longest interval between callbacks (10 ms blocks): \
+         48 kHz {}; 44.1 kHz {}",
+        gaps.text(0, fault_ns),
+        gaps.text(1, fault_ns)
+    );
     let x = read_wav(&wav);
     let fs = f64::from(FS);
-    // In the last 2 s before the stop (the WAV ends a few ms after it):
-    // 2^16 frames (1.37 s, the analysis length) ending 0.5 s before it.
+    // In the settled window, which ends just before the stop (the WAV ends
+    // a few ms after it): 2^16 frames (1.37 s, the analysis length) ending
+    // 0.5 s before it.
     let end = x.left.len().saturating_sub((fs * 0.5) as usize);
     let tail = |ch: &[f32]| to_f64(&ch[end - (1 << 16)..end]);
     for (name, ch) in [("left", &x.left), ("right", &x.right)] {
         let t = tail(ch);
         let f = tone_frequency_hz(&t, fs, TONE_A, 20.0);
         let level = tone_level_db(&t, fs, f);
-        eprintln!("{name}: last 2 s {f:.3} Hz at {level:.2} dBFS");
-        assert!((f - TONE_A).abs() <= 1.0, "{name}: {f} Hz");
-        assert!((level + 20.0).abs() <= 1.0, "{name}: {level} dBFS");
+        eprintln!("{name}: settled window {f:.3} Hz at {level:.2} dBFS");
+        if let Some(miss) = tone_miss(f, level) {
+            panic!("{name}: {miss}");
+        }
         // Click-free (TH-14 at the output): no step larger than 1.5 x the
         // tone's own largest step.
         let bound = 1.5 * AMP * std::f64::consts::TAU * TONE_A / fs;
@@ -1373,6 +1565,169 @@ fn client_rate_change_keeps_the_session() {
             .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
         eprintln!("{name}: largest step {step:.5} at frame {at} (bound {bound:.5})");
         assert!(step <= bound, "{name}: step {step} at frame {at}");
+    }
+}
+
+/// A Streaming [`RateSample`] with no underrun, re-buffer or re-acquisition.
+fn rate(target_ms: f64, burst_ms: f64, delta_ppm: f64) -> RateSample {
+    RateSample {
+        streaming: true,
+        target_ms,
+        burst_ms,
+        delta_ppm,
+        counts: [0; 3],
+    }
+}
+
+/// The slot 0 samples from Streaming at 44.1 kHz to the stop in the four
+/// CI failures of story 80a844 (its `## Evidence`), as
+/// `(target_ms, burst_ms, delta_ppm)`.
+fn failed_ci_timelines() -> [(&'static str, Vec<RateSample>); 4] {
+    let run = |s: &[(f64, f64, f64)]| s.iter().map(|&(t, b, d)| rate(t, b, d)).collect();
+    [
+        (
+            "ubuntu 13.34 ms (995.097 Hz)",
+            run(&[
+                (52.02, 10.88, 16.0),
+                (55.26, 13.34, -2000.0),
+                (55.26, 13.34, -1627.0),
+                (55.26, 13.34, 105.0),
+            ]),
+        ),
+        (
+            "windows 18.97 ms (995.031 Hz)",
+            run(&[
+                (52.02, 10.88, -30.0),
+                (52.02, 10.88, 74.0),
+                (52.02, 10.88, -12.0),
+                (60.00, 18.97, -2000.0),
+                (60.00, 18.97, -2000.0),
+            ]),
+        ),
+        (
+            "windows 18.69 ms (995.006 Hz)",
+            run(&[
+                (52.02, 10.88, 6.0),
+                (60.00, 18.69, -2000.0),
+                (60.00, 18.69, -2000.0),
+                (60.00, 18.69, -2000.0),
+                (60.00, 18.69, -2000.0),
+            ]),
+        ),
+        (
+            "check 17.90 ms (995.006 Hz)",
+            run(&[
+                (60.00, 17.90, -2000.0),
+                (60.00, 17.90, -2000.0),
+                (60.00, 17.90, -2000.0),
+                (60.00, 17.90, -2000.0),
+            ]),
+        ),
+    ]
+}
+
+/// Feeds `w` to [`settle`], with `ready` true from sample `ready_at` on.
+fn settle_on(w: &[RateSample], ready_at: usize) -> Result<Vec<RateSample>, String> {
+    let taken = std::cell::Cell::new(0);
+    let mut it = w.iter().enumerate();
+    settle(
+        || {
+            let (i, s) = it.next()?;
+            taken.set(i + 1);
+            Some((*s, format!("sample {i}: {s:?}")))
+        },
+        || taken.get() > ready_at,
+    )
+}
+
+/// Story 80a844: where the old test measured (the end of each recorded
+/// timeline), none of the four CI failures has a settled window; the
+/// recorded slews are the reason, not the rule.
+#[test]
+fn settled_window_absent_in_the_failed_ci_runs() {
+    for (name, w) in failed_ci_timelines() {
+        assert_eq!(settled_tail(&w), None, "{name}");
+        // The old stop: at least 5 s after the fault, at the last sample.
+        assert!(settle_on(&w, w.len() - 1).is_err(), "{name}");
+    }
+    // Two more samples within the clamp after the ubuntu slew settle it.
+    let [(_, mut w), ..] = failed_ci_timelines();
+    w.extend([rate(55.26, 13.34, 40.0), rate(55.26, 13.34, -12.0)]);
+    assert_eq!(settled_tail(&w), Some(3..6));
+    assert_eq!(settle_on(&w, 0).unwrap(), w[3..].to_vec());
+}
+
+/// Story 80a844: three Streaming samples at one target within ±500 ppm and
+/// with no new underrun, re-buffer or re-acquisition are a settled window;
+/// any one of those conditions broken is not.
+#[test]
+fn settled_window_needs_three_settled_samples() {
+    let clean = [
+        rate(52.02, 10.88, -30.0),
+        rate(52.02, 10.88, 74.0),
+        rate(52.02, 10.88, -500.0),
+    ];
+    assert_eq!(settled_tail(&clean), Some(0..3));
+    assert_eq!(settled_tail(&clean[1..]), None, "two samples");
+    let mut longer = vec![rate(52.02, 10.88, -2000.0)];
+    longer.extend(clean);
+    assert_eq!(settled_tail(&longer), Some(1..4), "the last three");
+
+    let broken = |what: &str, f: &dyn Fn(&mut RateSample)| {
+        for i in 0..3 {
+            let mut w = clean;
+            f(&mut w[i]);
+            assert_eq!(settled_tail(&w), None, "{what} in sample {i}");
+        }
+    };
+    broken("a target change", &|s| s.target_ms = 55.26);
+    broken("+501 ppm", &|s| s.delta_ppm = 501.0);
+    broken("-501 ppm", &|s| s.delta_ppm = -501.0);
+    broken("not Streaming", &|s| s.streaming = false);
+    broken("no render part", &|s| *s = RateSample::of(None));
+    broken("an underrun", &|s| s.counts[0] += 1);
+    broken("a re-buffer", &|s| s.counts[1] += 1);
+    broken("a re-acquisition", &|s| s.counts[2] += 1);
+}
+
+/// Story 80a844: without a settled window the wait ends at the deadline
+/// (the sample source runs dry) with an error that holds every sample
+/// line; it does not pass.
+#[test]
+fn settle_fails_at_the_deadline_with_the_samples() {
+    let mut w = failed_ci_timelines()[2].1.clone();
+    w.extend([rate(60.00, 18.69, -2000.0); 20]);
+    let e = settle_on(&w, 0).unwrap_err();
+    assert!(e.starts_with("no settled window"), "{e}");
+    for i in 0..w.len() {
+        assert!(
+            e.contains(&format!("sample {i}: ")),
+            "sample {i} missing: {e}"
+        );
+    }
+}
+
+/// Story 80a844: the settled window keeps the bound of 997 Hz ±1 Hz (and
+/// -20 dBFS ±1 dB); the clamp held over the window (±2000 ppm) and the
+/// tone resampled at the wrong rate both miss it.
+#[test]
+fn tone_miss_keeps_the_one_hertz_bound() {
+    for f in [997.03, 996.01, 997.99] {
+        assert_eq!(tone_miss(f, -20.0), None, "{f} Hz");
+    }
+    // -2000 ppm, +2000 ppm, 44.1 kHz read as 48 kHz, and the reverse;
+    // then just outside ±1 Hz and a level 1.5 dB off.
+    for (f, level) in [
+        (995.006, -20.0),
+        (998.994, -20.0),
+        (1085.2, -20.0),
+        (916.0, -20.0),
+        (995.99, -20.0),
+        (998.01, -20.0),
+        (997.0, -21.5),
+        (f64::NAN, -20.0),
+    ] {
+        assert!(tone_miss(f, level).is_some(), "{f} Hz at {level} dBFS");
     }
 }
 
