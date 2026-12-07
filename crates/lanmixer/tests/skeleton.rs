@@ -503,6 +503,14 @@ fn gate(
                     st.len
                 );
                 next = None;
+                // With repeated stalls the attempt ends here as a miss: run
+                // stall-free to the deadline, it could open its own gate
+                // about 17 s after the last stall (dev CI 47742685721: "gate
+                // 101.0 s after the injected stall"; story 9d75c4 item 3).
+                if st.every.is_some() {
+                    eprintln!("gate: repeated stalls no longer fit; the attempt ends as a miss");
+                    return Some(false);
+                }
             }
         }
         if let (

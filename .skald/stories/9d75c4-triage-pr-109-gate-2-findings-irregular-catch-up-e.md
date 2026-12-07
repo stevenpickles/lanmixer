@@ -5,7 +5,7 @@ rank: 370
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-07T03:20:23Z"
-updated_at: "2026-12-07T03:20:23Z"
+updated_at: "2026-12-07T04:13:51Z"
 ---
 ## Requirements
 
@@ -47,3 +47,6 @@ Non-blocking findings from the PR #109 Gate 2, 2026-12-07 (a00397, render-gap ru
 - [ ] The 192 kHz long-callback variant passes.
 - [ ] The retry test ends its first attempt as a miss when a stall no longer fits; 3/3 on A.
 - [ ] fmt, clippy -D warnings, `cargo test --workspace` pass; CI green.
+
+## [claude] 2026-12-07 04:13 UTC · context
+Item 3 done early as a hotfix (orchestrator, 2026-12-07): dev CI 47742685721 (f4e93d3, after a00397 merged) failed `two_clients_retry_after_a_render_stall` on ubuntu: "gate 101.0 s after the injected stall", "the stalled attempt missed the gate and was retried" panicked, because after the last stall no longer fit, the first attempt ran stall-free and opened its own gate. In `gate()`, when a repeated stall (`every` set) no longer fits before the deadline, the attempt now ends at once as a miss (`return Some(false)`). Verified by CI on the hotfix PR; the 3/3 runs on A are still owed (A was under the e00bda load runs). Items 1, 2 and 4 of this story remain.
