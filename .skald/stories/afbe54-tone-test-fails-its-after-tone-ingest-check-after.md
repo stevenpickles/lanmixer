@@ -1,12 +1,12 @@
 ---
 title: "Tone test fails its after-tone ingest check after a 0.6 s render stall under all-core load"
-status: "review"
-rank: 10
+status: "done"
+rank: 250
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T12:34:29Z"
-updated_at: "2026-12-07T20:02:11Z"
+updated_at: "2026-12-07T20:11:41Z"
 ---
 ## Requirements
 
@@ -78,7 +78,7 @@ Each of the two must finish within 30 s on idle A. If the 1500 ms run does not s
 - [x] `raw_socket_session_writes_the_tone_to_the_wav` has one retry in all (gate or overrun, with evidence); a second miss, or an overrun without evidence, fails; the RETRY, OVERRUN and panic texts name the cause and the evidence; doc comments updated
 - [x] Idle on A: 20 runs of the `server_runtime` binary, 0 failures, no OVERRUN line from the tone test
 - [x] Loaded on A (32 busy loops, exclusive slot): 60 runs of the `server_runtime` binary; no after-tone ingest failure without evidence; every RETRY and OVERRUN line and every failure listed in the handoff; other failures filed as stories
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green (the new tests run on all CI OSes without load)
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green (the new tests run on all CI OSes without load)
 
 ## [fable] 2026-12-07 16:17 UTC · decision
 Gate 1 verdict: APPROVE as a test-rule fix, no split, no product story (checked against `dev` at 8277d17: `tests/server_runtime.rs`, `tests/common/mod.rs`, `lanmixer-audio` `mock/engine.rs` and `mock.rs`, `lanmixer-dsp` `ingest.rs` and `ringbuf.rs`, SPEC §5.3.1 and §5.5.2, and the log of the failing run; no code run, machine A was in an exclusive timing batch). Opus and `lane:a-load` stay.
@@ -147,3 +147,6 @@ Non-blocking findings, and what was done:
 4. `OVERRUN inject_1500` lines now appear in every run. Fixed by the orchestrator: CONTRIBUTING.md says that line is expected and an `OVERRUN tone` line means a host stall cost an attempt.
 5. R3's 30 s budget is measured (5.4 s and 3.4 s; at most 7.0 s loaded), not asserted, to avoid CI flakes. Accepted.
 6. Run 31's eight slow device stops coincided with a live injected 1.5 s stall in another test. The per-device mechanism and the tone test's own un-injected 333.5 ms write point to a host file-I/O episode, but one run cannot exclude a link through the catch-up of about 150 back-to-back writes after the stall. Noted on be2d1b.
+
+## [orchestrator] 2026-12-07 20:11 UTC · review
+CI at b98e118 (run 47906648153): green on Ubuntu and Windows, all jobs. No `SHUTDOWN SLOW`, `SHUTDOWN ALLOWANCE` or `OVERRUN tone` lines; the only RETRY lines are the expected ones of `two_clients_retry_after_a_render_stall` (one per OS).
