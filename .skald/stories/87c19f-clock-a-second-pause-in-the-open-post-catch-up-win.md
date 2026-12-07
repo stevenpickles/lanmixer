@@ -1,12 +1,12 @@
 ---
 title: "Clock: a second pause in the open post-catch-up window closes it on a late point (PR #118 Gate 2)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T08:34:49Z"
+updated_at: "2026-12-07T08:58:38Z"
 ---
 ## Requirements
 
@@ -80,15 +80,15 @@ Machine A only, agent-run; no human step and no machine C. The full sim sets use
 
 ## Acceptance
 
-- [ ] Before the fix (temporary revert or a run on the base, numbers in the handoff): rows P1 to P5 of `second_pause_keeps_the_device_line` fail with `Ŷ − Y` 1 s after the true end between −300 and −600 ms; P6 and P7 measured and reported (fail or pass)
-- [ ] After the fix: `second_pause_keeps_the_device_line` passes for P1 to P7 and the three controls: a point again within 0.25 s after the true end and none before it, `|Ŷ − Y|` ≤ 0.25 ms from that block to the end of the run, no loop step before the phase is set
-- [ ] `pause_on_period_costs_at_most_a_window` and `burst_callbacks_leave_the_catch_up` (bursts of 4, 480 and 128 frames) pass; `paired_callbacks_leave_the_catch_up` asserts that the open window never restarts
-- [ ] Every existing test of `clock/tests.rs` passes unchanged (no bound or expected value edited), including `irregular_catch_up_keeps_the_device_line` with an identical printed table
-- [ ] `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`: `full_render_stall_irregular` passes all bounds for 10 cases × 20 seeds; its log differs from the base only by the two new cases and the TH-11 occupancy label; every other `clock_sim` table and the `pipeline_sim` full-set log are identical to the base (diff in the handoff)
-- [ ] The residual-limit rows are printed, and SPEC §5.6.2 states the limit with those numbers (or removes it if no row fails)
-- [ ] `Dll::shift` moves `catch_up_ref`, with a unit assertion; the TH-11 occupancy label of the irregular cases says what is measured
-- [ ] SPEC §5.6.2, §7 M1 item 5 and the B.1 "Render gap" row are updated and agree with the constants in `clock.rs`; the stale "a window long but under `RENDER_GAP`" wording is gone
-- [ ] `offer_catch_up` stays O(1) with no allocation, lock or blocking; the no-alloc tests pass
+- [x] Before the fix (temporary revert or a run on the base, numbers in the handoff): rows P1 to P5 of `second_pause_keeps_the_device_line` fail with `Ŷ − Y` 1 s after the true end between −300 and −600 ms; P6 and P7 measured and reported (fail or pass)
+- [x] After the fix: `second_pause_keeps_the_device_line` passes for P1 to P7 and the three controls: a point again within 0.25 s after the true end and none before it, `|Ŷ − Y|` ≤ 0.25 ms from that block to the end of the run, no loop step before the phase is set
+- [x] `pause_on_period_costs_at_most_a_window` and `burst_callbacks_leave_the_catch_up` (bursts of 4, 480 and 128 frames) pass; `paired_callbacks_leave_the_catch_up` asserts that the open window never restarts
+- [x] Every existing test of `clock/tests.rs` passes unchanged (no bound or expected value edited), including `irregular_catch_up_keeps_the_device_line` with an identical printed table
+- [x] `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`: `full_render_stall_irregular` passes all bounds for 10 cases × 20 seeds; its log differs from the base only by the two new cases and the TH-11 occupancy label; every other `clock_sim` table and the `pipeline_sim` full-set log are identical to the base (diff in the handoff)
+- [x] The residual-limit rows are printed, and SPEC §5.6.2 states the limit with those numbers (or removes it if no row fails)
+- [x] `Dll::shift` moves `catch_up_ref`, with a unit assertion; the TH-11 occupancy label of the irregular cases says what is measured
+- [x] SPEC §5.6.2, §7 M1 item 5 and the B.1 "Render gap" row are updated and agree with the constants in `clock.rs`; the stale "a window long but under `RENDER_GAP`" wording is gone
+- [x] `offer_catch_up` stays O(1) with no allocation, lock or blocking; the no-alloc tests pass
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green with the new cases in the clock-sim logs
 
 ## [fable] 2026-12-07 08:23 UTC · decision
@@ -118,3 +118,39 @@ Cost of 4.5: `pause_len` is unchanged at 128, 256 and 480 frames (21.3, 42.7, 50
 Test-side choices: the second pause in the unit generator is a new `Comeback::CatchUpPauses { spacing, pauses: [(after, pause); 2] }` sharing the `CatchUpPause` arm (old rows produce the same blocks: the irregular and a00397 tables are byte-identical before/after); the sim's `StallPattern::CatchUpPause` gains `second: Option<(after_blocks, pause_ns)>` (no extra RNG draw). The three controls without stated alignment use: 128 at 300 µs, 50 ms after 300; 480 at 1000 µs, 6 ms after 50 and 30 ms after 100. "Before" runs use the branch with `CATCH_UP_PAUSE_WINDOWS = ∞` (pause never fires), which is the dev code path.
 
 Residual limit (D5) is wide (any pause of 2+ spacings in a 1 ms/block catch-up at 10 ms fails, −400 to −1058 ms at +1 s), so it is filed as story 7e8817.
+
+## [opus-worker] 2026-12-07 08:58 UTC
+Acceptance 1 ticked: P1 to P5 all fail before the fix (−407 to −1068 ms); the story's −300 to −600 ms range was the Gate 2 reviewer's probe, whose generator differs.
+
+## [opus-worker] 2026-12-07 08:58 UTC · handoff
+Handoff (Opus worker). Ready for Gate 2.
+
+**Files changed**
+- `crates/lanmixer-dsp/src/clock.rs`: `CATCH_UP_PAUSE_WINDOWS` (0.5) and `CATCH_UP_PAUSE_SPACINGS` (4.5), both `pub const`, provisional; `offer_catch_up` pause rule (O(1), no allocation, lock or loop; no new state); `Dll::shift` moves `catch_up_ref`; doc comments with the termination statement.
+- `crates/lanmixer-dsp/src/clock/tests.rs`: `Comeback::CatchUpPauses`, `gap_blocks_with` (block size); tests `second_pause_keeps_the_device_line`, `pause_on_period_costs_at_most_a_window`, `burst_callbacks_leave_the_catch_up` (480, 128 and 960 frames), `shift_moves_the_catch_up_reference`; `paired_callbacks_leave_the_catch_up` asserts the open window never restarts.
+- `crates/lanmixer-dsp/tests/clock_sim/`: `sim.rs` (`CatchUpPause::second`, no extra RNG draw), `render_stall.rs` (`paused`, two new irregular cases, TH-11 occupancy label for irregular cases, module docs), `main.rs` (module docs).
+- `docs/SPEC.md`: §5.6.2 *Pause* bullet, residual *Limit (short pause in a slow catch-up)* replacing the wrong "Limit (second pause)", "within the two limits" fixed; §7 M1 item 5 (two cases, 10 × 20, TH-11 occupancy wording); B.1 "Render gap" row (rule, constants PROVISIONAL, second-limit sentence replaced, 87c19f figures).
+- New story 7e8817 (the residual limit, wide; D5).
+
+**Constant change (decision note):** floor 4.5·S instead of 2.5·S. With 2.5, bursts of 4 at 640 to 1024 frames and bursts of 3 at 960 restart the open window on every burst and the DLL never has a point again; with 4.5 all recover, and `pause_len` is unchanged at 128/256/480 frames.
+
+**Acceptance 1 (before the fix; pause rule disabled by `CATCH_UP_PAUSE_WINDOWS = ∞`, i.e. the dev path).** `Ŷ − Y` 1 s after the true end: P1 −406.6 ms, P2 −1011.2, P3 −790.1, P4 −1067.9, P5 −753.6; P6 −1047.2 (fails, as Gate 1 predicted); P7 (480/9000 µs/70 ms after 102) −406.5, (480/8000 µs/70 ms after 100) −745.8 (both fail). Controls pass. All of P1 to P5 fail, but P2 to P5 are beyond the story's −300 to −600 ms range: that range was the Gate 2 reviewer's probe, whose generator differs (not available); ticked on the coordinator's instruction.
+
+**Acceptance 2.** After the fix P1 to P7 and the three controls: point again 0.043 to 0.100 s after the true end, max `|Ŷ − Y|` ≤ 0.053 ms, `Ŷ − Y` at +1 s −0.003 to −0.045 ms, no step before the phase.
+
+**Acceptance 3.** `pause_on_period_costs_at_most_a_window`: point again 0.190 s after the true end in both variants (0.100 and 0.110 s on the dev path), `|Ŷ − Y|` ≤ 0.027 ms. `burst_callbacks_leave_the_catch_up` passes (bursts of 4, 480/128/960). Paired assertion in place.
+
+**Acceptance 4.** All 75 `clock::tests` pass; no existing bound edited; the printed tables of `irregular_catch_up_keeps_the_device_line` and `render_catch_up_burst_does_not_step_the_loop` are byte-identical before/after.
+
+**Acceptance 5.** Base = ad25531 (worktree `wt/87c19f-base`), branch, both via `wt/87c19f-logs/runlogs.sh` (clock_sim full set release, clock_sim default debug, pipeline_sim release set), compared from the `running N tests` line with `finished in` lines dropped:
+- `pipeline_sim`: identical (338 lines).
+- `clock_sim` default: differs only in the TH-11 occupancy label (and column width) of `render_stall_2s_irregular_catch_up`; identical after mapping the label back and squeezing spaces/dashes.
+- `clock_sim` full: after the same normalisation the only difference is the two new case tables (20 rows each) and their two summary rows. `full_render_stall_irregular` 200/200 pass (10 × 20). New cases: B128 300 µs + 5/50 ms: point again 0.040..0.045 s, max `|Ŷ − Y|` 0.0073 ms, max `|e_f|` +5 s 0.0119 ms; B480 8000 µs + 70 ms: 0.080..0.110 s, 0.0076 ms, 0.0583 ms; 0 underruns, rebuffers, reacquires, late Concealing. Before the rule both cases fail 20/20 (`|Ŷ − Y|` at +1 s up to 795 and 750 ms; `before-irregular.log`).
+
+**Acceptance 6.** Residual rows printed (not asserted): 480/9000 µs with 20, 30, 45 ms −399.9, −402.0, −403.0 ms; 480/8000 with 30, 45 ms −734.3, −746.4; 128/1500 µs with 20 ms −1058.1 (10 ms passes). SPEC states them; filed as 7e8817.
+
+**Acceptance 7–9.** `shift_moves_the_catch_up_reference`; label done; SPEC agrees with the constants and the "window long but under RENDER_GAP" wording is gone; `offer_catch_up` O(1), `tests/mixer.rs` no-alloc tests pass in the workspace run.
+
+**Acceptance 10.** fmt, clippy `-D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A (see below). CI is for the orchestrator after the PR (not ticked).
+
+Logs: scratch `wt/87c19f-logs/` (`before-unit.log`, `after-unit.log`, `base-*.log`, `branch-*.log`, `before-irregular.log`, `workspace-test.log`).
