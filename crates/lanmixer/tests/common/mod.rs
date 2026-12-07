@@ -5,6 +5,7 @@
 
 pub mod parts;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
@@ -42,49 +43,94 @@ pub fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<
     }
 }
 
-/// A sleep that ends this much late is a host stall, which allows one retry
-/// of a missed gate (the rule of 9e8f77). The same bound applies to the WAV
-/// driver's own sleeps and file writes ([`host_stall`], story 8e80f2).
+/// The size of a host stall as the 2 ms monitor ([`monitor_stalls`]) sees
+/// it: an overshoot of this much or more is a discrete stall, not the
+/// per-sleep delay of a loaded host (10 to 15 ms on an all-core-loaded
+/// Windows host, story 326842). It is the monitor's kind of evidence for
+/// the one retry of a missed gate (the rule of 9e8f77; [`host_stall`]), the
+/// only overshoots that the shutdown allowance credits ([`shutdown_limit`]),
+/// and the size of the stall events that the tone test's gap count allows
+/// for ([`stall_events`]). The tone sender and the WAV driver have their own
+/// bounds ([`SENDER_STALL`], [`DRIVER_STALL`]).
 pub const STALL: Duration = Duration::from_millis(20);
 
-/// A sleep that ends this much late (one WAV block) may break the audio.
+/// The tone sender's kind of evidence for the retry ([`host_stall_or_sender`]):
+/// a pause of this much or more. Only 50 ms without audio ends a stream's
+/// timeline and restarts it through Priming (SPEC §5.5.2); a shorter pause
+/// costs at most one counted underrun, which does not keep the gate shut.
+pub const SENDER_STALL: Duration = Duration::from_millis(50);
+
+/// The WAV driver's kind of evidence for the retry ([`host_stall`]): one of
+/// its own sleeps overrunning, or one file write taking, this much or more.
+/// It is the render gap ([`lanmixer_dsp::clock::RENDER_GAP_NS`], SPEC
+/// §5.6.2): a render interval below it changes nothing in the server, so a
+/// shorter delay of the driver explains no missed gate (story 326842: 5 runs
+/// with a 90 ms driver stall every 10 s all opened their gate).
+pub const DRIVER_STALL: Duration = Duration::from_nanos(lanmixer_dsp::clock::RENDER_GAP_NS);
+
+/// One WAV block (10 ms): the size of the overshoots and sender pauses that
+/// the tests record and print (and count in the `STALLS` line,
+/// [`stalls_line`]). It feeds no limit and no retry: on a loaded host most
+/// sleeps end this late (story 326842).
 pub const BREAKING_STALL: Duration = Duration::from_millis(10);
 
+/// The 2 ms sleep of the monitor ([`overshoots`]).
+const NAP: Duration = Duration::from_millis(2);
+
 /// Samples host scheduling until `stop` with 2 ms sleeps, at the priority of
-/// the WAV driver and of the sender; returns the worst overshoot and the
-/// number of overshoots of [`BREAKING_STALL`] or more, and prints those (the
-/// ms since the start at which each ended). It observes nothing of the
-/// server, so no server defect can make it report a stall (short of one that
-/// hogs the CPUs). By the same token it cannot see a stall of one server
-/// thread alone, such as the WAV driver's blocked file write (story 8e80f2);
+/// the WAV driver and of the sender; returns what it saw ([`Overshoots`])
+/// and prints each overshoot of [`BREAKING_STALL`] or more (the ms since the
+/// start at which it ended). It observes nothing of the server, so no
+/// server defect can make it report a stall (short of one that hogs the
+/// CPUs). By the same token it cannot see a stall of one server thread
+/// alone, such as the WAV driver's blocked file write (story 8e80f2);
 /// [`host_stall`] adds the driver's own record for that. Nor does it see a
 /// pause of another test thread (the tone sender of `server_runtime.rs`
 /// records its own), and a host that starves only the server's threads
-/// shows in none of these records: such a run fails.
-pub fn monitor_stalls(stop: &AtomicBool) -> (Duration, usize) {
+/// shows in none of these records: such a run fails. Only its overshoots of
+/// [`STALL`] or more are evidence of a stall; the shorter ones are recorded
+/// for the `STALLS` line ([`stalls_line`]) and the log.
+pub fn monitor_stalls(stop: &AtomicBool) -> Overshoots {
     let o = overshoots(stop);
     eprintln!("stalls: {}", o.text());
-    (o.worst, o.breaking.len())
+    o
 }
 
-/// What a 2 ms sleep monitor saw ([`overshoots`]).
+/// What a 2 ms sleep monitor saw ([`overshoots`]), or the pauses of a
+/// thread that measures its own sleeps the same way (the tone sender of
+/// `server_runtime.rs`).
 #[derive(Debug, Default, Clone)]
 pub struct Overshoots {
+    /// When the entries' clock starts: the times in [`Self::breaking`] are
+    /// measured from here. `None` in a hand-made record.
+    pub start: Option<Instant>,
     /// The worst overshoot of a 2 ms sleep.
     pub worst: Duration,
     /// Each overshoot of [`BREAKING_STALL`] or more: when it ended (since
-    /// the monitor started) and how long it was.
+    /// [`Self::start`]) and how long it was.
     pub breaking: Vec<(Duration, Duration)>,
 }
 
 impl Overshoots {
-    /// The sum of the overshoots of [`BREAKING_STALL`] or more.
-    pub fn breaking_sum(&self) -> Duration {
+    /// The number and the sum of the overshoots of `min` or more.
+    pub fn count_sum(&self, min: Duration) -> (usize, Duration) {
+        let all = self.breaking.iter().filter(|(_, over)| *over >= min);
+        all.fold((0, Duration::ZERO), |(n, sum), (_, over)| {
+            (n + 1, sum + *over)
+        })
+    }
+
+    /// The entries, (end, length), on a clock that starts at `origin`, which
+    /// must not be after [`Self::start`]; a record without a start is taken
+    /// to start at `origin`.
+    pub fn on_clock(&self, origin: Instant) -> Vec<(Duration, Duration)> {
+        let shift = self
+            .start
+            .map_or(Duration::ZERO, |s| s.saturating_duration_since(origin));
         self.breaking
             .iter()
-            .map(|(_, over)| *over)
-            .filter(|over| *over >= BREAKING_STALL)
-            .sum()
+            .map(|(at, over)| (*at + shift, *over))
+            .collect()
     }
 
     /// "STALL at T over N" for each overshoot of [`BREAKING_STALL`] or more
@@ -97,13 +143,25 @@ impl Overshoots {
             .collect();
         all.join(", ")
     }
+
+    /// "N >= 10ms, M >= 20ms, worst W" for the `STALLS` line.
+    fn summary(&self) -> String {
+        format!(
+            "{} >= {BREAKING_STALL:?}, {} >= {STALL:?}, worst {:.1} ms",
+            self.count_sum(BREAKING_STALL).0,
+            self.count_sum(STALL).0,
+            self.worst.as_secs_f64() * 1e3
+        )
+    }
 }
 
 /// The 2 ms sleep monitor of [`monitor_stalls`], without the print.
 pub fn overshoots(stop: &AtomicBool) -> Overshoots {
-    const NAP: Duration = Duration::from_millis(2);
     let start = Instant::now();
-    let mut o = Overshoots::default();
+    let mut o = Overshoots {
+        start: Some(start),
+        ..Overshoots::default()
+    };
     while !stop.load(Ordering::Acquire) {
         let t = Instant::now();
         std::thread::sleep(NAP);
@@ -116,19 +174,71 @@ pub fn overshoots(stop: &AtomicBool) -> Overshoots {
     o
 }
 
+/// The number of distinct stall events of [`STALL`] or more in two records
+/// on one clock (each entry is (end, length); the stall is the interval
+/// that ends at `end`): entries shorter than [`STALL`] are not counted, and
+/// stalls whose intervals overlap, in either record, are one event. The tone
+/// test's gap count allows one gap per event (`server_runtime.rs`,
+/// `tone_session`): the monitor's overshoots and the tone sender's pauses.
+pub fn stall_events(a: &[(Duration, Duration)], b: &[(Duration, Duration)]) -> usize {
+    let mut all: Vec<(Duration, Duration)> = a
+        .iter()
+        .chain(b)
+        .filter(|(_, len)| *len >= STALL)
+        .map(|(end, len)| (end.saturating_sub(*len), *end))
+        .collect();
+    all.sort();
+    let mut events = 0;
+    let mut until: Option<Duration> = None;
+    for (begin, end) in all {
+        match until {
+            Some(u) if begin <= u => until = Some(u.max(end)),
+            _ => {
+                events += 1;
+                until = Some(end);
+            }
+        }
+    }
+    events
+}
+
 // ------------------------------------------------------------ shutdown
 
 /// The bound on `ServerHandle::shutdown` on a host that runs the test's
 /// threads on time.
 pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(1);
 
+/// The most that host stalls can add to [`SHUTDOWN_BOUND`]
+/// ([`shutdown_limit`]): no shutdown limit is above 1.5 s, so one of 2 s
+/// fails on every host.
+pub const SHUTDOWN_ALLOWANCE_CAP: Duration = Duration::from_millis(500);
+
+/// The 2 ms monitor's overshoots of [`STALL`] or more whose sleep began
+/// before `returned` (on the record's clock): those that the shutdown
+/// allowance credits.
+fn credited(during: &Overshoots, returned: Duration) -> impl Iterator<Item = Duration> + '_ {
+    during
+        .breaking
+        .iter()
+        .filter(move |(at, over)| *over >= STALL && at.saturating_sub(*over + NAP) < returned)
+        .map(|(_, over)| *over)
+}
+
 /// The bound on one shutdown: [`SHUTDOWN_BOUND`] plus the sum of the 2 ms
-/// monitor's overshoots of [`BREAKING_STALL`] or more during the call.
-/// Shorter overshoots add nothing, so a host on which no stall is observed
-/// keeps exactly 1 s. The sum, not the worst: a shutdown is a chain of
-/// waits on several threads (story e00bda).
-pub fn shutdown_limit(during: &Overshoots) -> Duration {
-    SHUTDOWN_BOUND + during.breaking_sum()
+/// monitor's overshoots of [`STALL`] or more whose sleep began before the
+/// call returned (`returned`, on the record's clock), at most
+/// [`SHUTDOWN_ALLOWANCE_CAP`]. A stop sequence is a handful of waits (about
+/// 0.3 s in all); the per-sleep delay of a loaded host (overshoots of 10 to
+/// 15 ms) makes each of them late once and cannot use up the margin of the
+/// 1 s bound, so only a discrete stall adds to it. Shorter overshoots add
+/// nothing, so a host on which no stall is observed keeps exactly 1 s. The
+/// sum, not the worst: a shutdown is a chain of waits on several threads
+/// (story e00bda). Overshoots after the call (the restart test's monitor
+/// also runs through the second `Server::start`) add nothing (story
+/// 326842).
+pub fn shutdown_limit(during: &Overshoots, returned: Duration) -> Duration {
+    let allowance: Duration = credited(during, returned).sum();
+    SHUTDOWN_BOUND + allowance.min(SHUTDOWN_ALLOWANCE_CAP)
 }
 
 /// A 2 ms sleep monitor ([`overshoots`]) on its own thread, for the length
@@ -161,21 +271,53 @@ impl ShutdownWatch {
     }
 }
 
-/// Checks that a shutdown that took `took` kept the bound of
-/// [`shutdown_limit`] for what the monitor saw `during` the call.
+/// Checks that a shutdown that took `took` and returned at `returned` kept
+/// the bound of [`shutdown_limit`] for what the monitor saw `during` the
+/// call.
 ///
 /// The evidence is the 2 ms monitor only: a test thread that observes
 /// nothing of the server, so no server defect can lengthen the bound (short
 /// of one that hogs the CPUs). It is not the server's own threads: a
-/// shutdown that is slow while the monitor sees no stall fails, however
-/// loaded the host is.
-pub fn check_shutdown(took: Duration, during: &Overshoots) {
-    let limit = shutdown_limit(during);
-    assert!(
-        took < limit,
-        "shutdown took {took:?} (limit {limit:?}: 1 s plus {:?} of monitor overshoots of \
-         {BREAKING_STALL:?} or more during the call, worst overshoot {:?}: {})",
-        during.breaking_sum(),
+/// shutdown that is slow while the monitor sees no stall of [`STALL`] fails,
+/// however loaded the host is. A shutdown that took [`SHUTDOWN_BOUND`] or
+/// more and passes writes one uncaptured line (and a `::warning` under
+/// GitHub Actions) with the allowance it used; the failure message also
+/// gives the overshoots of [`BREAKING_STALL`] or more, so a failure under a
+/// per-sleep delay is recognisable.
+pub fn check_shutdown(took: Duration, returned: Instant, during: &Overshoots) {
+    let on_clock = during
+        .start
+        .map_or(Duration::MAX, |s| returned.saturating_duration_since(s));
+    let limit = shutdown_limit(during, on_clock);
+    let (n, sum, worst) = credited(during, on_clock).fold(
+        (0, Duration::ZERO, Duration::ZERO),
+        |(n, sum, worst), over| (n + 1, sum + over, worst.max(over)),
+    );
+    let credit = format!(
+        "{n} monitor overshoots of {STALL:?} or more during the call credited, sum {sum:?}, \
+         worst {worst:?}"
+    );
+    let test = std::thread::current().name().unwrap_or("?").to_owned();
+    if took < limit {
+        if took >= SHUTDOWN_BOUND {
+            let line = format!("{test}: shutdown took {took:?} (limit {limit:?}); {credit}");
+            // Not captured by libtest, so it shows in a passing run.
+            let _ = writeln!(std::io::stderr(), "SHUTDOWN ALLOWANCE {line}");
+            if std::env::var_os("GITHUB_ACTIONS").is_some() {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "::warning title=shutdown allowance::{line}"
+                );
+            }
+        }
+        return;
+    }
+    let (n10, sum10) = during.count_sum(BREAKING_STALL);
+    panic!(
+        "shutdown took {took:?} (limit {limit:?}: {SHUTDOWN_BOUND:?} plus at most \
+         {SHUTDOWN_ALLOWANCE_CAP:?} of monitor overshoots of {STALL:?} or more during the call); \
+         {credit}; {n10} overshoots of {BREAKING_STALL:?} or more, sum {sum10:?}, worst \
+         overshoot {:?}: {}",
         during.worst,
         during.text()
     );
@@ -186,10 +328,10 @@ pub fn stop_server(h: ServerHandle) {
     let watch = ShutdownWatch::start();
     let t = Instant::now();
     let stopped = h.shutdown();
-    let took = t.elapsed();
+    let returned = Instant::now();
     let during = watch.stop();
     stopped.expect("clean shutdown");
-    check_shutdown(took, &during);
+    check_shutdown(returned - t, returned, &during);
 }
 
 /// Sets the flag when dropped.
@@ -267,19 +409,73 @@ pub fn driver_text(driver: Option<DriverDelays>, start_ns: u64) -> String {
     }
 }
 
-/// The evidence of a host stall of [`STALL`] or more during an attempt, if
-/// there was one: the 2 ms monitor's worst overshoot ([`monitor_stalls`]),
-/// or the server's WAV driver thread waking that late from one of its own
-/// sleeps or spending that long in one file write (render side). Neither
-/// part is code under test: the monitor observes nothing of the server, and
-/// the driver's sleep and write are the host's scheduling and file I/O. The
-/// driver's render callback, which is the server's code, is never evidence.
-/// A stall in the driver's unrecorded window (the wait for the device lock,
-/// and the time from the due check to the block's timestamp) gives no
-/// driver evidence; unless the monitor saw the same stall, the attempt is
-/// not retried and fails: the conservative side.
-/// A server defect can produce this evidence only by starving a whole CPU
-/// (as before) or by slowing the disk; see story 8e80f2.
+/// One line per attempt for the log of a passing run: "STALLS `name`:" and
+/// the 2 ms monitor's count of overshoots of [`BREAKING_STALL`] or more, of
+/// [`STALL`] or more and its worst; the same of the tone sender's pauses,
+/// if there is a sender; and the WAV driver's worst wake-up overshoot and
+/// longest file write. The lists of events stay in the captured output.
+pub fn stalls_line(
+    name: &str,
+    monitor: &Overshoots,
+    sender: Option<&Overshoots>,
+    driver: Option<DriverDelays>,
+) -> String {
+    let sender = sender.map_or(String::new(), |s| format!("; sender {}", s.summary()));
+    let driver = driver.map_or("no WAV driver record".to_owned(), |d| {
+        format!(
+            "WAV driver worst wake {:.1} ms, worst write {:.1} ms",
+            d.wake.duration.as_secs_f64() * 1e3,
+            d.output.duration.as_secs_f64() * 1e3
+        )
+    });
+    format!(
+        "STALLS {name}: monitor {}{sender}; {driver}",
+        monitor.summary()
+    )
+}
+
+/// Writes [`stalls_line`] to stderr, not captured by libtest, so it shows
+/// in a passing run (CI included).
+pub fn print_stalls(
+    name: &str,
+    monitor: &Overshoots,
+    sender: Option<&Overshoots>,
+    driver: Option<DriverDelays>,
+) {
+    let _ = writeln!(
+        std::io::stderr(),
+        "{}",
+        stalls_line(name, monitor, sender, driver)
+    );
+}
+
+/// The bounds of the retry evidence ([`host_stall_or_sender`]), for the
+/// message of a missed gate without it.
+pub fn evidence_bounds(sender: bool) -> String {
+    let sender = if sender {
+        format!(", a tone sender pause of {SENDER_STALL:?}")
+    } else {
+        String::new()
+    };
+    format!(
+        "a 2 ms monitor overshoot of {STALL:?}{sender} or a WAV driver sleep overrun or file \
+         write of {DRIVER_STALL:?} or more"
+    )
+}
+
+/// The evidence of a host stall during an attempt, if there was one: the
+/// 2 ms monitor's worst overshoot ([`monitor_stalls`]) of [`STALL`] or
+/// more, or the server's WAV driver thread waking [`DRIVER_STALL`] or more
+/// late from one of its own sleeps or spending that long in one file write
+/// (render side). Neither part is code under test: the monitor observes
+/// nothing of the server, and the driver's sleep and write are the host's
+/// scheduling and file I/O. The driver's render callback, which is the
+/// server's code, is never evidence. A stall in the driver's unrecorded
+/// window (the wait for the device lock, and the time from the due check to
+/// the block's timestamp) gives no driver evidence; unless the monitor saw
+/// the same stall, the attempt is not retried and fails: the conservative
+/// side. A server defect can produce this evidence only by starving a whole
+/// CPU (as before) or by slowing the disk; see story 8e80f2.
 /// [`host_stall_or_sender`] adds a test sender's own record.
 pub fn host_stall(
     monitor: Duration,
@@ -289,13 +485,15 @@ pub fn host_stall(
     host_stall_or_sender(monitor, None, driver, start_ns)
 }
 
-/// [`host_stall`] with one more kind of evidence: a pause of [`STALL`] or
-/// more of a test thread that sends audio to the server, as that thread
-/// recorded it around its own sleeps (`sender`, the worst pause; the tone
-/// sender of `server_runtime.rs`, story e00bda). Like the monitor, the
-/// sender is test code that observes nothing of the server's timing, so no
-/// server defect can lengthen its pauses short of one that hogs the CPUs.
-/// With no sender record (`None`) it is [`host_stall`].
+/// [`host_stall`] with one more kind of evidence: a pause of
+/// [`SENDER_STALL`] or more of a test thread that sends audio to the
+/// server, as that thread recorded it around its own sleeps (`sender`, the
+/// worst pause; the tone sender of `server_runtime.rs`, story e00bda). Like
+/// the monitor, the sender is test code that observes nothing of the
+/// server's timing, so no server defect can lengthen its pauses short of
+/// one that hogs the CPUs. With no sender record (`None`) it is
+/// [`host_stall`]. Each kind has its own bound: [`STALL`] for the monitor,
+/// [`SENDER_STALL`] for the sender, [`DRIVER_STALL`] for the WAV driver.
 pub fn host_stall_or_sender(
     monitor: Duration,
     sender: Option<Duration>,
@@ -304,7 +502,7 @@ pub fn host_stall_or_sender(
 ) -> Option<String> {
     let d = driver.unwrap_or_default();
     let render = |what: &str, w: WorstDelay| {
-        (w.duration >= STALL).then(|| {
+        (w.duration >= DRIVER_STALL).then(|| {
             format!(
                 "render-side stall: a WAV driver {what} {}",
                 delay_text(w, start_ns)
@@ -317,7 +515,8 @@ pub fn host_stall_or_sender(
         render("sleep overran by", d.wake),
         (monitor >= STALL)
             .then(|| format!("host stall: a 2 ms monitor sleep overran by {monitor:?}")),
-        (sender >= STALL).then(|| format!("sender stall: the tone sender paused for {sender:?}")),
+        (sender >= SENDER_STALL)
+            .then(|| format!("sender stall: the tone sender paused for {sender:?}")),
     ]
     .into_iter()
     .flatten()
