@@ -1,11 +1,12 @@
 ---
 title: "Loopback downmix: FLC, FRC, BC and top speakers (SPEC 4.C)"
-status: "ready"
-rank: 590
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-07T00:47:00Z"
+updated_at: "2026-12-07T00:47:34Z"
 ---
 ## Requirements
 
