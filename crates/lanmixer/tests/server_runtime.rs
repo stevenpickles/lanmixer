@@ -505,6 +505,50 @@ fn binds_only_bind_ip_and_reports_addresses() {
     stop_server(h);
 }
 
+/// Story 495628: a normal stop leaves a phase record of a clean shutdown:
+/// the network thread joined after `net::run` returned, the stop wake
+/// sent, every phase measured, and the phases within the total. No timing
+/// bound beyond `stop_server`'s is checked here.
+#[test]
+fn a_clean_shutdown_has_a_phase_record() {
+    let (h, wav) = start("phase-record", 1);
+    // The receive has returned at least once: the wakes arrive.
+    let woken = wait_for(Duration::from_secs(5), || {
+        (h.stats().network_passes >= 2).then_some(())
+    });
+    assert!(woken.is_some(), "no receive returned: {:?}", h.stats());
+    let watch = MonitorWatch::start();
+    let t = Instant::now();
+    let (stopped, record) = h.shutdown_with_timings();
+    let returned = Instant::now();
+    let during = watch.stop();
+    stopped.expect("clean shutdown");
+    let took = returned - t;
+    let r = record.expect("a phase record after shutdown");
+    eprintln!("clean shutdown in {took:?}: {r}");
+    let net = r.net;
+    assert!(net.joined, "{r}");
+    assert!(net.returned, "{r}");
+    assert!(net.passes_after >= net.passes_before, "{r}");
+    assert!(net.passes_before >= 2, "{r}");
+    assert!(net.wakes_sent >= 1, "the stop wake: {r}");
+    assert_eq!(net.send_failures, 0, "{r}");
+    // Each phase is a join, a wait or a file close: none takes no time.
+    for (name, d) in [
+        ("control join", r.control_join),
+        ("network stop", net.waited),
+        ("wake join", net.wake_join),
+        ("device stop", r.device_stop),
+    ] {
+        assert!(d > Duration::ZERO, "{name}: {r}");
+    }
+    assert!(r.phases_sum() <= r.total, "{r}");
+    assert!(r.total <= took, "{r}");
+    common::check_shutdown(took, returned, &during, Some(&r));
+    // The device stop finalized the WAV.
+    let _ = read_wav(&wav);
+}
+
 /// Story 1655a2 R2: the network thread reports its priority outcome to
 /// the host before its loop, and the server still shuts down cleanly.
 #[test]
