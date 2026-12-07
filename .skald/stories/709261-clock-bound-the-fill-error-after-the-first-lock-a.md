@@ -5,7 +5,7 @@ rank: 620
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 created_at: "2026-12-07T01:44:57Z"
-updated_at: "2026-12-07T03:57:28Z"
+updated_at: "2026-12-07T04:14:36Z"
 ---
 ## Requirements
 
@@ -87,3 +87,6 @@ From 9a7ea3 (opus-worker), for information: the same frames-lost backlog **befor
 * 500 ms: `δ` at the clamp for 58.2 to 58.5 s; no seed locks within 60 s.
 
 Catch-up stalls before the lock (20 ms to 0.5 s) leave no backlog and are harmless (9a7ea3). If this story's rule is chosen, it may want to cover the pre-lock case too (there the cost is the lock time, about the stall length / 2 ms/s, rather than minutes at the tracking clamp).
+
+## [claude] 2026-12-07 04:14 UTC · context
+From the 9a7ea3 Gate 2 (2026-12-07): the frames-lost pattern also fails before the first lock. A 115 ms stall locks only about 58 s after the first Primed block (one seed not within 60 s), and a 500 ms stall does not lock within 60 s; δ sits at the 2000 ppm clamp for 54–58 s. That is a TH-6 miss. This story's acceptance (Gate 1 when it is claimed) must cover the pre-lock case too, not only after the first lock, or a separate story must be filed. The numbers are in the 9a7ea3 note on this story.

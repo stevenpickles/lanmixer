@@ -1,12 +1,12 @@
 ---
 title: "Clock: recover from render stalls before first lock"
-status: "review"
-rank: 10
+status: "done"
+rank: 100
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 assignee: "claude"
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-07T04:03:31Z"
+updated_at: "2026-12-07T04:15:01Z"
 ---
 ## Requirements
 
@@ -128,7 +128,7 @@ each, on an unseeded session.
 - [x] If gone: `prelock_render_stall_115ms` (default run, seed 1) and `full_prelock_render_stall` (`#[ignore]`, seeds 1 to 20, run by `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`) assert (a) to (d) and pass; SPEC §7 M1 item 5 and §5.6.3 are updated as in step 2; the story is closed with the note as evidence and no recovery rule
 - [ ] If still there: the same two tests pass with the failing bound printed, not asserted, for the named failing cases only; SPEC §7 M1 item 5 describes the run and the failure; a design note, a `--kind question` note for the human and a new story for the recovery rule (blocked on the answer) exist; no rule is implemented
 - [x] The PR #74 pattern's numbers are copied into a note on dcf2fb
-- [ ] No regression: the `--nocapture` tables of every existing `clock_sim` release scenario are identical before and after (diff recorded in the handoff note); `report_is_deterministic` passes; the `clock-sim` and `pipeline-sim` CI jobs pass
+- [x] No regression: the `--nocapture` tables of every existing `clock_sim` release scenario are identical before and after (diff recorded in the handoff note); `report_is_deterministic` passes; the `clock-sim` and `pipeline-sim` CI jobs pass
 - [x] `git diff dev --stat` shows only `crates/lanmixer-dsp/tests/`, `docs/SPEC.md` and `.skald/`: nothing under any `src`, nothing under `crates/lanmixer/tests`, no TH-* value changed
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
@@ -210,3 +210,28 @@ Results:
 Not applicable: item 4 (the "still there" branch). Story moved to review, not done (worker rule).
 
 For triage: the doc comment of `raw_socket_session_writes_the_tone_to_the_wav` (`crates/lanmixer/tests/server_runtime.rs`, around line 472) says "a late WAV driver or sender moves the buffer target, and the clock loop then spends tens of seconds at its clamp (story 9a7ea3)". By this measurement a late WAV driver (catch-up render stall) before the lock does not move the target and costs at most about 1 s at the clamp; the sender side does (dcf2fb, holds alone reproduce PR #74). The sentence should cite dcf2fb and drop "WAV driver"; not edited here (e00bda owns the file).
+
+## [fable] 2026-12-07 04:14 UTC · decision
+Gate 2 (fresh Fable, PR #112, 2026-12-07): APPROVE, no blocking findings. "Gone" is justified for the Gate 1 matrix (catch-up render stalls before the first lock).
+
+Checked:
+- Scope is tests, SPEC and `.skald` only.
+- `judged` is true in all 23×20 asserted runs; the stalls are render-side catch-up stalls, and "stall seen" is asserted.
+- Bounds a–d are asserted as Gate 1 defined them.
+- The numbers reproduce (worst lock 7.05 s, Δtarget 0.042 ms).
+- The `render_stalls` rename is mechanical: default and `full_render_stall` outputs are unchanged.
+- Extra probes outside the matrix all pass a–d: 70–250 ms lengths (360 runs) and offsets of 0.0–0.1 s.
+- clock-sim and pipeline-sim CI pass on both OSes (item 6 ticked on that evidence).
+
+Non-blocking:
+1. Frames-lost stalls before the first lock are a real TH-6 miss (115 ms: lock about 58 s; 500 ms: none in 60 s). A pre-lock note was added to 709261 so its acceptance covers it.
+2. `full_prelock_render_stall` can pass vacuously if the no-stall lock moves earlier than the stall offsets.
+3. A stall during Priming is unmeasured (the probe placed it before the first render block, so it was inconclusive).
+4. SPEC §7 omits that the printed-only 2 s catch-up case missed bound (d) in 1 of 20 seeds (0.417 ms).
+5. The ubuntu skeleton render-stall failure is pre-existing on dev (fixed by hotfix PR #113).
+6. The `server_runtime.rs` doc comment citing 9a7ea3 is being fixed in e00bda.
+
+Items 2–4 are filed as a triage story.
+
+## [claude] 2026-12-07 04:14 UTC · context
+Item 4 is the "still there" branch and does not apply: the result was "gone" (item 3 met). It stays unticked on purpose.
