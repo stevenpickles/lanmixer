@@ -110,6 +110,11 @@ pub struct ImpairMetrics {
     pub zero_peak: f64,
     /// `Th14::zero_ratio`.
     pub zero_ratio: f64,
+    /// The level-probe alignment error and its limit, ppm of DC
+    /// (`alignment_ppm`), and the frames it covers.
+    pub align_ppm: f64,
+    pub align_limit_ppm: f64,
+    pub align_frames: u64,
     /// Largest per-frame step of the applied level.
     pub level_step: u32,
     pub underruns: u64,
@@ -185,12 +190,17 @@ fn zero_excess(pt: &PipeTrace) -> Check {
 /// derived bound of `th14_bound` without its `1/F` term). A one-frame
 /// shift gives about `DC/F`.
 fn level_alignment(pt: &PipeTrace, fs_in: u32) -> Check {
-    Check::le(
-        "TH-14 level-probe alignment (ppm of DC)",
+    let (measured, limit) = alignment_ppm(pt, fs_in);
+    Check::le("TH-14 level-probe alignment (ppm of DC)", measured, limit).no_margin()
+}
+
+/// The alignment error and its limit, in ppm of DC: the one source of the
+/// asserted pair and the reported pair.
+fn alignment_ppm(pt: &PipeTrace, fs_in: u32) -> (f64, f64) {
+    (
         pt.th14.align_err / f64::from(DC) * 1e6,
         (2.0 * harness::kernel_dc_dev(fs_in) + 1e-6) * 1e6,
     )
-    .no_margin()
 }
 
 /// Largest step-response overshoot allowed where a window straddles
@@ -222,6 +232,7 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
         gap_peak: pt.th14.gap_peak,
         zero_peak: pt.th14.zero_peak,
         zero_ratio: pt.th14.zero_ratio,
+        align_frames: pt.th14.align_frames,
         level_step: pt.level_step_max,
         underruns: pt.underrun,
         underruns_warm_up: tr
@@ -246,6 +257,7 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
             m.th14_step = pt.th14.max_step;
             m.th14_bound = th14_bound(pt.th14.fade_len, cfg.fs_in);
             m.th14_ramp = f64::from(DC) / f64::from(pt.th14.fade_len);
+            (m.align_ppm, m.align_limit_ppm) = alignment_ppm(pt, cfg.fs_in);
             // Fades run at exactly 1/F per frame, so the step meets the
             // limit by design: no margin is listed.
             c.push(Check::le("TH-14 DC step", m.th14_step, m.th14_bound).no_margin());
@@ -437,6 +449,13 @@ pub fn check_render_stall(case: &crate::render_stall::Case, pt: &PipeTrace) -> R
         "TH-14 zeroed |v|/(DC level/F), level >= 10",
         format!("{:.4}", pt.th14.zero_ratio),
     ));
+    let (align, align_limit) = alignment_ppm(pt, pt.tr.cfg.fs_in);
+    run.info.push((
+        "TH-14 alignment / limit (ppm of DC)",
+        format!("{align:.4} / {align_limit:.4}"),
+    ));
+    run.info
+        .push(("alignment frames", pt.th14.align_frames.to_string()));
     run.info
         .push(("TH-14 max level step", pt.level_step_max.to_string()));
     run.info

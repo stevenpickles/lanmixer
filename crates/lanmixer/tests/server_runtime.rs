@@ -41,7 +41,9 @@ use lanmixer::server::burst_memory::decode_state;
 use lanmixer::server::burst_state::{BURST_STATE_FILE_NAME, LoadOutcome};
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
-use lanmixer_audio::mock::{inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays};
+use lanmixer_audio::mock::{
+    StopDelays, inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays, wav_sink_stop_delays,
+};
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::{IngestCounters, SlotState};
 use lanmixer_dsp::plc::StreamState;
@@ -55,9 +57,10 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots, SENDER_STALL, STALL,
-    SetOnDrop, ToneCounts, WIN, driver_text, evidence_bounds, host_stall_or_sender, ingest_verdict,
-    levels, monitor_stalls, print_stalls, read_wav, rms, scratch, stall_events, stop_server,
+    BREAKING_STALL, FS, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots,
+    ReopenRecord, ReopenWatch, SENDER_STALL, STALL, SetOnDrop, ToneCounts, WIN, driver_text,
+    evidence_bounds, host_stall_or_sender, ingest_verdict, levels, monitor_stalls, print_reopen,
+    print_stalls, read_wav, reopen_line, rms, scratch, stall_events, stop_server, test_label,
     wait_for,
 };
 
@@ -520,6 +523,7 @@ fn a_clean_shutdown_has_a_phase_record() {
     });
     assert!(woken.is_some(), "no receive returned: {:?}", h.stats());
     let watch = MonitorWatch::start();
+    let before_ns = monotonic_ns();
     let t = Instant::now();
     let (stopped, record) = h.shutdown_with_timings();
     let returned = Instant::now();
@@ -548,6 +552,8 @@ fn a_clean_shutdown_has_a_phase_record() {
     assert!(r.total <= took, "{r}");
     // Story 11a734: the WAV sink's stop record splits the device stop.
     let d = r.device_stop_detail.expect("the wav backend's stop record");
+    // Story 2c1a06: the record is this shutdown's own.
+    assert!(d.requested_ns >= before_ns, "an earlier stop's record: {r}");
     let parts = d.join + d.lock + d.flush + d.sync + d.close;
     assert!(parts <= r.device_stop, "{parts:?} of the device stop: {r}");
     let text = r.to_string();
@@ -564,6 +570,36 @@ fn a_clean_shutdown_has_a_phase_record() {
     common::check_shutdown(took, returned, &during, Some(&r));
     // The device stop finalized the WAV.
     let _ = read_wav(&wav);
+}
+
+/// Story 2c1a06: a stop while the device is away stopped no device, so
+/// the shutdown record carries no WAV stop detail (the registry still
+/// holds the loss's own stop record at the path).
+#[test]
+fn a_stop_while_the_device_is_away_has_no_device_stop_detail() {
+    let (h, wav) = start("away-stop", 1);
+    h.report_device_lost();
+    let away = wait_for(Duration::from_millis(500), || {
+        h.device_rate().is_none().then_some(())
+    });
+    assert!(away.is_some(), "the loss was not seen");
+    // The loss's own stop has finished (its record is at the path), so the
+    // clock read below is after its request: a detail requested at or after
+    // it can only be the stop of a reopened sink (Gate 2 finding 1).
+    let loss_stop = wait_for(Duration::from_secs(5), || wav_sink_stop_delays(&wav));
+    assert!(loss_stop.is_some(), "the loss stop left no record");
+    let after_loss_ns = monotonic_ns();
+    let (stopped, record) = h.shutdown_with_timings();
+    stopped.expect("shutdown");
+    let r = record.expect("a phase record after shutdown");
+    match r.device_stop_detail {
+        None => eprintln!("stopped while away: no detail: {r}"),
+        Some(d) => {
+            // The reopen won the race on a slow host: the stop was real.
+            eprintln!("the reopen won the race: {r}");
+            assert!(d.requested_ns >= after_loss_ns, "an earlier record: {r}");
+        }
+    }
 }
 
 /// Story 1655a2 R2: the network thread reports its priority outcome to
@@ -905,10 +941,79 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
         .collect();
     let longest = gaps.iter().copied().max().unwrap_or(0);
     eprintln!("gaps (ms): {gaps:?}");
+    // For the `STALLS` line and the gap message (story 5286d5): where the
+    // longest gap starts, and the target and burst over the log.
+    let at = levels[first..end]
+        .split(|l| *l > LOUD)
+        .scan(0, |pos, g| {
+            let start = *pos;
+            *pos += g.len() + 1;
+            Some((10 * g.len() as u32, 10 * start as u32))
+        })
+        .find(|(len, _)| *len == longest)
+        .map_or(0, |(_, start)| start);
+    let target = log.iter().filter_map(render).fold(None, |acc, x| {
+        let (lo, hi, b) = acc.unwrap_or((x.target_ms, x.target_ms, x.burst_ms));
+        Some((lo.min(x.target_ms), hi.max(x.target_ms), b.max(x.burst_ms)))
+    });
+    // The render parts around the longest gap. WAV window i is the driver's
+    // block i (both WIN frames from the file's start), and the driver's
+    // schedule does not accumulate lateness, so block i was due (blocks - 1
+    // - i) windows before the last block, whose start the stop record
+    // stamps. The mapping is late by the last block's lateness and early by
+    // block i's: each about the driver's worst wake plus its longest
+    // callback and write (not a strict bound: several overrunning blocks in
+    // a row, or the unrecorded lock wait, can exceed it). The error used
+    // adds one 10 ms window (the level windows' granularity), and the
+    // bracket keeps that far from the gap on both sides.
+    let bracket = wav_sink_stop_delays(&wav)
+        .and_then(|s| Some((s.last_block?, s.driver)))
+        .filter(|_| longest > 0)
+        .map(|(block, d)| {
+            let blocks = x.len().div_ceil(WIN) as u64;
+            let window_ns = WIN as u64 * 1_000_000_000 / u64::from(FS);
+            let due = |i: usize| {
+                block
+                    .start_ns
+                    .saturating_sub((blocks - 1 - i as u64) * window_ns)
+            };
+            let error = d.wake.duration
+                + d.callback.duration
+                + d.output.duration
+                + Duration::from_millis(10);
+            let error_ns = u64::try_from(error.as_nanos()).unwrap();
+            let g0 = first + at as usize / 10;
+            let (from, to) = (due(g0), due(g0 + longest as usize / 10));
+            // (time, render part, read after the tone)
+            let samples = || {
+                log.iter()
+                    .map(|s| (s, false))
+                    .chain([(&last, true)])
+                    .filter_map(|(s, post)| Some((s.at_ns, render(s)?, post)))
+            };
+            let near = |(t, render, post_tone): (u64, RenderSample, bool), edge: u64| GapSample {
+                render,
+                offset_s: (t as f64 - edge as f64) * 1e-9,
+                post_tone,
+            };
+            let before = samples()
+                .rfind(|s| s.0 < from.saturating_sub(error_ns))
+                .map(|s| near(s, from));
+            let after = samples()
+                .find(|s| s.0 >= to + error_ns)
+                .map(|s| near(s, to));
+            (before, after, error)
+        });
+    let limit = tone_gap_limit(worst, pause);
     let counts = ToneCounts {
         events,
         gaps: gaps.len(),
         breaks,
+        longest: (longest, at),
+        limit,
+        target,
+        counters: (r.underrun, r.rebuffers, r.restarts),
+        bracket,
     };
     print_stalls(name, &monitor, Some(&sent.pauses), driver, Some(counts));
     if overrun {
@@ -947,11 +1052,11 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
         (sent_ms as usize).abs_diff(span_ms) <= 100,
         "the tone spans {span_ms} ms for {sent_ms} ms sent"
     );
-    let limit = tone_gap_limit(worst, pause);
     assert!(
         Duration::from_millis(longest.into()) <= limit,
         "a gap of {longest} ms (limit {limit:?}) in {gaps:?}, worst host stall {worst:?}, \
-         worst sender pause {pause:?}"
+         worst sender pause {pause:?}; {}",
+        counts.gap_text()
     );
     assert!(
         gaps.len() <= breaks + events,
@@ -1342,6 +1447,55 @@ fn shutdown_record_line_text() {
     );
 }
 
+/// Story 3148b6: the `REOPEN` line names the test, the outcome and every
+/// step of the record, with `none` for a part not seen.
+#[test]
+fn reopen_line_names_the_test_and_the_steps() {
+    let ms = Duration::from_millis;
+    let stop = StopDelays {
+        requested_ns: 1_000_000,
+        join: ms(40),
+        driver_exit: ms(30),
+        last_block: None,
+        lock: ms(1),
+        flush: ms(2),
+        sync: ms(3),
+        close: ms(4),
+        driver: Default::default(),
+    };
+    let record = ReopenRecord {
+        closed: Some(ms(10)),
+        stop: Some((stop, ms(60))),
+        requested: Some(ms(8)),
+        reopened: Some((ms(1100), 98)),
+        samples: Some(vec![
+            (ms(900), "no render part".to_owned()),
+            (ms(1900), "Streaming".to_owned()),
+        ]),
+        worst_gap: ms(7),
+    };
+    let line = reopen_line("t (f.rs:1)", "Streaming again after 1.9s", &record);
+    assert_eq!(
+        line,
+        format!(
+            "REOPEN t (f.rs:1): Streaming again after 1.9s; closed 10ms; stop ({stop}) requested 8ms \
+             seen 60ms; reopened 1.1s, service passes 98 (after the stop 1.042s); poller worst \
+             gap 7ms; samples 900ms no render part, 1.9s Streaming"
+        )
+    );
+    let empty = reopen_line("t", "reopened after 3s", &ReopenRecord::default());
+    assert_eq!(
+        empty,
+        "REOPEN t: reopened after 3s; closed none; stop none; reopened none (after the stop \
+         unknown); poller worst gap 0ns"
+    );
+    assert_eq!(
+        ReopenRecord::default().missing(),
+        ["closed", "stop", "reopened"]
+    );
+    assert!(record.missing().is_empty());
+}
+
 /// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
 /// name before it only when it has one other than "main".
 // The calls and their `line!()` must stay on one line each.
@@ -1420,7 +1574,9 @@ fn on_clock_shifts_by_the_record_start() {
     assert_eq!(b.on_clock(late), b.breaking);
 }
 
-/// Story f181a5: the `STALLS tone` line ends with the tone test's counts.
+/// Story f181a5: the `STALLS tone` line ends with the tone test's counts;
+/// story 5286d5: then the longest gap, the target, the burst, the
+/// counters and the render samples that bracket the gap.
 #[test]
 fn stalls_line_carries_the_tone_counts() {
     let ms = Duration::from_millis;
@@ -1434,14 +1590,95 @@ fn stalls_line_carries_the_tone_counts() {
         common::stalls_line("tone", &monitor, None, None, None),
         base
     );
+    // Story 5286d5: the run 189 shape, no sample before the gap.
+    let after = GapSample {
+        render: RenderSample {
+            underrun: 1,
+            state: Some(StreamState::Streaming),
+            fill_ms: Some(22.23),
+            target_ms: 34.42,
+            burst_ms: 10.67,
+            ..RenderSample::default()
+        },
+        offset_s: 0.43,
+        post_tone: false,
+    };
     let counts = ToneCounts {
         events: 2,
         gaps: 3,
         breaks: 1,
+        longest: (90, 1230),
+        limit: Duration::from_micros(80_260),
+        target: Some((22.04, 43.6, 19.87)),
+        counters: (7, 0, 1),
+        bracket: Some((None, Some(after), Duration::from_micros(12_460))),
     };
+    let head = format!(
+        "{base}; 2 stall events, 3 gaps, 1 breaks; longest gap 90 ms at 1230 ms (limit 80.3 \
+         ms); target 22.0..43.6 ms, burst 19.9 ms; underrun 7, rebuffers 0, restarts 1"
+    );
+    let after_text = "[+0.4 s, Streaming, target 34.4 ms, burst 10.7 ms, fill 22.2 ms, underrun \
+                      1, rebuffers 0, restarts 0]";
     assert_eq!(
         common::stalls_line("tone", &monitor, None, None, Some(counts)),
-        format!("{base}; 2 stall events, 3 gaps, 1 breaks")
+        format!("{head}; before the gap none, after it {after_text} (mapping error 12.5 ms)")
+    );
+    // Both samples: one with the gate off and no fill, and the sample read
+    // after the tone.
+    let before = GapSample {
+        render: RenderSample {
+            state: None,
+            fill_ms: None,
+            ..after.render
+        },
+        offset_s: -1.24,
+        post_tone: false,
+    };
+    let post = GapSample {
+        render: RenderSample {
+            state: Some(StreamState::Stalled),
+            fill_ms: Some(1003.0),
+            ..after.render
+        },
+        offset_s: 0.96,
+        post_tone: true,
+    };
+    let both = ToneCounts {
+        bracket: Some((Some(before), Some(post), ms(11))),
+        ..counts
+    };
+    assert_eq!(
+        common::stalls_line("tone", &monitor, None, None, Some(both)),
+        format!(
+            "{head}; before the gap [-1.2 s, gate off, target 34.4 ms, burst 10.7 ms, fill none, \
+             underrun 1, rebuffers 0, restarts 0], after it [+1.0 s, after the tone, Stalled, \
+             target 34.4 ms, burst 10.7 ms, fill 1003.0 ms, underrun 1, rebuffers 0, restarts \
+             0] (mapping error 11.0 ms)"
+        )
+    );
+    // A gap without the stop record.
+    let unmapped = ToneCounts {
+        bracket: None,
+        ..counts
+    };
+    assert_eq!(
+        common::stalls_line("tone", &monitor, None, None, Some(unmapped)),
+        format!("{head}; no bracket (no stop record)")
+    );
+    // No gap, and a log without a render part: no bracket.
+    let none = ToneCounts {
+        gaps: 0,
+        longest: (0, 0),
+        limit: ms(80),
+        target: None,
+        ..counts
+    };
+    assert_eq!(
+        common::stalls_line("tone", &monitor, None, None, Some(none)),
+        format!(
+            "{base}; 2 stall events, 0 gaps, 1 breaks; longest gap 0 ms (limit 80.0 ms); no \
+             render samples; underrun 7, rebuffers 0, restarts 1"
+        )
     );
 }
 
@@ -1624,25 +1861,32 @@ fn no_runtime_socket_has_a_receive_timeout() {
 }
 
 /// Device loss: no device, 10 ms service passes, reopen after about 1 s.
+/// The `REOPEN` line (story 3148b6, [`common::reopen_line`]) is in every
+/// limit's message.
 #[test]
 fn device_loss_runs_service_passes_and_reopens_after_1_s() {
-    let (h, _) = start("loss", 1);
+    const LIMIT: Duration = Duration::from_millis(2500);
+    let (h, wav) = start("loss", 1);
     assert_eq!(h.stats().device_opens, 1);
-    let t = Instant::now();
-    h.report_device_lost();
-    assert!(
-        wait_for(Duration::from_millis(500), || h
-            .device_rate()
-            .is_none()
-            .then_some(()))
-        .is_some()
-    );
-    let reopened = wait_for(Duration::from_secs(3), || h.device_rate()).expect("reopened");
-    let took = t.elapsed();
+    let (closed, reopened, took, record) = std::thread::scope(|s| {
+        let watch = ReopenWatch::start(s, &h, &wav);
+        let (t, t_ns) = (Instant::now(), monotonic_ns());
+        h.report_device_lost();
+        let closed = wait_for(Duration::from_millis(500), || {
+            h.device_rate().is_none().then_some(())
+        });
+        let reopened = wait_for(Duration::from_secs(3), || h.device_rate());
+        let took = t.elapsed();
+        (closed, reopened, took, watch.finish(t, t_ns))
+    });
+    let line = reopen_line(&test_label(), &format!("reopened after {took:?}"), &record);
+    print_reopen(&line, took, LIMIT);
+    assert!(closed.is_some(), "not closed; {line}");
+    let reopened = reopened.unwrap_or_else(|| panic!("not reopened; {line}"));
     assert_eq!(reopened, FS);
     assert!(
-        took >= Duration::from_millis(900) && took < Duration::from_millis(2500),
-        "reopen after {took:?}"
+        took >= Duration::from_millis(900) && took < LIMIT,
+        "reopen after {took:?}; {line}"
     );
     let st = h.stats();
     assert_eq!(st.device_opens, 2);
@@ -1652,7 +1896,15 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
         "{} service passes",
         st.service_passes
     );
+    assert_complete(&record, &line);
     stop_server(h);
+}
+
+/// Story 3148b6: fails naming each part missing from the record.
+#[track_caller]
+fn assert_complete(record: &ReopenRecord, line: &str) {
+    let missing = record.missing();
+    assert!(missing.is_empty(), "record lacks {missing:?}; {line}");
 }
 
 /// 06af49: a streaming session survives a device loss and the reopen. The
@@ -1660,13 +1912,14 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
 /// within 5 s of the loss, in a sample read after the reopen.
 #[test]
 fn a_session_survives_device_loss_and_reopen() {
-    let (h, _wav) = start("loss_session", 1);
+    const LIMIT: Duration = Duration::from_secs(5);
+    let (h, wav) = start("loss_session", 1);
     let to = h.audio_addr();
     let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (mut c, w) = admitted(h.control_addr(), UUID_A, "loss-c");
     let id = w.client_id;
     let done = AtomicBool::new(false);
-    let (generation, after) = std::thread::scope(|s| {
+    let (generation, after, record, line) = std::thread::scope(|s| {
         let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
         let end = SetOnDrop(&done);
         let streaming = |s: &TelemetrySample| {
@@ -1675,10 +1928,15 @@ fn a_session_survives_device_loss_and_reopen() {
         };
         let generation = poll_samples(&h, &mut c, Duration::from_secs(10), |s| streaming(&s))
             .expect("streaming before the loss");
+        let watch = ReopenWatch::start(s, &h, &wav);
         let t = Instant::now();
+        let t_ns = monotonic_ns();
         h.report_device_lost();
-        let mut reopened_ns = None;
-        let back = poll_samples(&h, &mut c, Duration::from_secs(5), |s| {
+        let (mut reopened_ns, mut samples) = (None, Vec::new());
+        let back = poll_samples(&h, &mut c, LIMIT, |s| {
+            if s.at_ns > t_ns {
+                samples.push((t.elapsed(), render_state(&s, id)));
+            }
             if reopened_ns.is_none() && h.stats().device_opens == 2 {
                 reopened_ns = Some(monotonic_ns());
             }
@@ -1686,17 +1944,25 @@ fn a_session_survives_device_loss_and_reopen() {
             (s.at_ns > r).then(|| streaming(&s)).flatten()
         });
         let after = t.elapsed();
+        let record = ReopenRecord {
+            samples: Some(samples),
+            ..watch.finish(t, t_ns)
+        };
         drop(end);
         sender.join().unwrap();
+        let not = if back.is_some() { "" } else { "not " };
+        let outcome = format!("{not}Streaming again after {after:?}");
+        let line = reopen_line(&test_label(), &outcome, &record);
+        print_reopen(&line, after, LIMIT);
         assert_eq!(
             back,
             Some(generation),
-            "not Streaming again after {after:?}"
+            "not Streaming again after {after:?}; {line}"
         );
-        (generation, after)
+        (generation, after, record, line)
     });
     eprintln!("generation {generation} Streaming again {after:?} after the loss");
-    assert!(after < Duration::from_secs(5), "{after:?}");
+    assert!(after < LIMIT, "{after:?}; {line}");
     let st = h.stats();
     assert_eq!(st.device_opens, 2);
     assert!(st.service_passes > 0);
@@ -1714,7 +1980,17 @@ fn a_session_survives_device_loss_and_reopen() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     goodbye(c, &w);
+    assert_complete(&record, &line);
     stop_server(h);
+}
+
+/// The slot's render state in `s` for the `REOPEN` line's samples.
+fn render_state(s: &TelemetrySample, id: u16) -> String {
+    match s.slot(id).map(|t| t.render) {
+        None => "no slot".to_owned(),
+        Some(None) => "no render part".to_owned(),
+        Some(Some(r)) => r.state.map_or("no state".to_owned(), |x| format!("{x:?}")),
+    }
 }
 
 /// Datagrams over the 1500 B receive buffer count as `malformed` (§4.B.3)
