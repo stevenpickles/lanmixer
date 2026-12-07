@@ -125,7 +125,7 @@ jobs:
   skeleton:
     name: skeleton (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -148,18 +148,18 @@ jobs:
       - name: Build the end-to-end tests
         run: cargo test --release --locked -p lanmixer --test skeleton --no-run
 
-      # Three steps, so that each step's worst case (540 s, 300 s and 300 s
-      # by the watchdogs) fits its 10 minutes (stories 9d54f9, 8e80f2). This
-      # one fails unless the six tests other than the drift and render-stall
-      # tests ran and passed.
+      # Three steps, so that each step's worst case (600 s, 300 s and 300 s
+      # by the watchdogs) fits its timeout (stories 9d54f9, 8e80f2, fc1f21).
+      # This one fails unless the seven tests other than the drift and
+      # render-stall tests ran and passed.
       - name: End-to-end tests (release)
         shell: bash
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: |
           cargo test --release --locked -p lanmixer --test skeleton -- \
             --include-ignored --test-threads=1 --nocapture \
             --skip two_clients_track_opposing_drift             --skip two_clients_retry_after_a_render_stall 2>&1 | tee skeleton.log
-          grep -q "test result: ok. 6 passed; 0 failed; 0 ignored" skeleton.log
+          grep -q "test result: ok. 7 passed; 0 failed; 0 ignored" skeleton.log
 
       # Fails unless the drift test ran and passed.
       - name: End-to-end drift test (release)
