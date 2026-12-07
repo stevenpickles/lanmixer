@@ -1356,7 +1356,7 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
     // The 1 s bound allows for the stalls seen during the call only.
     let watch = MonitorWatch::start();
     let t = Instant::now();
-    let (stopped, returned) = (h.shutdown(), Instant::now());
+    let ((stopped, record), returned) = (h.shutdown_with_timings(), Instant::now());
     // The re-bind: the statement after the shutdown, no sleep, no retry.
     let second = Server::start(&again);
     // The monitor runs on through the second start; only the part of each
@@ -1365,7 +1365,7 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
     let took = returned - t;
     let h = second.expect("the same ports bind again at once");
     stopped.expect("clean shutdown");
-    check_shutdown(took, returned, &during);
+    check_shutdown(took, returned, &during, record.as_ref());
 
     // Counted from the return of `shutdown`, just before the second start.
     let since_start = || t.elapsed() - took;
