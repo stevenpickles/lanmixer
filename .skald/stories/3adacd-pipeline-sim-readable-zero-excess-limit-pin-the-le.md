@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:23:40Z"
-updated_at: "2026-12-07T15:13:28Z"
+updated_at: "2026-12-07T15:19:20Z"
 ---
 ## Requirements
 
@@ -41,7 +41,7 @@ The level-scaled bound of 0af2c8 relies on `out[2k]` and `Mixer::last_levels()[k
 - [x] R1 guard: `assert_passed` rejects a finite nonzero limit that prints as `0.0000`; unit test `a_limit_that_prints_as_zero_is_rejected` in `main.rs` (a `RunResult` with one passing `Check::le("x", 0.0, 1e-6)` makes `assert_passed` panic with the check's name), and the default set passes it
 - [x] R2: `Th14::align_err` and `align_frames` recorded as specified; the alignment check and the frame count are in `check_impair` (Random, Burst) and `check_render_stall`
 - [x] R2 mutant (temporary, not committed): reading the level one frame late (`levels.get(k + 1)`) in the alignment computation fails the alignment check in the default random and burst runs and, where frames exist, the render-stall run; the handoff gives measured and limit for each. The unmutated measured values per test (default and release set) and `align_frames` are in the handoff, each at most the limit
-- [ ] `cargo test --locked -p lanmixer-dsp --test pipeline_sim` passes; `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set` passes on A with run time within 10 % of `dev` (both times in the handoff); `cargo test --locked -p lanmixer-dsp --test clock_sim` still passes (shared files untouched: `git diff origin/dev --stat` lists no `tests/clock_sim/` or `src/` file)
+- [x] `cargo test --locked -p lanmixer-dsp --test pipeline_sim` passes; `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set` passes on A with run time within 10 % of `dev` (both times in the handoff); `cargo test --locked -p lanmixer-dsp --test clock_sim` still passes (shared files untouched: `git diff origin/dev --stat` lists no `tests/clock_sim/` or `src/` file)
 - [x] SPEC §7 sentence added (R3)
 - [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green including the `pipeline-sim` job
 
@@ -59,3 +59,6 @@ Decisions:
 
 ## [sonnet-worker] 2026-12-07 15:12 UTC · handoff
 Workspace: cargo test --workspace --locked green (no failures; pipeline_sim default 8 passed in 80 s on loaded A); fmt, clippy, doc green. clock_sim/src untouched (git diff origin/dev empty for them).
+
+## [sonnet-worker] 2026-12-07 15:19 UTC
+Acceptance 5 on A (quiet, alternating runs, release_set, test-reported time): dev (7d283e2) 31.64, 31.90, 32.01 s (mean 31.85); this branch 31.79, 32.36, 32.20 s (mean 32.12), +0.8 % (limit 10 %). cargo test --locked -p lanmixer-dsp --test clock_sim: 23 passed, 7 ignored (36.75 s). pipeline_sim default and release_set pass. git diff origin/dev lists no src/ or tests/clock_sim/ file.
