@@ -1,12 +1,57 @@
 ---
 title: "Build-provenance attestation for release artifacts"
-status: "backlog"
-rank: 110
+status: "ready"
+rank: 690
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-04T15:56:34Z"
+updated_at: "2026-12-07T09:39:54Z"
 ---
 ## Requirements
 
-Add GitHub build-provenance attestation (actions/attest-build-provenance) for the release zip and SHA256SUMS in release.yml, and document how to verify with gh attestation verify. Needs attestations: write and id-token: write on the release job only. Deferred from 3aea44 (decision 7: no signing or attestations there).
+Add a GitHub build-provenance attestation for the release zip and `SHA256SUMS` in `.github/workflows/release.yml`, verify it in the workflow before anything is published, and document how a user verifies a download. Deferred from 3aea44 (decision 7: no signing or attestations there). Files: `release.yml`, `CONTRIBUTING.md` ("Release process"), `README.md`. No SPEC change (release packaging is not in SPEC) and no Rust change.
+
+Checked at Gate 1 (2026-12-07): the repository is public, so artifact attestations are available with no plan or repository setting; the Actions policy allows all actions (`gh api repos/stevenpickles/lanmixer/actions/permissions`: `allowed_actions: all`). Nothing but workflow `permissions:` is needed, so there is no human settings step. `actions/attest-build-provenance` is, from its v4, only a wrapper of `actions/attest`, and its README sends new uses to `actions/attest`; the latest release is v4.2.2, commit `1e69f48acb82d1966a394da916b4c1698aa569d6`. Local `gh` is 2.106.0 and has `gh attestation verify` with `--signer-workflow`, `--source-ref` and `--source-digest`.
+
+1. New job `attest` in `release.yml`, between `build` and `release`:
+   * `needs: [plan, build]`, `if: needs.plan.outputs.build == 'true'`, `runs-on: ubuntu-latest`, a `timeout-minutes`.
+   * Job `permissions:` are exactly `id-token: write` and `attestations: write`. The workflow-level `contents: read` and every other job stay as they are: `build` (which runs cargo, build scripts and proc macros) gets no OIDC token, and `release` (which has `contents: write`) gets none either. Add `artifact-metadata: write` only if the pinned action's README says a file subject needs it or the run warns without it; say which in the handoff.
+   * Steps: download the `dist` artifact (the pinned `actions/download-artifact` already used); `sha256sum -c SHA256SUMS`; `actions/attest` pinned by full commit SHA with the version in a comment, as every other action in the file (re-check the SHA against the tag with `gh api repos/actions/attest/git/ref/tags/<tag>`), with `subject-path` naming the zip and `dist/SHA256SUMS`; then a verification step that runs `gh attestation verify` on the zip and on `SHA256SUMS` with `--repo "$GITHUB_REPOSITORY"`, `--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"` and `--source-digest "$GITHUB_SHA"`, `GH_TOKEN` from `github.token`, and fails the job if either fails (a short bounded retry is allowed if the attestation is not listed at once). No checkout and no cargo in this job.
+   * The job runs on a tag push and, subject to Q1 below, on a `workflow_dispatch` dry run, so that the dry run exercises the same steps as a release. If the human answers no to Q1, add `github.event_name == 'push'` to the job's `if`.
+2. `release` job: add `attest` to `needs`, and to its `if` the same clause as for `build` (`needs.attest.result == 'success' || needs.attest.result == 'skipped'`), so a v0.2.0+ release is never published without a verified attestation, and v0.1.* tags (no build) still work. No other change to `release`.
+3. Header comment of `release.yml`: the job chain and what the dry run now does.
+4. `CONTRIBUTING.md`, "Release process": replace "Nothing is signed." (the exe is still not code-signed; the zip and `SHA256SUMS` have a build-provenance attestation); the dry-run paragraph lists `attest`; the "Verify a download" part gains
+   `gh attestation verify lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z`
+   with one sentence on what it proves (this file was built by this repository's release workflow from that tag) and that it needs the GitHub CLI and network access; "Recovering from a failed release" says that a re-run that rebuilds makes a new zip with a new digest and a new attestation, and that attestations of unpublished builds and of dry runs exist and are harmless (they name their own ref, so the command above rejects them).
+5. `README.md` (line 24 now says "it is not signed"): say that releases after 0.2.0 carry a build-provenance attestation and give the command or point to CONTRIBUTING. v0.2.0 has none; do not claim it.
+6. A `## Changelog` section in this story (one or two sentences for users), as `.skald/AGENTS.md` asks for user-visible changes.
+
+Dry runs (the orchestrator pushes and starts them; the worker does not push unless told to). `gh workflow run release.yml --ref feature/dd3eb7/build-attestation -f version=0.2.1`. The concurrency group `release-<ref>` keeps one running and one pending run per ref and a newer pending run replaces the older, so start one, wait for it to end (`gh run watch`), then start the next; expect one or two in all. Each is a full CI run.
+
+Out of scope: code-signing the exe, an SBOM, uploading the attestation bundle as a release asset (offline verification), attesting `lanmixer.exe` on its own.
+
+## Acceptance
+
+- [ ] `release.yml`: job `attest` as specified; `id-token: write` and `attestations: write` appear in that job only (`grep -n "id-token\|attestations" .github/workflows/release.yml`); the action is pinned by a 40-character SHA with a version comment that matches the tag
+- [ ] `release` needs `attest` and runs only if it succeeded or was skipped; the v0.1.* path (no build, no attest) is unchanged by reading
+- [ ] Dry run on the pushed branch (after Q1 is answered yes): `plan`, `ci`, `notices`, `build` and `attest` succeed and `release` is skipped; the `attest` log shows the attestation URL and both in-workflow `gh attestation verify` calls passing. Run URL in a note
+- [ ] From machine A, on that run's `dist` artifact (`gh run download <run-id> -n dist -D <dir>`), commands and exit codes in a note: `gh attestation verify <zip> --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml` exits 0, the same for `SHA256SUMS` exits 0, with `--source-ref refs/tags/v0.2.1` added it exits non-zero (a dry-run build does not pass as the release), and a copy of the zip with one byte appended exits non-zero
+- [ ] If Q1 is answered no: `attest` runs on tag pushes only, the dry run shows it skipped and `release` skipped, and the note says the first proof is the v0.2.1 release run (the in-workflow verify step stops the release before the draft is created if it fails)
+- [ ] `CONTRIBUTING.md` and `README.md` updated as specified; no text says a v0.2.0 download has an attestation; "Nothing is signed" is gone
+- [ ] `## Changelog` section present in the story
+- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass (no Rust change expected); PR CI green
+
+## [fable] 2026-12-07 09:39 UTC · decision
+Gate 1 verdict: APPROVE with changes; no split; one question for the human (Q1, with a default, does not block the worker). Machine A is used only to run `gh` commands.
+
+Decisions:
+D1. No GitHub setting is needed. Public repository (attestations are available on all current plans for public repositories), all actions allowed, and the only requirement is job permissions in the workflow file. So there is no human settings step. If the first dry run fails with a plan or feature error, stop and raise a question; do not look for a setting to change.
+D2. A separate `attest` job, not the `release` job the original text named. Reasons: (a) the `release` job never runs in a dry run, so an attestation step there could not be tried before the first real tag; (b) `id-token: write` stays away from both the job that runs cargo (build scripts and proc macros could mint an OIDC token) and the job that holds `contents: write`; (c) `release` then needs `attest`, so nothing is published without a verified attestation.
+D3. `actions/attest` (v4.2.2 today), not `actions/attest-build-provenance`: the latter is a wrapper since v4 and its README says new uses should take `actions/attest`. Same attestation (SLSA provenance v1), verified by the same `gh attestation verify`.
+D4. The workflow verifies its own attestation (`gh attestation verify` with the signer workflow and the commit) before `release` can start. This is the standing proof on every release and dry run; the manual verification from machine A is the one-time proof for Gate 2, including two negative cases (wrong ref, changed file).
+D5. One attestation with two subjects (the zip and `SHA256SUMS`), as the original requirement asked. The user-facing command pins `--signer-workflow` and `--source-ref refs/tags/vX.Y.Z`, so an attestation made by a dry run or by any other workflow in the repository does not verify as a release.
+D6. Dry runs attest by default (see Q1); otherwise the code path is first run at the v0.2.1 tag.
+D7. README must not imply v0.2.0 is attested (it was released today without one).
+
+## [fable] 2026-12-07 09:39 UTC · question
+Q for the human (default: yes). With this story a release dry run (`workflow_dispatch`) also creates an attestation, so the step is tested before the first real tag. For a public repository the signature goes to the public Sigstore transparency log, which is permanent: each dry run leaves a public record naming the repository, the workflow, the branch and commit, and the digest of a zip that was never released (the zip itself expires with the run's artifacts after 7 days; the GitHub-side attestation can be deleted later, the log entry cannot). It cannot be mistaken for a release by the documented verify command, which requires the tag ref. Is that acceptable? If no, the `attest` job runs on tag pushes only and its first real test is the v0.2.1 release (a failure there stops the run before the release is created, and the run can be re-run). The worker can implement everything before the answer; only the dry run waits for it.
