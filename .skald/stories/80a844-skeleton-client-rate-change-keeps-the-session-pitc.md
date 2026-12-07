@@ -1,12 +1,12 @@
 ---
 title: "Skeleton: client_rate_change_keeps_the_session pitch check fails during a legitimate rate-loop slew"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T01:45:37Z"
-updated_at: "2026-12-07T02:25:48Z"
+updated_at: "2026-12-07T02:56:16Z"
 ---
 ## Requirements
 
@@ -30,12 +30,12 @@ Change the test only. Do not change the clock loop, any SPEC §5 threshold or ga
 
 ## Acceptance
 
-- [ ] Unit tests in `skeleton.rs` (not ignored) feed the window-choice function the four failing timelines under `## Evidence` (ubuntu 13.34 ms, windows 18.97 and 18.69 ms, `check` 17.90 ms) and it reports no settled window at the point where the old test measured; fed a clean timeline (three samples at `target_ms` 52.02 with `|delta_ppm|` under 500) it reports one; a `target_ms` change between the samples, a sample at ±501 ppm, and a sample that is not Streaming each give none.
-- [ ] A unit test of the pitch verdict: 997.03 Hz passes; 995.006 Hz, 998.994 Hz, 1085.2 Hz (44.1 kHz audio read as 48 kHz) and 916.0 Hz (the reverse) fail. The bound in the code is still ±1 Hz.
-- [ ] A unit test or a forced run shows the deadline path: with no settled window the test fails after the deadline with a message that contains the telemetry lines (it does not pass and does not hang until the watchdog).
-- [ ] On A, release build, `cargo test --release -p lanmixer --test skeleton -- --exact client_rate_change_keeps_the_session --test-threads=1 --nocapture`: 20 passes in a row idle, then 10 in a row with 32 busy-loop processes running (the load that failed 1 of 10 at Gate 1). If a loaded run fails at the deadline, do not loosen the settled rule or the deadline: record its telemetry in a `--kind question` note. The closing note gives the waits printed by requirement 5 (minimum, median, maximum) for both sets.
-- [ ] On A, `cargo test --workspace` (debug, the `check` job's command) passes 5 times in a row.
-- [ ] The diff touches only `crates/lanmixer/tests/skeleton.rs` (the rate-change test and new items next to it), the `N passed` counts in `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`, and `.skald/`; nothing under `crates/*/src`, no change to `tests/common/mod.rs`, the gate section, or the two-client tests (requirement 6 excepted only if it needs no such change).
+- [x] Unit tests in `skeleton.rs` (not ignored) feed the window-choice function the four failing timelines under `## Evidence` (ubuntu 13.34 ms, windows 18.97 and 18.69 ms, `check` 17.90 ms) and it reports no settled window at the point where the old test measured; fed a clean timeline (three samples at `target_ms` 52.02 with `|delta_ppm|` under 500) it reports one; a `target_ms` change between the samples, a sample at ±501 ppm, and a sample that is not Streaming each give none.
+- [x] A unit test of the pitch verdict: 997.03 Hz passes; 995.006 Hz, 998.994 Hz, 1085.2 Hz (44.1 kHz audio read as 48 kHz) and 916.0 Hz (the reverse) fail. The bound in the code is still ±1 Hz.
+- [x] A unit test or a forced run shows the deadline path: with no settled window the test fails after the deadline with a message that contains the telemetry lines (it does not pass and does not hang until the watchdog).
+- [x] On A, release build, `cargo test --release -p lanmixer --test skeleton -- --exact client_rate_change_keeps_the_session --test-threads=1 --nocapture`: 20 passes in a row idle, then 10 in a row with 32 busy-loop processes running (the load that failed 1 of 10 at Gate 1). If a loaded run fails at the deadline, do not loosen the settled rule or the deadline: record its telemetry in a `--kind question` note. The closing note gives the waits printed by requirement 5 (minimum, median, maximum) for both sets.
+- [x] On A, `cargo test --workspace` (debug, the `check` job's command) passes 5 times in a row.
+- [x] The diff touches only `crates/lanmixer/tests/skeleton.rs` (the rate-change test and new items next to it), the `N passed` counts in `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`, and `.skald/`; nothing under `crates/*/src`, no change to `tests/common/mod.rs`, the gate section, or the two-client tests (requirement 6 excepted only if it needs no such change).
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; on the PR, `check`, `skeleton`, `clock-sim` and `pipeline-sim` are green on Windows and Ubuntu, and the `skeleton` logs show the requirement 5 line.
 - [ ] After the merge (not a blocker for the PR): the next macOS nightly or a dispatch of `macos-nightly.yml` is checked; if this test still fails there, the failing assertion and its log lines are recorded on b1a48d (macOS nightly red: no-alloc failure in render_host tests).
 
@@ -74,3 +74,26 @@ Decisions:
 3. No SPEC §5 threshold, gain or clamp changes, and nothing under `crates/*/src`. The 500 ppm in the settled rule is a test condition taken from TH-9, not a new product threshold.
 4. One open observation, kept as a diagnostic print and not as a blocker: all five burst rises seen in CI fall in the 44.1 kHz phase and none in the 48 kHz phase. The code read at Gate 1 gives no cause for that (the mock's wall-clock driver is one `thread::sleep` per block at either rate, the sender is woken by the capture callback, no timer fires 2 s after a re-open), and 6 idle runs on A show no rise at all. If the print of requirement 6 shows the late interval is not a late mock wake-up, the worker files a story for the client; it does not fix it here.
 5. Order with a00397: this story first, edits confined to the rate-change test; a00397 merges `dev` afterwards.
+
+## [opus-worker] 2026-12-07 02:56 UTC · handoff
+Handoff (opus-worker): test-only fix, ready for Gate 2.
+
+Files changed
+- `crates/lanmixer/tests/skeleton.rs`, section 5 (capture rate change) only:
+  - `client_rate_change_keeps_the_session`: after Streaming at 44.1 kHz the test takes 1 Hz samples until the last three are settled (`settled_tail`) and at least 5 s (`AFTER_FAULT`) have passed since the fault, then stops at once and analyses the same tail (2^16 frames ending 0.5 s before the stop) with the same 997 ±1 Hz / -20 ±1 dBFS bound on both channels (`tone_miss`). No settled window within `SETTLE_DEADLINE` (25 s from Streaming again) fails with every post-change telemetry line. The stays-Streaming, render_faults, wrong_epoch, client-stats and click checks are unchanged and still cover the whole run.
+  - New items next to the test: `RateSample`, `settled_tail` (pure window choice), `settle` (the wait, with an injectable sample source and readiness check), `tone_miss` (pure pitch/level verdict), consts `SETTLED_SAMPLES` 3, `SETTLED_PPM` 500 (TH-9, a test condition), `PITCH_TOLERANCE_HZ` 1.0, `LEVEL_TOLERANCE_DB` 1.0, `AFTER_FAULT` 5 s, `SETTLE_DEADLINE` 25 s.
+  - Requirement 6 (diagnostic): `MockCapture` has no public `DriverDelays` accessor (only `WavSink` has one), so reading the mock's record would need a `lanmixer-audio` change; skipped as the story says. Instead the test's own `FaultingMock` (section 5, used only by this test) now wraps the capture callback and records the longest interval between consecutive callback wake-up times (`BlockInfo::timestamp_ns`) per opening (`CaptureGaps`, relaxed atomics, no allocation or lock in the callback). It is printed at the end of the test. This is the same quantity seen from the client side: a long interval is a late mock wake-up (host scheduling).
+  - Four new plain `#[test]` unit tests: `settled_window_absent_in_the_failed_ci_runs` (the four `## Evidence` timelines give no settled window at the old measuring point, through both `settled_tail` and `settle`; the ubuntu timeline plus two in-clamp samples does settle), `settled_window_needs_three_settled_samples` (clean 52.02 ms window and the ±500 ppm boundary pass; a target change, ±501 ppm, not Streaming, no render part, a new underrun/re-buffer/re-acquisition in any of the three samples, and only two samples fail), `settle_fails_at_the_deadline_with_the_samples` (a source that runs dry, as `Samples::until` does at the deadline, gives an error holding every sample line), `tone_miss_keeps_the_one_hertz_bound` (997.03, 996.01, 997.99 pass; 995.006, 998.994, 1085.2, 916.0, 995.99, 998.01, -21.5 dBFS and NaN fail).
+- `.github/workflows/ci.yml`, `.github/workflows/macos-nightly.yml`: skeleton count 7 -> 11 passed (and "seven" -> "eleven" in the comment above it).
+- Nothing under `crates/*/src`, `tests/common/mod.rs`, the gate section, `Samples` or the two-client tests. No SPEC sentence describes this test's window (grep), so no doc change.
+
+Results on A (Windows 11, 32 logical CPUs)
+- Release, `cargo test --release -p lanmixer --test skeleton -- --exact client_rate_change_keeps_the_session --test-threads=1 --nocapture`:
+  - 20/20 idle pass. Wait for the settled window (requirement 5 line, from Streaming at 44.1 kHz): min 4.0 s, median 4.5 s, max 7.0 s. Pitch 996.955-997.034 Hz. Settled target_ms 52.02-53.27, burst_ms 10.82-12.03, |delta_ppm| <= 86. Stop 21-38 ms after the third sample.
+  - 10/10 with 32 busy-loop pwsh processes (all 32 stopped afterwards, 0 left). Wait: min 4.0 s, median 5.5 s, max 10.0 s. Pitch 996.546-997.249 Hz. Settled target_ms 60.00 (70.79 once), burst_ms 20.0-47.0, |delta_ppm| <= 471. Stop 51-130 ms after the third sample (two runs 126 and 130 ms, slightly over the 100 ms aimed for; the tail ends 0.5 s before the stop, so it stays inside the observed span). No deadline failure, so no question note.
+- Requirement 6 diagnostic: idle, the longest capture interval is 10.4-11.6 ms in both phases and the burst stayed at 10.8-12.0 ms. Under load it is 18.7-32.8 ms at 48 kHz and 19.3-47.4 ms at 44.1 kHz and tracks `burst_ms` (e.g. 47.40 ms interval / burst 46.97 ms; 31.45 / 31.13; 29.50 / 30.03). So on A the burst rises are late mock wake-ups (host scheduling), not the client; no client story filed. The CI runs' own attribution will show in the next `skeleton` logs.
+- Debug `cargo test --workspace` (the `check` job command): 5/5 in a row, 0 failures.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc --workspace --no-deps` (RUSTDOCFLAGS=-D warnings): clean. Full release skeleton step command (`--include-ignored --skip drift --skip stall`), release: "test result: ok. 11 passed; 0 failed; 0 ignored" (the new grep count matches).
+
+Unmet / for the orchestrator
+- Acceptance 7 (PR CI jobs green, requirement 5 line in the `skeleton` logs) and 8 (macOS after merge) need the PR; not ticked.
