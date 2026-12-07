@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T20:12:01Z"
-updated_at: "2026-12-07T20:50:01Z"
+updated_at: "2026-12-07T20:50:23Z"
 ---
 ## Found by
 
@@ -119,3 +119,14 @@ Docs: `gate` doc names `ramp_may_end`; CONTRIBUTING says the ramp miss does not 
 CI count: the two new unit tests make the first end-to-end step 19 passed (ci.yml and macos-nightly.yml grep and comment updated). Job timeout 40 min left as is.
 
 Results on A (debug, single runs): cargo fmt --all --check ok; clippy --workspace --all-targets --locked -D warnings ok; cargo test -p lanmixer --test skeleton 18 passed, 4 ignored; cargo doc --workspace --no-deps with -D warnings ok. Acceptance 8 (CI) left unticked.
+
+## [fable] 2026-12-07 20:50 UTC · review
+Gate 2 round 1 (Fable), PR #139: CHANGES REQUIRED.
+
+CI run 47913380863 green on both OSes (first step 17 passed, render-stall step 2 passed with one RETRY naming the render-side write), but no host stall occurred, so the ramp rule and the third attempt were not exercised. `next_step`, `ramp_miss` and the `Shut` text are correct; the ramp arithmetic matches `clock.rs`; the 14 → 17 count change in ci.yml and macos-nightly.yml is correct and necessary; the 40-minute job timeout need not be raised (watchdog worst case under 30 min).
+
+1. BLOCKING: the ramp rule also ended stalled attempts. (a) In the fixture attempt, a host stall of about 28 ms between first lock and the first injected write would end it before the 2 s write was recorded, failing the render-side assert or "no host stall"; contradicts R1. (b) In any stalled attempt, a ramp miss within the 2 s after an injection would return while the driver was still blocked (what `STALL_END_MARGIN` and `stall_fits` prevent).
+2. `ramp_miss` doc: add "barring a re-buffer".
+3. `next_step`: a no-evidence miss on attempt 2 or 3 dropped the `evidence_bounds(false)` text.
+4. The wiring in `gate` was untested; suggested a pure step function tested on the failed run's samples 31 to 34.
+5. Job timeout: optional, no action.
