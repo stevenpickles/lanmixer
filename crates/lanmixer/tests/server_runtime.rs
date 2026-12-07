@@ -41,7 +41,9 @@ use lanmixer::server::burst_memory::decode_state;
 use lanmixer::server::burst_state::{BURST_STATE_FILE_NAME, LoadOutcome};
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
-use lanmixer_audio::mock::{inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays};
+use lanmixer_audio::mock::{
+    inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays, wav_sink_stop_delays,
+};
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::{IngestCounters, SlotState};
 use lanmixer_dsp::plc::StreamState;
@@ -574,12 +576,17 @@ fn a_clean_shutdown_has_a_phase_record() {
 /// holds the loss's own stop record at the path).
 #[test]
 fn a_stop_while_the_device_is_away_has_no_device_stop_detail() {
-    let (h, _) = start("away-stop", 1);
+    let (h, wav) = start("away-stop", 1);
     h.report_device_lost();
     let away = wait_for(Duration::from_millis(500), || {
         h.device_rate().is_none().then_some(())
     });
     assert!(away.is_some(), "the loss was not seen");
+    // The loss's own stop has finished (its record is at the path), so the
+    // clock read below is after its request: a detail requested at or after
+    // it can only be the stop of a reopened sink (Gate 2 finding 1).
+    let loss_stop = wait_for(Duration::from_secs(5), || wav_sink_stop_delays(&wav));
+    assert!(loss_stop.is_some(), "the loss stop left no record");
     let after_loss_ns = monotonic_ns();
     let (stopped, record) = h.shutdown_with_timings();
     stopped.expect("shutdown");

@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "shutdown", "tests
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T18:50:19Z"
-updated_at: "2026-12-07T20:36:00Z"
+updated_at: "2026-12-07T20:38:43Z"
 ---
 ## Background
 Gate 2 of 11a734 (PR #132) found four non-blocking points in the device-stop record. Gate 1 (2026-12-07) checked them against `dev` at 1b6c3ac; all three code points still stand. Point 4 (stale text in a 11a734 note) is closed by a correction note on 11a734 in the Gate 1 commit and is not part of the worker's task.
@@ -58,3 +58,12 @@ Temporary local edits (reverted, not committed):
 - R2: last_block forced to None: long_callback test fails ("the held block" expect). join and driver_exit forced to ZERO: fails at the join/driver_exit lower-bound assert.
 - R3: record written only when result.is_ok(): unit test fails ("a record despite the error").
 No SHUTDOWN_* / JOIN_LIMIT line is touched; no WAV driver thread statement is changed. Unmet: CI on Ubuntu and Windows (acceptance 6 tail) is for the human/after push.
+
+## [fable] 2026-12-07 20:38 UTC · review
+Gate 2 (Fable), PR #138 at 6af9f4b: APPROVE, no blocking findings, conditional on CI.
+
+Checked: fmt, clippy and doc clean; `finalize_error_still_leaves_the_stop_record`, the four `wav_sink_stop_record*` tests (long-callback took the asserted branch: callback 305.8 ms, join 304.8 ms), `a_clean_shutdown_has_a_phase_record` and the away test (the `None` case, device stop 100 ns) pass. R1 is exact: `was_open` is read before `device_lost()`, and `pending` exists only while the host is closed, so an open device's sink is the newest record at the path. R2's guard holds on any host (`released` read before the release store). R3 hooks are `#[cfg(test)]` only and the record is written before `result` returns. No shutdown constant, driver-thread statement, RT thread or `unsafe` touched; no SPEC change needed.
+
+Non-blocking findings:
+1. The away test could pass on the old code in a microsecond race: `fs_out = 0` is stored before `device_lost()` reads the loss stop's `requested_ns`, so a clock read in that gap would accept the loss's own record. Fixed by the orchestrator: the test waits for the loss stop's record at the path before reading the clock.
+2. `mock.rs` finalize-error test: the temp file name is unique only per process id; fine with one such test. Left as is.
