@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #112 Gate 2 nits (vacuous full run, Priming-phase stall, SPEC wording)"
-status: "ready"
-rank: 690
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["87c19f"]
+assignee: "agent"
 created_at: "2026-12-07T04:14:37Z"
-updated_at: "2026-12-07T09:37:56Z"
+updated_at: "2026-12-07T10:08:46Z"
 ---
 ## Requirements
 
