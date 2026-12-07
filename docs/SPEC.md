@@ -535,7 +535,10 @@ hardware:
   render callback and longest file write, with the time of each, and a
   test can block it once after a file write (story `8e80f2`,
   `lanmixer_audio::mock::wav_sink_delays` and `inject_wav_sink_stall`).
-  Neither changes the audio or the block timing of a run.
+  Neither changes the audio or the block timing of a run. The wait for the
+  device lock before a block fires, and the driver's own bookkeeping
+  between blocks, are not part of the record (a few microseconds on a
+  running stream; a host stall there is in no kind).
 * In unit tests, the same mock types run on the virtual clock from
   `lanmixer-audio::mock` instead of the wall clock.
 
