@@ -295,7 +295,8 @@ impl Mixer {
     /// The concealment levels (`0..=F`, gain = level / `F`) of the frames
     /// of the last slot rendered by the last [`Self::process`] sub-block:
     /// with one slot, that slot's. A test probe (TH-14, c11f29's no-gap
-    /// run).
+    /// run): `pipeline_sim` asserts the level step of every run on it and
+    /// bounds frames over zeroed history by their level (0af2c8).
     #[must_use]
     pub fn last_levels(&self) -> &[u32] {
         self.scratch.levels()
