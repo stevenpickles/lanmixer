@@ -1,11 +1,11 @@
 ---
-title: "Skeleton retry: WAV driver evidence from the render-gap bound (100 ms), not 20 ms"
-status: "ready"
-rank: 630
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
+title: "Skeleton retry: WAV driver evidence from the render-gap bound (100 ms), not 20 ms (merged into 326842)"
+status: "done"
+rank: 120
+tags: ["epic:m1-foundation", "model:sonnet"]
 blocked_by: ["e00bda"]
 created_at: "2026-12-07T03:37:03Z"
-updated_at: "2026-12-07T03:37:12Z"
+updated_at: "2026-12-07T05:32:22Z"
 ---
 ## Requirements
 
@@ -60,3 +60,6 @@ SPEC §3.6 only where they state the 20 ms for the driver. No change under
 - [ ] If it holds: `two_clients_retry_after_a_render_stall` passes 3 of 3 on A with exactly one `RETRY` line naming a WAV driver file write; `two_clients_mix_to_the_wav` and `two_clients_track_opposing_drift` pass 10 of 10 unloaded
 - [ ] If it does not hold: no code change; a clock story is filed with the runs
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; the `skeleton` CI job passes with its test counts unchanged
+
+## [fable] 2026-12-07 05:32 UTC · decision
+Gate 1 of 326842 (Fable, 2026-12-07): closed as merged into 326842 (Tests: busy-host evidence rules). Nothing was implemented under this id. The premise run (90 ms driver stall every 10 s, 5 release runs on A), `DRIVER_STALL` = 100 ms and the acceptance runs of this story are now sections C and "Measurement" and acceptance items 1, 7, 8 and 11 of 326842, where the sender bound and the gate-never-opens check at the 90 s deadline are decided together with it. Commits carry `Skald-Story: 326842`.
