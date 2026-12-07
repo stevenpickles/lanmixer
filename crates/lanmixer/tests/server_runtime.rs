@@ -980,7 +980,7 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
                     .chain([&last])
                     .filter_map(|s| Some((s.at_ns, render(s)?)))
             };
-            let before = samples().filter(|(t, _)| *t < from).last().map(|s| s.1);
+            let before = samples().rfind(|(t, _)| *t < from).map(|s| s.1);
             let after = samples().find(|(t, _)| *t >= to).map(|s| s.1);
             let error = d.wake.duration + d.callback.duration + d.output.duration;
             (before, after, error)

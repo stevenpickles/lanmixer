@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T21:01:41Z"
+updated_at: "2026-12-07T21:12:27Z"
 ---
 ## Requirements
 
@@ -86,3 +86,19 @@ Checked: scope (two test files, CONTRIBUTING, story files; nothing under `crates
 2. The final `underrun` includes the tone's end; say so in CONTRIBUTING and the `counters` doc.
 3. `(limit N ms)` truncates; print one decimal.
 4. 7fd335's Requirements state the primed target as 22 / 34-44 ms; it is unmeasured, and the fill after the gap was about 22 ms.
+
+## [opus-worker] 2026-12-07 21:12 UTC · handoff
+Gate 2 round 1 fixes (opus-worker).
+
+1. Bracket of the longest gap. `ToneCounts::bracket` holds the last render sample before the gap and the first after it (each `None` where there is none) and the mapping error; the line prints `; before the gap [target T ms, burst B ms, fill F ms, underrun U, rebuffers R, restarts S], after it [...] (mapping error E ms)`, `none` for a missing sample, `fill none` without a fill, and `; no bracket (no stop record)` for a gap without the sink's stop record. Nothing is printed without a gap. Samples come from the attempt's log plus the sample read after the tone.
+   Mapping (WAV time to the telemetry clock `at_ns`, both `monotonic_ns`): WAV window i is the driver's block i (480 frames each, from frame 0). The wall-clock driver's schedule does not accumulate lateness, so block i was due (blocks - 1 - i) x 10 ms before the last block was due, and the sink's stop record (`wav_sink_stop_delays`, `last_block.start_ns`) stamps the last block. Gap start = due(first silent window), gap end = due(first loud window after it); before = last sample with `at_ns` < start, after = first with `at_ns` >= end. Error: the estimate is late by the last block's lateness and early by the gap block's; each is at most about the driver's worst wake plus its longest callback and write (stop record's `driver`), which is the printed bound (about 1 to 3 ms idle; it includes an injected stall, e.g. 1502.9 ms for inject_1500). The 10 ms window granularity comes on top.
+2. `ToneCounts::counters` doc and CONTRIBUTING say the final counters include the underrun at the tone's end.
+3. The limit prints with one decimal (`limit 80.0 ms`).
+4. 7fd335 Requirements: the target at the gap is stated as unmeasured; run 189's after-gap fill was 22.23 ms (target_ms 34.42), so it primed to about 22 ms; 34 to 44 ms is the whole-log target. R1's tabulation list gains the bracket fields.
+
+Unit test `stalls_line_carries_the_tone_counts`: run 189 shape (no sample before, after = target 34.42/burst 10.67/fill 22.23/underrun 1), both samples with one fill `None`, a gap without a stop record, and the no-gap form.
+
+Results on A after merging origin/dev (no conflicts): fmt, clippy -D warnings, doc -D warnings pass; `cargo test --workspace --locked` passes (41 result lines, 0 failed).
+* Idle single run: `STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 1.1 ms; sender 0 >= 10ms, 0 >= 20ms, worst 2.2 ms; WAV driver worst wake 2.3 ms, worst write 0.2 ms; 0 stall events, 0 gaps, 0 breaks; longest gap 0 ms (limit 80.0 ms); target 22.5..23.0 ms, burst 4.4 ms; underrun 1, rebuffers 0, restarts 0`
+* inject_1500 (workspace run), the bracket in use: `...; longest gap 500 ms at 2180 ms (limit 80.0 ms); target 22.5..22.5 ms, burst 2.8 ms; underrun 1, rebuffers 0, restarts 1; before the gap [target 22.5 ms, burst 2.6 ms, fill 22.6 ms, underrun 0, rebuffers 0, restarts 0], after it [target 22.5 ms, burst 2.8 ms, fill 22.5 ms, underrun 0, rebuffers 0, restarts 1] (mapping error 1502.9 ms)`. The restarts change 0 to 1 across the bracket (timeline-end path).
+No loaded run this round. CI item 5 stays unticked.
