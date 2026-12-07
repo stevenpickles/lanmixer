@@ -1,11 +1,12 @@
 ---
 title: "Tone test: the STALLS line carries the longest gap, the target and the burst (evidence for be2d1b's loaded batch)"
-status: "ready"
-rank: 730
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T20:30:10Z"
+updated_at: "2026-12-07T20:45:38Z"
 ---
 ## Requirements
 
