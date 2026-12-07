@@ -1523,7 +1523,7 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(25);
 const TAIL_GAP: Duration = Duration::from_millis(500);
 /// The longest stop (from the last settled sample to the return of the
 /// server shutdown) that keeps the tail in the settled window. Measured
-/// 19 to 47 ms on CI and 21 to 130 ms on A (idle and loaded).
+/// 19 to 51 ms on CI and 21 to 130 ms on A (idle and loaded).
 const STOP_WITHIN: Duration = Duration::from_millis(400);
 const _: () = assert!(STOP_WITHIN.as_millis() < TAIL_GAP.as_millis());
 
@@ -1583,8 +1583,10 @@ fn tone_miss(f_hz: f64, level_dbfs: f64) -> Option<String> {
 
 /// Why the stop took too long for the tail to stay in the settled window,
 /// if it did: the tone ends when the client stops and the WAV ends during
-/// the server shutdown, so `delay` is an upper bound on the time from the
-/// last settled sample to the end of the WAV.
+/// the server shutdown, so `delay` bounds the time from the last settled
+/// sample to the end of the WAV (short only by the telemetry delivery
+/// latency, about a millisecond on loopback, which the 100 ms between
+/// [`STOP_WITHIN`] and [`TAIL_GAP`] absorbs).
 fn stop_miss(delay: Duration) -> Option<String> {
     (delay >= STOP_WITHIN).then(|| {
         format!(
@@ -1751,7 +1753,7 @@ fn client_rate_change_keeps_the_session() {
     let fs = f64::from(FS);
     // In the settled window, which ends just before the stop (the WAV ends
     // a few ms after it): 2^16 frames (1.37 s, the analysis length) ending
-    // 0.5 s before it.
+    // `TAIL_GAP` before it.
     let end = x
         .left
         .len()
@@ -1950,6 +1952,7 @@ fn stop_delay_keeps_the_tail_in_the_settled_window() {
     }
     for d in [
         Duration::from_millis(400),
+        Duration::from_millis(401),
         Duration::from_millis(500),
         Duration::from_secs(2),
     ] {

@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #110 Gate 2 nits (assert the stop delay, settle deadline after a00397)"
-status: "review"
-rank: 10
+status: "done"
+rank: 150
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T03:04:54Z"
-updated_at: "2026-12-07T07:37:42Z"
+updated_at: "2026-12-07T07:46:26Z"
 ---
 ## Requirements
 
@@ -39,7 +39,7 @@ Runs on A are timing runs: they must not overlap with a load batch (clock-sim, p
 - [x] `SETTLE_DEADLINE` is still 25 s and its doc comment gives the measured waits (4 to 10 s) and the margin.
 - [x] `.github/workflows/ci.yml` and `.github/workflows/macos-nightly.yml`: the first skeleton step expects one more test than before (13 from 12), and the comments say so.
 - [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass. The diff touches only `crates/lanmixer/tests/skeleton.rs`, the two workflow files and `.skald/`.
-- [ ] CI is green on the PR, with the skeleton job green on Windows and Ubuntu; the settle wait and the stop delay from both skeleton logs are recorded in a note (for the orchestrator, after the PR is open).
+- [x] CI is green on the PR, with the skeleton job green on Windows and Ubuntu; the settle wait and the stop delay from both skeleton logs are recorded in a note (for the orchestrator, after the PR is open).
 
 ## [fable] 2026-12-07 07:08 UTC · decision
 Gate 1 (Fable, 2026-12-07, against dev ddaf13b): APPROVE to start, as rewritten. One PR, Sonnet, test code only, finishable on A alone with agent-run checks. No split and no question for the human.
@@ -77,3 +77,10 @@ Acceptance 3, A idle, release, 5 runs of client_rate_change_keeps_the_session, a
 5. wait 4.0 s, stop 24.3 ms
 Waits 4.0-5.0 s (limit 12.5), stops 24-36 ms (limit 200). No load on A during the runs.
 Unmet: acceptance 7 (CI on the PR), for the orchestrator after the PR is open.
+
+## [fable] 2026-12-07 07:46 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #119: APPROVE, no blocking findings. Diff scope is skeleton.rs, the two workflows and the story. The count of 13 is right (16 tests, 3 skipped) and CI shows `13 passed ... 3 filtered out` on both jobs; the `\` continuations are intact. The reviewer's local release run: settle wait 3.998 s, stop delay 21.6 ms.
+
+Item 7, CI run 47773399059 (all 10 checks green), first skeleton step, `client_rate_change_keeps_the_session`: Ubuntu settle wait 4.9995 s, stop delay 51.04 ms; Windows settle wait 4.9986 s, stop delay 21.99 ms.
+
+Non-blocking findings, fixed by the orchestrator in this branch: (1) the STOP_WITHIN doc range widened to 19 to 51 ms on CI; (2) the unit test adds a 401 ms case, since at 400 ms the delay and the limit print the same; (3) the tail-cut comment names `TAIL_GAP` instead of "0.5 s"; (4) the `stop_miss` doc says the bound is short by the telemetry delivery latency, which the 100 ms margin absorbs.
