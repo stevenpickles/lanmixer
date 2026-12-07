@@ -11,6 +11,7 @@ use lanmixer_dsp::mixer::{MIXER_MAX_BLOCK, MixerConfig};
 use lanmixer_dsp::plc::{Cause, StreamState};
 use lanmixer_dsp::slot::GateAction;
 use lanmixer_protocol::packet::{FLAG_END_OF_STREAM, FLAG_RESET_STREAM};
+use lanmixer_testkit::no_alloc::assert_no_alloc;
 use mixer_rig::*;
 
 /// The leak checks after the bind of the next session (`bind_cb`): every
@@ -643,4 +644,210 @@ fn device_loss_mid_release_fade_is_acked_by_the_next_service_pass() {
     w.service();
     assert_eq!(w.net[i].shared.load_render_ack(), g);
     assert_eq!(w.control.status(i).unwrap().state, SlotState::Free);
+}
+
+// ------------------------------------------------ format change (fc1f21)
+
+/// A client sender of the format-change test: one epoch's format, `seq`
+/// continuous across epochs (§4.B.4), a 997 Hz tone at −20 dBFS.
+struct EpochSender {
+    fs: u32,
+    ch: u8,
+    /// Frames per datagram (one 10 ms capture block split by the
+    /// packetizer: 48 at 48 kHz, 44 or 45 at 44.1 kHz, 96 at 96 kHz).
+    sizes: Vec<u16>,
+    next_size: usize,
+    epoch: u8,
+    seq: u32,
+    fi: u32,
+    content: u64,
+    t_send: f64,
+}
+
+impl EpochSender {
+    fn samples(&self, frames: u16) -> Vec<f32> {
+        let mut out = Vec::with_capacity(usize::from(frames) * usize::from(self.ch));
+        for k in 0..u64::from(frames) {
+            let c = self.content + k;
+            let x = (std::f64::consts::TAU * 997.0 * c as f64 / f64::from(self.fs)).sin() * 0.1;
+            for _ in 0..self.ch {
+                out.push(x as f32);
+            }
+        }
+        out
+    }
+
+    /// The next datagram, encoded with `flags`: a frame datagram, or with
+    /// `marker` the EOS marker's one zero frame. Advances `seq` and the
+    /// timeline.
+    fn encode(&mut self, session: u32, flags: u8, marker: bool) -> Vec<u8> {
+        let fc = if marker {
+            1
+        } else {
+            self.sizes[self.next_size % self.sizes.len()]
+        };
+        let samples = if marker {
+            vec![0.0; usize::from(self.ch)]
+        } else {
+            self.samples(fc)
+        };
+        let header = lanmixer_protocol::packet::Header {
+            flags,
+            client_id: 0,
+            channels: self.ch,
+            session_id: session,
+            seq: self.seq,
+            frame_index: self.fi,
+            frame_count: fc,
+            stream_epoch: self.epoch,
+        };
+        let mut buf = vec![0u8; 1500];
+        let n = lanmixer_protocol::packet::encode(&header, &samples, &mut buf).expect("encode");
+        buf.truncate(n);
+        self.seq = self.seq.wrapping_add(1);
+        self.fi = self.fi.wrapping_add(u32::from(fc));
+        if !marker {
+            self.next_size += 1;
+            self.content += u64::from(fc);
+            self.t_send += f64::from(fc) / f64::from(self.fs) * 1e9;
+        }
+        buf
+    }
+
+    /// Starts epoch `epoch` at `fs` / `ch`: a new timeline at 0, `seq`
+    /// continues.
+    fn switch(&mut self, epoch: u8, fs: u32, ch: u8, sizes: &[u16], t: f64) {
+        self.epoch = epoch;
+        self.fs = fs;
+        self.ch = ch;
+        self.sizes = sizes.to_vec();
+        self.next_size = 0;
+        self.fi = 0;
+        self.content = 0;
+        self.t_send = t;
+    }
+}
+
+/// Delivers one encoded datagram to slot `i` with the ingest call inside
+/// `assert_no_alloc` (decoding included).
+fn feed(w: &mut World, i: usize, peer: std::net::Ipv4Addr, d: &[u8], now: u64) {
+    let side = &mut w.net[i];
+    assert_no_alloc(|| {
+        let (h, p) = lanmixer_protocol::packet::decode(d).expect("decode");
+        let snap = side.shared.snapshot();
+        let mut hook = side.arrival.hook(side.shared.clock());
+        let _ = side
+            .ing
+            .on_datagram(side.shared.stream(), &snap, peer, &h, p, now, &mut hook);
+        let snap = side.shared.snapshot();
+        side.ing.poll(side.shared.stream(), &snap, now);
+    });
+}
+
+/// One device callback after feeding every datagram due by its start.
+fn step(w: &mut World, i: usize, peer: std::net::Ipv4Addr, s: &mut EpochSender, session: u32) {
+    let t = w.now() as f64;
+    while s.t_send <= t {
+        let now = s.t_send as u64;
+        let d = s.encode(session, 0, false);
+        feed(w, i, peer, &d, now);
+    }
+    w.callback();
+}
+
+/// Story fc1f21: the §4.B.5 sequence with real encoded datagrams, 48 kHz
+/// stereo → 44.1 kHz stereo → 96 kHz mono, in one session, with every
+/// ingest call and every `process` inside `assert_no_alloc`.
+#[test]
+fn format_change_under_no_alloc() {
+    let mut w = World::new(1, 48_000, 2, 480);
+    let (i, generation) = w.admit(tone(997.0, 0.1, 48_000));
+    // The rig's own sender is replaced by the epoch sender (its encode
+    // allocates); the rig's callbacks then feed nothing themselves.
+    let old = w.net[i].sender.take().expect("rig sender");
+    let (session, peer) = (old.session, old.peer);
+    let mut s = EpochSender {
+        fs: 48_000,
+        ch: 2,
+        sizes: vec![48],
+        next_size: 0,
+        epoch: 0,
+        seq: 0,
+        fi: 0,
+        content: 0,
+        t_send: w.t_ns,
+    };
+    let state = |w: &World, cb: usize| w.cbs[cb].reps[i].map(|r| r.after);
+    let run = |w: &mut World, s: &mut EpochSender, ms: f64| {
+        let end = w.t_ns + ms * MS;
+        while w.t_ns < end - 1.0 {
+            step(w, i, peer, s, session);
+        }
+    };
+    run(&mut w, &mut s, 1500.0);
+    assert_eq!(state(&w, w.cbs.len() - 1), Some(StreamState::Streaming));
+
+    let changes: [(u8, u32, u8, &[u16]); 2] = [
+        (1, 44_100, 2, &[45, 44, 44, 44, 44, 44, 44, 44, 44, 44]),
+        (2, 96_000, 1, &[96]),
+    ];
+    let mut wrong_epoch = 0;
+    for (epoch, fs, ch, sizes) in changes {
+        // 1. The capture-lost ending: the last frames with END_OF_STREAM,
+        //    the EOS marker's first copy (in order).
+        let now = w.now();
+        let d = s.encode(session, FLAG_END_OF_STREAM, false);
+        feed(&mut w, i, peer, &d, now);
+        let marker = s.encode(session, FLAG_END_OF_STREAM, true);
+        feed(&mut w, i, peer, &marker, now);
+        // 2. format_update applied (control thread).
+        w.control
+            .format_update(i, generation, fs, ch, epoch)
+            .expect("format_update");
+        // Old-epoch datagrams after the switch: copies 2 and 3 of the
+        // marker arrive after the format_update was applied.
+        feed(&mut w, i, peer, &marker, now);
+        feed(&mut w, i, peer, &marker, now);
+        wrong_epoch += 2;
+        // 3. New-epoch datagrams: a new timeline at 0, seq continues.
+        let t_change = w.t_ns;
+        s.switch(epoch, fs, ch, sizes, t_change);
+        let from = w.cbs.len();
+        run(&mut w, &mut s, 1500.0);
+        // The old timeline plays out its buffer, goes Idle, and the new one
+        // primes: the first Streaming block after the first other state.
+        let left = (from..w.cbs.len())
+            .find(|&c| state(&w, c) != Some(StreamState::Streaming))
+            .unwrap_or_else(|| panic!("epoch {epoch}: the old timeline never ended"));
+        let back = (left..w.cbs.len())
+            .find(|&c| state(&w, c) == Some(StreamState::Streaming))
+            .unwrap_or_else(|| panic!("epoch {epoch}: never Streaming again"));
+        eprintln!(
+            "epoch {epoch}: {:?} at {:.1} ms",
+            state(&w, left),
+            (w.cbs[left].t_ns as f64 - t_change) / MS
+        );
+        let after_ms = (w.cbs[back].t_ns as f64 - t_change) / MS;
+        eprintln!("epoch {epoch} ({fs} Hz, {ch} ch): Streaming again after {after_ms:.1} ms");
+        assert!(after_ms <= 500.0, "epoch {epoch}: {after_ms} ms");
+        assert!(
+            (back..w.cbs.len()).all(|c| state(&w, c) == Some(StreamState::Streaming)),
+            "epoch {epoch}: stays Streaming"
+        );
+        let status = w.control.status(i).expect("status");
+        assert_eq!(
+            (status.state, status.generation),
+            (SlotState::Active, generation)
+        );
+        assert_eq!(w.net[i].ing.counters().wrong_epoch, wrong_epoch);
+    }
+    assert_eq!(w.render_faults(i), 0);
+    // The output is the tone again at the end (997 Hz from zero crossings
+    // of the last second).
+    let tail = &w.frames[w.frames.len() - 48_000..];
+    let ups: Vec<usize> = (1..tail.len())
+        .filter(|&k| tail[k - 1][0] < 0.0 && tail[k][0] >= 0.0)
+        .collect();
+    let hz = (ups.len() - 1) as f64 * 48_000.0 / (ups[ups.len() - 1] - ups[0]) as f64;
+    assert!((hz - 997.0).abs() < 1.0, "pitch {hz} Hz");
 }

@@ -756,7 +756,11 @@ Example frames (payloads):
    the server.
 3. **Session.** Start sending UDP (§4.B) to `<server control IP>:udp_port`
    from a socket bound to `bind_ip:0`. Send `ping` every
-   `heartbeat_interval_ms`.
+   `heartbeat_interval_ms`. A session without a capture (it was lost and
+   is not back yet, §6.2) sends pings only. A capture re-init that is not
+   yet announced (it completed after the `client_hello` was sent, or while
+   the capture was away) is announced by `format_update` before the first
+   datagram (§4.B.5).
 4. **Backoff.** After any failure or close, wait the backoff delay, then go
    to step 1. The delay starts at `reconnect_backoff_ms`, doubles after
    each failed attempt, is capped at **5000 ms**, and resets to the initial
@@ -898,7 +902,9 @@ starts a new timeline, whether or not it has `RESET_STREAM`, and re-arms
 the timers. A client sends `END_OF_STREAM`:
 
 1. on the last datagram before `goodbye shutdown`;
-2. on the last datagram before a `format_update`;
+2. on the last datagram before a `format_update` (a client whose capture
+   was re-initialized ends the old timeline as case 3, which also
+   satisfies this case; §4.B.5);
 3. when its capture source stops delivering frames for a reason the client
    can observe. The case ends with the *EOS marker*: a single-frame
    datagram of 0.0 samples with `END_OF_STREAM` set (see below).
@@ -936,9 +942,15 @@ each datagram to the format that applies to it.
 * The epoch is `0` from `client_hello`. Each `format_update` increments it
   by 1, wrapping 255 → 0.
 * **Sender order for a format change:**
-  1. Send the last old-epoch datagram with `END_OF_STREAM`.
+  1. Send the last old-epoch datagram with `END_OF_STREAM`. For a
+     capture re-init (§6.2) this step is the case-3 ending of §4.B.4: the
+     remaining frames with `END_OF_STREAM` on the last datagram, then the
+     EOS marker (3 copies).
   2. Send `format_update` with the new epoch and format on TCP.
-  3. Send new-epoch datagrams. The first one starts a new timeline.
+  3. Send new-epoch datagrams. The first one starts a new timeline at
+     `frame_index = 0`. `seq` continues from the old epoch's last datagram
+     + 1 (the marker's copies count once, §4.B.4); no `RESET_STREAM` is
+     needed.
 * **Receiver:** the control thread validates the `format_update` and
   publishes `(epoch, rate, channels)` to the slot as one atomic word
   (§5.3.2). The network thread compares each datagram's `stream_epoch` to
@@ -1046,8 +1058,12 @@ A term whose channel is absent from the source is omitted. For example,
 5.1 with side channels has no BL/BR terms, and 7.1 uses all of them. LFE
 is discarded. There is **no normalization**: the server's ±4.0 ingest
 clamp (§5.2) and the limiter (§5.9) cover the headroom. A client that
-cannot get a supported rate logs an error and retries the capture init
-every 5 s without connecting.
+cannot get a supported rate at startup logs an error naming
+`client.capture_device` and the format and retries the capture init every
+5 s without connecting; any other startup open error exits 1. While
+running, every failed re-init (§6.2), whatever the error, is retried 1 s
+after the first failure and then every 5 s, with the control session
+kept.
 
 ### 4.D Socket options and threads
 
@@ -2501,7 +2517,9 @@ pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
   keeps the 50 ms bound for any hint. `capture_block_frames` comes from
   the session's `client_hello` (§4.A.3). The network thread applies it
   before it processes the first datagram of the generation, and the hint
-  follows the current `fs_in`.
+  follows the current `fs_in`. `format_update` carries no block size, so
+  after a format change the hint is still the hello's
+  `capture_block_frames`, read at the new `fs_in` (story `fc1f21` D8).
 * **Window lifetime.** A new generation clears the window (and the
   period intervals, below) at its first accepted datagram. An epoch or
   `fs_in` change within the generation keeps them: the intervals are in
@@ -3432,10 +3450,28 @@ counter and gauge above under its name.
   server's channel strip (§5.8).
 * **No timer-clocked fallback** is ever added. Audio datagrams are sent
   only for captured frames.
-* Default-device change (when `capture_device = "default"`) and capture
-  format change: re-initialize the capture, then follow the §4.B.5 order
-  (`END_OF_STREAM`, `format_update`, new epoch). A re-init always sends
-  `format_update`, even when the format is unchanged.
+* **Capture re-init (story `fc1f21`).** A format or rate change in Sound
+  settings, an unplug and a keepalive failure all end in a capture fault
+  (`AUDCLNT_E_DEVICE_INVALIDATED` or another failed call). The client
+  polls for a fault at most 50 ms apart. On a fault it stops the capture
+  (logging the error at WARN with the `client.capture_device` key path)
+  and ends the sender's timeline as §4.B.4 case 3 (the remaining frames
+  with `END_OF_STREAM` on the last datagram, then the EOS marker; nothing
+  if the session sent no datagram yet). The control session stays up:
+  pings continue, no `goodbye`, no reconnect. It then re-opens the
+  capture: at once, 1 s after the first failure, then every 5 s, retrying
+  every error (a format that cannot be streamed counts as a failure); a
+  failed attempt is logged at WARN when its text differs from the
+  previous attempt's, else at most once per 60 s with the number of
+  attempts. On success it allocates a new capture ring for the new format
+  (never in the callback), rebuilds its `client_hello` for later sessions
+  and, with a live session, follows the §4.B.5 order (`END_OF_STREAM`,
+  `format_update`, new epoch). A re-init always sends `format_update`,
+  even when the format is unchanged. A re-init with no session (connecting
+  or in backoff) sends nothing; the next `client_hello` carries the new
+  format at epoch 0. A re-open with `capture_device = "default"` picks
+  the default endpoint of that moment. Following a default-endpoint change
+  that does not fault the stream is not implemented yet (story `95f520`).
 * The capture event loop pushes into the SPSC capture ring. The sender
   thread packetizes and sends (§6.5).
 * DSCP: best effort only (§4.D).
@@ -3849,6 +3885,7 @@ update.
 | `client_hello.capture_block_frames` (the hint of the burst estimate) | u32, ≥ 1 (the human ruled on 2026-12-01 that 0 is rejected with `bad_format`); the hint is capped at 50 ms in §5.6.4 | §4.A.3, §4.A.5, §5.6.4 |
 | `ping.last_rtt_us` | optional u64 | §4.A.3 |
 | macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
+| Client capture re-init schedule and log rule (story `fc1f21` D9) | fault poll ≤ 50 ms; re-open at once, 1 s after the first failure, then every 5 s, every error retried, the session kept; a failed attempt is logged when its text differs from the previous attempt's, else at most once per 60 s with the attempts since the last line (the `06af49` rule); the 1 s retry covers a re-open that races the engine's reconfiguration after `AUDCLNT_E_DEVICE_INVALIDATED` | §6.2, §4.C |
 | Re-buffer request (**PROVISIONAL**; story `c11f29` D4, replacing the predicate `aa635f` validated) | The clock requests a re-buffer only in Concealing, after the first lock, when `target_frames − setpoint_frames ≥ round(fs_in / 1000)` (the 1 ms *refill threshold*); never in Streaming, Priming, Stalled or Idle. The PLC applies it when no final segment is pending, and its handling in both states is unchanged (D12). Before `c11f29`: after the first lock, on a target rise, in Streaming if and only if `fill − burst_frames < W_low`, in Concealing on every rise. **`c11f29` (20 seeds, both drifts):** loss-free matrix 0 re-buffers and 0 re-acquires (1600 runs); burst-step exactly one re-buffer (from Concealing) in 20 of 20; "A trace" and "random holds" one re-buffer each, in the first cluster, and none after it (80 runs); "capped" at most one, in the first cluster (40 runs) | §5.5.2 |
 | Arrival DLL at a timeline start (validated by `aa635f`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `aa635f` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7). **`aa635f` (closed loop, 20 seeds):** validated. 200 ms dropout: `Shift(9600)` in 20 of 20, TH-15 recovery ≤ 0.03 s, 0 re-acquires. Implausible jump (`frame_index += fs_in`): re-initialised in 20 of 20, TH-15 recovery ≤ 2.82 s, `|δ|` ≤ 0.35 of the clamp. `RESET_STREAM` and the resume after EOS: re-phased in 40 of 40; largest overwrite step 0.658 ms (peak `δ − d` +87.5 ppm, back within ±8 ppm after 41.6 s) | §5.6.2 |
 | Post-re-phase window for TH-7 and TH-10 (**PROVISIONAL**, validated by story `aa635f`) | from the datagram that re-phases the arrival DLL until 60 s of PI updates after the first block that reads the DLL published by the overwrite; ends early only on an arrival-DLL re-initialisation, replaced by a new re-phase. TH-8, TH-9, TH-11 to TH-14 and the `reacquires`/`rebuffers`/`underrun` counts are not exempt. Derived from a deterministic model of the tracking loop (0.6 ms step: 39 s; 0.9 ms: 55 s), not from S4. Accepted for 0.1.0 by the human on 2026-12-01 (transient +84/−52 ppm for about 40 s at p99, about 106 ppm for 55 s at p99.9); a post-M1 story will hide the phase correction from the loop. `aa635f` asserts TH-7/TH-10 after the window in the ≥ 120 s pause/resume run (TH-16) and reports and stops if any seed is still outside at the window's end. **`aa635f` (40 pause/resume runs, 20 seeds per variant):** validated. The window ends at 85.1 s (`RESET_STREAM`) and 90.1 s (EOS); at its end `|δ − d|` ≤ 0.93 ppm and `|e_f|` ≤ 0.0031 ms; no TH-7 or TH-10 miss before the cut or after the window. Largest step 0.658 ms: +87.5 ppm, back within ±8 ppm after 41.6 s, `e_f` within ±0.5 ms after 7.0 s | §5.11, §7 M1, TH-16 |

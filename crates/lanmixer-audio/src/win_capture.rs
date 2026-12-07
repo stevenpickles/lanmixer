@@ -10,9 +10,10 @@
 //! # Format (Gate 1 decisions D7, D10)
 //!
 //! The loopback delivers the endpoint's mix format, which must be 32-bit
-//! float at a SPEC §4.C rate; anything else is refused with an error that
-//! states the format (the 5 s retry of §4.C is story fc1f21). One or two
-//! channels pass through; more are downmixed to stereo per SPEC §4.C
+//! float at a SPEC §4.C rate; anything else is refused with an
+//! [`AudioError::UnsupportedFormat`] that states the format (the client
+//! retries it every 5 s, SPEC §4.C; story fc1f21). One or two channels
+//! pass through; more are downmixed to stereo per SPEC §4.C
 //! (mask-driven, LFE dropped, no normalization) into a scratch buffer
 //! allocated at open.
 //!
@@ -63,8 +64,12 @@
 //!
 //! A failed call in the capture loop or in the keepalive sets the fault
 //! flag ([`AudioCapture::is_faulted`]); the capture loop ends at its own
-//! error. The owner then calls `stop`, which returns the error. Default
-//! device changes and format changes are not followed (story fc1f21).
+//! error. The owner then calls `stop`, which returns the error. A stream
+//! never follows a change by itself: the client's capture thread re-opens
+//! a faulted stream (a format change in Sound settings or an unplug ends
+//! in a fault; story fc1f21), and a re-open with `"default"` picks the
+//! default endpoint of that moment. A default-endpoint change without a
+//! fault is not followed yet (story 95f520).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

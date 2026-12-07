@@ -340,10 +340,11 @@ fn wait_open(mut pending: PendingDevice) -> Result<Box<dyn AudioPlayback>, Strin
     }
 }
 
-/// The reopen log rule (module docs, "Output device"), without a clock:
+/// The reopen log rule (module docs, "Output device"; the client's capture
+/// supervisor uses it too), without a clock:
 /// the caller passes the time.
 #[derive(Debug)]
-struct ReopenLog {
+pub(crate) struct ReopenLog {
     /// When the device was lost.
     lost_at: Instant,
     /// Failed attempts since the loss.
@@ -357,7 +358,7 @@ struct ReopenLog {
 }
 
 impl ReopenLog {
-    fn new(lost_at: Instant) -> Self {
+    pub(crate) fn new(lost_at: Instant) -> Self {
         Self {
             lost_at,
             failed: 0,
@@ -371,7 +372,7 @@ impl ReopenLog {
     /// logged line (this one included) when this one is to be logged: its
     /// message differs from the previous attempt's, or no failure was
     /// logged for [`REOPEN_LOG_INTERVAL`].
-    fn failed(&mut self, message: &str, now: Instant) -> Option<u64> {
+    pub(crate) fn failed(&mut self, message: &str, now: Instant) -> Option<u64> {
         self.failed += 1;
         self.unlogged += 1;
         let changed = self.last_message.as_deref() != Some(message);
@@ -390,7 +391,7 @@ impl ReopenLog {
 
     /// The device reopened at `now`: the failed attempts since the loss and
     /// how long the device was away.
-    fn reopened(&self, now: Instant) -> (u64, Duration) {
+    pub(crate) fn reopened(&self, now: Instant) -> (u64, Duration) {
         (self.failed, now.saturating_duration_since(self.lost_at))
     }
 }

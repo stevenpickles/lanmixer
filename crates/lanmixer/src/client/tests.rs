@@ -69,6 +69,8 @@ fn params() -> StreamParams {
         sample_rate: FS,
         channels: 2,
         packetizer: Packetizer::new(FS, 2, 1).expect("packetizer"),
+        stream_epoch: 0,
+        first_seq: 0,
     }
 }
 
@@ -518,6 +520,23 @@ fn sender_pump_does_not_allocate() {
     assert!(sink.0 > 0);
     let s = stats.snapshot();
     assert_eq!((s.gaps_skipped, s.stream_resets), (1, 1));
+
+    // Story fc1f21: a sender at a nonzero epoch and starting seq, and the
+    // capture-lost ending.
+    let mut core = SenderCore::new(
+        StreamParams {
+            stream_epoch: 7,
+            first_seq: 0xFFFF_FFF0,
+            ..params()
+        },
+        RING_FRAMES * usize::from(CH),
+        Arc::clone(&stats),
+    );
+    p.push_block(&block(0, 480));
+    assert_no_alloc(|| core.pump(&mut c, &mut sink, false));
+    p.push_block(&block(0, 480));
+    assert_no_alloc(|| core.end_capture_lost(&mut c, &mut sink));
+    assert_eq!(core.next_seq(), 0xFFFF_FFF0_u32.wrapping_add(21));
 }
 
 // ---------------------------------------------------------------------------
@@ -1291,95 +1310,6 @@ fn capture_mode_selects_the_backend_per_os() {
     );
 }
 
-/// A capture stream that faults shortly after start, like a WASAPI
-/// loopback whose device was invalidated: `is_faulted` turns true and
-/// `stop` returns the device error.
-struct FaultingCapture {
-    started: Option<Instant>,
-}
-
-impl lanmixer_audio::DeviceInfo for FaultingCapture {
-    fn name(&self) -> &str {
-        "faulting"
-    }
-    fn id(&self) -> &str {
-        "faulting"
-    }
-    fn is_default(&self) -> bool {
-        false
-    }
-}
-
-impl lanmixer_audio::AudioCapture for FaultingCapture {
-    fn format(&self) -> lanmixer_audio::StreamFormat {
-        lanmixer_audio::StreamFormat {
-            sample_rate: FS,
-            channels: CH,
-        }
-    }
-    fn period_frames(&self) -> u32 {
-        480
-    }
-    fn start(
-        &mut self,
-        callback: lanmixer_audio::CaptureCallback,
-    ) -> Result<(), lanmixer_audio::AudioError> {
-        drop(callback);
-        self.started = Some(Instant::now());
-        Ok(())
-    }
-    fn stop(&mut self) -> Result<(), lanmixer_audio::AudioError> {
-        if self.is_faulted() {
-            Err(lanmixer_audio::AudioError::Os {
-                call: "IAudioCaptureClient::GetNextPacketSize",
-                code: 0x8889_0004_u32 as i32,
-                message: "AUDCLNT_E_DEVICE_INVALIDATED".to_owned(),
-            })
-        } else {
-            Ok(())
-        }
-    }
-    fn is_faulted(&self) -> bool {
-        self.started
-            .is_some_and(|t| t.elapsed() > Duration::from_millis(200))
-    }
-}
-
-#[test]
-fn a_capture_fault_stops_the_client_with_exit_1_naming_the_device_key() {
-    let stop = AtomicBool::new(false);
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let params = ClientParams {
-        bind_ip: Ipv4Addr::LOCALHOST,
-        server: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
-        name: "fault".to_owned(),
-        packet_duration_ms: 1,
-        reconnect_backoff_ms: 100,
-        dscp_ef: false,
-        client_uuid: None,
-    };
-    let mut err = Vec::new();
-    let t = Instant::now();
-    let code = super::run_client(
-        params,
-        Box::new(FaultingCapture { started: None }),
-        &stop,
-        &mut err,
-    );
-    let err = String::from_utf8(err).unwrap();
-    assert_eq!(code, 1, "{err}");
-    assert!(
-        err.starts_with("error: client.capture_device: capture failed: "),
-        "{err}"
-    );
-    assert!(err.contains("AUDCLNT_E_DEVICE_INVALIDATED"), "{err}");
-    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
-}
-
 /// Story 1655a2 R3: the sender's priority outcome reaches the stats in
 /// every session, not only the first.
 #[test]
@@ -1430,4 +1360,805 @@ fn sender_priority_is_reported() {
     assert_eq!(client.stats().sessions, 2);
     drop(conn);
     client.stop().expect("stop");
+}
+
+// ---------------------------------------------------------------------------
+// Capture re-init and format_update (story fc1f21)
+// ---------------------------------------------------------------------------
+
+use std::collections::VecDeque;
+use std::sync::atomic::AtomicUsize;
+
+use lanmixer_audio::{AudioCapture, AudioError, CaptureCallback, DeviceInfo};
+use lanmixer_protocol::control::FormatUpdate;
+
+use super::supervisor::{CaptureOpener, RetryTiming};
+
+/// One step of a [`Script`]: what the next opener call returns.
+#[derive(Clone, Copy)]
+enum Step {
+    /// A capture at this rate, channel count and block size.
+    Open(u32, u16, u32),
+    /// `AudioError::UnsupportedFormat`.
+    Unsupported,
+    /// `AudioError::DeviceNotFound`.
+    NotFound,
+    /// `AudioError::Os` (a device that is not back yet).
+    OsError,
+    /// A capture whose `start` fails.
+    StartFails,
+}
+
+/// A scripted opener: the steps in order (the last one repeats), the time
+/// of every call, and a fault counter: capture `i` (the i-th one opened,
+/// from 0) is faulted once `faults > i`.
+struct Script {
+    steps: Mutex<VecDeque<Step>>,
+    calls: Mutex<Vec<Instant>>,
+    opened: AtomicUsize,
+    faults: Arc<AtomicUsize>,
+}
+
+impl Script {
+    fn new(steps: &[Step]) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.iter().copied().collect()),
+            calls: Mutex::new(Vec::new()),
+            opened: AtomicUsize::new(0),
+            faults: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    fn opener(self: &Arc<Self>) -> CaptureOpener {
+        let me = Arc::clone(self);
+        Arc::new(move || me.open())
+    }
+
+    fn open(&self) -> Result<Box<dyn AudioCapture>, AudioError> {
+        self.calls.lock().expect("lock").push(Instant::now());
+        let step = {
+            let mut steps = self.steps.lock().expect("lock");
+            if steps.len() > 1 {
+                steps.pop_front().expect("step")
+            } else {
+                *steps.front().expect("a step")
+            }
+        };
+        let (rate, ch, block, fail_start) = match step {
+            Step::Open(r, c, b) => (r, c, b, false),
+            Step::StartFails => (FS, CH, 480, true),
+            Step::Unsupported => {
+                return Err(AudioError::UnsupportedFormat(
+                    "mix format: 16-bit PCM, 48000 Hz, 2 channels".to_owned(),
+                ));
+            }
+            Step::NotFound => {
+                return Err(AudioError::DeviceNotFound(
+                    "no render endpoint matches \"Nope\"".to_owned(),
+                ));
+            }
+            Step::OsError => {
+                return Err(AudioError::Os {
+                    call: "IMMDevice::Activate",
+                    code: 0x8889_0004_u32 as i32,
+                    message: "AUDCLNT_E_DEVICE_INVALIDATED".to_owned(),
+                });
+            }
+        };
+        let inner = MockCapture::new(
+            &MockCaptureParams {
+                sample_rate: rate,
+                channels: ch,
+                block_frames: block,
+                ..MockCaptureParams::default()
+            },
+            &Pacing::WallClock,
+        )?;
+        let index = self.opened.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(ScriptCapture {
+            inner,
+            index,
+            faults: Arc::clone(&self.faults),
+            fail_start,
+        }))
+    }
+
+    /// Faults the current capture.
+    fn fault(&self) -> Instant {
+        self.faults.fetch_add(1, Ordering::Relaxed);
+        Instant::now()
+    }
+
+    fn calls(&self) -> Vec<Instant> {
+        self.calls.lock().expect("lock").clone()
+    }
+}
+
+/// A wall-clock mock capture that faults on its [`Script`]'s command, like
+/// a WASAPI loopback whose device was invalidated.
+struct ScriptCapture {
+    inner: MockCapture,
+    index: usize,
+    faults: Arc<AtomicUsize>,
+    fail_start: bool,
+}
+
+impl DeviceInfo for ScriptCapture {
+    fn name(&self) -> &str {
+        "script"
+    }
+    fn id(&self) -> &str {
+        "script"
+    }
+    fn is_default(&self) -> bool {
+        false
+    }
+}
+
+impl AudioCapture for ScriptCapture {
+    fn format(&self) -> lanmixer_audio::StreamFormat {
+        self.inner.format()
+    }
+    fn period_frames(&self) -> u32 {
+        self.inner.period_frames()
+    }
+    fn start(&mut self, callback: CaptureCallback) -> Result<(), AudioError> {
+        if self.fail_start {
+            drop(callback);
+            return Err(AudioError::Os {
+                call: "IAudioClient::Start",
+                code: 0x8889_0004_u32 as i32,
+                message: "AUDCLNT_E_DEVICE_INVALIDATED".to_owned(),
+            });
+        }
+        self.inner.start(callback)
+    }
+    fn stop(&mut self) -> Result<(), AudioError> {
+        self.inner.stop()?;
+        if self.is_faulted() {
+            return Err(AudioError::Os {
+                call: "IAudioCaptureClient::GetNextPacketSize",
+                code: 0x8889_0004_u32 as i32,
+                message: "AUDCLNT_E_DEVICE_INVALIDATED".to_owned(),
+            });
+        }
+        Ok(())
+    }
+    fn is_faulted(&self) -> bool {
+        self.faults.load(Ordering::Relaxed) > self.index
+    }
+}
+
+/// A fast schedule for tests that do not measure it: poll 10 ms, retries
+/// after 100 ms and 300 ms.
+const FAST: RetryTiming = RetryTiming {
+    poll: Duration::from_millis(10),
+    first_retry: Duration::from_millis(100),
+    retry: Duration::from_millis(300),
+};
+
+fn client_params(server: &FakeServer, backoff_ms: u32) -> ClientParams {
+    ClientParams {
+        bind_ip: LOCAL,
+        server: server.addr(),
+        name: "win-c".to_owned(),
+        packet_duration_ms: 1,
+        reconnect_backoff_ms: backoff_ms,
+        dscp_ef: false,
+        client_uuid: None,
+    }
+}
+
+fn start_supervised(server: &FakeServer, script: &Arc<Script>, timing: RetryTiming) -> Client {
+    Client::start_supervised_with(
+        client_params(server, 100),
+        script.opener(),
+        timing,
+        super::sender::SAFETY_PARK,
+    )
+    .expect("client start")
+}
+
+impl FakeConn {
+    /// Answers pings for `dur`; returns the pings and every other message
+    /// in order, with the UDP datagram count when it was read.
+    fn serve_collect(
+        &mut self,
+        dur: Duration,
+        server: &FakeServer,
+    ) -> (Vec<Ping>, Vec<(ControlMessage, usize)>) {
+        let t0 = Instant::now();
+        let (mut pings, mut other) = (Vec::new(), Vec::new());
+        while t0.elapsed() < dur {
+            match self.recv(Duration::from_millis(10)) {
+                Got::Msg(ControlMessage::Ping(p)) => {
+                    self.send(&ControlMessage::Pong(Pong {
+                        seq: p.seq,
+                        client_monotonic_us: p.client_monotonic_us,
+                    }));
+                    pings.push(p);
+                }
+                Got::Msg(m) => other.push((m, server.udp_count())),
+                Got::Timeout => {}
+                closed @ (Got::Eof | Got::Err(_)) => {
+                    panic!("fake server: connection ended: {closed:?}");
+                }
+            }
+        }
+        (pings, other)
+    }
+}
+
+/// Waits until `f` holds (polling every 5 ms) or panics after `limit`.
+fn wait_until(limit: Duration, what: &str, mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < limit, "{what}: not within {limit:?}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn decoded(server: &FakeServer) -> Vec<(Header, Vec<u8>)> {
+    server
+        .udp_datagrams()
+        .into_iter()
+        .map(|d| (decode(&d).expect("valid").0, d))
+        .collect()
+}
+
+/// Checks the capture-lost ending at the end of `old` (one epoch's
+/// datagrams, in order): seq and frame_index contiguous throughout (the
+/// marker's 3 copies share one seq), the last 3 are byte-identical
+/// one-frame zero markers with `END_OF_STREAM`, and every datagram before
+/// them has no flag except, if frames remained in the ring, the one right
+/// before the marker, which carries `END_OF_STREAM`. Returns the marker's
+/// seq.
+fn assert_capture_lost_ending(old: &[(Header, Vec<u8>)]) -> u32 {
+    assert!(old.len() > 13, "{} old-epoch datagrams", old.len());
+    let (body, markers) = old.split_at(old.len() - 3);
+    assert!(
+        markers.iter().all(|(_, d)| *d == markers[0].1),
+        "3 byte-identical marker copies"
+    );
+    let (m, payload) = decode(&markers[0].1).expect("marker");
+    assert_eq!((m.flags, m.frame_count), (FLAG_END_OF_STREAM, 1));
+    assert!(payload_samples(payload).all(|s| s == 0.0));
+    let hs: Vec<Header> = body.iter().map(|(h, _)| *h).collect();
+    assert_contiguous(&hs, hs[0].seq, hs[0].frame_index);
+    let last = hs.last().expect("frames before the marker");
+    assert_eq!(m.seq, last.seq.wrapping_add(1), "marker seq");
+    assert_eq!(
+        m.frame_index,
+        last.frame_index.wrapping_add(u32::from(last.frame_count)),
+        "the marker continues the timeline"
+    );
+    let (eos_on_last, rest) = (last.flags, &hs[..hs.len() - 1]);
+    assert!(eos_on_last == 0 || eos_on_last == FLAG_END_OF_STREAM);
+    assert!(rest.iter().all(|h| h.flags == 0), "no other flag");
+    eprintln!(
+        "capture-lost ending: {} datagrams, frames with END_OF_STREAM before the marker: {}",
+        old.len(),
+        eos_on_last == FLAG_END_OF_STREAM
+    );
+    m.seq
+}
+
+/// A fault while streaming: the timeline ends with the capture-lost
+/// ending, the session stays up (pings, no goodbye) while the capture
+/// cannot be re-opened.
+#[test]
+fn capture_fault_ends_the_timeline_and_keeps_the_session() {
+    let server = FakeServer::new();
+    let script = Script::new(&[Step::Open(FS, CH, 480), Step::OsError]);
+    let client = start_supervised(&server, &script, FAST);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let (_, other) = conn.serve_collect(Duration::from_millis(400), &server);
+    assert!(other.is_empty(), "{other:?}");
+    script.fault();
+    // 1.2 s: 6 heartbeat intervals after the fault.
+    let (pings, other) = conn.serve_collect(Duration::from_millis(1200), &server);
+    assert!(other.is_empty(), "no goodbye, no format_update: {other:?}");
+    assert!(pings.len() >= 5, "pings keep arriving: {}", pings.len());
+    let all = decoded(&server);
+    assert!(all.iter().all(|(h, _)| h.stream_epoch == 0));
+    assert_capture_lost_ending(&all);
+    let s = client.stats();
+    eprintln!("{s:?}");
+    assert_eq!(s.sessions, 1);
+    assert_eq!((s.capture_faults, s.capture_reopens), (1, 0));
+    assert!(s.capture_open_failures >= 2, "{s:?}");
+    assert_eq!(s.format_updates, 0);
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    assert_eq!(
+        expect_goodbye(server_side.join().expect("server side")).reason,
+        GoodbyeReason::Shutdown
+    );
+    // No datagram after the marker: the stop sent no second ending.
+    assert_eq!(decoded(&server).len(), all.len());
+}
+
+/// Runs a re-init from 48 kHz stereo to `to` and checks the §4.B.5 order;
+/// returns the new-epoch datagrams and the client's counters.
+fn reinit_to(
+    to: Step,
+) -> (
+    FormatUpdate,
+    Vec<(Header, Vec<u8>)>,
+    ClientStatsSnapshotAlias,
+) {
+    let server = FakeServer::new();
+    let script = Script::new(&[Step::Open(FS, CH, 480), to]);
+    let client = start_supervised(&server, &script, FAST);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let hello = conn.hello();
+    assert_eq!((hello.sample_rate, hello.channels), (FS, 2));
+    conn.welcome(server.udp_port(), 200);
+    let (_, other) = conn.serve_collect(Duration::from_millis(400), &server);
+    assert!(other.is_empty(), "{other:?}");
+    script.fault();
+    let (_, other) = conn.serve_collect(Duration::from_millis(800), &server);
+    let updates: Vec<&FormatUpdate> = other
+        .iter()
+        .map(|(m, _)| match m {
+            ControlMessage::FormatUpdate(f) => f,
+            m => panic!("unexpected {m:?}"),
+        })
+        .collect();
+    assert_eq!(updates.len(), 1, "exactly one format_update");
+    let update = updates[0].clone();
+    assert_eq!(update.session_id, server.session_id);
+    assert_eq!(update.stream_epoch, 1);
+    let all = decoded(&server);
+    let first_new = all
+        .iter()
+        .position(|(h, _)| h.stream_epoch == 1)
+        .expect("new-epoch datagrams");
+    let (old, new) = all.split_at(first_new);
+    assert!(old.iter().all(|(h, _)| h.stream_epoch == 0));
+    assert!(
+        new.iter().all(|(h, _)| h.stream_epoch == 1),
+        "no old-epoch datagram after the first new-epoch one"
+    );
+    let marker_seq = assert_capture_lost_ending(old);
+    let hs: Vec<Header> = new.iter().map(|(h, _)| *h).collect();
+    assert_eq!(hs[0].frame_index, 0, "a new timeline at 0");
+    assert_contiguous(&hs, marker_seq.wrapping_add(1), 0);
+    assert!(hs.iter().all(|h| h.flags == 0 && h.client_id == 3));
+    assert!(new.len() > 100, "{} new-epoch datagrams", new.len());
+    let s = client.stats();
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    let _ = server_side.join();
+    assert_eq!(s.sessions, 1);
+    (update, new.to_vec(), s)
+}
+
+type ClientStatsSnapshotAlias = super::ClientStatsSnapshot;
+
+#[test]
+fn reinit_sends_format_update_then_new_epoch_datagrams() {
+    let (update, new, s) = reinit_to(Step::Open(44_100, 2, 441));
+    assert_eq!((update.sample_rate, update.channels), (44_100, 2));
+    assert!(new.iter().all(|(h, _)| h.channels == 2));
+    // 44.1 kHz at 1 ms: 441-frame blocks split 41 + 10 x 40.
+    assert!(new.iter().all(|(h, _)| (40..=44).contains(&h.frame_count)));
+    eprintln!("{s:?}");
+    assert_eq!(
+        (
+            s.capture_faults,
+            s.capture_reopens,
+            s.capture_open_failures,
+            s.format_updates
+        ),
+        (1, 1, 0, 1)
+    );
+}
+
+#[test]
+fn reinit_with_the_same_format_still_sends_format_update() {
+    let (update, new, s) = reinit_to(Step::Open(FS, CH, 480));
+    assert_eq!((update.sample_rate, update.channels), (FS, 2));
+    assert!(
+        new.iter()
+            .all(|(h, _)| h.channels == 2 && h.frame_count == 48)
+    );
+    assert_eq!((s.capture_reopens, s.format_updates), (1, 1));
+}
+
+#[test]
+fn reinit_to_mono_changes_channels() {
+    let (update, new, s) = reinit_to(Step::Open(FS, 1, 480));
+    assert_eq!((update.sample_rate, update.channels), (FS, 1));
+    for (h, d) in &new {
+        assert_eq!(h.channels, 1);
+        assert_eq!(d.len(), 24 + usize::from(h.frame_count) * 4, "mono payload");
+    }
+    assert_eq!((s.capture_reopens, s.format_updates), (1, 1));
+}
+
+/// 256 re-inits on the sender core: the epoch wraps to 0 and seq stays
+/// continuous across every epoch (sans I/O).
+#[test]
+fn epoch_wraps_255_to_0() {
+    let (mut p, mut c, stats) = ring();
+    let mut sink = VecSink::default();
+    let mut epoch = 0u8;
+    let mut seq = 0u32;
+    for k in 0..=256u32 {
+        let mut core = SenderCore::new(
+            StreamParams {
+                stream_epoch: epoch,
+                first_seq: seq,
+                ..params()
+            },
+            RING_FRAMES * usize::from(CH),
+            Arc::clone(&stats),
+        );
+        let from = sink.datagrams.len();
+        p.push_block(&block(0, 96));
+        core.pump(&mut c, &mut sink, false);
+        core.end_capture_lost(&mut c, &mut sink);
+        let hs = headers(&VecSink {
+            datagrams: sink.datagrams[from..].to_vec(),
+        });
+        // 2 frame datagrams + the marker's 3 copies.
+        assert_eq!(hs.len(), 5, "epoch {epoch}");
+        assert!(hs.iter().all(|h| h.stream_epoch == epoch));
+        assert_eq!(hs[0].frame_index, 0);
+        assert_eq!(hs[0].seq, seq, "seq continues across epochs");
+        assert_eq!(hs[2].seq, hs[4].seq, "marker copies share a seq");
+        seq = core.next_seq();
+        assert_eq!(seq, hs[0].seq.wrapping_add(3));
+        if k < 256 {
+            epoch = epoch.wrapping_add(1);
+        }
+    }
+    assert_eq!(epoch, 0, "256 re-inits end at epoch 0");
+    assert_eq!(seq, 257 * 3);
+}
+
+#[test]
+fn reinit_while_disconnected_changes_the_next_hello() {
+    let server = FakeServer::new();
+    let script = Script::new(&[Step::Open(FS, CH, 480), Step::Open(44_100, 1, 441)]);
+    let client = Client::start_supervised_with(
+        client_params(&server, 1500),
+        script.opener(),
+        FAST,
+        super::sender::SAFETY_PARK,
+    )
+    .expect("client start");
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let _ = conn.serve_collect(Duration::from_millis(300), &server);
+    conn.goodbye(GoodbyeReason::Replaced);
+    drop(conn);
+    // The client waits 1.5 s before reconnecting; re-init meanwhile.
+    thread::sleep(Duration::from_millis(100));
+    script.fault();
+    wait_until(Duration::from_secs(1), "re-init", || {
+        client.stats().capture_reopens == 1
+    });
+    let before = server.udp_count();
+    let mut conn = server.accept(Duration::from_secs(3)).expect("reconnect");
+    let hello = conn.hello();
+    assert_eq!(
+        (
+            hello.sample_rate,
+            hello.channels,
+            hello.capture_block_frames
+        ),
+        (44_100, 1, 441)
+    );
+    conn.welcome(server.udp_port(), 200);
+    let (_, other) = conn.serve_collect(Duration::from_millis(500), &server);
+    assert!(other.is_empty(), "no format_update: {other:?}");
+    let new: Vec<Header> = decoded(&server)[before..].iter().map(|(h, _)| *h).collect();
+    assert!(new.len() > 100, "{}", new.len());
+    assert!(new.iter().all(|h| h.stream_epoch == 0 && h.channels == 1));
+    assert_contiguous(&new, 0, 0);
+    let s = client.stats();
+    assert_eq!((s.sessions, s.capture_reopens, s.format_updates), (2, 1, 0));
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    let _ = server_side.join();
+}
+
+#[test]
+fn reinit_before_the_welcome_is_announced_after_it() {
+    let server = FakeServer::new();
+    let script = Script::new(&[Step::Open(FS, CH, 480), Step::Open(44_100, 2, 441)]);
+    let client = start_supervised(&server, &script, FAST);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let hello = conn.hello();
+    assert_eq!(hello.sample_rate, FS);
+    script.fault();
+    wait_until(Duration::from_secs(1), "re-init", || {
+        client.stats().capture_reopens == 1
+    });
+    // Nothing while waiting for the welcome (§4.A.5).
+    assert!(matches!(
+        conn.recv(Duration::from_millis(200)),
+        Got::Timeout
+    ));
+    assert_eq!(server.udp_count(), 0);
+    conn.welcome(server.udp_port(), 200);
+    match conn.msg(Duration::from_secs(2)) {
+        ControlMessage::FormatUpdate(f) => {
+            assert_eq!(
+                (f.session_id, f.stream_epoch, f.sample_rate, f.channels),
+                (server.session_id, 1, 44_100, 2)
+            );
+        }
+        m => panic!("expected format_update first, got {m:?}"),
+    }
+    let (_, other) = conn.serve_collect(Duration::from_millis(500), &server);
+    assert!(other.is_empty(), "{other:?}");
+    let hs: Vec<Header> = decoded(&server).iter().map(|(h, _)| *h).collect();
+    assert!(hs.len() > 100);
+    assert!(hs.iter().all(|h| h.stream_epoch == 1));
+    assert_contiguous(&hs, 0, 0);
+    let s = client.stats();
+    assert_eq!((s.sessions, s.format_updates), (1, 1));
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    let _ = server_side.join();
+}
+
+/// The real schedule: attempts at once, 1 s after the first failure, then
+/// every 5 s. Three failures, so the 4th call (11 s) opens.
+#[test]
+fn failed_reopens_follow_the_retry_schedule() {
+    let server = FakeServer::new();
+    let script = Script::new(&[
+        Step::Open(FS, CH, 480),
+        Step::OsError,
+        Step::OsError,
+        Step::OsError,
+        Step::Open(FS, CH, 480),
+    ]);
+    let client = start_supervised(&server, &script, RetryTiming::default());
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 500);
+    let _ = conn.serve_collect(Duration::from_millis(300), &server);
+    let t_fault = script.fault();
+    let srv = &server;
+    let (pings, other) = thread::scope(|sc| {
+        sc.spawn(move || conn.serve_collect(Duration::from_millis(11_800), srv))
+            .join()
+            .expect("server side")
+    });
+    let calls = script.calls();
+    let offsets: Vec<f64> = calls[1..]
+        .iter()
+        .map(|c| c.saturating_duration_since(t_fault).as_secs_f64())
+        .collect();
+    eprintln!("re-init attempts at {offsets:?} s after the fault");
+    assert_eq!(offsets.len(), 4, "{offsets:?}");
+    for (got, want) in offsets.iter().zip([0.0, 1.0, 6.0, 11.0]) {
+        assert!((got - want).abs() <= 0.3, "{offsets:?}");
+    }
+    assert!(
+        pings.len() >= 22,
+        "the session stayed up: {} pings",
+        pings.len()
+    );
+    assert_eq!(other.len(), 1, "{other:?}");
+    assert!(matches!(
+        &other[0].0,
+        ControlMessage::FormatUpdate(f) if f.stream_epoch == 1
+    ));
+    assert!(decoded(&server).iter().any(|(h, _)| h.stream_epoch == 1));
+    let s = client.stats();
+    assert_eq!(
+        (
+            s.sessions,
+            s.capture_faults,
+            s.capture_open_failures,
+            s.capture_reopens,
+            s.format_updates
+        ),
+        (1, 1, 3, 1, 1)
+    );
+    drop(client);
+}
+
+/// Runs [`super::run_client`] on a helper thread.
+fn run_client_thread(
+    params: ClientParams,
+    opener: CaptureOpener,
+    stop: Arc<AtomicBool>,
+    timing: RetryTiming,
+) -> thread::JoinHandle<(u8, String)> {
+    thread::spawn(move || {
+        let mut err = Vec::new();
+        let code = super::run_client(
+            params,
+            &opener,
+            super::supervisor::CAPTURE_KEY,
+            &stop,
+            &mut err,
+            timing,
+        );
+        (code, String::from_utf8(err).expect("utf-8"))
+    })
+}
+
+#[test]
+fn unsupported_format_at_startup_retries_without_connecting() {
+    let server = FakeServer::new();
+    let script = Script::new(&[
+        Step::Unsupported,
+        Step::Unsupported,
+        Step::Open(FS, CH, 480),
+    ]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let timing = RetryTiming {
+        retry: Duration::from_millis(400),
+        ..FAST
+    };
+    let role = run_client_thread(
+        client_params(&server, 100),
+        script.opener(),
+        Arc::clone(&stop),
+        timing,
+    );
+    let mut conn = server.accept(Duration::from_secs(5)).expect("connect");
+    let connected = Instant::now();
+    let calls = script.calls();
+    assert_eq!(calls.len(), 3, "no connect before the third call");
+    assert!(calls[2] <= connected);
+    let gaps: Vec<f64> = calls
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_secs_f64())
+        .collect();
+    eprintln!("startup attempts {gaps:?} s apart");
+    assert!(gaps.iter().all(|g| (0.38..0.7).contains(g)), "{gaps:?}");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let _ = conn.serve_collect(Duration::from_millis(300), &server);
+    assert!(server.udp_count() > 100);
+    stop.store(true, Ordering::Release);
+    let end = conn.serve_pings(Duration::from_secs(3)).1;
+    assert_eq!(expect_goodbye(end).reason, GoodbyeReason::Shutdown);
+    drop(conn);
+    assert_eq!(role.join().expect("role"), (0, String::new()));
+
+    // A stop request during the 5 s wait returns 0 within 1 s.
+    let script = Script::new(&[Step::Unsupported]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let role = run_client_thread(
+        client_params(&server, 100),
+        script.opener(),
+        Arc::clone(&stop),
+        RetryTiming::default(),
+    );
+    thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    stop.store(true, Ordering::Release);
+    let (code, err) = role.join().expect("role");
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(script.calls().len(), 1);
+    assert!(server.accept(Duration::from_millis(100)).is_none());
+}
+
+#[test]
+fn other_open_errors_at_startup_exit_1_naming_the_device_key() {
+    let server = FakeServer::new();
+    let script = Script::new(&[Step::NotFound]);
+    let role = run_client_thread(
+        client_params(&server, 100),
+        script.opener(),
+        Arc::new(AtomicBool::new(false)),
+        FAST,
+    );
+    let (code, err) = role.join().expect("role");
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.starts_with("error: client.capture_device: no render endpoint"),
+        "{err}"
+    );
+    assert_eq!(script.calls().len(), 1, "not retried");
+    assert!(server.accept(Duration::from_millis(100)).is_none());
+}
+
+#[test]
+fn start_failure_names_the_device_key() {
+    let server = FakeServer::new();
+    let script = Script::new(&[Step::StartFails]);
+    let role = run_client_thread(
+        client_params(&server, 100),
+        script.opener(),
+        Arc::new(AtomicBool::new(false)),
+        FAST,
+    );
+    let (code, err) = role.join().expect("role");
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.starts_with("error: client.capture_device: capture failed to start: "),
+        "{err}"
+    );
+    assert!(err.contains("IAudioClient::Start"), "{err}");
+    assert!(server.accept(Duration::from_millis(100)).is_none());
+}
+
+/// A start failure during a re-init is a failed attempt, retried.
+#[test]
+fn start_failure_during_a_reinit_is_retried() {
+    let server = FakeServer::new();
+    let script = Script::new(&[
+        Step::Open(FS, CH, 480),
+        Step::StartFails,
+        Step::Open(FS, 1, 480),
+    ]);
+    let client = start_supervised(&server, &script, FAST);
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let _ = conn.serve_collect(Duration::from_millis(200), &server);
+    script.fault();
+    let (_, other) = conn.serve_collect(Duration::from_millis(600), &server);
+    assert!(
+        matches!(
+            &other[..],
+            [(ControlMessage::FormatUpdate(f), _)] if f.channels == 1 && f.stream_epoch == 1
+        ),
+        "{other:?}"
+    );
+    let s = client.stats();
+    assert_eq!((s.capture_open_failures, s.capture_reopens), (1, 1));
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    let _ = server_side.join();
+}
+
+/// The capture-lost ending on the sender thread with frames left in the
+/// ring (deterministic: the sender is never woken by the capture, its
+/// safety park is 60 s). In the localhost tests above the sender has
+/// usually drained the ring before the fault is seen, so they get the
+/// marker alone.
+#[test]
+fn capture_lost_sends_the_remaining_frames_with_eos_then_the_marker() {
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<Vec<u8>>>>);
+    impl DatagramSink for Shared {
+        fn send(&mut self, d: &[u8]) -> io::Result<()> {
+            self.0.lock().expect("lock").push(d.to_vec());
+            Ok(())
+        }
+    }
+    let (mut p, c, stats) = ring();
+    let sink = Shared::default();
+    let sender = super::sender::spawn_sender(
+        StreamParams {
+            stream_epoch: 4,
+            first_seq: 100,
+            ..params()
+        },
+        c,
+        Box::new(sink.clone()),
+        Arc::clone(&stats),
+        Duration::from_secs(60),
+    )
+    .expect("spawn");
+    // Let the sender discard (nothing) and park.
+    thread::sleep(Duration::from_millis(50));
+    p.push_block(&block(0, 480));
+    let (_, next_seq) = sender.finish(super::sender::SenderMode::CaptureLost);
+    let datagrams = sink.0.lock().expect("lock").clone();
+    assert_eq!(datagrams.len(), 13);
+    let hs: Vec<Header> = datagrams.iter().map(|d| decode(d).expect("ok").0).collect();
+    assert!(hs.iter().all(|h| h.stream_epoch == 4));
+    assert_contiguous(&hs[..11], 100, 0);
+    assert!(hs[..9].iter().all(|h| h.flags == 0));
+    assert_eq!(hs[9].flags, FLAG_END_OF_STREAM, "EOS on the last frames");
+    assert_eq!((hs[10].frame_count, hs[10].flags), (1, FLAG_END_OF_STREAM));
+    assert!(datagrams[10..].iter().all(|d| *d == datagrams[10]));
+    assert_eq!(next_seq, 111);
 }
