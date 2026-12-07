@@ -1,11 +1,12 @@
 ---
 title: "Clock: render DLL loses the device timeline after a render stall (fill far from the setpoint for minutes)"
-status: "ready"
-rank: 560
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: ["8e80f2"]
+assignee: "claude"
 created_at: "2026-12-06T20:23:36Z"
-updated_at: "2026-12-07T01:45:34Z"
+updated_at: "2026-12-07T01:48:32Z"
 ---
 ## Requirements
 
