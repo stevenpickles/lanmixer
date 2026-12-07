@@ -1,11 +1,12 @@
 ---
 title: "Build-provenance attestation for release artifacts"
-status: "ready"
-rank: 690
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-07T09:39:54Z"
+updated_at: "2026-12-07T09:41:17Z"
 ---
 ## Requirements
 
