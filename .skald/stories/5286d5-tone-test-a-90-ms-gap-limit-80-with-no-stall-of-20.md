@@ -1,12 +1,12 @@
 ---
 title: "Tone test: the STALLS line carries the longest gap, the target and the burst (evidence for be2d1b's loaded batch)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T18:52:06Z"
-updated_at: "2026-12-07T20:55:50Z"
+updated_at: "2026-12-07T20:57:21Z"
 ---
 ## Requirements
 
@@ -22,7 +22,7 @@ R4. **Docs.** `CONTRIBUTING.md`: the new fields where the `STALLS` line is descr
 ## Acceptance
 
 - [x] `stalls_line_carries_the_tone_counts` (or a new unit test beside it) asserts the new fields from fixed values, including the no-gap form
-- [ ] One idle run and one run under 32 busy loops of `raw_socket_session_writes_the_tone_to_the_wav` (single test, not a batch): the two `STALLS tone` lines pasted in the handoff, with the fields filled
+- [x] One idle run and one run under 32 busy loops of `raw_socket_session_writes_the_tone_to_the_wav` (single test, not a batch): the two `STALLS tone` lines pasted in the handoff, with the fields filled
 - [x] The two injected-stall tests still print their `STALLS inject_300` and `STALLS inject_1500` lines with the fields
 - [x] `git diff dev -- crates/*/src` is empty; `tone_gap_limit` and the constants named in R3 are byte-identical
 - [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
@@ -54,3 +54,25 @@ Gate 1 (Fable): APPROVE after rescope. Decisions:
 4. Split. This story is the line only (test code, one PR, no load batch). The limit's new priming term is the follow-up story 7fd335, blocked by be2d1b and by this one, with its own Gate 1 on the distribution. `tone_gap_limit` is not loosened here.
 5. Blockers: be2d1b is blocked by this story. Lane changed from `a-load` to `srt-record` (shared with 3148b6).
 6. Rejected: setting the new limit now from the one failing run. Any constant that makes 90 ms pass would be fitted to one point.
+
+## [opus-worker] 2026-12-07 20:57 UTC · handoff
+Handoff (opus-worker).
+
+Files changed:
+* `crates/lanmixer/tests/common/mod.rs`: `ToneCounts` gains `longest` (length, start after the first loud window, ms), `limit`, `target` (min and max `target_ms`, max `burst_ms` over the attempt's telemetry log; `None` without a render part) and `counters` (final `underrun`, `rebuffers`, `restarts`); `ToneCounts::gap_text` formats them; `stalls_line` appends it after the counts.
+* `crates/lanmixer/tests/server_runtime.rs`: `tone_session` computes the start of the longest gap and the target/burst range, computes `limit` before the line (same `tone_gap_limit(worst, pause)` call, moved up), fills the new fields; the gap assertion's message ends with `gap_text()`. `stalls_line_carries_the_tone_counts` asserts the full form and the no-gap / no-render-sample form from fixed values.
+* `CONTRIBUTING.md`: the `STALLS` line and its fields described in the `server_runtime` paragraph (no passage described it before). `docs/SPEC.md` unchanged (no passage lists the line's fields).
+
+No-gap form: `longest gap 0 ms (limit 80 ms)` (no "at"). The final counters include the tone's end (underrun 1 on an idle run).
+
+Results on A (debug):
+* Idle single run of `raw_socket_session_writes_the_tone_to_the_wav`:
+  `STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 1.0 ms; sender 0 >= 10ms, 0 >= 20ms, worst 1.0 ms; WAV driver worst wake 1.4 ms, worst write 1.2 ms; 0 stall events, 0 gaps, 0 breaks; longest gap 0 ms (limit 80 ms); target 22.5..22.5 ms, burst 3.0 ms; underrun 1, rebuffers 0, restarts 0`
+* Loaded single run, 32 busy loops (a reviewer's ordinary tests may also have been running), passed in 41.9 s:
+  `STALLS tone: monitor 698 >= 10ms, 1 >= 20ms, worst 22.3 ms; sender 664 >= 10ms, 0 >= 20ms, worst 18.4 ms; WAV driver worst wake 20.1 ms, worst write 14.4 ms; 1 stall events, 11 gaps, 11 breaks; longest gap 10 ms at 130 ms (limit 80 ms); target 44.1..44.1 ms, burst 20.4 ms; underrun 12, rebuffers 0, restarts 0`
+  (gaps [10 x 11]). All 32 loops stopped afterwards.
+* Injected-stall tests (workspace run):
+  `STALLS inject_300: ...; 0 stall events, 0 gaps, 0 breaks; longest gap 0 ms (limit 80 ms); target 22.5..22.5 ms, burst 2.7 ms; underrun 1, rebuffers 0, restarts 0`
+  `STALLS inject_1500: ...; 0 stall events, 1 gaps, 1 breaks; longest gap 500 ms at 2190 ms (limit 80 ms); target 22.0..22.0 ms, burst 2.7 ms; underrun 1, rebuffers 0, restarts 1`
+* `git diff origin/dev -- 'crates/*/src'` empty; `tone_gap_limit`, `STALL`, `SENDER_STALL`, `DRIVER_STALL`, `BREAKING_STALL`, the gap count and the retry rule untouched.
+* fmt --check, clippy --all-targets -D warnings, doc -D warnings, `cargo test --workspace --locked` all pass on A (origin/dev merged). CI not run yet (item 5 left unticked).
