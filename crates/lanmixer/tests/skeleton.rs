@@ -12,6 +12,15 @@
 //! own sleeps and file writes ([`host_stall`]). With neither showing a
 //! stall, every limit is the unloaded one. A host that starves the server's
 //! own threads without these records showing it fails the test.
+//!
+//! What counts as a stall (story 326842): for the shutdown allowance, a
+//! monitor overshoot of [`common::STALL`] (20 ms) or more, capped at
+//! [`common::SHUTDOWN_ALLOWANCE_CAP`]; for the retry, a monitor overshoot of
+//! [`common::STALL`] or a WAV driver sleep overrun or file write of
+//! [`common::DRIVER_STALL`] (100 ms, the render gap) or more. Shorter
+//! overshoots are the per-sleep delay of a loaded host: each attempt prints
+//! them in one uncaptured `STALLS` line ([`common::stalls_line`]), and they
+//! feed no limit.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -44,8 +53,8 @@ use lanmixer_testkit::analysis::{thd_n_db_excluding, to_f64, tone_frequency_hz, 
 mod common;
 use common::parts::{SampleSource, fresh_session, until_parts};
 use common::{
-    FS, SetOnDrop, ShutdownWatch, WIN, check_shutdown, driver_text, host_stall, levels,
-    monitor_stalls, read_wav, rms, scratch_in, stop_server, wait_for,
+    FS, SetOnDrop, ShutdownWatch, WIN, check_shutdown, driver_text, evidence_bounds, host_stall,
+    levels, monitor_stalls, print_stalls, read_wav, rms, scratch_in, stop_server, wait_for,
 };
 
 // --------------------------------------------------------------- watchdog
@@ -596,14 +605,17 @@ fn gate(
 /// rendered at `start + n / fs`; the test asserts that this anchor is good
 /// to 0.25 s, inside the 0.5 s that the gate covers beyond both window ends.
 ///
-/// If the gate is missed, the test fails, except that a host stall of
-/// [`common::STALL`] during the attempt ([`host_stall`]: a 2 ms monitor
-/// sleep, or the server's WAV driver thread in one of its own sleeps or file
-/// writes, never in the server's render callback) allows one more attempt on
-/// a fresh server with fresh clients. No other check is retried, every check
-/// that does not need the window runs on a missed gate too, and a second
-/// miss fails. Each attempt prints the WAV driver's delay record, so a miss
-/// shows which part of the render thread's time was long (story 8e80f2).
+/// If the gate is missed, the test fails, except that a host stall during
+/// the attempt ([`host_stall`]: a 2 ms monitor sleep overrunning by
+/// [`common::STALL`] (20 ms) or more, or the server's WAV driver thread
+/// overrunning one of its own sleeps or spending one file write of
+/// [`common::DRIVER_STALL`] (100 ms, the render gap) or more, never its
+/// render callback) allows one more attempt on a fresh server with fresh
+/// clients. No other check is retried, every check that does not need the
+/// window runs on a missed gate too, and a second miss fails. Each attempt
+/// prints the WAV driver's delay record, so a miss shows which part of the
+/// render thread's time was long (story 8e80f2), and writes one uncaptured
+/// `STALLS` line ([`common::stalls_line`]).
 #[test]
 #[ignore = "timing-sensitive; run in release (CI job skeleton)"]
 fn two_clients_mix_to_the_wav() {
@@ -670,8 +682,8 @@ const ONE_STALL: Stalls = Stalls {
 /// Which host stalls allow the retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Evidence {
-    /// The 2 ms monitor, or the WAV driver's own sleeps and file writes
-    /// ([`host_stall`]).
+    /// The 2 ms monitor ([`common::STALL`]), or the WAV driver's own sleeps
+    /// and file writes ([`common::DRIVER_STALL`]; [`host_stall`]).
     Any,
     /// The 2 ms monitor only: the injected stall fills the driver record.
     Monitor,
@@ -685,8 +697,8 @@ enum Evidence {
 /// render gap, SPEC §5.6.2).
 ///
 /// It is retried only if the 2 ms monitor saw a host stall of
-/// [`common::STALL`] (the driver record does not count: the injection fills
-/// it), and the retry is stalled the same way.
+/// [`common::STALL`] or more (the driver record does not count: the
+/// injection fills it), and the retry is stalled the same way.
 #[test]
 #[ignore = "timing-sensitive; run in release (CI job skeleton)"]
 fn two_clients_recover_after_a_render_stall() {
@@ -704,7 +716,8 @@ fn two_clients_recover_after_a_render_stall() {
 /// from [`STALL_AFTER`] after both slots stream, while one still fits before
 /// the gate deadline (the attempt then ends as a miss at once):
 /// no settled run of clean pairs exists, so the attempt misses the gate, is
-/// abandoned with a `RETRY` line that names the render-side stall, and the
+/// abandoned with a `RETRY` line that names the render-side stall (a file
+/// write of [`INJECTED_STALL`], above [`common::DRIVER_STALL`]), and the
 /// fresh, unstalled attempt passes. This covers the retry path end to end
 /// (story 8e80f2); a single stall is recovered from
 /// ([`two_clients_recover_after_a_render_stall`]).
@@ -752,9 +765,9 @@ fn two_clients_track_opposing_drift() {
 
 /// The body of the two-client tests: one attempt in scratch directory
 /// `dirs[0]` (with the WAV driver stalled as `stalls.0` says, if given),
-/// and the retry, if a host stall of the `kind` allows it, in
-/// `dirs[1]` (stalled as `stalls.1` says). Returns the reason of the retry,
-/// if there was one.
+/// and the retry, if a host stall of the `kind` allows it (each kind with
+/// its own bound, [`host_stall`]), in `dirs[1]` (stalled as `stalls.1`
+/// says). Returns the reason of the retry, if there was one.
 fn two_clients(
     name: &'static str,
     dirs: [&str; 2],
@@ -766,9 +779,9 @@ fn two_clients(
     let miss = mix(dirs[0], drift, stalls.0, kind).err()?;
     let Some(evidence) = miss.evidence else {
         panic!(
-            "gate missed after {:?}, with no host stall of {:?} or more: {}",
+            "gate missed after {:?}, with no host stall ({}): {}",
             miss.took,
-            common::STALL,
+            evidence_bounds(false),
             miss.record
         );
     };
@@ -818,17 +831,20 @@ struct Miss {
 /// One attempt with every check (the WAV driver stalled as `stall` says, if
 /// given); a [`Miss`] if the gate was missed and every other check passed,
 /// with the host stall of the `evidence` kind that allows a retry, if any.
+/// Writes one uncaptured `STALLS` line ([`common::stalls_line`]).
 fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -> Result<(), Miss> {
     let wav = scratch_in("skeleton", name).join("out.wav");
     let done = AtomicBool::new(false);
-    let (m, worst) = std::thread::scope(|s| {
+    let (m, monitor) = std::thread::scope(|s| {
         let monitor = s.spawn(|| monitor_stalls(&done));
         // Set on a panic too, so the scope ends.
         let end = SetOnDrop(&done);
         let m = run_mix(&wav, drift, stall);
         drop(end);
-        (m, monitor.join().unwrap().0)
+        (m, monitor.join().unwrap())
     });
+    print_stalls(name, &monitor, None, m.driver);
+    let worst = monitor.worst;
     let record = format!(
         "{}; worst monitor overshoot {worst:?}",
         driver_text(m.driver, m.start_ns)
@@ -1316,13 +1332,16 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
     // The 1 s bound allows for the stalls seen during the call only.
     let watch = ShutdownWatch::start();
     let t = Instant::now();
-    let (stopped, took) = (h.shutdown(), t.elapsed());
+    let (stopped, returned) = (h.shutdown(), Instant::now());
     // The re-bind: the statement after the shutdown, no sleep, no retry.
     let second = Server::start(&again);
+    // The monitor runs on through the second start; only the overshoots
+    // whose sleep began before `shutdown` returned count (story 326842).
     let during = watch.stop();
+    let took = returned - t;
     let h = second.expect("the same ports bind again at once");
     stopped.expect("clean shutdown");
-    check_shutdown(took, &during);
+    check_shutdown(took, returned, &during);
 
     // Counted from the return of `shutdown`, just before the second start.
     let since_start = || t.elapsed() - took;
@@ -2098,9 +2117,6 @@ fn binaries_reach_a_streaming_summary() {
 
 // ------------------------------------------------- 6. the retry's evidence
 
-/// The retry rule's evidence (story 8e80f2): a long WAV driver sleep or
-/// file write, or a long monitor sleep, allows the retry; a long render
-/// callback, which is the server's own code, never does.
 /// A stall that would still block the WAV driver within
 /// [`STALL_END_MARGIN`] of the gate deadline is not injected (a00397 Gate 2:
 /// a stall at 119 s outlived the stop of the clients).
@@ -2115,6 +2131,11 @@ fn stalls_end_before_the_gate_deadline() {
     assert!(!stall_fits(GATE_DEADLINE, len));
 }
 
+/// The retry rule's evidence (stories 8e80f2 and 326842): a WAV driver
+/// sleep overrun or file write of [`common::DRIVER_STALL`] (100 ms, the
+/// render gap) or more, or a monitor overshoot of [`common::STALL`] (20 ms)
+/// or more, allows the retry; a long render callback, which is the server's
+/// own code, never does.
 #[test]
 fn host_stall_evidence_is_never_the_render_callback() {
     use lanmixer_audio::mock::WorstDelay;
@@ -2143,12 +2164,28 @@ fn host_stall_evidence_is_never_the_render_callback() {
         Some("render-side stall: a WAV driver file write took 2000.0 ms ending 17.0 s in")
     );
     let wake = DriverDelays {
-        wake: ms(20, 9),
+        wake: ms(100, 9),
         ..short
     };
     assert_eq!(
         host_stall(Duration::ZERO, Some(wake), 0).as_deref(),
-        Some("render-side stall: a WAV driver sleep overran by 20.0 ms ending 9.0 s in")
+        Some("render-side stall: a WAV driver sleep overran by 100.0 ms ending 9.0 s in")
+    );
+    // Just under the render gap: neither a write nor a wake overshoot.
+    assert_eq!(common::DRIVER_STALL, Duration::from_millis(100));
+    let under = DriverDelays {
+        wake: ms(99, 9),
+        output: ms(99, 17),
+        ..short
+    };
+    assert_eq!(host_stall(Duration::ZERO, Some(under), 0), None);
+    let write = DriverDelays {
+        output: ms(100, 17),
+        ..short
+    };
+    assert_eq!(
+        host_stall(Duration::ZERO, Some(write), 0).as_deref(),
+        Some("render-side stall: a WAV driver file write took 100.0 ms ending 17.0 s in")
     );
     assert_eq!(
         host_stall(Duration::from_millis(20), None, 0).as_deref(),
