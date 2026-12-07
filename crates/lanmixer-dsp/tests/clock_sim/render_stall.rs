@@ -25,7 +25,7 @@
 //! not held back by the backlog), not from the first interval of half a
 //! period.
 
-use lanmixer_dsp::clock::{ACQ_CLAMP, TRK_CLAMP};
+use lanmixer_dsp::clock::{ACQ_CLAMP, RENDER_GAP_NS, TRK_CLAMP};
 use lanmixer_dsp::plc::StreamState;
 use lanmixer_dsp::ringbuf::SLOT_RING_FRAMES;
 
@@ -261,7 +261,9 @@ fn ns(s: f64) -> u64 {
 /// Where the stall shows in a run's blocks.
 #[derive(Debug, Clone, Copy)]
 pub struct Marks {
-    /// The first block after the stall (the render gap).
+    /// The first block after the stall (the render gap): the first block at
+    /// or after the stall's start that follows its predecessor by
+    /// `RENDER_GAP` or more.
     pub gap: usize,
     /// The end of the catch-up: the first block after `gap` that follows
     /// its predecessor by half a render period or more (SPEC §5.6.2); for
@@ -275,7 +277,12 @@ pub struct Marks {
 
 pub fn marks(tr: &Trace, irregular: bool) -> Option<Marks> {
     let at = ns(STALL_AT_S);
-    let gap = tr.blocks.iter().position(|b| b.t_ns >= at)?;
+    // The gap block follows its predecessor by `RENDER_GAP` or more: with
+    // the sim's exponential wake jitter the block due just before the stall
+    // can itself wake at or after `at` (7e8817).
+    let gap = (1..tr.blocks.len()).find(|&i| {
+        tr.blocks[i].t_ns >= at && tr.blocks[i].t_ns - tr.blocks[i - 1].t_ns >= RENDER_GAP_NS
+    })?;
     let half = ns(tr.cfg.tb_s() / 2.0);
     let catch_up_end = if irregular {
         let end = usize::try_from(*tr.catch_up_ends.first()?).ok()?;

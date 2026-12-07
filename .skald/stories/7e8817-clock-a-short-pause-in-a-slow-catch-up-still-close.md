@@ -1,12 +1,12 @@
 ---
 title: "Clock: a second pause before the first is won back closes the post-catch-up window on a late point"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T08:34:00Z"
-updated_at: "2026-12-07T18:59:57Z"
+updated_at: "2026-12-07T20:11:01Z"
 ---
 ## Requirements
 
@@ -82,14 +82,14 @@ Machine A only, agent-run; no human step and no machine C. Unit work (`cargo tes
 
 ## Acceptance
 
-- [ ] Before the fix (the base, numbers in the handoff): the four close-second-pause rows fail with `Ŷ − Y` 1 s after the true end of about −1108, −1107, −1176 and −400 ms; the new alignment rows of R2 are measured and reported (fail or pass)
-- [ ] After the fix: `second_pause_keeps_the_device_line` asserts and passes the four rows and the eight alignment rows of R2: a point again within 0.25 s after the true end and none before it, `|Ŷ − Y|` ≤ 0.25 ms from that block to the end of the run, no loop step before the phase is set
-- [ ] `mixed_bursts_leave_the_catch_up` passes: every row of R2 (40 rows) has a point again within 0.6 s of the gap block; the handoff has the per-row times on the base and on the branch, and explains every row that is slower than on the base by more than its burst pattern's length plus 0.1 s
-- [ ] Bursts of 4 callbacks at 128, 480 and 960 frames still never restart the open window; every existing test of `clock/tests.rs` passes with no bound or expected value edited, and the printed tables of `burst_callbacks_leave_the_catch_up`, `irregular_catch_up_keeps_the_device_line`, `pause_on_period_costs_at_most_a_window` and the previously asserted rows of `second_pause_keeps_the_device_line` are identical to the base
-- [ ] `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`: `full_render_stall_irregular` passes all bounds for 12 cases × 20 seeds; its log differs from the base only by the two new cases; every other `clock_sim` table (full and default sets) and the `pipeline_sim` release-set log are identical to the base (diff in the handoff)
-- [ ] The three-pause residual rows are printed, and SPEC §5.6.2 states the residual limit with their numbers
-- [ ] The new state is cleared at a render gap, re-phase, re-initialisation and window close; `Dll::shift` moves the stored point, with a unit assertion; `offer_catch_up` stays O(1) with no allocation, lock or blocking, and the no-alloc tests pass
-- [ ] SPEC §5.6.2 (*Pause*, the replaced *Limit*), §7 M1 item 5 and the B.1 "Render gap" row are updated and agree with the constants in `clock.rs`; the overlong §5.6.2 line is rewrapped; the comment on the two 480 at 1000 µs controls is corrected (or the rows replaced)
+- [x] Before the fix (the base, numbers in the handoff): the four close-second-pause rows fail with `Ŷ − Y` 1 s after the true end of about −1108, −1107, −1176 and −400 ms; the new alignment rows of R2 are measured and reported (fail or pass)
+- [x] After the fix: `second_pause_keeps_the_device_line` asserts and passes the four rows and the eight alignment rows of R2: a point again within 0.25 s after the true end and none before it, `|Ŷ − Y|` ≤ 0.25 ms from that block to the end of the run, no loop step before the phase is set
+- [x] `mixed_bursts_leave_the_catch_up` passes: every row of R2 (40 rows) has a point again within 0.6 s of the gap block; the handoff has the per-row times on the base and on the branch, and explains every row that is slower than on the base by more than its burst pattern's length plus 0.1 s
+- [x] Bursts of 4 callbacks at 128, 480 and 960 frames still never restart the open window; every existing test of `clock/tests.rs` passes with no bound or expected value edited, and the printed tables of `burst_callbacks_leave_the_catch_up`, `irregular_catch_up_keeps_the_device_line`, `pause_on_period_costs_at_most_a_window` and the previously asserted rows of `second_pause_keeps_the_device_line` are identical to the base
+- [x] `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`: `full_render_stall_irregular` passes all bounds for 12 cases × 20 seeds; its log differs from the base only by the two new cases; every other `clock_sim` table (full and default sets) and the `pipeline_sim` release-set log are identical to the base (diff in the handoff)
+- [x] The three-pause residual rows are printed, and SPEC §5.6.2 states the residual limit with their numbers
+- [x] The new state is cleared at a render gap, re-phase, re-initialisation and window close; `Dll::shift` moves the stored point, with a unit assertion; `offer_catch_up` stays O(1) with no allocation, lock or blocking, and the no-alloc tests pass
+- [x] SPEC §5.6.2 (*Pause*, the replaced *Limit*), §7 M1 item 5 and the B.1 "Render gap" row are updated and agree with the constants in `clock.rs`; the overlong §5.6.2 line is rewrapped; the comment on the two 480 at 1000 µs controls is corrected (or the rows replaced)
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green with the new cases in the clock-sim logs
 
 ## [agent] 2026-12-07 09:26 UTC
@@ -126,3 +126,56 @@ Changed the credit's predecessor test (D5). The Gate 1 form (credit only if the 
 Taken form: the credit needs the predecessor to be `CATCH_UP_PAUSE_CREDIT_SPACINGS·S` = 0.05·S or more off, either way in `X − r·t`, the best point at the last re-base the gain test allowed (`catch_up_pause_best`), instead of half a period behind the current best point. Why: before the first pause is won back the predecessor is behind that point, just after it the best point has moved ahead of it; a uniform burst ends on it within its jitter. The only failing position left is the block where the backlog of the first pause is won back exactly (the predecessor ties that point: the same points as a uniform burst with no jitter, so no test on the points so far can tell them apart); it is now a printed residual row and part of the SPEC limit. Cost: uniform bursts whose start jitter exceeds 0.05·S (the 3 ms rows of `mixed_bursts_leave_the_catch_up`, and [32] at 64 frames with 300 µs) use the credit once and are up to one pattern later (+0.02 to +0.09 s); the burst table of `burst_callbacks_leave_the_catch_up` (12 µs jitter) is identical to the base. `CATCH_UP_PAUSE_CREDIT` stays 1. This adds a second `pub const` (`CATCH_UP_PAUSE_CREDIT_SPACINGS`, provisional), beside `CATCH_UP_PAUSE_CREDIT`; the requirement allowed one. New committed test `second_pause_fails_only_where_the_first_is_won_back` asserts at most one failing position per row of the sweep.
 
 Nit of PR #123 round 3: confirmed by refusing every second pause: "two 480, 1000 us, 70 ms after 50 and 53" and "... 60" still pass (draining restarts carry them), the other three "two" rows fail. Kept, with a comment that says so.
+
+## [opus-worker] 2026-12-07 20:10 UTC · handoff
+Handoff (opus-worker). Branch feature/7e8817/catch-up-pause; origin/dev (27a1268) merged in. Not pushed.
+
+**Code** (`clock.rs`): the pause re-base on credit. A pause point that the gain test refuses re-bases once (`CATCH_UP_PAUSE_CREDIT` = 1) if its predecessor is `CATCH_UP_PAUSE_CREDIT_SPACINGS·S` = 0.05·S or more off `catch_up_pause_best`, in either direction. Both constants are provisional and `pub`. This changes the predecessor test from the Gate 1 form; the decision note gives the sweep and the reasons. New state: `catch_up_prev` and `catch_up_credit_used`. Both are cleared at a render gap, a re-phase, a re-initialisation, a device open and the window close, and `shift` moves `catch_up_prev`. O(1), no allocation. Doc comments are updated.
+
+**Harness fix** (`clock_sim/render_stall.rs` `marks`): the gap block is now the first block at or after 30 s that follows its predecessor by `RENDER_GAP` or more. Before, it was the first block at or after 30 s. With the sim's exponential wake jitter, the block due just before the stall can wake at or after 30 s. That happened in seeds 5 and 12 of the new 128-frame case, which then failed (a) with "point again −2.365 s" while the DLL itself was fine (Ŷ−Y at +1 s: −0.006 and −0.003 ms). The existing cases are unaffected: their logs are identical.
+
+**Tests** (`clock/tests.rs`):
+- The generator takes three pauses. Existing rows are unchanged.
+- `second_pause_keeps_the_device_line` asserts the 4 close rows and 8 alignment rows. R2 lists seven alignment rows; the eighth is 480 at 8000 µs, 70 ms after 100 and 120, the unit form of the slow sim case. It also prints 2 three-pause and 2 exact-won-back residual rows.
+- New tests:
+  - `mixed_bursts_leave_the_catch_up` (40 rows, bound 0.6 s)
+  - `second_pause_fails_only_where_the_first_is_won_back` (a sweep of 6 rows; at most 1 failing position each)
+  - `pause_credit_state_is_cleared`
+- `shift_moves_the_catch_up_reference` now also asserts that the stored predecessor moves.
+- The comment on the two 480 at 1000 µs controls is corrected. They pass even when every second pause is refused, as Gate 2 round 3 of PR #123 said.
+
+**Unit results** (`RenderDll` alone, Ŷ−Y 1 s after the true end):
+
+| Rows | Base | Branch |
+|---|---|---|
+| 4 close rows | −1107.6, −1107.4, −1175.9, −400.4 ms | point again +0.043 to +0.110 s, max \|Ŷ−Y\| ≤ 0.025 ms, Ŷ−Y ≤ 0.009 ms |
+| 8 alignment rows | all fail, −406 to −1116 ms | all pass, +0.043 to +0.110 s, max \|Ŷ−Y\| ≤ 0.036 ms |
+| Three-pause residual | | −1116 ms (128) and −404 ms (480) |
+| Exact won-back residual (221, 161) | | −1115 and −406 ms |
+
+Mixed and uniform bursts, point again after the gap block (s), base → branch, start jitter 0 / 0.3 / 3 ms:
+- [5,8]@480 0.310/0.310/0.312 → unchanged; [6,9]@480 0.300/0.300/0.299 → unchanged
+- [8,12]@128 0.107/0.107/0.109 → unchanged
+- [7,16,9]@128 0.128/0.128/0.127 → 0.171/0.171/0.257 (+0.043/+0.043/+0.130)
+- [4,8]@256 0.192/0.192/0.192 → 0.192/0.192/0.257 (+0.065)
+- [8,1,1,1]@128 0.056 ×3 → unchanged; [6,1,1]@480 0.220/0.220/0.220 → 0.220/0.220/0.302 (+0.081)
+- [9,2]@256 0.176/0.176/0.235 → unchanged
+- [8]@128 0.064/0.064/0.065 → 0.064/0.064/0.084; [16]@128 0.085/0.085/0.086 → 0.085/0.085/0.129
+- [6]@480 0.180/0.180/0.181 → 0.180/0.180/0.242; [9]@480 0.270/0.270/0.271 → 0.270/0.270/0.359
+- [5]@960 (jitter 0 only) 0.200 → unchanged; [32]@64 0.085/0.085/0.086 → 0.085/0.128/0.129
+
+Every slower row is slower by at most its burst pattern (2.67 ms × 32 = 85 ms for [7,16,9]@128; 20 to 90 ms for the others) plus 0.1 s. The cause is the credit, used once when a short burst, or a burst started late by jitter above 0.05·S, ends off the best point: one more re-base and window. The tables of `burst_callbacks`, `irregular_catch_up`, `pause_on_period` and the previously asserted second-pause rows are identical to the base.
+
+**Runs on A** (logs in the scratchpad, `wt/7e8817-logs/`):
+- **Full `clock_sim` set:** `full_render_stall_irregular` passes 12 cases × 20 seeds (240 runs).
+  - New case, 128 at 300 µs with pauses after 200 and 210: point again 0.040 to 0.045 s, max \|Ŷ−Y\| 0.0065 ms, max \|e_f\| from 5 s on 0.030 ms.
+  - New case, 480 at 8000 µs with pauses after 100 and 120: 0.080 to 0.110 s, 0.0112 ms, 0.079 ms.
+  - The full-set log differs from the base only by the two new cases (diff with whitespace normalised: additions only; the summary columns get wider).
+- **Default `clock_sim` set and `pipeline_sim` release set:** identical to the base.
+- **`cargo test --workspace`:** green. It ran before the `marks` fix, which touches only `clock_sim`, and `clock_sim` was rerun after it.
+- **Checks:** fmt, clippy -D warnings and doc -D warnings pass.
+
+**Not met / open:**
+- Acceptance item 9: CI has not run (nothing pushed).
+- `CATCH_UP_PAUSE_CREDIT_SPACINGS` is a second new `pub const`; the story allowed one.
+- Residual limit, in SPEC §5.6.2: a third pause before the gain, and a second pause on the exact won-back block.
