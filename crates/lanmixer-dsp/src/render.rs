@@ -420,7 +420,10 @@ impl GapList {
                 };
                 self.len += 1;
             }
-            None => self.dropped = self.dropped.saturating_add(1),
+            None => {
+                // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
+                self.dropped = self.dropped.wrapping_add(1);
+            }
         }
     }
 
@@ -876,7 +879,8 @@ impl SlotRenderer {
             underrun: self.underrun,
             rebuffers: self.rebuffers,
             reacquires: self.clock.reacquires(),
-            pending_overflow: self.plc.dropped_events().saturating_add(self.gaps.dropped),
+            // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
+            pending_overflow: self.plc.dropped_events().wrapping_add(self.gaps.dropped),
             render_faults: self.render_faults,
             state: Some(self.plc.state()),
             fill_ms: self.clock.fill_ms(),
@@ -1393,7 +1397,8 @@ impl SlotRenderer {
     /// A render fault: silent block, count, `(R, φ)` to the plan's end
     /// position, ASRC reset before the next render.
     fn fault(&mut self, plan: &BlockPlan, r: u64, phi: f64, n: usize, w: u64) {
-        self.render_faults = self.render_faults.saturating_add(1);
+        // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
+        self.render_faults = self.render_faults.wrapping_add(1);
         if n > 0 {
             let end = phi + plan.rho * n as f64;
             let whole = end.floor();
@@ -1411,7 +1416,8 @@ impl SlotRenderer {
     fn oversized(&mut self, out: &mut [Frame], scratch: &mut RenderScratch) {
         out.fill([0.0; 2]);
         scratch.levels.fill(0);
-        self.render_faults = self.render_faults.saturating_add(1);
+        // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
+        self.render_faults = self.render_faults.wrapping_add(1);
         self.last_level = 0;
         self.gaps.clear_latches();
         self.fault_pending = true;
@@ -1633,6 +1639,68 @@ mod tests {
             self.y += 480;
             rep
         }
+    }
+
+    #[test]
+    fn render_faults_wrap_at_u64_max() {
+        let mut h = Hand::new();
+        assert!(h.ep.push(IngestEvent::Reset {
+            at: 0,
+            generation: 1,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        for _ in 0..20 {
+            h.block(480);
+        }
+        // Site 1: an ASRC fault, as in the forced-seek test.
+        assert_no_alloc(|| h.ren.on_device_open(48_000));
+        h.ren.asrc_dirty = false;
+        let ahead = h.ren.r + 1_000_000;
+        h.ren.asrc.seek(ahead, 0.0).unwrap();
+        h.ren.render_faults = u64::MAX;
+        let rep = h.block(480);
+        assert!(rep.fault);
+        assert_eq!(h.ren.telemetry().render_faults, 0);
+        // Site 2: a block longer than `max_block`.
+        h.ren.render_faults = u64::MAX;
+        let mut big = vec![[0.0; 2]; 481];
+        let ctx = BlockCtx {
+            t_ns: h.y * 1_000_000 / 48,
+            y: h.y,
+            render: &h.dll,
+            kernels: &h.kernels,
+        };
+        let rep = h
+            .ren
+            .render(&ctx, &h.stream, &h.shared, &|| 1, &mut h.scratch, &mut big);
+        assert!(rep.fault);
+        assert_eq!(h.ren.telemetry().render_faults, 0);
+    }
+
+    #[test]
+    fn gap_list_dropped_wraps_at_u64_max() {
+        let mut list = GapList::new();
+        for i in 0..GAP_CAPACITY as u64 {
+            list.push(100 + i * 10, 2);
+        }
+        list.dropped = u64::MAX;
+        list.push(10_000, 2);
+        assert_eq!(list.dropped, 0);
+    }
+
+    #[test]
+    fn pending_overflow_sum_wraps() {
+        let mut h = Hand::new();
+        for i in 0..=SLOT_EVENT_CAPACITY as u64 {
+            h.ren
+                .plc
+                .push_event(IngestEvent::EndOfStream { at: 1_000_000 + i });
+        }
+        assert_eq!(h.ren.plc.dropped_events(), 1);
+        h.ren.gaps.dropped = u64::MAX;
+        assert_eq!(h.ren.telemetry().pending_overflow, 0);
     }
 
     #[test]
