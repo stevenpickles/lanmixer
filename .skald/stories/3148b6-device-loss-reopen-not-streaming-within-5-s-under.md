@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T19:52:52Z"
-updated_at: "2026-12-07T20:31:25Z"
+updated_at: "2026-12-07T20:42:25Z"
 ---
 ## Requirements
 
@@ -26,12 +26,12 @@ R4. **Docs.** `CONTRIBUTING.md`: the `REOPEN` line beside the `SHUTDOWN SLOW` an
 
 ## Acceptance
 
-- [ ] `cargo test --locked -p lanmixer --test server_runtime` passes; with `LANMIXER_TEST_SHUTDOWN_RECORDS=1` one idle run prints exactly two `REOPEN` lines, each with every field of R2 filled (`stop` is `Some`, `closed <= stop seen <= reopened`), pasted in the handoff
-- [ ] Unit test `reopen_line_names_the_test_and_the_steps` (the line's format from fixed values, as `SHUTDOWN RECORD`'s test does)
-- [ ] Both tests assert that the record is complete (a missing `stop` record or `reopened` time fails with a message that names the missing part)
-- [ ] Negative check, recorded in the handoff and not committed: with the session limit lowered to 1 s the test fails and its panic message and an uncaptured `REOPEN` line carry the record
+- [x] `cargo test --locked -p lanmixer --test server_runtime` passes; with `LANMIXER_TEST_SHUTDOWN_RECORDS=1` one idle run prints exactly two `REOPEN` lines, each with every field of R2 filled (`stop` is `Some`, `closed <= stop seen <= reopened`), pasted in the handoff
+- [x] Unit test `reopen_line_names_the_test_and_the_steps` (the line's format from fixed values, as `SHUTDOWN RECORD`'s test does)
+- [x] Both tests assert that the record is complete (a missing `stop` record or `reopened` time fails with a message that names the missing part)
+- [x] Negative check, recorded in the handoff and not committed: with the session limit lowered to 1 s the test fails and its panic message and an uncaptured `REOPEN` line carry the record
 - [ ] 20 idle runs of the two tests (`cargo test ... device_loss a_session_survives`): 20 of 20 pass, 40 `REOPEN` lines, the largest `stop` and `after_stop` reported
-- [ ] `git diff dev -- crates/*/src` is empty, and no limit constant changed
+- [x] `git diff dev -- crates/*/src` is empty, and no limit constant changed
 - [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## Background (from the filing, 2026-12-07)
@@ -62,3 +62,19 @@ Gate 1 (Fable): APPROVE after rescope. Decisions:
 4. Reading of the code that the record will confirm or refute (not a measurement): the loss stop runs on the host thread before the 1 s reopen period starts, and the test notices the reopen only at a 1 Hz sample and then needs a later one, so about 3 s of the 5 s are used in a normal run and a 2.4 s device stop explains the failure without a reopen defect.
 5. No limit is changed here, and nothing under `crates/*/src`. The record is read through the existing `wav_sink_stop_delays`; a new public reader or a `RuntimeStats` field was considered and rejected as an API change the evidence does not need.
 6. The same record goes into `device_loss_runs_service_passes_and_reopens_after_1_s`, whose 2.5 s window also contains the loss stop.
+
+## [opus-worker] 2026-12-07 20:42 UTC · handoff
+Handoff (opus-worker), partial: the code is done, the 20-run batch (acceptance 5) has not been run yet because it waits for A to be quiet.
+
+Files: crates/lanmixer/tests/common/mod.rs (ReopenRecord, ReopenWatch: a scoped thread that polls every 5 ms with 100 ms of grace after stop; reopen_line; print_reopen), crates/lanmixer/tests/server_runtime.rs (both device-loss tests record it; unit test reopen_line_names_the_test_and_the_steps; assert_complete; render_state), CONTRIBUTING.md (REOPEN line under CI checks / server_runtime; CONTRIBUTING had no SHUTDOWN SLOW or STALLS text to put it beside). docs/SPEC.md is unchanged (no passage lists the tests' lines).
+
+Format: the stop record is in parentheses, `stop (<StopDelays>) seen <t>`, and the reopen reads `reopened <t>, service passes N (after the stop <t>)`. The reopen test has no `samples` part (R1: session test only). The uncaptured line prints at 4/5 of the limit (4 s of 5, 2 s of 2.5), so it follows a lowered limit.
+Behaviour: limits are unchanged (named LIMIT consts with the same values). The reopen test now waits for both the close and the reopen before it asserts, so a run that never closes is late by up to 3 s; the order of the assertions is unchanged.
+
+Acceptance 1 (one idle run, LANMIXER_TEST_SHUTDOWN_RECORDS=1, 34 passed):
+REOPEN device_loss_runs_service_passes_and_reopens_after_1_s (...:1694): reopened after 1.0234238s; closed 10.7376ms; stop (driver join 80.2µs ...; lock 3.9µs; flush 1.1965ms; sync 969µs; close 145.5µs; ...) seen 16.1072ms; reopened 1.0182216s, service passes 97 (after the stop 1.0050889s)
+REOPEN a_session_survives_device_loss_and_reopen (...:1767): Streaming again after 2.9950691s; closed 5.157ms; stop (driver join 2.2254ms ...; sync 1.9382ms; ...) seen 10.3627ms; reopened 1.0202868s, service passes 98 (after the stop 1.0107154s); samples 996.8748ms Priming, 1.9988793s Streaming, 2.9950639s Streaming
+Acceptance 4 (session LIMIT set to 1 s, not committed): the test failed with "not Streaming again after 1.0002816s; REOPEN ... closed 5.4297ms; stop (...) seen 10.8272ms; reopened 1.0126259s, service passes 99 (after the stop 1.0033603s); samples none", and the same line was printed uncaptured. (Since then the line's head says "not Streaming again" when the wait fails.)
+Acceptance 6: `git diff 1b6c3ac -- crates/*/src` is empty.
+Acceptance 7: fmt, clippy -D warnings, doc -D warnings and cargo test --workspace --locked pass on A; CI has not run (nothing pushed).
+Still open: acceptance 5. Script: sh scratchpad/wt/3148b6-batch.sh (20 runs, logs to scratchpad/wt/3148b6-runs/, REOPEN lines collected in reopen.txt). Then tick 5 and 7 and move the story to review.
