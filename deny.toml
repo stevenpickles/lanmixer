@@ -1,4 +1,11 @@
 [advisories]
+# Yanked crates are a warning here, and an error (`-D yanked`) only where a
+# release is decided: ci.yml adds it on a pull request into `main`, a push to
+# `main`, and every run called from release.yml. A crate yanked upstream must
+# not turn every open PR into `dev` red for something the PR did not change
+# (as the serde_json advisory did on 2026-12-07), but it must still stop a
+# release. Vulnerability advisories stay an error everywhere.
+yanked = "warn"
 
 [licenses]
 # Keep in step with `accepted` in about.toml (same identifiers, same order;
