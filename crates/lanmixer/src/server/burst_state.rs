@@ -9,19 +9,49 @@
 //!   it must be a regular file, at most [`BURST_STATE_MAX_BYTES`] are read
 //!   (`Read::take`, so the limit holds on the bytes read, not on the
 //!   metadata), and any defect ([`super::burst_memory::decode_state`])
-//!   ignores the whole file. An ignored file gives one warning and an
-//!   empty table; it is never a startup error, and the next save replaces
-//!   it.
+//!   ignores the whole file. A symbolic link at the path is followed (a
+//!   user may link the file).
+//! * On Unix the file is opened with `O_NONBLOCK`, so a FIFO put at the
+//!   path after the `metadata()` check cannot block the open (and the
+//!   server's startup); the check on the opened handle then rejects it, or
+//!   a socket or device, as "not a regular file". `O_NONBLOCK` has no
+//!   effect on a regular file. On Windows a FIFO cannot exist in a
+//!   directory; a link to a pipe or device is not checked beyond the
+//!   regular-file test (accepted, SPEC §5.6.5).
+//! * An ignored file gives one warning and an empty table; it is never a
+//!   startup error. The file is left in place; the next successful save
+//!   replaces it (a save happens once the table is not empty, and fails
+//!   while the path cannot be replaced, for example by a directory). The
+//!   warning's reason never quotes the file's source line, and is escaped
+//!   to printable ASCII and cut to [`BURST_STATE_REASON_MAX`] bytes.
 //! * [`Saver`] runs on the control thread only: from the 1 Hz summary and
 //!   once at the end of the stop sequence. [`SaveSchedule`] decides when a
 //!   save is due (the encoding changed, and at most once per
 //!   [`BURST_STATE_SAVE_PERIOD`] except at shutdown). [`save`] writes
 //!   `burst-memory.toml.tmp` in the same directory and renames it over the
 //!   file, without `fsync`: the file is advisory, and a torn file after a
-//!   power loss is caught by [`load`].
-//! * On Unix, directories created here get mode 0700 and the file 0600.
-//!   On Windows the file inherits the directory's ACL (`%LOCALAPPDATA%` is
-//!   per-user).
+//!   power loss is caught by [`load`]. The rename replaces a link at the
+//!   final path itself and never writes through it.
+//! * The temporary name is never followed (2d474c): [`save`] first removes
+//!   whatever is there (a leftover file, or a symbolic or hard link that
+//!   someone with write access to the directory put there), then creates
+//!   it exclusively (`create_new`: `O_CREAT | O_EXCL` on Unix, `CREATE_NEW`
+//!   on Windows), so no link target is written or chmod-ed. If the name
+//!   still exists at the open (a directory, a Windows junction or a
+//!   read-only file that cannot be removed, or a link put back in
+//!   between), the save fails with `AlreadyExists` like any other failed
+//!   save: one warning, a retry every 10 s, never fatal. Nothing removes a
+//!   directory and nothing retries in a loop. Windows needs no extra code:
+//!   `remove_file` deletes a file symbolic link itself, not its target, and
+//!   `CREATE_NEW` fails on any existing name, reparse points included.
+//! * On Unix, directories created here get mode 0700 and the temporary
+//!   file is created 0600 (the mode of the open; the umask may only
+//!   remove bits), which the rename keeps. On Windows the file inherits the
+//!   directory's ACL (`%LOCALAPPDATA%` is per-user).
+//! * The saves run on the control thread and the stop waits for the last
+//!   one without a limit, so `state_dir` should be on a local disk (SPEC
+//!   §5.6.5): on a file system that hangs, a save stalls the control
+//!   thread, and the stop waits behind it.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -42,6 +72,9 @@ pub const BURST_STATE_MAX_BYTES: u64 = 16 * 1024;
 /// Shortest time between two saves while running (provisional, SPEC
 /// Appendix B.1); the save at shutdown ignores it.
 pub const BURST_STATE_SAVE_PERIOD: Duration = Duration::from_secs(10);
+/// Bytes of an ignored file's reason at most ([`LoadOutcome::Ignored`] and
+/// its warning), the last three being `...` when it was cut.
+pub const BURST_STATE_REASON_MAX: usize = 200;
 
 /// What [`load`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +86,8 @@ pub enum LoadOutcome {
     Missing,
     /// The file was loaded with this many entries.
     Loaded(usize),
-    /// The file was ignored for this reason: an empty table.
+    /// The file was ignored for this reason: an empty table. The reason is
+    /// printable ASCII of at most [`BURST_STATE_REASON_MAX`] bytes.
     Ignored(String),
 }
 
@@ -79,7 +113,12 @@ pub fn load(path: &Path) -> (BurstMemory, LoadOutcome) {
 }
 
 fn read_state(path: &Path) -> (BurstMemory, LoadOutcome) {
-    let ignored = |reason: String| (BurstMemory::new(), LoadOutcome::Ignored(reason));
+    let ignored = |reason: String| {
+        (
+            BurstMemory::new(),
+            LoadOutcome::Ignored(bounded_reason(&reason)),
+        )
+    };
     match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return (BurstMemory::new(), LoadOutcome::Missing);
@@ -88,16 +127,10 @@ fn read_state(path: &Path) -> (BurstMemory, LoadOutcome) {
         Ok(m) if !m.is_file() => return ignored("not a regular file".to_owned()),
         Ok(_) => {}
     }
-    let file = match File::open(path) {
+    let file = match open_regular(path) {
         Ok(f) => f,
-        Err(e) => return ignored(format!("cannot open: {e}")),
+        Err(reason) => return ignored(reason),
     };
-    // Again on the opened file, in case the path changed in between.
-    match file.metadata() {
-        Ok(m) if m.is_file() => {}
-        Ok(_) => return ignored("not a regular file".to_owned()),
-        Err(e) => return ignored(format!("cannot read its metadata: {e}")),
-    }
     let mut bytes = Vec::new();
     if let Err(e) = file.take(BURST_STATE_MAX_BYTES + 1).read_to_end(&mut bytes) {
         return ignored(format!("read failed: {e}"));
@@ -118,13 +151,56 @@ fn read_state(path: &Path) -> (BurstMemory, LoadOutcome) {
     }
 }
 
+/// Opens `path` for reading and checks that the opened handle is a
+/// regular file; the error is the reason the file is ignored. On Unix the
+/// open does not block (`O_NONBLOCK`), so a FIFO at the path is rejected
+/// here instead of hanging the startup.
+fn open_regular(path: &Path) -> Result<File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path)
+        .map_err(|e| format!("cannot open: {e}"))?;
+    // On the opened file: the path may have changed since `metadata()`.
+    match file.metadata() {
+        Ok(m) if m.is_file() => Ok(file),
+        Ok(_) => Err("not a regular file".to_owned()),
+        Err(e) => Err(format!("cannot read its metadata: {e}")),
+    }
+}
+
+/// `reason` escaped to printable ASCII (`str::escape_default`) and cut to
+/// at most [`BURST_STATE_REASON_MAX`] bytes, the last three being `...`
+/// when it was cut.
+fn bounded_reason(reason: &str) -> String {
+    let mut out = String::with_capacity(BURST_STATE_REASON_MAX);
+    for c in reason.escape_default() {
+        if out.len() == BURST_STATE_REASON_MAX {
+            out.truncate(BURST_STATE_REASON_MAX - 3);
+            out.push_str("...");
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Writes `text` to the state file at `path` atomically: the whole text to
 /// [`BURST_STATE_TMP_NAME`] in the same directory (created if missing),
-/// then a rename over the file. No `fsync`.
+/// then a rename over the file. No `fsync`. Whatever is at the temporary
+/// name is removed first and the name is then created exclusively, so a
+/// link there is never written through.
 ///
 /// # Errors
 ///
-/// The I/O error of the directory creation, the write or the rename.
+/// The I/O error of the directory creation, the exclusive create
+/// (`AlreadyExists` when the temporary name could not be removed), the
+/// write or the rename.
 pub fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
     if let Some(dir) = dir
@@ -136,6 +212,10 @@ pub fn save(path: &Path, text: &str) -> std::io::Result<()> {
         Some(d) => d.join(BURST_STATE_TMP_NAME),
         None => PathBuf::from(BURST_STATE_TMP_NAME),
     };
+    // A leftover file or a link: removed (a link itself, not its target).
+    // The result is not checked: a name that is still there (a directory,
+    // say) makes the exclusive open below fail, which is the error.
+    let _ = std::fs::remove_file(&tmp);
     let mut f = open_tmp(&tmp)?;
     f.write_all(text.as_bytes())?;
     f.flush()?;
@@ -157,27 +237,18 @@ fn create_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).create(dir)
 }
 
-#[cfg(unix)]
+/// Creates the temporary file exclusively: fails with `AlreadyExists` on
+/// any existing name, a link included, and never opens a link's target.
+/// On Unix the new file gets mode 0600 from the open.
 fn open_tmp(tmp: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(tmp)?;
-    // A leftover temporary file keeps its mode on open: set it.
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(f)
-}
-
-#[cfg(not(unix))]
-fn open_tmp(tmp: &Path) -> std::io::Result<File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(tmp)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(tmp)
 }
 
 /// When a save is due (pure; the time is passed in).
@@ -496,6 +567,203 @@ mod tests {
         // A second save keeps 0600.
         save(&path, "version = 1\n").expect("save again");
         assert_eq!(mode(&path), 0o600);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The state file at `path` is a regular file (not a link) holding
+    /// `text`, and no temporary name is left beside it.
+    fn assert_saved(path: &Path, text: &str) {
+        let meta = std::fs::symlink_metadata(path).expect("state file");
+        assert!(meta.file_type().is_file(), "a regular file");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        assert!(
+            std::fs::symlink_metadata(path.with_file_name(BURST_STATE_TMP_NAME)).is_err(),
+            "no temporary name left"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_never_writes_through_a_link_at_the_tmp_path() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let d = scratch("tmp-link");
+        let path = d.join(BURST_STATE_FILE_NAME);
+        let tmp = d.join(BURST_STATE_TMP_NAME);
+        let target = d.join("victim");
+        let known = b"known bytes\n";
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::write(&target, known).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // A symbolic link, then a hard link, to the victim.
+        for (what, text) in [
+            ("symlink", "version = 1\n"),
+            ("hard link", "version = 1\n\n"),
+        ] {
+            if what == "symlink" {
+                symlink(&target, &tmp).unwrap();
+            } else {
+                std::fs::hard_link(&target, &tmp).unwrap();
+            }
+            save(&path, text).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                known,
+                "{what}: target bytes"
+            );
+            assert_eq!(mode(&target), 0o644, "{what}: target mode");
+            assert_saved(&path, text);
+        }
+
+        // A dangling symbolic link: its target is not created.
+        let absent = d.join("absent");
+        symlink(&absent, &tmp).unwrap();
+        save(&path, "version = 1\n").expect("dangling link");
+        assert!(
+            std::fs::symlink_metadata(&absent).is_err(),
+            "target created"
+        );
+        assert_saved(&path, "version = 1\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn open_tmp_is_exclusive() {
+        let d = scratch("tmp-exclusive");
+        let tmp = d.join(BURST_STATE_TMP_NAME);
+        std::fs::write(&tmp, b"existing").unwrap();
+        let e = open_tmp(&tmp).expect_err("an existing file");
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"existing");
+        #[cfg(unix)]
+        {
+            let target = d.join("target");
+            std::fs::write(&target, b"target").unwrap();
+            std::fs::remove_file(&tmp).unwrap();
+            std::os::unix::fs::symlink(&target, &tmp).unwrap();
+            let e = open_tmp(&tmp).expect_err("a symlink");
+            assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&target).unwrap(), b"target");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_leftover_tmp_file_is_replaced() {
+        let d = scratch("tmp-leftover");
+        let path = d.join(BURST_STATE_FILE_NAME);
+        // Longer than the new text: no stale tail may remain.
+        std::fs::write(d.join(BURST_STATE_TMP_NAME), "stale ".repeat(100)).unwrap();
+        save(&path, "version = 1\n").expect("save");
+        assert_saved(&path, "version = 1\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_directory_at_the_tmp_path_fails_the_save_without_harm() {
+        let d = scratch("tmp-dir");
+        let path = d.join(BURST_STATE_FILE_NAME);
+        let tmp = d.join(BURST_STATE_TMP_NAME);
+        std::fs::create_dir(&tmp).unwrap();
+        let inner = tmp.join("inside");
+        std::fs::write(&inner, b"inside").unwrap();
+        let m = table(&[("win-c", 1)]);
+        assert!(save(&path, &encode_state(&m).unwrap()).is_err());
+        assert!(tmp.is_dir(), "directory kept");
+        assert_eq!(std::fs::read(&inner).unwrap(), b"inside");
+        assert!(!path.exists(), "no state file");
+        // Through the saver: reported, retried, no panic.
+        let t0 = Instant::now();
+        let mut s = Saver::new(path.clone(), &BurstMemory::new(), &LoadOutcome::Missing);
+        assert!(!s.tick(&m, t0, false));
+        assert!(s.failing);
+        assert!(!s.tick(&m, t0 + BURST_STATE_SAVE_PERIOD, true), "retried");
+        assert!(tmp.is_dir());
+        assert_eq!(std::fs::read(&inner).unwrap(), b"inside");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_does_not_block_on_a_fifo() {
+        use std::sync::mpsc;
+        let d = scratch("fifo");
+        let path = d.join(BURST_STATE_FILE_NAME);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo: {status}");
+        let (tx, rx) = mpsc::channel();
+        let p = path.clone();
+        // No writer on the FIFO: a blocking open would never return.
+        std::thread::spawn(move || {
+            let opened = open_regular(&p).map(|_| ());
+            let loaded = load(&p).1;
+            let _ = tx.send((opened, loaded));
+        });
+        let (opened, loaded) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the open blocked on the FIFO");
+        assert_eq!(opened, Err("not a regular file".to_owned()));
+        assert_eq!(
+            loaded,
+            LoadOutcome::Ignored("not a regular file".to_owned())
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_ignored_reason_is_bounded_and_escaped() {
+        let d = scratch("reason");
+        let path = d.join(BURST_STATE_FILE_NAME);
+        let key: String = (0..9000)
+            .map(|i| char::from(b'a' + u8::try_from(i % 26).unwrap()))
+            .collect();
+        let garbage: String = (0..8000)
+            .map(|i| char::from(b"ab\x01\x07\x1b[c\x7f=\"\x00"[i % 11]))
+            .collect();
+        let cases = [
+            ("long unknown key", format!("version = 1\n{key} = 1\n")),
+            (
+                "escape sequences in a quoted key",
+                "version = 1\n\"\\u001b[31m\\n\" = 1\n".to_owned(),
+            ),
+            ("garbage line", format!("version = 1\n{garbage}\n")),
+        ];
+        for (what, text) in cases {
+            std::fs::write(&path, &text).unwrap();
+            let (m, outcome) = load(&path);
+            assert!(m.is_empty());
+            let LoadOutcome::Ignored(r) = outcome else {
+                panic!("{what}: {outcome:?}");
+            };
+            assert!(
+                r.len() <= BURST_STATE_REASON_MAX,
+                "{what}: {} bytes",
+                r.len()
+            );
+            assert!(
+                r.bytes().all(|b| (0x20..=0x7e).contains(&b)),
+                "{what}: not printable ASCII: {r:?}"
+            );
+            for w in r.as_bytes().windows(100) {
+                let w = std::str::from_utf8(w).unwrap();
+                assert!(!text.contains(w), "{what}: quotes the source: {r}");
+            }
+        }
+        // The cut itself.
+        let long = bounded_reason(&"x".repeat(1000));
+        assert_eq!(long.len(), BURST_STATE_REASON_MAX);
+        assert!(long.ends_with("..."));
+        let exact = "y".repeat(BURST_STATE_REASON_MAX);
+        assert_eq!(bounded_reason(&exact), exact, "not cut at the limit");
+        assert_eq!(bounded_reason("a\u{1b}b"), "a\\u{1b}b");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

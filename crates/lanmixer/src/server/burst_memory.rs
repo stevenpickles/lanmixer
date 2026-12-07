@@ -184,6 +184,21 @@ pub fn encode_state(memory: &BurstMemory) -> Result<String, StateError> {
     toml::to_string(&file).map_err(|e| StateError(format!("encoding failed: {e}")))
 }
 
+/// Characters of file text a [`StateError`] quotes at most.
+const STATE_ERROR_EXCERPT_CHARS: usize = 48;
+
+/// At most [`STATE_ERROR_EXCERPT_CHARS`] characters of `text`, with `...`
+/// when it was cut: an error quotes a key or name from the file, never a
+/// long run of it.
+fn excerpt(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(STATE_ERROR_EXCERPT_CHARS).collect();
+    if chars.next().is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 /// The table a state file holds, in its recency order (the first entry is
 /// the least recently updated). Untrusted input: any defect rejects the
 /// whole text, and nothing here panics.
@@ -195,8 +210,12 @@ pub fn encode_state(memory: &BurstMemory) -> Result<String, StateError> {
 /// fails the client-name rule or appears twice, or a `burst_ns` outside
 /// `0..=BURST_MAX_NS`.
 pub fn decode_state(text: &str) -> Result<BurstMemory, StateError> {
-    let file: StateFile =
-        toml::from_str(text).map_err(|e| StateError(format!("invalid state file: {e}")))?;
+    // `message()`, not `Display`: the latter quotes the offending source
+    // line, which is untrusted text and may be long. The message itself may
+    // still quote a key or value (serde's "unknown field"), so it is cut
+    // too (2d474c).
+    let file: StateFile = toml::from_str(text)
+        .map_err(|e| StateError(format!("invalid state file: {}", excerpt(e.message()))))?;
     if file.version != BURST_STATE_VERSION {
         return Err(StateError(format!(
             "version {} is not {BURST_STATE_VERSION}",
@@ -214,7 +233,7 @@ pub fn decode_state(text: &str) -> Result<BurstMemory, StateError> {
         if !is_valid_client_name(&e.name) {
             return Err(StateError(format!(
                 "entry {i}: name {:?} is not a valid client name",
-                e.name
+                excerpt(&e.name)
             )));
         }
         let burst_ns = match u32::try_from(e.burst_ns) {
@@ -229,7 +248,7 @@ pub fn decode_state(text: &str) -> Result<BurstMemory, StateError> {
         if memory.lookup(&e.name).is_some() {
             return Err(StateError(format!(
                 "entry {i}: name {:?} appears twice",
-                e.name
+                excerpt(&e.name)
             )));
         }
         if !memory.update(&e.name, burst_ns, |_| true) {
@@ -429,6 +448,17 @@ mod tests {
             (
                 "entry not a table array",
                 "version = 1\nentry = 3\n".to_owned(),
+            ),
+            // Deep nesting stops at the parser's recursion limit (the
+            // `toml` feature `unbounded` stays off), not at a stack
+            // overflow (2d474c).
+            (
+                "8000 nested arrays",
+                format!("version = 1\nx = {}", "[".repeat(8000)),
+            ),
+            (
+                "4000 dotted key segments",
+                format!("version = 1\n{}a = 1\n", "a.".repeat(4000)),
             ),
         ];
         for (what, text) in cases {

@@ -1402,9 +1402,13 @@ impl Children {
             .arg(config)
             .current_dir(dir)
             // The per-user state directories, in case a config leaves
-            // `server.state_dir` at "default" (9c2f1b).
+            // `server.state_dir` at "default" (9c2f1b), and the home
+            // directory behind the macOS default and the Linux fallback
+            // (`~/.local/state`), so no run reaches the real one (2d474c).
             .env("LOCALAPPDATA", dir.join("localappdata"))
             .env("XDG_STATE_HOME", dir.join("xdg-state"))
+            .env("HOME", dir.join("home"))
+            .env("USERPROFILE", dir.join("home"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
