@@ -17,6 +17,9 @@
 //! start-up underruns) and prints the start-up details as tables.
 
 #[allow(dead_code)]
+#[path = "../clock_sim/render_stall.rs"]
+mod render_stall;
+#[allow(dead_code)]
 #[path = "../clock_sim/report.rs"]
 mod report;
 #[path = "../clock_sim/rng.rs"]

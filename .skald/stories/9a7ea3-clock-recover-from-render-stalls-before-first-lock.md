@@ -3,9 +3,9 @@ title: "Clock: recover from render stalls before first lock"
 status: "backlog"
 rank: 190
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
-blocked_by: []
+blocked_by: ["a00397"]
 created_at: "2026-12-02T14:42:29Z"
-updated_at: "2026-12-04T15:56:31Z"
+updated_at: "2026-12-07T01:45:34Z"
 ---
 ## Requirements
 
@@ -16,3 +16,6 @@ Design and specify recovery from a pre-lock render stall (for example, allow a r
 ## Acceptance
 
 - [ ] Design note plus SPEC changes; clock_sim scenario with pre-lock render stalls that locks within TH-6-style bounds; no regression of the existing matrices
+
+## [fable] 2026-12-07 01:45 UTC · context
+From a00397's Gate 1 (Fable, 2026-12-07): blocked by a00397, which adds a render-gap rule to the render DLL (gaps of 100 ms or more). The 20 to 115 ms late wakes described here are below that bound and the mechanism here (pre-lock target ratchet, acquisition at the clamp) is separate, but re-measure the premise on the fixed DLL before designing; a00397's clock_sim render-stall generator can place the stall before the first lock. 709261 covers the same question after the first lock.

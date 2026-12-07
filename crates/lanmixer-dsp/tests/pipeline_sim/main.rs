@@ -19,7 +19,9 @@
 //!   `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim --
 //!   --ignored --nocapture release_set`: the control over seeds 1 to 3 and
 //!   the three impairment kinds over seeds 1 to 20, for the five
-//!   scenarios and six cells, plus the tone runs over seeds 1 to 20.
+//!   scenarios and six cells, plus the tone runs over seeds 1 to 20, and
+//!   the a00397 render stall (2 s, overdue blocks 100 µs apart) over
+//!   seeds 1 to 3.
 //! * Manual (`#[ignore]`, `-- --ignored --nocapture manual_`): the full
 //!   16-cell set, a 1 h run (TH-16), and the tone isolation (the ASRC
 //!   alone under a tone run's own `ρ` sequence and under a fixed `ρ`).
@@ -32,6 +34,9 @@
 #[allow(dead_code)]
 #[path = "../clock_sim/holds.rs"]
 mod holds;
+#[allow(dead_code)]
+#[path = "../clock_sim/render_stall.rs"]
+mod render_stall;
 #[allow(dead_code)]
 #[path = "../clock_sim/report.rs"]
 mod report;
@@ -357,6 +362,24 @@ fn release_set_injection() {
 fn release_set_tones() {
     let seeds: Vec<u64> = FULL_SEEDS.collect();
     tone_test(&TONE_DRIFTS, &seeds, true);
+}
+
+/// a00397: the 2 s render stall with overdue blocks 100 µs apart, 48 kHz
+/// +100 ppm, 480/480, seeds 1 to 3, on the real ingest and `Mixer` path.
+#[test]
+#[ignore = "release set: run in release by the pipeline-sim CI job"]
+fn release_set_render_stall() {
+    let case = render_stall::reference();
+    let seeds: Vec<u64> = CONTROL_SEEDS.collect();
+    let rs = run_all(&seeds, true, |&s| {
+        checks::check_render_stall(&case, &harness::run(&checks::render_stall_cell(&case, s)))
+    });
+    let mut out = String::new();
+    report::event_table(&format!("pipeline {}", case.name()), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
 }
 
 // ------------------------------------------------------------ manual

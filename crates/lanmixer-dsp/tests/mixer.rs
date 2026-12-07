@@ -478,22 +478,80 @@ fn output_mapping_mono_stereo_and_wide_overwrites_every_sample() {
     }
 }
 
+/// a00397: the render gap of SPEC §5.6.2 on the real `Mixer` path, without
+/// allocation. After a 2 s stall the overdue blocks fire 100 µs apart
+/// (the wall-clock WAV sink), then the period resumes. The gap block, every
+/// catch-up block and the block that sets the phase again run
+/// `Mixer::process` under `assert_no_alloc`.
+#[test]
+fn render_gap_under_no_alloc() {
+    let mut w = World::new(1, 48_000, 2, 480);
+    let (i, _) = w.admit(antiphase(0.25));
+    w.run_ms(3000.0);
+    assert!(w.mixer.render_dll().has_point(), "locked before the stall");
+    let mut raw = vec![f32::NAN; 480 * 2];
+    let mut block = |w: &mut World, t: u64| {
+        w.pump(t);
+        let mixer = &mut w.mixer;
+        assert_no_alloc(|| mixer.process(t, &mut raw));
+        assert!(raw.iter().all(|x| x.is_finite()));
+        w.mixer.render_dll().has_point()
+    };
+    // The stall: the senders keep sending, no callback for 2 s.
+    let due = w.now();
+    let mut t = due + 2_000_000_000;
+    assert!(!block(&mut w, t), "the gap block: no point");
+    // The catch-up: the overdue blocks back to back, 100 µs apart, until
+    // the next one is due after the wake.
+    let mut next_due = due + 10_000_000;
+    let mut catch_up = 0;
+    while next_due <= t + 100_000 {
+        t += 100_000;
+        next_due += 10_000_000;
+        assert!(!block(&mut w, t), "catch-up block {catch_up}: no point");
+        catch_up += 1;
+    }
+    assert!(catch_up >= 199, "{catch_up} catch-up blocks");
+    // Back on the period: the window after the catch-up closes within
+    // 0.25 s and sets the phase.
+    let end = next_due;
+    let mut again = None;
+    while next_due < end + 300_000_000 {
+        if block(&mut w, next_due) {
+            again = Some(next_due);
+            break;
+        }
+        next_due += 10_000_000;
+    }
+    let again = again.expect("a point again");
+    assert!(again - end <= 250_000_000, "{} ns", again - end);
+    // One more block under the ordinary rule, then the rig takes over.
+    next_due += 10_000_000;
+    assert!(block(&mut w, next_due));
+    assert_eq!(w.render_faults(i), 0);
+}
+
 #[test]
 fn long_callbacks_split_and_short_ones_work() {
     let mut w = World::new(1, 48_000, 2, 480);
     let (i, _) = w.admit(antiphase(0.25));
     w.run_ms(300.0);
     // 2.2 × MIXER_MAX_BLOCK in one callback: split, no fault, one DLL
-    // point.
+    // measurement at the callback's timestamp. (A callback this long, 188 ms,
+    // is a render gap of SPEC §5.6.2 since a00397, so it no longer steps the
+    // loop; real devices are limited to 40 ms periods, §6.1.)
     let n = 2 * MIXER_MAX_BLOCK + MIXER_MAX_BLOCK / 5;
     for _ in 0..4 {
-        let pts = w.mixer.render_dll().dll().points();
         let y = w.mixer.frames_rendered();
+        let t = w.now();
         w.callback_n(n);
-        assert_eq!(w.mixer.render_dll().dll().points(), pts + 1);
+        assert_eq!(w.mixer.render_dll().dll().last_measurement(), Some(t));
         assert_eq!(w.mixer.frames_rendered(), y + n as u64);
     }
     assert_eq!(w.render_faults(i), 0);
+    // Back on the 10 ms period: the render DLL has a point again.
+    w.run_ms(1000.0);
+    assert!(w.mixer.render_dll().has_point());
     // Variable short blocks.
     let sizes = [1usize, 7, 48, 33, 480, 2, 127];
     for k in 0..400 {

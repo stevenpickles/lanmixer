@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use crate::render_stall::Case;
 use crate::scenarios::{BLOCKS, Check, Drift, EventRun, RunResult};
 
 /// A text table with right-aligned columns.
@@ -321,6 +322,60 @@ pub fn outage_summary(all: &[(EventRun, Vec<RunResult>)], out: &mut String) {
             unsettled.to_string(),
             f(clamp, 3),
             rq.to_string(),
+        ]);
+    }
+    t.render(out);
+}
+
+/// Render-stall summary (a00397): worst values over seeds, per case.
+pub fn render_stall_summary(all: &[(Case, Vec<RunResult>)], out: &mut String) {
+    let _ = writeln!(
+        out,
+        "
+## Render-stall summary (worst over seeds)
+"
+    );
+    let mut t = Table::new(&[
+        "case",
+        "pass",
+        "point again s",
+        "max |Yhat-Y| ms",
+        "e_f back s",
+        "max |e_f| +5 s ms",
+        "max |delta| ppm",
+        "at clamp s",
+        "|delta-d| +15 s ppm",
+        "late conceal",
+        "true fill err end ms",
+    ]);
+    for (c, rs) in all {
+        let worst = |key: &str, abs: bool| {
+            rs.iter()
+                .map(|r| {
+                    let v = info_num(r, key);
+                    if abs { v.abs() } else { v }
+                })
+                .fold(f64::NEG_INFINITY, |m, v| {
+                    if v.is_nan() || m.is_nan() {
+                        f64::NAN
+                    } else {
+                        m.max(v)
+                    }
+                })
+        };
+        let pass = rs.iter().filter(|r| r.passed()).count();
+        t.row(vec![
+            c.name(),
+            format!("{pass}/{}", rs.len()),
+            f(worst("point again after end (s)", false), 3),
+            f(worst("max |Yhat-Y| (ms)", false), 4),
+            f(worst("e_f back within 0.5 ms (s)", false), 2),
+            f(worst("max |e_f| from +5 s (ms)", false), 4),
+            f(worst("max |delta| after (ppm)", false), 1),
+            f(worst("at clamp (s)", false), 2),
+            f(worst("|delta-d| from +15 s (ppm)", false), 2),
+            f(worst("late Concealing", false), 0),
+            f(worst("true fill err at end (ms)", true), 3),
         ]);
     }
     t.render(out);

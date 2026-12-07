@@ -110,6 +110,30 @@ pub struct AppliedHold {
     pub to_ns: u64,
 }
 
+/// How the render side comes back from a stall (a00397).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StallPattern {
+    /// The wall-clock WAV sink (SPEC §3.6): every block due during the
+    /// stall (or during the catch-up) fires on waking, `spacing_ns` apart,
+    /// each stamped with its wake time; `Y` is continuous, so the device
+    /// line does not move.
+    CatchUp { spacing_ns: u64 },
+    /// A WASAPI-style render loop: one block at the end of the stall, then
+    /// the period from there. `Y` carries on from the same count, so the
+    /// device line moves by the stalled frames.
+    FramesLost,
+}
+
+/// A stall of the render side (a00397): no render block from the first
+/// one due at or after `at_s` until `at_s + len_s`, then `pattern`. It
+/// changes no RNG draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderStall {
+    pub at_s: f64,
+    pub len_s: f64,
+    pub pattern: StallPattern,
+}
+
 /// Datagrams closer than this belong to the same burst (as the arrival
 /// DLL's merge, §5.6.2): a hold starts only between bursts.
 const HOLD_BURST_GAP_NS: u64 = 500_000;
@@ -140,6 +164,8 @@ pub struct Config {
     pub burst_seed_ns: u32,
     /// `server.max_target_ms` (§3.3; c11f29 D7); `None` for no cap.
     pub max_target_ms: Option<f64>,
+    /// A render-side stall (a00397); `None` for none.
+    pub render_stall: Option<RenderStall>,
 }
 
 impl Config {
@@ -409,6 +435,13 @@ pub struct Timing {
     tb: f64,
     duration_s: f64,
     last_wake: u64,
+    stall: Option<RenderStall>,
+    /// The stall has begun (its first block was taken).
+    stall_begun: bool,
+    /// The catch-up is over (catch-up pattern).
+    stall_over: bool,
+    /// How far the device line has moved (frames-lost pattern), s.
+    shift_s: f64,
 }
 
 impl Timing {
@@ -456,19 +489,74 @@ impl Timing {
             tb,
             duration_s: cfg.duration_s,
             last_wake: 0,
+            stall: cfg.render_stall,
+            stall_begun: false,
+            stall_over: false,
+            shift_s: 0.0,
         }
     }
 
     /// Wake-up time `t_w` of render block `j` (blocks are taken in order),
     /// ns; `None` once the block's nominal time is past the run.
     pub fn wake(&mut self, j: u64) -> Option<u64> {
-        let t_dev = self.t_r0 + j as f64 * self.tb;
-        if t_dev > self.duration_s {
-            return None;
+        let mut t_dev = self.t_r0 + j as f64 * self.tb + self.shift_s;
+        let Some(st) = self.stall.filter(|st| !self.stall_over && t_dev >= st.at_s) else {
+            if t_dev > self.duration_s {
+                return None;
+            }
+            let t_w = to_ns(t_dev + self.ren_rng.exponential(self.ren_mean)).max(self.last_wake);
+            self.last_wake = t_w;
+            return Some(t_w);
+        };
+        let end = st.at_s + st.len_s;
+        match st.pattern {
+            StallPattern::CatchUp { spacing_ns } => {
+                if t_dev > self.duration_s {
+                    return None;
+                }
+                let normal = to_ns(t_dev + self.ren_rng.exponential(self.ren_mean));
+                let due = if self.stall_begun {
+                    self.last_wake + spacing_ns
+                } else {
+                    to_ns(end)
+                };
+                self.stall_begun = true;
+                let t_w = if normal < due {
+                    due
+                } else {
+                    self.stall_over = true;
+                    normal.max(self.last_wake)
+                };
+                self.last_wake = t_w;
+                Some(t_w)
+            }
+            StallPattern::FramesLost => {
+                // The first block after the stall is at its end; the device
+                // line moves by the time it lost.
+                self.shift_s += end - t_dev;
+                t_dev = end;
+                self.stall_over = true;
+                if t_dev > self.duration_s {
+                    return None;
+                }
+                let t_w =
+                    to_ns(t_dev + self.ren_rng.exponential(self.ren_mean)).max(self.last_wake);
+                self.last_wake = t_w;
+                Some(t_w)
+            }
         }
-        let t_w = to_ns(t_dev + self.ren_rng.exponential(self.ren_mean)).max(self.last_wake);
-        self.last_wake = t_w;
-        Some(t_w)
+    }
+
+    /// The device line at `t_ns`: the output frames the device had played
+    /// by then, which `Ŷ` estimates (a00397). Render blocks are due at
+    /// `t_r0 + j·T_block`, moved by the frames-lost shift from its stall on.
+    pub fn device_frames(&self, t_ns: u64) -> f64 {
+        let t = t_ns as f64 / 1e9;
+        let shift = match self.stall {
+            Some(st) if self.stall_over && t >= st.at_s => self.shift_s,
+            _ => 0.0,
+        };
+        (t - self.t_r0 - shift) * f64::from(FS_OUT)
     }
 }
 
@@ -520,6 +608,9 @@ pub struct Blk {
     pub fs_in: u32,
     /// The burst word loaded in this block.
     pub burst: (u32, u32),
+    /// `Ŷ(t_j)` minus the device line at `t_j`, output frames (a00397);
+    /// `None` while the render DLL has no point.
+    pub yhat_err: Option<f64>,
 }
 
 /// A marked datagram.
@@ -563,6 +654,9 @@ pub struct Trace {
     pub overruns: Vec<u64>,
     /// Largest ring occupancy right after a write, frames.
     pub max_occupancy: usize,
+    /// Largest ring occupancy right after a write, per whole second of
+    /// arrival time (index `t_s.floor()`), frames (a00397).
+    pub occupancy_by_s: Vec<usize>,
     pub counters: IngestCounters,
     pub last_action: Option<TimelineAction>,
     /// `Reset.at` of the resumed timeline.
@@ -591,6 +685,15 @@ pub struct Trace {
     pub last_burst: (u32, u32),
     /// `W_low`, input frames, at the run's rates.
     pub w_low: u64,
+}
+
+/// Raises the per-second occupancy peak of the second holding `t_ns`.
+pub fn note_occupancy(by_s: &mut Vec<usize>, t_ns: u64, occ: usize) {
+    let s = (t_ns / 1_000_000_000) as usize;
+    if by_s.len() <= s {
+        by_s.resize(s + 1, 0);
+    }
+    by_s[s] = by_s[s].max(occ);
 }
 
 /// Records the classification of each accepted datagram, then forwards to
@@ -651,6 +754,7 @@ pub fn run(cfg: &Config) -> Trace {
         steps: Vec::new(),
         overruns: Vec::new(),
         max_occupancy: 0,
+        occupancy_by_s: Vec::new(),
         counters: IngestCounters::default(),
         last_action: None,
         resume_at: None,
@@ -752,6 +856,7 @@ pub fn run(cfg: &Config) -> Trace {
                 }
             }
             tr.max_occupancy = tr.max_occupancy.max(fc.available_frames());
+            note_occupancy(&mut tr.occupancy_by_s, d.t_ns, fc.available_frames());
             // Keep the ring drained up to the read index.
             let avail = fc.available_frames() as u64;
             let ring_start = stream.load_write_index() - avail;
@@ -913,6 +1018,7 @@ pub fn run(cfg: &Config) -> Trace {
             rho_adv,
             fs_in: fs_in_pre,
             burst,
+            yhat_err: render.eval(t_w).map(|v| v - timing.device_frames(t_w)),
         });
         y += u64::from(b);
         j += 1;

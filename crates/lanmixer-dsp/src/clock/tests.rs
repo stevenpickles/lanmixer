@@ -198,6 +198,264 @@ fn sigma_r_formula_and_infinite_until_three_points() {
     assert_eq!(d.snapshot().sigma_r, d.sigma_r());
 }
 
+// ---- render gap (a00397) ------------------------------------------------------
+
+/// Device rate of the render-gap tests: 48 kHz +30 ppm, so `r` differs
+/// from the nominal rate.
+const GAP_FS: f64 = 48_000.0 * (1.0 + 30e-6);
+/// Render block of the render-gap tests, frames (10 ms).
+const GAP_B: u64 = 480;
+/// The render side stops at the first block due at or after this, ns.
+const GAP_AT: u64 = 30_000 * MS;
+/// Length of a render-gap test run, ns.
+const GAP_RUN: u64 = 60_000 * MS;
+
+/// How the render side comes back from a stall.
+#[derive(Debug, Clone, Copy)]
+enum Comeback {
+    /// Every overdue block fires `spacing` ns apart, stamped with its wake
+    /// time; `Y` is continuous (the wall-clock WAV sink).
+    CatchUp(u64),
+    /// One block at the end of the stall, then the period; `Y` carries on,
+    /// so the device line moves by the stalled frames (WASAPI).
+    FramesLost,
+}
+
+/// One render block: wake time, `Y` before the block, and the device line
+/// at the wake time (frames the device had played by then).
+#[derive(Debug, Clone, Copy)]
+struct GapBlock {
+    t: u64,
+    y: u64,
+    line: f64,
+}
+
+/// 10 ms blocks with one-sided wake jitter below 0.2 ms (a fixed LCG), one
+/// stall of `stall` ns from [`GAP_AT`], then `comeback`. Also returns the
+/// index of the first block after the stall.
+fn gap_blocks(stall: u64, comeback: Comeback) -> (Vec<GapBlock>, usize) {
+    let period = GAP_B as f64 / GAP_FS;
+    let mut lcg: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut jitter = || {
+        lcg = lcg
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (lcg >> 33) % (200 * US)
+    };
+    let end = GAP_AT + stall;
+    let mut out = Vec::new();
+    let mut first_after = None;
+    let mut shift = 0.0f64;
+    let mut last = 0u64;
+    let mut j = 0u64;
+    loop {
+        let due = (j as f64 * period + shift) * 1e9;
+        if due as u64 >= GAP_RUN {
+            break;
+        }
+        let normal = due as u64 + jitter();
+        let t = if (due as u64) < GAP_AT {
+            normal
+        } else {
+            match comeback {
+                Comeback::CatchUp(spacing) => {
+                    let slot = if first_after.is_none() {
+                        end
+                    } else {
+                        last + spacing
+                    };
+                    if normal < slot {
+                        slot
+                    } else {
+                        normal.max(last)
+                    }
+                }
+                Comeback::FramesLost => {
+                    if first_after.is_none() {
+                        shift += (end - due as u64) as f64 / 1e9;
+                        end
+                    } else {
+                        normal
+                    }
+                }
+            }
+        };
+        if t >= GAP_AT && first_after.is_none() {
+            first_after = Some(out.len());
+        }
+        let y = j * GAP_B;
+        let line = (t as f64 / 1e9 - if t >= GAP_AT { shift } else { 0.0 }) * GAP_FS;
+        out.push(GapBlock { t, y, line });
+        last = t;
+        j += 1;
+    }
+    (out, first_after.expect("a block after the stall"))
+}
+
+/// The end of the catch-up: the first block after `gap` that follows its
+/// predecessor by half a period or more.
+fn catch_up_end(blocks: &[GapBlock], gap: usize) -> usize {
+    (gap + 1..blocks.len())
+        .find(|&i| blocks[i].t - blocks[i - 1].t >= 5 * MS)
+        .expect("the catch-up ends")
+}
+
+/// Runs a [`RenderDll`] over `blocks`; returns, per block, `Ŷ − line` after
+/// the block's point (`None` without a point) and `n` after it.
+fn run_gap(blocks: &[GapBlock]) -> Vec<(Option<f64>, u64)> {
+    let mut d = RenderDll::new(48_000);
+    blocks
+        .iter()
+        .map(|b| {
+            d.on_block(b.t, b.y);
+            (d.eval(b.t).map(|v| v - b.line), d.dll().points())
+        })
+        .collect()
+}
+
+/// `|Ŷ − Y|` bound from the block with a point again: 0.25 ms of frames.
+const GAP_BOUND: f64 = 0.25e-3 * 48_000.0;
+
+/// Checks the render-gap bounds of one run: no loop step from the gap
+/// until the DLL has a point again, a point again at most 0.25 s after the
+/// catch-up ends, and `|Ŷ − Y|` within [`GAP_BOUND`] from there to the end.
+/// Returns `Ŷ − Y` 1 s after the stall, ms.
+fn check_gap_run(blocks: &[GapBlock], gap: usize, what: &str) -> f64 {
+    let res = run_gap(blocks);
+    let end = catch_up_end(blocks, gap);
+    let again = (gap..blocks.len())
+        .find(|&i| res[i].0.is_some())
+        .unwrap_or_else(|| panic!("{what}: never a point again"));
+    assert!(again > gap, "{what}: no point at the gap block");
+    let after = (blocks[again].t - blocks[end].t) as f64 / 1e9;
+    assert!(
+        blocks[again].t >= blocks[end].t && after <= 0.25,
+        "{what}: point again {after} s after the catch-up end"
+    );
+    let n_gap = res[gap - 1].1;
+    assert!(
+        res[gap..again].iter().all(|r| r.1 == n_gap),
+        "{what}: a loop step before the phase was set"
+    );
+    assert_eq!(res[again].1, n_gap, "{what}: setting the phase is no step");
+    let worst = res[again..]
+        .iter()
+        .map(|r| r.0.expect("a point").abs())
+        .fold(0.0, f64::max);
+    assert!(
+        worst <= GAP_BOUND,
+        "{what}: |Yhat - Y| {worst} frames from the point again"
+    );
+    let plus1 = blocks[gap].t + 1000 * MS;
+    let k = blocks.iter().position(|b| b.t >= plus1).expect("a block");
+    res[k].0.expect("a point 1 s after the stall") / 48.0
+}
+
+#[test]
+fn render_gap_keeps_rate_and_has_no_point() {
+    let (blocks, gap) = gap_blocks(2000 * MS, Comeback::CatchUp(100 * US));
+    let mut d = RenderDll::new(48_000);
+    for b in &blocks[..gap] {
+        d.on_block(b.t, b.y);
+    }
+    assert!(d.has_point());
+    let before = d.dll().clone();
+    assert!((before.rate() / GAP_FS - 1.0).abs() < 5e-6, "r has locked");
+    let b = blocks[gap];
+    d.on_block(b.t, b.y);
+    let dll = d.dll();
+    assert_eq!(dll.phase(), DllPhase::CatchUp);
+    assert!(!d.has_point());
+    assert_eq!(d.eval(b.t), None);
+    assert!(!dll.snapshot().has_point);
+    // r, n, T, σ_e² and S are kept; the window's best point is dropped.
+    assert_eq!(dll.rate().to_bits(), before.rate().to_bits());
+    assert_eq!(dll.points(), before.points());
+    assert_eq!(dll.age_s().to_bits(), before.age_s().to_bits());
+    assert_eq!(dll.var.to_bits(), before.var.to_bits());
+    assert_eq!(dll.spacing_s(), before.spacing_s());
+    assert_eq!(dll.sigma_r().to_bits(), before.sigma_r().to_bits());
+    assert_eq!(
+        dll.best.map(|p| p.t),
+        Some(b.t),
+        "the gap point is collected"
+    );
+
+    // With fewer than two points (no S), a gap re-initialises: the gap
+    // block seeds the DLL.
+    let mut d = RenderDll::new(48_000);
+    d.on_block(0, 0);
+    assert_eq!(d.dll().spacing_s(), None);
+    d.on_block(500 * MS, 480);
+    assert_eq!(d.dll().phase(), DllPhase::Live);
+    assert_eq!(d.dll().points(), 1);
+    assert_eq!(d.eval(500 * MS), Some(480.0));
+    assert_eq!(d.dll().spacing_s(), None);
+
+    // A new gap during the catch-up starts it over.
+    let mut d = RenderDll::new(48_000);
+    for b in &blocks[..gap] {
+        d.on_block(b.t, b.y);
+    }
+    d.on_block(b.t, b.y);
+    d.on_block(b.t + 100 * US, b.y + GAP_B);
+    d.on_block(b.t + 300 * MS, b.y + 2 * GAP_B);
+    assert_eq!(d.dll().phase(), DllPhase::CatchUp);
+    assert_eq!(d.dll().best.map(|p| p.t), Some(b.t + 300 * MS));
+    assert_eq!(d.dll().catch_up_win, None);
+}
+
+/// The 8e80f2 scratch table as a regression: `RenderDll` alone, 10 ms
+/// blocks, one stall, overdue blocks 20, 100, 300 and 1000 µs apart. On
+/// `dev` before a00397 `Ŷ − Y` 1 s after a 2 s stall was −320 to −532 ms
+/// (−1102 to −1413 ms for 3 s).
+#[test]
+fn render_catch_up_burst_does_not_step_the_loop() {
+    let mut table = String::new();
+    for stall in [1000, 1500, 2000, 3000] {
+        for spacing in [20, 100, 300, 1000] {
+            let what = format!("stall {stall} ms, overdue blocks {spacing} us apart");
+            let (blocks, gap) = gap_blocks(stall * MS, Comeback::CatchUp(spacing * US));
+            let plus1 = check_gap_run(&blocks, gap, &what);
+            assert!(plus1.abs() <= 0.25, "{what}: Yhat - Y {plus1} ms at +1 s");
+            table.push_str(&format!("{what}: Yhat - Y at +1 s {plus1:+.4} ms\n"));
+        }
+    }
+    println!("{table}");
+}
+
+#[test]
+fn render_gap_with_lost_frames_follows_the_new_line() {
+    for stall in [500, 1000, 1500, 2000, 3000] {
+        let what = format!("stall {stall} ms, frames lost");
+        let (blocks, gap) = gap_blocks(stall * MS, Comeback::FramesLost);
+        let plus1 = check_gap_run(&blocks, gap, &what);
+        assert!(plus1.abs() <= 0.25, "{what}: Yhat - Y {plus1} ms at +1 s");
+    }
+}
+
+#[test]
+fn render_interval_below_the_gap_bound_is_unchanged() {
+    // A 99 ms interval takes the old path: the render DLL's state equals
+    // that of the plain DLL (the `dev` code path) after every block.
+    let (blocks, _) = gap_blocks(99 * MS, Comeback::CatchUp(100 * US));
+    let mut r = RenderDll::new(48_000);
+    let mut d = Dll::render(48_000);
+    let mut longest = 0;
+    let mut prev = None;
+    for b in &blocks {
+        r.on_block(b.t, b.y);
+        d.measure(b.t, b.y as f64);
+        assert_eq!(format!("{:?}", r.dll()), format!("{d:?}"), "at {}", b.t);
+        if let Some(p) = prev {
+            longest = longest.max(b.t - p);
+        }
+        prev = Some(b.t);
+    }
+    assert!((99 * MS..RENDER_GAP_NS).contains(&longest), "{longest}");
+    assert_eq!(r.dll().phase(), DllPhase::Live);
+}
+
 #[test]
 fn reinit_never_yields_nan() {
     let mut d = Dll::arrival(48_000);

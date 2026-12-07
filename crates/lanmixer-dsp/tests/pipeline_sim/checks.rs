@@ -318,6 +318,62 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
     }
 }
 
+// ------------------------------------------------------------ render stall
+
+/// The a00397 render-stall run on the real path: the `clock_sim`
+/// render-stall case (its name seeds the timing) with DC audio.
+pub fn render_stall_cell(case: &crate::render_stall::Case, seed: u64) -> PipeConfig {
+    PipeConfig {
+        sim: crate::render_stall::config(case, seed),
+        impair: Impair::None,
+        signal: Signal::Dc(DC),
+        strip_gain_db: 0.0,
+        record: false,
+    }
+}
+
+/// A render-stall run: the `clock_sim` render-stall checks ((a) to (e),
+/// TH-9, TH-11) on the real `Mixer` path, plus TH-13, TH-14 on DC,
+/// `render_faults == 0` and the timing of `clock_sim`.
+pub fn check_render_stall(case: &crate::render_stall::Case, pt: &PipeTrace) -> RunResult {
+    let mut run = crate::render_stall::check(case, &pt.tr);
+    let cs = sim::run(&pt.tr.cfg);
+    let timing_equal = pt.tr.blocks.len() == cs.blocks.len()
+        && pt
+            .tr
+            .blocks
+            .iter()
+            .zip(&cs.blocks)
+            .all(|(x, y)| x.t_ns == y.t_ns);
+    let peak = pt.out_peak / harness::ceiling();
+    let bound = th14_bound(pt.th14.fade_len, pt.tr.cfg.fs_in);
+    let c = &mut run.checks;
+    c.push(Check::yes("harness: timing = clock_sim", timing_equal));
+    c.push(Check::yes("TH-13 finite", pt.out_finite));
+    c.push(Check::le("TH-13 |out|/ceiling", peak, 1.0).no_margin());
+    c.push(Check::le("TH-14 DC step", pt.th14.max_step, bound).no_margin());
+    c.push(Check::le(
+        "TH-14 zeroed-window peak / DC",
+        pt.th14.zero_peak / f64::from(DC),
+        1.0 + OVERSHOOT,
+    ));
+    c.push(Check::eq("render_faults", pt.render_faults as f64, 0.0));
+    run.info.push(("TH-13 |out|/ceiling", format!("{peak:.4}")));
+    run.info.push((
+        "TH-14 step / bound",
+        format!("{:.6} / {bound:.6}", pt.th14.max_step),
+    ));
+    run.info.push((
+        "TH-14 zeroed peak / DC",
+        format!("{:.4}", pt.th14.zero_peak / f64::from(DC)),
+    ));
+    run.info
+        .push(("timeline_reset", pt.counters.timeline_reset.to_string()));
+    run.info
+        .push(("render_faults", pt.render_faults.to_string()));
+    run
+}
+
 // ------------------------------------------------------------ TH-1, TH-2
 
 #[derive(Debug, Clone)]
