@@ -3,9 +3,9 @@ title: "Server shutdown takes over 1 s under all-core load with no stall seen: f
 status: "ready"
 rank: 640
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
-blocked_by: ["d2a788"]
+blocked_by: ["d2a788", "f181a5"]
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T07:50:39Z"
+updated_at: "2026-12-07T08:34:31Z"
 ---
 ## Requirements
 
@@ -198,3 +198,12 @@ No question for the human.
 
 ## [agent] 2026-12-07 07:50 UTC
 Occurrence on CI, not under load (orchestrator, 2026-12-07): PR #117 (story 1b66e7, clock-sim test code only) run 47773947753, job `check (ubuntu-latest)`, `server_runtime` test `raw_socket_session_writes_the_tone_to_the_wav` failed at `common/mod.rs:316`: "shutdown took 2.519918435s (limit 1s ...); 0 monitor overshoots of 20ms or more during the call credited ...; 0 overshoots of 10ms or more, ... worst overshoot 151.847µs". The tone attempt's STALLS line was clean (monitor worst 1.2 ms, sender 0.8 ms, WAV driver wake 0.4 ms, write 0.3 ms). The last telemetry line printed before the panic shows the slot `state=stalled fill_ms=995.29 underrun=1` (the sender had stopped). So a 2.5 s shutdown happened on a hosted Ubuntu runner with no host stall seen by the 2 ms monitor: the slow phase is in the server, and it is not specific to Windows or to all-core load. The full failed-job log is saved in the session scratchpad as `ci-47773947753-failed.log`. The failed job was re-run.
+
+## [fable] 2026-12-07 08:34 UTC · decision
+Amendments from the Gate 2 of PR #120 (d2a788, Fable), binding on the worker alongside the Gate 1 text:
+1. The Requirements bullet that calls d2a788 "a different mechanism (the wake thread's sleeps are late by the host's per-sleep delay)" is disproven as stated: d2a788 found the idle loop slowed by up to 13 ms while the 2 ms monitor was on time. So "no monitor stall" does not clear thread scheduling in general; one thread of the process can be held back while a same-priority monitor thread is on time.
+2. The stop wake is sent by the stopping thread (`request_stop` in `runtime/net.rs` `stop_threads`), not by the wake thread, so the wake thread matters only if that datagram is lost, and for its own join. No shared cause with d2a788 is shown.
+3. Add "wakes sent during the network-stop wait" to the phase record, sharing one counter with story 498115 (the wake-thread instrument), so a record separates "no wake was sent" from "sent but the receive did not return".
+4. Batch 1's note also tabulates the `IDLE` lines (runs with a loop period above 10 ms while the monitor is on time), giving 498115 a rate.
+5. The CI occurrence (note above) was `raw_socket_session_writes_the_tone_to_the_wav`, a session with a stalled slot, not one of the three quick-stop tests; batch 2 (those three alone) does not cover that shape, batch 1 does.
+The order d2a788, then f181a5, then 495628 stands (f181a5 also edits `check_shutdown` and `stop_server`).
