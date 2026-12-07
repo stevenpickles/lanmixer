@@ -1,12 +1,12 @@
 ---
 title: "Telemetry: count stall-initiated timeline restarts (uncounted breaks)"
-status: "review"
-rank: 10
+status: "done"
+rank: 220
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-02T20:47:56Z"
-updated_at: "2026-12-07T15:08:02Z"
+updated_at: "2026-12-07T15:11:00Z"
 ---
 ## Requirements
 
@@ -50,7 +50,7 @@ Machines: A only. Tests 1 to 9 are deterministic and need no quiet machine; acce
 - [x] SPEC 5.12, 5.5.3 and 5.3.4 updated as in Requirements item 6; `docs/hw-report-template.md` has the field; the story has a `## Changelog` section
 - [x] On A with no other timing batch running: `cargo test --release -p lanmixer --test server_runtime` and `--test skeleton` pass 5 of 5 quiet runs each, and the tone test under the 7 s stall pattern of 0e1b25 is run 8 times; the handoff lists per run the gaps in the WAV and `underrun`, `rebuffers`, `restarts`, and states whether any gap is still uncounted (if one is, stop and report the run instead of widening a limit)
 - [x] Mutants, each killed by a named test: `restarted` never set; set for a `Reset` applied in Concealing; `restarts` not baselined per generation; `restarts` missing from the summary line
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and the no-alloc tests (`no_alloc_smoke`, the `net.rs` `handler_and_poll_do_not_allocate`) green; CI green on the PR
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and the no-alloc tests (`no_alloc_smoke`, the `net.rs` `handler_and_poll_do_not_allocate`) green; CI green on the PR
 
 ## Changelog
 
@@ -155,3 +155,6 @@ Stall-injector batch needs no re-run: in runs 1, 5, 6 and 8 the 1 Hz telemetry s
 Local: fmt and clippy clean; `cargo test -p lanmixer-dsp` green; `stalls_line` passes.
 
 Non-blocking: the sweep leaves `rebuffers` unconstrained; tighten when 0ceaa0 removes the underrun-then-re-buffer path.
+
+## [orchestrator] 2026-12-07 15:10 UTC
+CI run 47849272587 on 0b60cbf: all 10 checks green, ci-ok success.
