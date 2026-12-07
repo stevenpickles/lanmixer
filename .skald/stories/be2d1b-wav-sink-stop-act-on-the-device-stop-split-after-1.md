@@ -5,7 +5,7 @@ rank: 730
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734"]
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-07T18:37:59Z"
+updated_at: "2026-12-07T19:54:50Z"
 ---
 ## Requirements
 
@@ -39,3 +39,6 @@ Slow records (every device stop of 100 ms or more, verbatim from the batch):
 
 What I changed (commit 82638e9 plus this one): see the earlier progress note (files, real-time statements, retention 64, `sync_all` moved into `finalize_timed`, unchanged otherwise). Checks: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` on A; CI green on both OSes at 1af6960. Unmet: nothing in the acceptance; the 1 s event itself was not caught (allowed by R5).
 Other failure in the batch, not fixed: run 189 `raw_socket_session_writes_the_tone_to_the_wav` gap check (90 ms over its 80 ms limit, worst host stall 16.3 ms); listed for the owner of that check (afbe54 area).
+
+## [orchestrator] 2026-12-07 19:54 UTC · decision
+New evidence (2026-12-07): the 1 s event recurred in afbe54's loaded batch (run 31 of 60 whole-`server_runtime` runs, 32 busy loops, debug, commit 7f02a84 on base fedb614, which predates 11a734's merge, so the log has no device-stop detail). One host episode failed 8 shutdowns at once, running in parallel test threads: device stop 1.48, 1.71, 2.33, 2.41, 2.42, 2.47, 2.49 and 2.49 s; every other phase took a few ms; the monitor's worst overshoot was 10 to 20 ms (credited at most 20.3 ms). In the same run the tone test's WAV driver had a worst file write of 333.5 ms, and `a_session_survives_device_loss_and_reopen` failed to reopen within 5 s (filed as 3148b6). Several sinks stuck at the same time with the CPU monitor nearly clean points to a host-wide file I/O stall (finalize flush or `sync_all`), not to the driver threads; this is a reading of the pattern, not a measurement. The rate is about 1 in 60 to 1 in 300 loaded runs (none in 11a734's 250). Next step for the Gate 1 of this story: a loaded batch at a dev head that has 11a734's record, run until the event recurs, so the record names the step.
