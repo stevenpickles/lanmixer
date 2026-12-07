@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use lanmixer::server::runtime::{ServerHandle, ShutdownTimings};
 use lanmixer_audio::mock::{DriverDelays, WorstDelay};
 use lanmixer_dsp::ingest::IngestCounters;
+use lanmixer_dsp::telemetry::RenderSample;
 
 pub const FS: u32 = 48_000;
 
@@ -565,14 +566,21 @@ pub struct ToneCounts {
     /// `target_ms` (min, max) and the largest `burst_ms` of the slot's
     /// render part over the attempt's telemetry log, if it had one.
     pub target: Option<(f64, f64, f64)>,
-    /// The final `underrun`, `rebuffers` and `restarts`.
+    /// The final `underrun`, `rebuffers` and `restarts`, from the sample
+    /// read after the tone: they include the underrun at the tone's end.
     pub counters: (u64, u64, u64),
+    /// The render parts that bracket the longest gap on the telemetry clock
+    /// (`at_ns`): the last sample before the gap and the first after it
+    /// (`None` where there is none), and the error bound of the mapping from
+    /// WAV time to that clock. `None` without a gap or a stop record.
+    pub bracket: Option<(Option<RenderSample>, Option<RenderSample>, Duration)>,
 }
 
 impl ToneCounts {
     /// The gap, target and counter figures, for the `STALLS` line and the
     /// gap assertion's message.
     pub fn gap_text(&self) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
         let (len, at) = self.longest;
         let at = if len == 0 {
             String::new()
@@ -585,10 +593,32 @@ impl ToneCounts {
                 format!("target {lo:.1}..{hi:.1} ms, burst {b:.1} ms")
             });
         let (u, rb, rs) = self.counters;
+        let sample = |s: Option<RenderSample>| {
+            s.map_or("none".to_owned(), |r| {
+                let fill = r
+                    .fill_ms
+                    .map_or("none".to_owned(), |f| format!("{f:.1} ms"));
+                format!(
+                    "[target {:.1} ms, burst {:.1} ms, fill {fill}, underrun {}, rebuffers {}, \
+                     restarts {}]",
+                    r.target_ms, r.burst_ms, r.underrun, r.rebuffers, r.restarts
+                )
+            })
+        };
+        let bracket = match (len, self.bracket) {
+            (0, _) => String::new(),
+            (_, None) => "; no bracket (no stop record)".to_owned(),
+            (_, Some((before, after, error))) => format!(
+                "; before the gap {}, after it {} (mapping error {:.1} ms)",
+                sample(before),
+                sample(after),
+                ms(error)
+            ),
+        };
         format!(
-            "longest gap {len} ms{at} (limit {} ms); {target}; underrun {u}, rebuffers {rb}, \
-             restarts {rs}",
-            self.limit.as_millis()
+            "longest gap {len} ms{at} (limit {:.1} ms); {target}; underrun {u}, rebuffers {rb}, \
+             restarts {rs}{bracket}",
+            ms(self.limit)
         )
     }
 }
