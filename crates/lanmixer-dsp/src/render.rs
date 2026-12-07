@@ -307,7 +307,10 @@ impl RenderScratch {
 
     /// The gain level `0..=F` applied to each frame of the last block
     /// rendered with this scratch (first `B` entries; 0 for silent frames).
-    /// A test probe for TH-14.
+    /// A test probe for TH-14 (`render_continuity`, and `pipeline_sim`
+    /// through [`crate::mixer::Mixer::last_levels`]: the level step in
+    /// every run, and the level-scaled bound at frames over zeroed
+    /// history).
     #[must_use]
     pub fn levels(&self) -> &[u32] {
         &self.levels
