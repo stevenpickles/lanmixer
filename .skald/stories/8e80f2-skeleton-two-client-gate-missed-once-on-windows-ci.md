@@ -1,12 +1,12 @@
 ---
 title: "Skeleton two-client gate missed once on Windows CI after c11f29"
-status: "review"
-rank: 10
+status: "done"
+rank: 30
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T18:11:33Z"
-updated_at: "2026-12-06T23:20:59Z"
+updated_at: "2026-12-07T00:15:13Z"
 ---
 ## Requirements
 
@@ -138,7 +138,7 @@ So two things happened, and both need a cause:
 - [x] A negative check, recorded in the note: with the retry evidence absent (a miss forced without any host stall, for example by a mutant that holds the trim off the drift), the test fails on the first miss; and a second miss after a retry fails
 - [x] No weakening: the diff changes none of `GATE_PAIRS`, `SETTLE`, `TRIM_TOLERANCE_PPM`, `STALL`, the counter conditions of `unclean_slot` / `unclean_client` or the window checks; `GATE_DEADLINE` is unchanged, or its new value is derived in the note from SPEC numbers; its comment no longer mentions re-acquires
 - [x] Repeated runs on A (Windows, release, `--test-threads=1`, both two-client tests): 20 consecutive runs on an idle machine with 0 failures and 0 retries; 20 consecutive runs under load (16 busy loops, half of A's logical CPUs, plus a process writing 1 GiB files in a loop to the disk that holds `target`) with 0 failures, the number of retries and each retry's evidence line reported
-- [ ] CI: the PR's `skeleton (windows-latest)` and `skeleton (ubuntu-latest)` jobs pass on the first attempt, and so do 5 further runs started by the orchestrator (`gh workflow run release.yml --ref feature/8e80f2/skeleton-flake -f version=0.2.1`); any `skeleton retry` warning in them is quoted in the note
+- [x] CI: the PR's `skeleton (windows-latest)` and `skeleton (ubuntu-latest)` jobs pass on the first attempt, and so do 5 further runs started by the orchestrator (`gh workflow run release.yml --ref feature/8e80f2/skeleton-flake -f version=0.2.1`); any `skeleton retry` warning in them is quoted in the note
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; no change under `crates/lanmixer-dsp` or SPEC §5
 
 ## [fable] 2026-12-06 20:24 UTC · decision
@@ -283,3 +283,9 @@ Unmet / for others:
 * a00397 updated (decision note; title no longer says "since c11f29"); it is a defect, so left open. Its fix will change `two_clients_retry_after_a_render_stall` (documented in the test).
 * e00bda can reuse `common::host_stall` and the driver record.
 * Gate 1's "about 1 s" stall is corrected to about 1.9 s (ring 1.2 s); measurements used 2 s, and a 1 s stall does not overrun the ring.
+
+## [fable] 2026-12-06 23:34 UTC · decision
+Gate 2 (fresh Fable, PR #100 head c32f833, 2026-12-06): APPROVE, no blocking findings. Checked: `host_stall` never reads the render-callback time (wake is recorded only around the driver's own sleep; output only around the WAV write), so a slow server earns no retry; the evidence record resets after client B starts; a second miss and an unexcused first miss both fail. Test counts (6 + 1 + 1) and the 35 min timeout match in ci.yml and macos-nightly.yml. The mock instrumentation adds a few clock reads and relaxed atomics per block on the wall-clock mock driver only; nothing under lanmixer-dsp or SPEC §5 changed. PR CI green on the first attempt. Non-blocking findings went to a triage story (line continuations in workflows, a 60 ms host-timing assertion in the default suite, unrecorded lock wait, `inject_wav_sink_stall` visibility); the evidence-size point (a 20 ms write grants a retry though only a ring overrun explains the slow recovery) is noted on e00bda, and the retry test's dependence on the slow recovery on a00397.
+
+## [claude] 2026-12-07 00:15 UTC · context
+Acceptance 8 (orchestrator, 2026-12-07): PR #100 CI passed on the first attempt. Release dry runs on feature/8e80f2/skeleton-flake: 47716384004, 47716411624, 47717876324, 47718698444, 47719394064 all success (three more started at the same time were cancelled by the `release-<ref>` concurrency group, which keeps one pending run, and do not count). The only `RETRY` lines in them are the designed ones in `two_clients_retry_after_a_render_stall` (one per OS per run, each naming a WAV driver file write of 2000.1-2000.5 ms); no `two_clients` attempt retried. A sixth run (47720168459) was started by the sequential script.

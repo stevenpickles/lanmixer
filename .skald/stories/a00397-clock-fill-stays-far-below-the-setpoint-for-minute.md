@@ -5,7 +5,7 @@ rank: 560
 tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: ["8e80f2"]
 created_at: "2026-12-06T20:23:36Z"
-updated_at: "2026-12-06T21:33:37Z"
+updated_at: "2026-12-06T23:34:58Z"
 ---
 ## Requirements
 
@@ -82,3 +82,6 @@ Open questions for this story's design (not decided here):
 * Simulation hint for acceptance 2: feed the render DLL the mock's catch-up pattern (a stall of 1.5 to 3 s, then the overdue blocks 20 to 300 µs apart). The 1 s case barely shows it.
 
 Test side (8e80f2): `two_clients_retry_after_a_render_stall` expects the first attempt to miss its gate after a 2 s stall. If this story makes recovery fast, that test must change with it (its doc comment says so).
+
+## [claude] 2026-12-06 23:34 UTC · context
+From the 8e80f2 (skeleton retry on a host stall) Gate 2, 2026-12-06: `two_clients_retry_after_a_render_stall` passes only while recovery from a 2 s render stall takes longer than the gate. The fix here must change that test (e.g. a longer or repeated stall, or assert the retry differently); add this to the acceptance at Gate 1.
