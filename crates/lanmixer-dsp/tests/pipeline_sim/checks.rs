@@ -169,11 +169,26 @@ fn level_step(pt: &PipeTrace) -> Check {
 /// The level-scaled bound where a window touches zeroed history (an ASRC
 /// reset, `zero_from`): `|v| <= DC·(level/F)·(1 + OVERSHOOT)` per frame,
 /// with a DC-scaled `1e-6` for rounding.
+/// Asserted in ppm of DC so the limit (`1.0`, i.e. `DC·1e-6`) prints at
+/// the report's four decimals.
 fn zero_excess(pt: &PipeTrace) -> Check {
     Check::le(
-        "TH-14 zeroed-window excess over level x 1.15",
-        pt.th14.zero_excess,
-        f64::from(DC) * 1e-6,
+        "TH-14 zeroed-window excess over level x 1.15 (ppm of DC)",
+        pt.th14.zero_excess / f64::from(DC) * 1e6,
+        1.0,
+    )
+    .no_margin()
+}
+
+/// The level probe and the output are the same frame: clean frames at a
+/// partial level satisfy `|out − DC·level/F| <= DC·(2·dev + 1e-6)` (the
+/// derived bound of `th14_bound` without its `1/F` term). A one-frame
+/// shift gives about `DC/F`.
+fn level_alignment(pt: &PipeTrace, fs_in: u32) -> Check {
+    Check::le(
+        "TH-14 level-probe alignment (ppm of DC)",
+        pt.th14.align_err / f64::from(DC) * 1e6,
+        (2.0 * harness::kernel_dc_dev(fs_in) + 1e-6) * 1e6,
     )
     .no_margin()
 }
@@ -239,8 +254,21 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
             // (zero-filled) input is silent (the gap envelope is at 0), and
             // a window over other zeroed input (below an ASRC reset, past
             // `zero_from`) overshoots its own applied level by under 15 %.
-            c.push(Check::le("TH-14 level in gap windows", m.gap_peak, 1e-6).no_margin());
+            c.push(
+                Check::le(
+                    "TH-14 level in gap windows (1e-6 of full scale)",
+                    m.gap_peak * 1e6,
+                    1.0,
+                )
+                .no_margin(),
+            );
             c.push(zero_excess(pt));
+            c.push(level_alignment(pt, cfg.fs_in));
+            c.push(Check::ge(
+                "alignment frames",
+                pt.th14.align_frames as f64,
+                1.0,
+            ));
             c.push(reported(
                 "TH-14 zeroed-window peak / DC",
                 m.zero_peak / f64::from(DC),
@@ -384,6 +412,12 @@ pub fn check_render_stall(case: &crate::render_stall::Case, pt: &PipeTrace) -> R
     c.push(Check::le("TH-13 |out|/ceiling", peak, 1.0).no_margin());
     c.push(Check::le("TH-14 DC step", pt.th14.max_step, bound).no_margin());
     c.push(zero_excess(pt));
+    c.push(level_alignment(pt, pt.tr.cfg.fs_in));
+    c.push(Check::ge(
+        "alignment frames",
+        pt.th14.align_frames as f64,
+        1.0,
+    ));
     c.push(reported(
         "TH-14 zeroed-window peak / DC",
         pt.th14.zero_peak / f64::from(DC),

@@ -55,7 +55,7 @@ mod tables;
 
 use checks::{ControlResult, ImpairResult, ToneResult};
 use harness::{Impair, PipeConfig};
-use scenarios::{BLOCKS, Drift, RunResult, run_all};
+use scenarios::{BLOCKS, Check, Drift, RunResult, run_all};
 
 /// The six cells of the CI set: (capture, render).
 const CI_CELLS: [(u32, u32); 6] = [
@@ -172,8 +172,36 @@ fn assert_passed(results: &[&RunResult]) {
                 c.limit
             ));
         }
+        // A small limit prints as `0.0000` in the tables and here: assert
+        // it in a unit that prints (e.g. ppm) instead.
+        for c in &r.checks {
+            if c.limit.is_finite() && c.limit != 0.0 && report::f(c.limit.abs(), 4) == "0.0000" {
+                msg.push_str(&format!(
+                    "
+  {} C{} B{} seed {}: {}: limit {:e} prints as 0.0000; rescale the check",
+                    r.label, r.capture, r.render, r.seed, c.th, c.limit
+                ));
+            }
+        }
     }
     assert!(msg.is_empty(), "pipeline checks failed:{msg}");
+}
+
+#[test]
+#[should_panic(expected = "unreadable limit check")]
+fn a_limit_that_prints_as_zero_is_rejected() {
+    let r = RunResult {
+        label: "guard".into(),
+        capture: 0,
+        render: 0,
+        seed: 0,
+        checks: vec![Check::le("unreadable limit check", 0.0, 1e-6)],
+        stats: Default::default(),
+        info: Vec::new(),
+        th10_disagree: false,
+        window_fail: false,
+    };
+    assert_passed(&[&r]);
 }
 
 fn control_report(all: &[(Drift, Vec<ControlResult>)]) -> (String, Vec<&RunResult>) {

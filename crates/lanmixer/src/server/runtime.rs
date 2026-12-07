@@ -1130,7 +1130,8 @@ impl Server {
         if !net.joined {
             warn!(
                 net_run_returned = net.returned,
-                "the network thread did not stop within 1 s; left behind"
+                limit = ?net::JOIN_LIMIT,
+                "the network thread did not stop within the join limit; left behind"
             );
         }
         (control_join, net)
