@@ -7,7 +7,8 @@
 //! test itself measured one: the 2 ms sleep monitor ([`monitor_stalls`],
 //! and the one that runs during each shutdown, [`common::check_shutdown`]),
 //! the tone sender's record of its own pauses ([`send_tone_with`]), and,
-//! for the single retry of a missed gate only, the WAV driver's record of
+//! for the single retry of a miss only (a missed gate or an ingest
+//! overrun, story afbe54), the WAV driver's record of
 //! its own sleeps and file writes ([`common::host_stall`]). With none of
 //! them showing a stall, every limit is the unloaded one. A host that
 //! starves the server's own threads without any of these records showing
@@ -40,7 +41,7 @@ use lanmixer::server::burst_memory::decode_state;
 use lanmixer::server::burst_state::{BURST_STATE_FILE_NAME, LoadOutcome};
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
-use lanmixer_audio::mock::{reset_wav_sink_delays, wav_sink_delays};
+use lanmixer_audio::mock::{inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays};
 use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::{IngestCounters, SlotState};
 use lanmixer_dsp::plc::StreamState;
@@ -54,9 +55,10 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, IDLE_PERIOD, MonitorWatch, Overshoots, SENDER_STALL, STALL, SetOnDrop,
-    ToneCounts, WIN, driver_text, evidence_bounds, host_stall_or_sender, levels, monitor_stalls,
-    print_stalls, read_wav, rms, scratch, stall_events, stop_server, wait_for,
+    BREAKING_STALL, FS, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots, SENDER_STALL, STALL,
+    SetOnDrop, ToneCounts, WIN, driver_text, evidence_bounds, host_stall_or_sender, ingest_verdict,
+    levels, monitor_stalls, print_stalls, read_wav, rms, scratch, stall_events, stop_server,
+    wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -627,18 +629,26 @@ fn wav_open_failure_names_the_key() {
 /// bound per kind: a monitor overshoot of [`STALL`] (20 ms), a sender pause
 /// of [`SENDER_STALL`] (50 ms), or a WAV driver sleep overrun or file write
 /// of [`common::DRIVER_STALL`] (100 ms) or more; never the server's render
-/// callback. A missed gate without such evidence fails, and so does a
-/// second miss. No other check is retried, and none is skipped on a missed
-/// gate. Each attempt that reaches the gap checks writes one uncaptured
-/// `STALLS` line ([`common::stalls_line`]); one that fails earlier (at the
-/// shutdown or the WAV checks) writes none.
+/// callback. The test also ends an attempt as a miss when the sample read
+/// after the tone shows an overrun of the slot ring with that same
+/// evidence ([`common::ingest_verdict`], story afbe54): datagrams the server
+/// dropped for space while a host stall held its render side back. Either
+/// cause allows **one** retry in all; the retry must pass every check. A
+/// miss without evidence fails (for an overrun that is already the
+/// verdict's failure), and so does a second miss of either cause. No other
+/// check is retried. On a missed gate no check is skipped; on an overrun
+/// the WAV checks are skipped (see [`tone_session`]). Each attempt that
+/// reaches the gap checks writes one uncaptured `STALLS` line
+/// ([`common::stalls_line`]); one that fails earlier (at the shutdown or
+/// the WAV checks) writes none. An overrun attempt also writes an
+/// `OVERRUN` line, and a retry a `RETRY` line that names the cause.
 #[test]
 fn raw_socket_session_writes_the_tone_to_the_wav() {
-    if let Err(miss) = tone_session("tone") {
-        let Some(evidence) = miss.evidence else {
+    if let Err(miss) = tone_session("tone", Drive::Gate) {
+        let Some(evidence) = &miss.evidence else {
             panic!(
-                "not steady after {:?}, with no host stall ({}): {}",
-                miss.took,
+                "{}, with no host stall ({}): {}",
+                miss.cause_text(),
                 evidence_bounds(true),
                 miss.record
             );
@@ -646,15 +656,14 @@ fn raw_socket_session_writes_the_tone_to_the_wav() {
         // Not captured by libtest, so it shows in a passing run.
         let _ = writeln!(
             std::io::stderr(),
-            "raw_socket_session_writes_the_tone_to_the_wav: RETRY: not steady after {:?}; \
-             {evidence}",
-            miss.took
+            "raw_socket_session_writes_the_tone_to_the_wav: RETRY: {}; {evidence}",
+            miss.cause_text()
         );
-        if let Err(again) = tone_session("tone_retry") {
+        if let Err(again) = tone_session("tone_retry", Drive::Gate) {
             panic!(
-                "not steady twice: after {:?} ({evidence}), then after {:?} ({}; {})",
-                miss.took,
-                again.took,
+                "missed twice: {} ({evidence}), then {} ({}; {})",
+                miss.cause_text(),
+                again.cause_text(),
                 again.evidence.as_deref().unwrap_or("no host stall"),
                 again.record
             );
@@ -662,20 +671,73 @@ fn raw_socket_session_writes_the_tone_to_the_wav() {
     }
 }
 
-/// A missed gate of [`tone_session`], every other check passed.
+/// How [`tone_session`] runs the tone.
+#[derive(Debug, Clone, Copy)]
+enum Drive {
+    /// Until the gate ([`gate`]) opens or its deadline passes; then the
+    /// steady part is checked.
+    Gate,
+    /// Fault injection (story afbe54): once the slot streams, the WAV
+    /// driver stalls once for this long ([`inject_wav_sink_stall`]), and
+    /// the tone ends once a telemetry sample from after the stall shows the
+    /// slot streaming with a fill. No gate and no steady part.
+    Inject(Duration),
+}
+
+/// Why an attempt of [`tone_session`] is a miss.
+#[derive(Debug, Clone)]
+enum MissCause {
+    /// The gate was missed.
+    Gate,
+    /// The sample after the tone showed an overrun streak
+    /// ([`IngestVerdict::StallOverrun`]); these are its counters (boxed:
+    /// the miss is an `Err`).
+    Overrun(Box<IngestCounters>),
+}
+
+/// A miss of [`tone_session`]: every check that does not depend on the
+/// cause passed.
 struct ToneMiss {
-    /// How long the gate waited.
+    /// Why.
+    cause: MissCause,
+    /// How long the gate (or the injected run) took.
     took: Duration,
     /// The host stall that allows the retry ([`host_stall_or_sender`]), if
-    /// any.
+    /// any; always present for [`MissCause::Overrun`].
     evidence: Option<String>,
     /// The WAV driver's delay record, the monitor's worst overshoot and the
     /// sender's worst pause.
     record: String,
 }
 
-/// One session with every check; a [`ToneMiss`] if the gate was missed and
-/// every check that does not depend on it passed.
+impl ToneMiss {
+    /// The cause and its figures, for the `RETRY` line and the panics.
+    fn cause_text(&self) -> String {
+        match &self.cause {
+            MissCause::Gate => format!("gate: not steady after {:?}", self.took),
+            MissCause::Overrun(c) => format!(
+                "overrun: the ring overran after {:?} (overrun {}, lost {}, timeline_reset {})",
+                self.took, c.overrun, c.lost, c.timeline_reset
+            ),
+        }
+    }
+}
+
+/// One session with every check; a [`ToneMiss`] if the gate was missed, or
+/// the ring overran in a host stall, and every check that does not depend
+/// on that passed.
+///
+/// The sample read after the tone applies [`common::ingest_verdict`] with
+/// the evidence of a missed gate ([`host_stall_or_sender`]): all counters 0
+/// passes; an overrun streak with a host stall (story afbe54) makes the
+/// attempt a miss; anything else fails. On an overrun the slot, render and
+/// protocol checks and the shutdown still run and must pass, but the WAV
+/// checks (span, gaps, phase steps, the steady part) are skipped: the tone
+/// has a hole of about `overrun` ms and a timeline reset, which the gap
+/// rules do not model. The gaps are printed, and an uncaptured `OVERRUN`
+/// line gives the counters, the evidence and the size of the episode (the
+/// count and sum of the monitor's overshoots and the sender's pauses of
+/// [`STALL`] or more).
 ///
 /// The gap checks of the whole run allow for a stall only where the test
 /// measured one: the 2 ms monitor ([`monitor_stalls`]) and the tone
@@ -691,8 +753,8 @@ struct ToneMiss {
 /// not counted. The WAV driver's
 /// record is not a cause of a gap (a late driver fires its overdue blocks
 /// back to back, which leaves no silence): it is used only as evidence for
-/// the retry of a missed gate.
-fn tone_session(name: &str) -> Result<(), ToneMiss> {
+/// the retry of a miss (a missed gate or an ingest overrun).
+fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
     let start_ns = monotonic_ns();
     let (h, wav) = start(name, 1);
     let mut c = Client::connect(h.control_addr());
@@ -720,7 +782,13 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
         let sender = s.spawn(move || send_tone_with(udp, to, w, done, None, reset));
         // Set on a panic too, so the scope ends.
         let end = SetOnDrop(done);
-        let steady = gate(&h, &mut c, &mut log);
+        let steady = match drive {
+            Drive::Gate => gate(&h, &mut c, &mut log),
+            Drive::Inject(stall) => {
+                inject_and_wait(&h, &mut c, wav, stall, &mut log);
+                None
+            }
+        };
         let driver = wav_sink_delays(wav);
         drop(end);
         (
@@ -743,6 +811,8 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     );
     eprintln!("attempt {name}: {record}");
     let took = started.elapsed();
+    // What allows a retry, of a missed gate or an overrun.
+    let evidence = host_stall_or_sender(worst, Some(pause), driver, start_ns);
     // A sample read after the tone's end, so the last second counts too,
     // with both parts: a part absent from one sample (SPEC §5.12) is waited
     // out; one that is present and wrong fails at once.
@@ -762,8 +832,10 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
             if t.slot_state != SlotState::Active {
                 return Err(format!("slot 0 is {:?}", t.slot_state));
             }
-            if let Some(i) = t.ingest.filter(|i| *i != IngestCounters::default()) {
-                return Err(format!("ingest counters {i:?}, expected all 0"));
+            if let Some(i) = t.ingest
+                && let IngestVerdict::Fail(e) = ingest_verdict(&i, evidence.as_deref())
+            {
+                return Err(e);
             }
             match t.render {
                 Some(r) if (r.pending_overflow, r.render_faults) != (0, 0) => Err(format!(
@@ -778,9 +850,15 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     eprintln!("{}", last.summary_line());
     assert_eq!(slot.slot_state, SlotState::Active);
 
-    // Loopback loses and reorders nothing.
+    // Loopback loses and reorders nothing; with a host stall, the server
+    // may have dropped a streak for space ([`common::ingest_verdict`]).
     let r = slot.render.expect("a render part");
-    assert_eq!(slot.ingest, Some(IngestCounters::default()));
+    let counters = slot.ingest.expect("an ingest part");
+    let overrun = match ingest_verdict(&counters, evidence.as_deref()) {
+        IngestVerdict::Clean => false,
+        IngestVerdict::StallOverrun => true,
+        IngestVerdict::Fail(e) => panic!("{e}"),
+    };
     assert_eq!((last.global.malformed, last.global.unknown_session), (0, 0));
     assert_eq!((r.pending_overflow, r.render_faults), (0, 0));
 
@@ -813,16 +891,7 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     let seen = log.last().and_then(render).map_or(0, count);
     let breaks = count(r).saturating_sub(1).max(seen);
     let loud_ms = 10 * levels.iter().filter(|l| **l > LOUD).count();
-    assert!(
-        loud_ms <= sent_ms as usize + 100,
-        "{loud_ms} ms of tone for {sent_ms} ms sent"
-    );
-    // The tone spans the time sent: it is neither cut short nor stretched.
     let span_ms = 10 * (end - first);
-    assert!(
-        (sent_ms as usize).abs_diff(span_ms) <= 100,
-        "the tone spans {span_ms} ms for {sent_ms} ms sent"
-    );
     // Every silence has a cause: a break that telemetry counted, or a stall
     // event of 20 ms or more that the monitor or the sender saw (a sender gap
     // of 50 ms restarts the timeline: `underrun` if the ring drained first,
@@ -842,6 +911,42 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
         breaks,
     };
     print_stalls(name, &monitor, Some(&sent.pauses), driver, Some(counts));
+    if overrun {
+        // The WAV checks do not model the hole of an overrun: this attempt
+        // is a miss (the verdict needed the evidence).
+        let size = |o: &Overshoots| {
+            let (n, sum) = o.count_sum(STALL);
+            format!("{n} >= {STALL:?} sum {} ms", sum.as_millis())
+        };
+        let evidence = evidence.expect("an overrun verdict has evidence");
+        // Not captured by libtest, so it shows in a passing run.
+        let _ = writeln!(
+            std::io::stderr(),
+            "OVERRUN {name}: overrun {}, lost {}, timeline_reset {}; {evidence}; monitor {}, \
+             sender {}; tone {sent_ms} ms sent, {loud_ms} ms loud, span {span_ms} ms, gaps \
+             (ms) {gaps:?}",
+            counters.overrun,
+            counters.lost,
+            counters.timeline_reset,
+            size(&monitor),
+            size(&sent.pauses)
+        );
+        return Err(ToneMiss {
+            cause: MissCause::Overrun(Box::new(counters)),
+            took,
+            evidence: Some(evidence),
+            record,
+        });
+    }
+    assert!(
+        loud_ms <= sent_ms as usize + 100,
+        "{loud_ms} ms of tone for {sent_ms} ms sent"
+    );
+    // The tone spans the time sent: it is neither cut short nor stretched.
+    assert!(
+        (sent_ms as usize).abs_diff(span_ms) <= 100,
+        "the tone spans {span_ms} ms for {sent_ms} ms sent"
+    );
     let limit = tone_gap_limit(worst, pause);
     assert!(
         Duration::from_millis(longest.into()) <= limit,
@@ -882,10 +987,15 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
          {worst:?}, {pauses} sender pauses, worst {pause:?}",
         gaps.len()
     );
+    if let Drive::Inject(_) = drive {
+        // No gate, so no steady part.
+        return Ok(());
+    }
     let Some(trim_ppm) = steady else {
         return Err(ToneMiss {
+            cause: MissCause::Gate,
             took,
-            evidence: host_stall_or_sender(worst, Some(pause), driver, start_ns),
+            evidence,
             record,
         });
     };
@@ -920,6 +1030,153 @@ fn tone_session(name: &str) -> Result<(), ToneMiss> {
     );
     assert!(level_db.abs() < 0.5, "level {level_db:.2} dB");
     Ok(())
+}
+
+/// [`Drive::Inject`]: waits (15 s) for the first sample with slot 0
+/// streaming, injects one WAV driver stall of `stall`, and waits (15 s) for
+/// a sample taken at least 500 ms after the stall could have ended that
+/// shows slot 0 streaming with a fill. Pushes those samples to `log` and
+/// prints the last one uncaptured (`INJECT` line).
+fn inject_and_wait(
+    h: &ServerHandle,
+    c: &mut Client,
+    wav: &Path,
+    stall: Duration,
+    log: &mut Vec<TelemetrySample>,
+) {
+    const LIMIT: Duration = Duration::from_secs(15);
+    let streaming =
+        |s: &TelemetrySample| render(s).is_some_and(|r| r.state == Some(StreamState::Streaming));
+    poll_samples(h, c, LIMIT, |s| streaming(&s).then_some(()))
+        .expect("slot 0 streams before the injection");
+    let at_ns = monotonic_ns();
+    assert!(inject_wav_sink_stall(wav, stall), "no WAV sink at {wav:?}");
+    let after_ns = at_ns + u64::try_from((stall + Duration::from_millis(500)).as_nanos()).unwrap();
+    let outcome = poll_samples(h, c, LIMIT, |s| {
+        eprintln!("{}", s.summary_line());
+        let done =
+            s.at_ns > after_ns && streaming(&s) && render(&s).is_some_and(|r| r.fill_ms.is_some());
+        let line = s.summary_line();
+        log.push(s);
+        done.then_some(line)
+    })
+    .unwrap_or_else(|| {
+        panic!("no sample streaming with a fill within {LIMIT:?} of a {stall:?} stall")
+    });
+    let _ = writeln!(std::io::stderr(), "INJECT {stall:?}: {outcome}");
+    // The stall was applied: the driver's record has a file write of it.
+    let write = wav_sink_delays(wav).map(|d| d.output.duration);
+    assert!(
+        write.is_some_and(|w| w >= stall),
+        "the injected {stall:?} stall is not in the WAV driver record: {write:?}"
+    );
+}
+
+/// Story afbe54 (R3): a WAV driver stall longer than the slot ring (1.2 s,
+/// less the fill) overruns it. The counters are one streak of datagrams
+/// dropped for space; the driver's record (the file write) is the evidence;
+/// the attempt is a miss with cause overrun, and the protocol and shutdown
+/// checks of [`tone_session`] pass.
+#[test]
+fn an_injected_render_stall_overruns_the_ring_and_is_a_miss() {
+    let t = Instant::now();
+    let Err(miss) = tone_session("inject_1500", Drive::Inject(Duration::from_millis(1500))) else {
+        panic!("a 1500 ms render stall passed as clean");
+    };
+    let took = t.elapsed();
+    let MissCause::Overrun(c) = miss.cause else {
+        panic!("a miss for {}, expected an overrun", miss.cause_text());
+    };
+    let evidence = miss.evidence.as_deref().unwrap_or_default();
+    let _ = writeln!(
+        std::io::stderr(),
+        "inject 1500 ms: {c:?} in {took:?}; {evidence}; {}",
+        miss.record
+    );
+    assert!(c.overrun > 0, "{c:?}");
+    assert_eq!(c.lost, c.overrun, "{c:?}");
+    assert!(c.timeline_reset >= 1, "{c:?}");
+    assert_eq!(
+        (c.wrong_epoch, c.late, c.duplicate, c.event_overflow),
+        (0, 0, 0, 0),
+        "{c:?}"
+    );
+    assert!(evidence.contains("file write"), "{evidence}");
+}
+
+/// Story afbe54 (R3): a WAV driver stall well inside the slot ring does not
+/// overrun it: every ingest counter stays 0 and the attempt passes.
+#[test]
+fn an_injected_render_stall_inside_the_ring_does_not_overrun() {
+    let t = Instant::now();
+    if let Err(miss) = tone_session("inject_300", Drive::Inject(Duration::from_millis(300))) {
+        panic!(
+            "a 300 ms render stall: {}; {}",
+            miss.cause_text(),
+            miss.record
+        );
+    }
+    let _ = writeln!(
+        std::io::stderr(),
+        "inject 300 ms: clean in {:?}",
+        t.elapsed()
+    );
+}
+
+/// Story afbe54 (R2): an overrun streak is a miss only with a host stall,
+/// and only in the shape of one streak dropped for space.
+#[test]
+fn ingest_overrun_needs_a_stall() {
+    let stall = Some("host stall: a 2 ms monitor sleep overran by 20ms");
+    let run27 = IngestCounters {
+        lost: 249,
+        timeline_reset: 1,
+        overrun: 249,
+        ..IngestCounters::default()
+    };
+    assert_eq!(ingest_verdict(&run27, stall), IngestVerdict::StallOverrun);
+    let IngestVerdict::Fail(e) = ingest_verdict(&run27, None) else {
+        panic!("an overrun without a stall is not a failure");
+    };
+    assert!(e.contains(&evidence_bounds(true)), "{e}");
+    let zero = IngestCounters::default();
+    assert_eq!(ingest_verdict(&zero, stall), IngestVerdict::Clean);
+    assert_eq!(ingest_verdict(&zero, None), IngestVerdict::Clean);
+    let fails = [
+        IngestCounters { lost: 250, ..run27 },
+        IngestCounters { lost: 248, ..run27 },
+        IngestCounters {
+            lost: 1,
+            ..IngestCounters::default()
+        },
+        IngestCounters {
+            timeline_reset: 1,
+            ..IngestCounters::default()
+        },
+        IngestCounters { late: 1, ..run27 },
+        IngestCounters {
+            duplicate: 1,
+            ..run27
+        },
+        IngestCounters {
+            wrong_epoch: 1,
+            ..run27
+        },
+        IngestCounters {
+            event_overflow: 1,
+            ..run27
+        },
+        IngestCounters {
+            timeline_reset: 250,
+            ..run27
+        },
+    ];
+    for c in fails {
+        let IngestVerdict::Fail(e) = ingest_verdict(&c, stall) else {
+            panic!("{c:?} with a stall is not a failure");
+        };
+        assert!(e.contains(&format!("{c:?}")), "{e}");
+    }
 }
 
 /// Story e00bda: the gap limit grows only with a stall that the monitor or
