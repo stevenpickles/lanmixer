@@ -1038,9 +1038,10 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
 /// uncaptured `IDLE` line with the periods, the monitor's sleep count, mean
 /// period and worst overshoot, and the limit (story d2a788). The monitor
 /// feeds no limit: the wake thread runs at normal priority, like the
-/// monitor, but on an all-core-loaded host its period exceeded the
+/// monitor, but on an all-core-loaded host the loop period exceeded the
 /// monitor's mean period by up to 13 ms while the monitor ran on time, so
-/// the monitor is not evidence of what delays it.
+/// the monitor is not evidence of what slows the loop (the wake thread
+/// itself is not measured).
 fn check_idle_loop(h: ServerHandle) {
     std::thread::sleep(Duration::from_millis(100));
     let watch = MonitorWatch::start();

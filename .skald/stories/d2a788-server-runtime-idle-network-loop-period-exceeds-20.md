@@ -1,12 +1,12 @@
 ---
 title: "server_runtime idle network loop period exceeds 20 ms under all-core load"
-status: "review"
-rank: 10
+status: "done"
+rank: 160
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T08:25:10Z"
+updated_at: "2026-12-07T08:33:51Z"
 ---
 ## Requirements
 
@@ -139,7 +139,7 @@ time (`lane:a-load`).
 - [ ] SPEC §4.D states the 20 ms period as conditional on the host running normal-priority sleeps on time and gives the range measured on loaded A; the test docs state the rule
 - [x] `git diff origin/dev --stat` shows only `crates/lanmixer/tests/`, `docs/SPEC.md`, `.skald/` (and `CONTRIBUTING.md` only if its text had to change); nothing under `crates/*/src`
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
-- [ ] After the PR's CI run (orchestrator): CI green; the `IDLE` lines of the Windows and Ubuntu jobs are copied to a note, which says whether any runner's limit was above 20 ms
+- [x] After the PR's CI run (orchestrator): CI green; the `IDLE` lines of the Windows and Ubuntu jobs are copied to a note, which says whether any runner's limit was above 20 ms
 
 ## [fable] 2026-12-07 07:08 UTC · decision
 Gate 1 (Fable, 2026-12-07): APPROVE with the body rewritten. Checked against dev at ddaf13b (PR #115 merged), `runtime/net.rs`, `tests/server_runtime.rs`, `tests/common/mod.rs`, SPEC §4.D and §5.3.4, and the e00bda and 326842 logs.
@@ -363,3 +363,11 @@ Commits: 3e1245e (rule C, measured), then this commit (C withdrawn, blocker path
 Unmet:
 - 2, 3, 8: by the blocker path.
 - 11: CI and its `IDLE` lines are the orchestrator's.
+
+## [fable] 2026-12-07 08:33 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #120: APPROVE, no blocking findings; CI green on head 414811f. Diff is test files and the story only. Local: fmt and clippy clean; three idle runs pass (5.21 ms, monitor mean 2.09-2.23 ms). The logs in d2a788-runs/ match the story tables; the blocker call is correct per requirement D. The monitor being on time in the whole binary is plausible, not an instrument flaw (sleep counts consistent; the tone test's monitor in the same run saw 511 overshoots of 10 ms or more), so one monitor thread does not represent another thread of the same priority. Findings: (1) docs stated as fact that the monitor does not see what delays the wake thread; the wake thread is not measured. Fixed by the orchestrator ("what slows the idle loop"). (2) send failures not in the IDLE line, (3) dangling "; " in the failure message, (4) sleeps > 0 not asserted: in follow-up 498115.
+
+Item 11, CI (head 414811f): Ubuntu : 197 passes, 5.08 ms each; 197 polls; monitor 485 sleeps, mean 2.06 ms, worst overshoot 0.14 ms; limit 20.00 ms. Ubuntu : 197 passes 5.08 ms; 196 polls 5.10 ms; monitor mean 2.06 ms, worst 0.14 ms. Windows : 189 passes, 5.29 ms each; monitor 452 sleeps, mean 2.22 ms, worst 0.75 ms; limit 20.00 ms.
+
+## [agent] 2026-12-07 08:33 UTC · decision
+Blocker path of requirement D taken. Acceptance 2, 3 and 8 are withdrawn, not met: the host-scaled limit, its unit test and the SPEC §4.D change were dropped with it. Superseded by story 498115. The instrument (monitor over the idle window, IDLE line, MonitorWatch, mean_period) merges with the flat 20 ms check unchanged.
