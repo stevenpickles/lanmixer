@@ -287,6 +287,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             steps: Vec::new(),
             overruns: Vec::new(),
             max_occupancy: 0,
+            occupancy_by_s: Vec::new(),
             counters: IngestCounters::default(),
             last_action: None,
             resume_at: None,
@@ -418,6 +419,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             let ren = mixer.renderer(0).expect("slot 0");
             let occ = ing.write_index().saturating_sub(ren.read_index());
             pt.tr.max_occupancy = pt.tr.max_occupancy.max(occ as usize);
+            sim::note_occupancy(&mut pt.tr.occupancy_by_s, d.t_ns, occ as usize);
         }
         {
             let snap = shared.snapshot();
@@ -487,6 +489,10 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             rho_adv: rep.rho,
             fs_in: ren.plc().fs_in(),
             burst: shared.clock().load_burst(),
+            yhat_err: mixer
+                .render_dll()
+                .eval(t_w)
+                .map(|v| v - timing.device_frames(t_w)),
         });
         let gr = mixer.master().gain_reduction_db();
         pt.gr_max = pt.gr_max.max(gr);

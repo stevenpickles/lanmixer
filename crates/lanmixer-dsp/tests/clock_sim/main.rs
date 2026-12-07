@@ -16,11 +16,16 @@
 //! * Hold runs (story c11f29, `holds.rs`): seed 1 of each run at +21 and
 //!   −21 ppm in the default run; seeds 1 to 20 in the full set
 //!   (`full_holds`).
+//! * Render-stall runs (story a00397, `render_stall.rs`): seed 1 of the
+//!   2 s stall with overdue blocks 100 µs apart in the default run; seeds 1
+//!   to 20 of every catch-up and frames-lost case in the full set
+//!   (`full_render_stall`).
 //!
 //! Each run's seed is `seed ^ FNV-1a(scenario name)`. Results are printed
 //! as fixed-width tables under `--nocapture`.
 
 mod holds;
+mod render_stall;
 mod report;
 mod rng;
 mod scenarios;
@@ -117,6 +122,50 @@ fn full_holds() {
     for (r, rs) in &all {
         report::event_table(r.name(), rs, &mut out);
     }
+    let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+fn render_stall_runs(case: &render_stall::Case, seeds: &[u64], parallel: bool) -> Vec<RunResult> {
+    run_all(seeds, parallel, |&s| {
+        render_stall::check(case, &sim::run(&render_stall::config(case, s)))
+    })
+}
+
+/// a00397: seed 1 of the 2 s render stall, overdue blocks 100 µs apart.
+#[test]
+fn render_stall_2s_catch_up_100us() {
+    let case = render_stall::reference();
+    let rs = render_stall_runs(&case, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    report::event_table(&case.name(), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// a00397: every catch-up case (bounds (a) to (e), TH-9, TH-11) and both
+/// frames-lost cases (bound (a); the rest is printed), seeds 1 to 20.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_render_stall() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let cases: Vec<render_stall::Case> = render_stall::catch_up_cases()
+        .into_iter()
+        .chain(render_stall::frames_lost_cases())
+        .collect();
+    let all: Vec<(render_stall::Case, Vec<RunResult>)> = cases
+        .iter()
+        .map(|c| (*c, render_stall_runs(c, &seeds, true)))
+        .collect();
+    let mut out = String::new();
+    for (c, rs) in &all {
+        report::event_table(&c.name(), rs, &mut out);
+    }
+    report::render_stall_summary(&all, &mut out);
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");

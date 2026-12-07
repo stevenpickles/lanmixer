@@ -111,6 +111,7 @@ pub fn matrix_config(d: Drift, capture: u32, render: u32, seed: u64) -> Config {
         holds: Vec::new(),
         burst_seed_ns: 0,
         max_target_ms: None,
+        render_stall: None,
     }
 }
 
@@ -169,6 +170,7 @@ pub fn event_config(e: EventRun, seed: u64) -> Config {
         holds: Vec::new(),
         burst_seed_ns: 0,
         max_target_ms: None,
+        render_stall: None,
     }
 }
 

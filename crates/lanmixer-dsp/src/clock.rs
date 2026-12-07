@@ -96,6 +96,10 @@ pub const WINDOW_MAX_S: f64 = 0.1;
 pub const SPACING_GAIN: f64 = 0.05;
 /// Time constant of the `σ_e²` average, s (§5.6.2).
 pub const SIGMA_E_TAU_S: f64 = 2.0;
+/// Render gap (§5.6.2, *provisional*; a00397): a render block this long or
+/// longer after the previous block's timestamp, ns. 100 ms is the largest
+/// min-delay window ([`WINDOW_MAX_S`]).
+pub const RENDER_GAP_NS: u64 = 100_000_000;
 
 /// Acquisition bandwidth, Hz, and design damping (§5.6.3).
 pub const ACQ_F3DB_HZ: f64 = 1.0;
@@ -214,6 +218,10 @@ pub enum DllPhase {
     Rephased,
     /// Has a point: `Ŵ(t)` is defined.
     Live,
+    /// After a render gap (render DLL only, §5.6.2): rate, gains state,
+    /// `σ_e²` and `S` kept; no point until the window after the catch-up
+    /// closes and its best point sets the phase.
+    CatchUp,
 }
 
 /// The published DLL tuple (§5.6.2).
@@ -277,6 +285,9 @@ pub struct Dll {
     win_start: u64,
     best: Option<Point>,
     last_ls: bool,
+    /// [`DllPhase::CatchUp`]: the start of the window that follows the
+    /// catch-up, once the catch-up is over.
+    catch_up_win: Option<u64>,
 }
 
 impl Dll {
@@ -314,6 +325,7 @@ impl Dll {
             win_start: 0,
             best: None,
             last_ls: false,
+            catch_up_win: None,
         }
     }
 
@@ -448,13 +460,34 @@ impl Dll {
     pub fn rephase(&mut self) {
         match self.phase {
             DllPhase::Empty => self.reinit(self.nominal),
-            DllPhase::Rephased | DllPhase::Live => {
+            DllPhase::Rephased | DllPhase::Live | DllPhase::CatchUp => {
                 self.phase = DllPhase::Rephased;
                 self.provisional = false;
                 self.pending = None;
                 self.best = None;
+                self.catch_up_win = None;
             }
         }
+    }
+
+    /// Render gap (§5.6.2): keep `r`, `n`, `T`, `σ_e²` and `S`; drop the
+    /// window's best point; no point until the window after the catch-up
+    /// closes. Without `S` (fewer than two points) the DLL re-initialises
+    /// instead; an `Empty` DLL stays so. Call before offering the gap
+    /// block's point.
+    fn render_gap(&mut self) {
+        if self.phase == DllPhase::Empty {
+            return;
+        }
+        if self.spacing.is_none() {
+            self.reinit(self.nominal);
+            return;
+        }
+        self.phase = DllPhase::CatchUp;
+        self.provisional = false;
+        self.pending = None;
+        self.best = None;
+        self.catch_up_win = None;
     }
 
     /// Re-initialise with nominal rate `nominal` (frames/s): clears the
@@ -516,15 +549,57 @@ impl Dll {
                     }
                     self.win_start = pt.t;
                 }
-                let better = match self.best {
-                    None => true,
-                    Some(b) => pt.x - b.x > self.r * secs(pt.t, b.t),
-                };
-                if better {
+                self.keep_if_best(pt);
+            }
+            DllPhase::CatchUp => self.offer_catch_up(pt),
+        }
+    }
+
+    /// The point becomes the window's best if there is none, or if its
+    /// `X − r·t` is larger than the best's.
+    fn keep_if_best(&mut self, pt: Point) {
+        let better = match self.best {
+            None => true,
+            Some(b) => pt.x - b.x > self.r * secs(pt.t, b.t),
+        };
+        if better {
+            self.best = Some(pt);
+        }
+    }
+
+    /// A point after a render gap (§5.6.2). During the catch-up and the
+    /// window after it, points are collected without a loop step and
+    /// without updating `S`. The catch-up is over at the first point that
+    /// follows its predecessor by `S/2` or more; that point opens a window
+    /// of `min(16·S, 0.1 s)`. The point that closes it sets the phase from
+    /// the best point collected since the gap (no loop step, `n` and `T`
+    /// unchanged) and opens the next ordinary window.
+    fn offer_catch_up(&mut self, pt: Point) {
+        let s = self.spacing.unwrap_or(0.0);
+        let prev = self.last_offer.replace(pt.t);
+        match self.catch_up_win {
+            None => {
+                // The gap point itself only starts the collection.
+                if self.best.is_some() && prev.is_some_and(|p| secs(pt.t, p) >= 0.5 * s) {
+                    self.catch_up_win = Some(pt.t);
+                }
+            }
+            Some(ws) => {
+                let win = (WINDOW_SPACINGS * s).min(WINDOW_MAX_S);
+                if secs(pt.t, ws) >= win {
+                    if let Some(b) = self.best.take() {
+                        self.p = b.x;
+                        self.t_p = b.t;
+                    }
+                    self.phase = DllPhase::Live;
+                    self.catch_up_win = None;
+                    self.win_start = pt.t;
                     self.best = Some(pt);
+                    return;
                 }
             }
         }
+        self.keep_if_best(pt);
     }
 
     fn step(&mut self, pt: Point) {
@@ -578,7 +653,17 @@ impl RenderDll {
 
     /// First call of every render block: `t_ns` is the block timestamp
     /// (`BlockInfo::timestamp_ns`), `y` the output frames before the block.
+    /// A block [`RENDER_GAP_NS`] or more after the previous one is a render
+    /// gap (§5.6.2): the DLL keeps its rate and has no point until the
+    /// window after the catch-up closes.
     pub fn on_block(&mut self, t_ns: u64, y: u64) {
+        if self
+            .dll
+            .last_meas
+            .is_some_and(|l| t_ns.saturating_sub(l) >= RENDER_GAP_NS)
+        {
+            self.dll.render_gap();
+        }
         self.dll.measure(t_ns, y as f64);
     }
 
@@ -1045,7 +1130,8 @@ impl ArrivalClock {
         match self.dll.phase() {
             DllPhase::Live if self.plausible(pre) => TimelineAction::Shift(pre.fd),
             DllPhase::Live | DllPhase::Empty => TimelineAction::Reinit,
-            DllPhase::Rephased => TimelineAction::Rephase,
+            // `CatchUp` is render-only: unreachable on the arrival side.
+            DllPhase::Rephased | DllPhase::CatchUp => TimelineAction::Rephase,
         }
     }
 

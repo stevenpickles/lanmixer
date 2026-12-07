@@ -5,7 +5,7 @@ rank: 620
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 created_at: "2026-12-07T01:44:57Z"
-updated_at: "2026-12-07T01:45:34Z"
+updated_at: "2026-12-07T02:44:16Z"
 ---
 ## Requirements
 
@@ -71,3 +71,11 @@ To do:
 
 ## [fable] 2026-12-07 01:45 UTC · question
 For the human (asked at a00397's Gate 1, Fable, 2026-12-07; needed before this story's design, not before a00397): when the fill is truly tens of ms or more away from the setpoint after the first lock (for example a 300 ms backlog after a WASAPI render stall), which is preferred? (a) One short break: the stream re-primes (about 50 to 150 ms of silence, 2 ms fades) and is back at its target latency at once; or (b) no break: the loop works it off at up to 500 ppm (0.5 ms/s, so 300 ms takes 10 minutes of raised latency and a pitch offset of under 1 cent). A bound could also choose by size, for example (b) below 10 ms and (a) above.
+
+## [opus-worker] 2026-12-07 02:44 UTC
+From a00397 (opus-worker, 2026-12-07): the `clock_sim` "render stall" run, frames-lost pattern (a WASAPI-style loop: one block at the end of the stall, then the period, so the device line moves by the stalled frames), 48 kHz +100 ppm, 480/480, stall at t = 30 s, 60 s run, 20 seeds, with the a00397 render-gap rule in place. These are printed, not asserted (a00397 acceptance 5).
+
+* Bound (a) holds in both cases: the render DLL has a point again 0.10 to 0.11 s after the catch-up ends and `|Ŷ − Y|` ≤ 0.0039 ms (0.5 s) / 0.0050 ms (2 s) against the moved line from then on (the bound is 0.25 ms).
+* **0.5 s stall** (shorter than the 1.2 s ring, no overrun): the ring keeps the stalled 0.5 s as a backlog. True fill minus setpoint at the end of the run (30 s after the stall): +486.7 to +496.4 ms; largest `|e_f|` from 5 s after the stall 489.9 to 499.6 ms. Largest `|δ|` 334.2 to 335.7 ppm (drift +100 ppm, so `δ − d` 234 to 236 ppm, still slewing at 8 ppm/s); time at the ±500 ppm clamp within the run: 0.00 s (the slew reaches the clamp about 62 s after it starts). No underrun, re-buffer or re-acquire. This is the large-signal case of this story: about 0.5 s of backlog at 400 ppm net is about 20 minutes.
+* **2 s stall** (overruns the ring): the timeline restarts and the aligned Priming exit, now with a correct `Ŷ`, restarts at the target: true fill error at the end ≤ 0.005 ms, `|e_f|` ≤ 0.0061 ms from 5 s after the restart, largest `|δ|` 102.4 ppm, `|δ − d|` ≤ 1.16 ppm from 15 s on.
+Log: a00397's session scratchpad, `a00397-out/fix2_render_stall.txt` (the final full run is in a00397's handoff note).

@@ -1,0 +1,422 @@
+//! Render-side stalls (story a00397): the "render stall" run and its
+//! checks.
+//!
+//! Model ([`sim::RenderStall`]): the render side stops at the first block
+//! due at or after `at_s` (30 s, after the first lock) for `len_s`. In the
+//! *catch-up* pattern (the wall-clock WAV sink, SPEC §3.6) every overdue
+//! block then fires `spacing` apart, stamped with its wake time, with `Y`
+//! continuous; in the *frames-lost* pattern (a WASAPI-style loop) one block
+//! comes at the end of the stall and the period follows from there, so the
+//! device line moves by the stalled frames. The render-gap rule of SPEC
+//! §5.6.2 must keep `Ŷ` on the device line; the run is judged like a loss
+//! (§5.11): TH-15 from the first Streaming block after the catch-up.
+
+use lanmixer_dsp::clock::{ACQ_CLAMP, TRK_CLAMP};
+use lanmixer_dsp::plc::StreamState;
+use lanmixer_dsp::ringbuf::SLOT_RING_FRAMES;
+
+use crate::scenarios::{
+    Check, Drift, RunResult, classify, common_checks, fmt_opt, matrix_config, result, stats,
+};
+use crate::sim::{FS_OUT, RenderStall, StallPattern, Trace};
+
+/// When the render side stops, s (after the first lock in every seed).
+pub const STALL_AT_S: f64 = 30.0;
+/// Length of a render-stall run, s.
+pub const DURATION_S: f64 = 60.0;
+/// Capture block of every render-stall run.
+pub const CAPTURE: u32 = 480;
+/// Bound (a): `|Ŷ − Y|` from the block in which the render DLL has a point
+/// again, ms of output frames.
+pub const YHAT_BOUND_MS: f64 = 0.25;
+/// Bound (a): the render DLL has a point again at most this long after the
+/// catch-up ends, s.
+pub const POINT_AGAIN_S: f64 = 0.25;
+/// Bound (b): `e_f` within ±0.5 ms from this long after the first
+/// Streaming block that follows the catch-up, s (TH-15).
+pub const EF_FROM_S: f64 = 5.0;
+/// Bound (c): `|δ − d|` within ±16 ppm from this long after that block, s.
+pub const TRIM_FROM_S: f64 = 15.0;
+/// Bound (e): no entry into Concealing later than this after the catch-up
+/// ends, s.
+pub const CONCEAL_BY_S: f64 = 1.0;
+
+/// One render-stall case.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Case {
+    pub drift: Drift,
+    pub render: u32,
+    pub len_s: f64,
+    pub pattern: StallPattern,
+}
+
+impl Case {
+    pub fn name(&self) -> String {
+        let p = match self.pattern {
+            StallPattern::CatchUp { spacing_ns } => format!("catch-up {}us", spacing_ns / 1000),
+            StallPattern::FramesLost => "frames lost".into(),
+        };
+        format!(
+            "render stall {:.2}s {p} {} C{CAPTURE} B{}",
+            self.len_s,
+            self.drift.name(),
+            self.render
+        )
+    }
+
+    pub fn catch_up(&self) -> bool {
+        matches!(self.pattern, StallPattern::CatchUp { .. })
+    }
+}
+
+fn catch_up(drift: Drift, render: u32, len_s: f64, spacing_us: u64) -> Case {
+    Case {
+        drift,
+        render,
+        len_s,
+        pattern: StallPattern::CatchUp {
+            spacing_ns: spacing_us * 1000,
+        },
+    }
+}
+
+/// The 2 s stall with overdue blocks 100 µs apart, 48 kHz +100 ppm,
+/// 480/480: the default-set case and the `pipeline_sim` case.
+pub fn reference() -> Case {
+    catch_up(Drift::Plus100, 480, 2.0, 100)
+}
+
+/// The catch-up cases: lengths 0.15, 0.5, 1, 2 and 3 s at 20, 100 and
+/// 300 µs (and 1000 µs for 2 s), 48 kHz +100 ppm 480/480; and the 2 s /
+/// 100 µs case for 44.1 kHz and for render blocks 128 and 1024.
+pub fn catch_up_cases() -> Vec<Case> {
+    let mut out = Vec::new();
+    for len in [0.15, 0.5, 1.0, 2.0, 3.0] {
+        for sp in [20, 100, 300] {
+            out.push(catch_up(Drift::Plus100, 480, len, sp));
+        }
+        if len == 2.0 {
+            out.push(catch_up(Drift::Plus100, 480, len, 1000));
+        }
+    }
+    out.push(catch_up(Drift::In44k1, 480, 2.0, 100));
+    out.push(catch_up(Drift::Plus100, 128, 2.0, 100));
+    out.push(catch_up(Drift::Plus100, 1024, 2.0, 100));
+    out
+}
+
+/// The frames-lost cases: 0.5 and 2 s, 48 kHz +100 ppm, 480/480.
+pub fn frames_lost_cases() -> Vec<Case> {
+    [0.5, 2.0]
+        .iter()
+        .map(|&len_s| Case {
+            drift: Drift::Plus100,
+            render: 480,
+            len_s,
+            pattern: StallPattern::FramesLost,
+        })
+        .collect()
+}
+
+/// The config of `case` for `seed` (its name seeds the RNG).
+pub fn config(case: &Case, seed: u64) -> crate::sim::Config {
+    let mut cfg = matrix_config(case.drift, CAPTURE, case.render, seed);
+    cfg.name = case.name();
+    cfg.duration_s = DURATION_S;
+    cfg.render_stall = Some(RenderStall {
+        at_s: STALL_AT_S,
+        len_s: case.len_s,
+        pattern: case.pattern,
+    });
+    cfg
+}
+
+fn secs(ns: u64) -> f64 {
+    ns as f64 / 1e9
+}
+
+fn ns(s: f64) -> u64 {
+    (s * 1e9).round() as u64
+}
+
+/// Where the stall shows in a run's blocks.
+#[derive(Debug, Clone, Copy)]
+pub struct Marks {
+    /// The first block after the stall (the render gap).
+    pub gap: usize,
+    /// The first block after `gap` that follows its predecessor by half a
+    /// render period or more: the end of the catch-up (SPEC §5.6.2).
+    pub catch_up_end: usize,
+    /// The first block from `gap` on in which the render DLL has a point.
+    pub point_again: Option<usize>,
+    /// The first Streaming block from `catch_up_end` on.
+    pub streaming: Option<usize>,
+}
+
+pub fn marks(tr: &Trace) -> Option<Marks> {
+    let at = ns(STALL_AT_S);
+    let gap = tr.blocks.iter().position(|b| b.t_ns >= at)?;
+    let half = ns(tr.cfg.tb_s() / 2.0);
+    let catch_up_end =
+        (gap + 1..tr.blocks.len()).find(|&i| tr.blocks[i].t_ns - tr.blocks[i - 1].t_ns >= half)?;
+    let point_again = (gap..tr.blocks.len()).find(|&i| tr.blocks[i].yhat_err.is_some());
+    let streaming =
+        (catch_up_end..tr.blocks.len()).find(|&i| tr.blocks[i].after == StreamState::Streaming);
+    Some(Marks {
+        gap,
+        catch_up_end,
+        point_again,
+        streaming,
+    })
+}
+
+/// The true fill minus the setpoint, ms: the reported fill corrected by the
+/// render DLL's error (`fill` uses `Ŷ`; the device line is the truth).
+fn true_fill_err_ms(tr: &Trace, i: usize) -> Option<f64> {
+    let b = &tr.blocks[i];
+    let rho = f64::from(b.fs_in) / f64::from(FS_OUT) * (1.0 + b.delta);
+    let f = b.fill_err_ms?;
+    let y = b.yhat_err?;
+    Some(f + rho * y / f64::from(b.fs_in) * 1000.0)
+}
+
+/// The largest `|Ŷ − Y|` over blocks `from..`, ms of output.
+fn yhat_max_ms(tr: &Trace, from: usize) -> f64 {
+    tr.blocks[from..]
+        .iter()
+        .map(|b| b.yhat_err.map_or(f64::INFINITY, f64::abs))
+        .fold(0.0, f64::max)
+        / f64::from(FS_OUT)
+        * 1000.0
+}
+
+/// `Ŷ − Y` at the first block at or after `t_ns`, ms of output.
+fn yhat_at_ms(tr: &Trace, t_ns: u64) -> Option<f64> {
+    let b = tr.blocks.iter().find(|b| b.t_ns >= t_ns)?;
+    b.yhat_err.map(|y| y / f64::from(FS_OUT) * 1000.0)
+}
+
+/// Seconds from `t0_ns` until the Streaming blocks' `|e_f|` stays within
+/// 0.5 ms to the end of the run; `None` if it never does.
+fn ef_back(tr: &Trace, t0_ns: u64) -> Option<f64> {
+    let blocks: Vec<usize> = (0..tr.blocks.len())
+        .filter(|&i| tr.blocks[i].t_ns >= t0_ns && tr.blocks[i].after == StreamState::Streaming)
+        .collect();
+    let last_bad = blocks
+        .iter()
+        .rposition(|&i| tr.blocks[i].e_f_ms.abs() > 0.5);
+    let from = last_bad.map_or(0, |k| k + 1);
+    blocks
+        .get(from)
+        .map(|&i| secs(tr.blocks[i].t_ns) - secs(t0_ns))
+}
+
+fn trim_err(tr: &Trace, i: usize) -> f64 {
+    let b = &tr.blocks[i];
+    (b.delta * 1e6 - tr.cfg.drift_at(secs(b.t_ns))).abs()
+}
+
+fn clamp_of(b: &crate::sim::Blk) -> f64 {
+    if b.tracking { TRK_CLAMP } else { ACQ_CLAMP }
+}
+
+/// Checks one render-stall run. A catch-up case asserts (a) to (e), TH-9
+/// and TH-11; a frames-lost case asserts (a) only and reports the rest.
+#[allow(clippy::too_many_lines)]
+pub fn check(case: &Case, tr: &Trace) -> RunResult {
+    let cls = classify(tr, None);
+    let (s, _) = stats(tr, &cls, None);
+    let mut c = Vec::new();
+    let mut info: Vec<(&'static str, String)> = Vec::new();
+    let fs_in = f64::from(tr.cfg.fs_in);
+    let Some(m) = marks(tr) else {
+        c.push(Check::yes("stall seen in the blocks", false));
+        return result(&tr.cfg, case.name(), s, c);
+    };
+    let t_gap = tr.blocks[m.gap].t_ns;
+    let t_end = tr.blocks[m.catch_up_end].t_ns;
+    let t_stream = m.streaming.map(|i| tr.blocks[i].t_ns);
+
+    // (a) The estimator bound.
+    let again_s = m.point_again.map(|i| secs(tr.blocks[i].t_ns) - secs(t_end));
+    c.push(Check::le(
+        "(a) point again after catch-up end (s)",
+        again_s.unwrap_or(f64::INFINITY),
+        POINT_AGAIN_S,
+    ));
+    let yhat = m.point_again.map_or(f64::INFINITY, |i| yhat_max_ms(tr, i));
+    c.push(Check::le("(a) |Yhat - Y| (ms)", yhat, YHAT_BOUND_MS));
+    let pre = tr.blocks[..m.gap]
+        .iter()
+        .filter(|b| b.t_ns >= ns(crate::sim::WARMUP_S))
+        .map(|b| b.yhat_err.map_or(f64::INFINITY, f64::abs))
+        .fold(0.0, f64::max)
+        / f64::from(FS_OUT)
+        * 1000.0;
+
+    // (b) e_f, (c) δ, (d) counts, (e) Concealing.
+    let ef_bad = t_stream.map_or(usize::MAX, |t0| {
+        tr.blocks
+            .iter()
+            .filter(|b| b.t_ns >= t0 + ns(EF_FROM_S))
+            .filter(|b| b.after != StreamState::Streaming || b.e_f_ms.abs() > 0.5)
+            .count()
+    });
+    let ef_max = t_stream.map_or(f64::INFINITY, |t0| {
+        tr.blocks
+            .iter()
+            .filter(|b| b.t_ns >= t0 + ns(EF_FROM_S))
+            .map(|b| b.e_f_ms.abs())
+            .fold(0.0, f64::max)
+    });
+    let clamp = tr.blocks[m.gap..]
+        .iter()
+        .map(|b| b.delta.abs() / clamp_of(b))
+        .fold(0.0, f64::max);
+    let trim_after = t_stream.map_or(f64::INFINITY, |t0| {
+        (0..tr.blocks.len())
+            .filter(|&i| tr.blocks[i].t_ns >= t0 + ns(TRIM_FROM_S))
+            .map(|i| trim_err(tr, i))
+            .fold(0.0, f64::max)
+    });
+    let late_conceal: Vec<f64> = tr
+        .blocks
+        .iter()
+        .filter(|b| {
+            b.t_ns > t_end + ns(CONCEAL_BY_S)
+                && b.before != StreamState::Concealing
+                && b.after == StreamState::Concealing
+        })
+        .map(|b| secs(b.t_ns))
+        .collect();
+    // TH-11 is asserted over the whole run, except when the stall overran
+    // the ring (an overrun was counted): then from the same instant as (e),
+    // 1 s after the catch-up ends (the stall itself fills the ring, and the
+    // catch-up may underrun, which (e) allows).
+    let overran = !tr.overruns.is_empty();
+    let th11_from = if overran { t_end + ns(CONCEAL_BY_S) } else { 0 };
+    let th11 = tr
+        .blocks
+        .iter()
+        .filter(|b| b.t_ns >= th11_from)
+        .filter_map(|b| b.raw_margin)
+        .fold(f64::INFINITY, f64::min)
+        / fs_in
+        * 1000.0;
+    let occ_from = (th11_from / 1_000_000_000) as usize;
+    let occ = tr
+        .occupancy_by_s
+        .iter()
+        .skip(occ_from)
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let th11_all = tr
+        .blocks
+        .iter()
+        .filter_map(|b| b.raw_margin)
+        .fold(f64::INFINITY, f64::min)
+        / fs_in
+        * 1000.0;
+    let peak_delta = tr.blocks[m.gap..]
+        .iter()
+        .map(|b| b.delta.abs() * 1e6)
+        .fold(0.0, f64::max);
+    let at_clamp_s = tr.blocks[m.gap..]
+        .iter()
+        .filter(|b| b.delta.abs() >= clamp_of(b) * 0.999_999)
+        .count() as f64
+        * tr.cfg.tb_s();
+    let deficit = m.streaming.and_then(|i| true_fill_err_ms(tr, i));
+    let true_end = (0..tr.blocks.len())
+        .rev()
+        .find_map(|i| true_fill_err_ms(tr, i));
+    let ef_s = t_stream.and_then(|t0| ef_back(tr, t0));
+    // The restarts after the gap: Primed blocks (the aligned exit).
+    let primed: Vec<usize> = (m.gap..tr.blocks.len())
+        .filter(|&i| tr.blocks[i].cause == Some(lanmixer_dsp::plc::Cause::Primed))
+        .collect();
+    let first_restart = primed.first().and_then(|&i| true_fill_err_ms(tr, i));
+    let restart = primed.last().map(|&i| {
+        (
+            secs(tr.blocks[i].t_ns) - secs(t_end),
+            true_fill_err_ms(tr, i),
+        )
+    });
+
+    if case.catch_up() {
+        c.push(Check::eq(
+            "(b) e_f out of 0.5 ms or not Streaming",
+            ef_bad as f64,
+            0.0,
+        ));
+        c.push(Check::le("(b) |e_f| (ms)", ef_max, 0.5));
+        c.push(Check::le("(c) |delta|/clamp", clamp, 0.999_999).no_margin());
+        c.push(Check::le(
+            "(c) |delta-d| after 15 s (ppm)",
+            trim_after,
+            16.0,
+        ));
+        c.push(Check::eq("(d) rebuffers", f64::from(s.rebuffers), 0.0));
+        c.push(Check::eq("(d) reacquires", s.reacquires as f64, 0.0));
+        c.push(Check::eq(
+            "(e) late Concealing entries",
+            late_conceal.len() as f64,
+            0.0,
+        ));
+        common_checks(&s, &mut c);
+        c.push(Check::ge("TH-11 raw - rho*B (ms)", th11, 0.0));
+        c.push(Check::le(
+            "TH-11 occupancy",
+            occ as f64,
+            (SLOT_RING_FRAMES - 1) as f64,
+        ));
+        c.push(Check::yes("finite state", tr.finite));
+    }
+
+    info.push((
+        "gap / catch-up end (s)",
+        format!("{:.3} / {:.3}", secs(t_gap), secs(t_end)),
+    ));
+    info.push(("point again after end (s)", fmt_opt(again_s, 3)));
+    info.push((
+        "Yhat-Y +1 s (ms)",
+        fmt_opt(yhat_at_ms(tr, t_end + ns(1.0)), 3),
+    ));
+    info.push(("max |Yhat-Y| (ms)", format!("{yhat:.4}")));
+    info.push(("pre-stall max |Yhat-Y| (ms)", format!("{pre:.4}")));
+    info.push((
+        "first Streaming after (s)",
+        fmt_opt(t_stream.map(|t| secs(t) - secs(t_end)), 3),
+    ));
+    info.push(("true fill err there (ms)", fmt_opt(deficit, 2)));
+    info.push(("restarts", primed.len().to_string()));
+    info.push(("true fill err at first (ms)", fmt_opt(first_restart, 2)));
+    info.push((
+        "last restart after end (s)",
+        fmt_opt(restart.map(|r| r.0), 3),
+    ));
+    info.push((
+        "true fill err at it (ms)",
+        fmt_opt(restart.and_then(|r| r.1), 2),
+    ));
+    info.push(("true fill err at end (ms)", fmt_opt(true_end, 3)));
+    info.push(("e_f back within 0.5 ms (s)", fmt_opt(ef_s, 2)));
+    info.push(("max |e_f| from +5 s (ms)", format!("{ef_max:.4}")));
+    info.push(("max |delta| after (ppm)", format!("{peak_delta:.1}")));
+    info.push(("at clamp (s)", format!("{at_clamp_s:.2}")));
+    info.push(("|delta-d| from +15 s (ppm)", format!("{trim_after:.2}")));
+    info.push(("late Concealing", late_conceal.len().to_string()));
+    info.push((
+        "UR/rebuf/reacq",
+        format!("{}/{}/{}", s.underruns, s.rebuffers, s.reacquires),
+    ));
+    info.push(("overran", overran.to_string()));
+    info.push(("TH-11 min (ms)", format!("{th11:.3}")));
+    info.push(("TH-11 occupancy", occ.to_string()));
+    info.push(("TH-11 min run (ms)", format!("{th11_all:.3}")));
+    info.push(("occupancy run", s.max_occupancy.to_string()));
+    let mut r = result(&tr.cfg, case.name(), s, c);
+    r.info = info;
+    r
+}
