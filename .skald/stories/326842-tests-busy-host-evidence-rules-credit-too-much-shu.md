@@ -1,12 +1,12 @@
 ---
 title: "Tests: busy-host evidence rules (shutdown allowance, gap count, retry evidence per kind incl. WAV driver at 100 ms)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T05:18:46Z"
-updated_at: "2026-12-07T05:33:03Z"
+updated_at: "2026-12-07T06:43:00Z"
 ---
 ## Requirements
 
@@ -237,19 +237,19 @@ loop period) stay separate stories.
 
 ## Acceptance
 
-- [ ] Premise run on A (release, idle, 5 runs, 90 ms WAV driver stall every 10 s): a note gives each run's gate time, driver record and `RETRY` lines and says whether the premise holds (all 5 open the gate within 40 s, every check passes, no `RETRY`)
-- [ ] `shutdown_limit` is 1 s plus the sum of monitor overshoots of `STALL` (20 ms) or more whose sleep began during the call, capped at `SHUTDOWN_ALLOWANCE_CAP` (500 ms); unit test `shutdown_limit_needs_a_stall` covers: none gives 1 s, 19 ms entries add nothing, 20 ms and 30 ms give 1.05 s, 300 ms and 500 ms give 1.5 s, an overshoot after the call adds nothing
-- [ ] A shutdown of 1 s or more that passes writes an uncaptured line (and a `::warning` under `GITHUB_ACTIONS`) with the time, the limit and the credited overshoots; the failure message also gives the count and sum of overshoots of 10 ms or more
-- [ ] Slow shutdown (temporary patch, 1.9 to 2.1 s idle) fails `binds_only_bind_ip_and_reports_addresses` on loaded A (32 busy loops) 3 of 3 with the new rule; the three messages and the branch-base comparison (3 loaded runs, pass or fail) are in a note; the patch is not committed
-- [ ] The gap count check is `gaps <= breaks + events`, events being distinct stalls of 20 ms or more of the monitor and the sender with overlapping ones counted once; a unit test covers 0 events, 19 ms not counted, an overlapping pair counted once and a separate pair counted twice
-- [ ] Retry evidence: `SENDER_STALL` = 50 ms for the tone sender (`host_stall_names_the_sender`: 49 ms no, 50 ms yes); the monitor stays at 20 ms (19 ms no, 20 ms yes); the render callback is never evidence
-- [ ] If the premise holds: `DRIVER_STALL` = 100 ms for the driver's sleep overrun and file write, doc comment tied to `RENDER_GAP_NS`; `host_stall_evidence_is_never_the_render_callback` covers 99 ms (no) and 100 ms (yes) for both. If it does not hold: the driver kind stays at 20 ms, the runs are in a note and a clock story is filed
-- [ ] Gate never opens (e00bda `neg-c.patch`, idle A, unmodified 90 s deadline): the tone test fails with "no host stall" and no `RETRY` line; the message is in a note; the patch is not committed
-- [ ] Each attempt of the tone test and of the two-client tests writes one uncaptured `STALLS <attempt>:` line (monitor count of 10 ms or more, count of 20 ms or more, worst; the sender's same three for the tone test; driver worst wake and write)
-- [ ] After the change on A: 10 of 10 idle runs pass, and any `RETRY` or shutdown-allowance line in them is listed with its evidence; 30 loaded runs (`--no-fail-fast`) are tabulated per run, and each failure is listed with its test, message and records (495628 and d2a788 named where they match)
-- [ ] Release, idle A: `two_clients_retry_after_a_render_stall` passes 3 of 3 with exactly one `RETRY` line that names a WAV driver file write; `two_clients_mix_to_the_wav` and `two_clients_track_opposing_drift` pass 10 of 10 (any `RETRY` line is listed with its evidence); a note on 9d75c4 says whether "repeated stalls no longer fit" was printed in each retry-test run
-- [ ] Docs in the tests state the new rules (section E); `git diff dev --stat` shows only the three test files, `.skald/` and `CONTRIBUTING.md` if its text had to change; nothing under "Out of scope" changed
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
+- [x] Premise run on A (release, idle, 5 runs, 90 ms WAV driver stall every 10 s): a note gives each run's gate time, driver record and `RETRY` lines and says whether the premise holds (all 5 open the gate within 40 s, every check passes, no `RETRY`)
+- [x] `shutdown_limit` is 1 s plus the sum of monitor overshoots of `STALL` (20 ms) or more whose sleep began during the call, capped at `SHUTDOWN_ALLOWANCE_CAP` (500 ms); unit test `shutdown_limit_needs_a_stall` covers: none gives 1 s, 19 ms entries add nothing, 20 ms and 30 ms give 1.05 s, 300 ms and 500 ms give 1.5 s, an overshoot after the call adds nothing
+- [x] A shutdown of 1 s or more that passes writes an uncaptured line (and a `::warning` under `GITHUB_ACTIONS`) with the time, the limit and the credited overshoots; the failure message also gives the count and sum of overshoots of 10 ms or more
+- [x] Slow shutdown (temporary patch, 1.9 to 2.1 s idle) fails `binds_only_bind_ip_and_reports_addresses` on loaded A (32 busy loops) 3 of 3 with the new rule; the three messages and the branch-base comparison (3 loaded runs, pass or fail) are in a note; the patch is not committed
+- [x] The gap count check is `gaps <= breaks + events`, events being distinct stalls of 20 ms or more of the monitor and the sender with overlapping ones counted once; a unit test covers 0 events, 19 ms not counted, an overlapping pair counted once and a separate pair counted twice
+- [x] Retry evidence: `SENDER_STALL` = 50 ms for the tone sender (`host_stall_names_the_sender`: 49 ms no, 50 ms yes); the monitor stays at 20 ms (19 ms no, 20 ms yes); the render callback is never evidence
+- [x] If the premise holds: `DRIVER_STALL` = 100 ms for the driver's sleep overrun and file write, doc comment tied to `RENDER_GAP_NS`; `host_stall_evidence_is_never_the_render_callback` covers 99 ms (no) and 100 ms (yes) for both. If it does not hold: the driver kind stays at 20 ms, the runs are in a note and a clock story is filed
+- [x] Gate never opens (e00bda `neg-c.patch`, idle A, unmodified 90 s deadline): the tone test fails with "no host stall" and no `RETRY` line; the message is in a note; the patch is not committed
+- [x] Each attempt of the tone test and of the two-client tests writes one uncaptured `STALLS <attempt>:` line (monitor count of 10 ms or more, count of 20 ms or more, worst; the sender's same three for the tone test; driver worst wake and write)
+- [x] After the change on A: 10 of 10 idle runs pass, and any `RETRY` or shutdown-allowance line in them is listed with its evidence; 30 loaded runs (`--no-fail-fast`) are tabulated per run, and each failure is listed with its test, message and records (495628 and d2a788 named where they match)
+- [x] Release, idle A: `two_clients_retry_after_a_render_stall` passes 3 of 3 with exactly one `RETRY` line that names a WAV driver file write; `two_clients_mix_to_the_wav` and `two_clients_track_opposing_drift` pass 10 of 10 (any `RETRY` line is listed with its evidence); a note on 9d75c4 says whether "repeated stalls no longer fit" was printed in each retry-test run
+- [x] Docs in the tests state the new rules (section E); `git diff dev --stat` shows only the three test files, `.skald/` and `CONTRIBUTING.md` if its text had to change; nothing under "Out of scope" changed
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
 - [ ] After the PR's CI run (orchestrator, or the worker with `gh` once the PR exists): CI green with the `skeleton` test counts unchanged; the `STALLS` lines of the `check` and `skeleton` jobs on Windows and Ubuntu are copied to a note, which says whether any runner showed a monitor overshoot of 10 ms or more
 
 ## [fable] 2026-12-07 05:32 UTC · decision
@@ -272,3 +272,84 @@ Gate 1 (Fable, 2026-12-07): APPROVE with the body rewritten. Checked against dev
 12. **Stale text fixed:** "up to 0.83 s of allowance in a 1 s window" kept as Gate 2's figure in this note only; the body gives the per-run sums from the logs. The title now names the driver bound.
 
 No question for the human.
+
+## [opus-worker] 2026-12-07 06:42 UTC
+Premise run for `DRIVER_STALL` = 100 ms (acceptance 1), before the change, on A at 5b611f8: a temporary, uncommitted variant of `two_clients_mix_to_the_wav` with `Stalls { len: 90 ms, every: Some(STALL_EVERY), gate_within: None }` (90 ms WAV driver stall every 10 s from 15 s after both slots stream). Release, idle A, 5 runs (`--ignored --exact two_clients_mix_to_the_wav --nocapture --test-threads=1`).
+
+| Run | Stalls injected before the gate (s after both streamed) | Gate after | Driver record (worst wake, longest callback, longest file write) | Worst monitor overshoot | `RETRY` | Result |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 1 | 15.0, 26.0 | 33.0 s | 2.2 ms, 0.1 ms, 90.5 ms (28.1 s in) | 2.2 ms | none | pass |
+| 2 | 16.0, 26.0 | 34.0 s | 2.6 ms, 0.2 ms, 90.4 ms (18.1 s in) | 2.1 ms | none | pass |
+| 3 | 15.0, 26.0 | 33.0 s | 2.2 ms, 0.1 ms, 90.3 ms (17.1 s in) | 1.4 ms | none | pass |
+| 4 | 15.0, 25.0 | 33.0 s | 1.2 ms, 0.1 ms, 90.5 ms (17.1 s in) | 1.0 ms | none | pass |
+| 5 | 15.0, 26.0 | 34.0 s | 1.6 ms, 0.2 ms, 90.5 ms (28.1 s in) | 1.2 ms | none | pass |
+
+The premise holds: all 5 opened the gate within 40 s (33 to 34 s, the same as an unstalled attempt), every check passed, no `RETRY` line. The 12 gate pairs of each run spanned the second 90 ms stall, so a render delay below the render gap did not even make a pair unclean. `DRIVER_STALL` = 100 ms (`RENDER_GAP_NS`) is used; no clock story is needed. The patch was reverted (tree clean before the change). Logs: session scratch `326842-runs/premise/`.
+
+## [opus-worker] 2026-12-07 06:42 UTC
+Measurements on A after the change (commit 911a76e), all agent-run. Load: 32 busy loops (`bash -c 'while :; do :; done'`, normal priority) started and stopped by the script, CPU 100 % with load; after each batch "busy loops left after stop: 0", and the Windows `bash` process count was back to its pre-batch value (5). No other timing run on A during the loaded batches. Logs: session scratch `326842-runs/`.
+
+**Slow shutdown (acceptance 4).** Temporary, uncommitted `std::thread::sleep(1000 ms)` at the top of `ServerHandle::stop_and_join` (runs twice per shutdown). Idle: 2.001 s and 2.001 s (fails, limit 1 s, no overshoot of 10 ms or more). Loaded, new rule, `binds_only_bind_ip_and_reports_addresses` fails 3 of 3:
+
+1. `shutdown took 2.0053054s (limit 1s: 1s plus at most 500ms of monitor overshoots of 20ms or more during the call); 0 monitor overshoots of 20ms or more during the call credited, sum 0ns, worst 0ns; 45 overshoots of 10ms or more, sum 492.7685ms, worst overshoot 14.0289ms: STALL at 27 over 10, ...`
+2. `shutdown took 2.0049729s (limit 1s: ...); 0 monitor overshoots of 20ms or more during the call credited, sum 0ns, worst 0ns; 13 overshoots of 10ms or more, sum 144.5836ms, worst overshoot 13.2479ms: ...`
+3. `shutdown took 2.010993s (limit 1s: ...); 0 monitor overshoots of 20ms or more during the call credited, sum 0ns, worst 0ns; 43 overshoots of 10ms or more, sum 485.6826ms, worst overshoot 14.0221ms: ...`
+
+Branch base (8277d17) with the same patch, 3 loaded runs, for comparison: fail 3 of 3 as well, with limits 1.2405 s, 1.3497 s and 1.1607 s (1 s plus 240.5, 349.7 and 160.7 ms of 10 ms overshoots, worst 12.3 to 14.9 ms). So at 2 s neither rule passes; the new limit is 1 s exactly where the old one had grown by 0.16 to 0.35 s from the per-sleep delay. The patch was reverted.
+
+**Gate never opens (acceptance 8).** e00bda `neg-c.patch` (`clean_pair` returns false after the first sample), unmodified 90 s `GATE_DEADLINE`, idle A, debug: the tone test fails with no `RETRY` line:
+`not steady after 90.009798s, with no host stall (a 2 ms monitor overshoot of 20ms, a tone sender pause of 50ms or a WAV driver sleep overrun or file write of 100ms or more): WAV driver: worst wake-up overshoot 1.6 ms ending 84.0 s in, longest render callback 1.8 ms ending 10.9 s in, longest file write 1.2 ms ending 0.2 s in; worst monitor overshoot 1.5742ms; worst sender pause 1.4743ms`
+with `STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 1.6 ms; sender 0 >= 10ms, 0 >= 20ms, worst 1.5 ms; WAV driver worst wake 1.6 ms, worst write 1.2 ms`. The patch was reverted.
+
+**Idle, 10 runs** of `cargo test --locked --no-fail-fast -p lanmixer --test skeleton --test server_runtime` (debug): 10 of 10 pass (23 to 27 s each), no `RETRY` and no `SHUTDOWN ALLOWANCE` line. Every `STALLS tone` line: monitor 0 >= 10 ms, sender 0 >= 10 ms, worst monitor 1.0 to 2.4 ms, driver worst wake up to 2.3 ms, worst write 0.2 ms.
+
+**Loaded, 30 runs**, same command: 30 of 30 pass (48 to 62 s each), no `RETRY` and no `SHUTDOWN ALLOWANCE` line, no failure, so nothing matched 495628 or d2a788 in this batch. `STALLS tone` per run (monitor count >= 10 ms, >= 20 ms, worst; sender the same; driver worst wake, worst write; ms):
+
+| Run | Monitor | Sender | Driver wake, write |
+| :-- | :-- | :-- | :-- |
+| 1 | 1333, 1, 22.6 | 1608, 1, 21.7 | 26.3, 15.9 |
+| 2 | 1134, 0, 18.2 | 1455, 1, 24.2 | 17.3, 13.3 |
+| 3 | 686, 0, 18.5 | 730, 0, 17.8 | 16.4, 11.9 |
+| 4 | 1268, 0, 18.9 | 561, 0, 18.0 | 18.1, 13.2 |
+| 5 | 1436, 0, 18.2 | 1371, 0, 18.2 | 15.9, 13.3 |
+| 6 | 1110, 1, 20.2 | 1376, 1, 20.3 | 18.4, 10.3 |
+| 7 | 488, 0, 15.7 | 1204, 1, 20.7 | 16.1, 13.2 |
+| 8 | 557, 3, 24.9 | 1005, 0, 16.2 | 23.9, 15.4 |
+| 9 | 546, 0, 15.8 | 1756, 0, 18.3 | 28.1, 14.3 |
+| 10 | 948, 0, 19.5 | 1093, 0, 17.7 | 16.4, 14.8 |
+| 11 | 568, 0, 18.0 | 1326, 1, 22.1 | 23.1, 14.5 |
+| 12 | 541, 0, 16.5 | 1161, 0, 17.4 | 16.3, 14.1 |
+| 13 | 896, 0, 18.0 | 1137, 0, 17.6 | 19.0, 14.3 |
+| 14 | 1154, 4, 22.4 | 1276, 7, 23.5 | 15.9, 12.2 |
+| 15 | 467, 0, 16.2 | 1869, 0, 18.0 | 17.7, 14.2 |
+| 16 | 278, 0, 15.6 | 1042, 0, 16.1 | 18.0, 12.5 |
+| 17 | 245, 0, 15.7 | 880, 0, 16.2 | 22.6, 14.3 |
+| 18 | 553, 0, 15.9 | 1592, 0, 15.8 | 15.8, 13.7 |
+| 19 | 768, 0, 15.7 | 1220, 0, 16.0 | 15.9, 14.3 |
+| 20 | 1455, 0, 16.0 | 1799, 0, 17.3 | 16.5, 11.2 |
+| 21 | 1291, 0, 17.4 | 1573, 0, 16.6 | 15.5, 17.8 |
+| 22 | 696, 3, 23.8 | 1071, 0, 17.1 | 17.3, 9.9 |
+| 23 | 978, 0, 16.1 | 911, 0, 15.7 | 21.0, 15.1 |
+| 24 | 1095, 2, 25.0 | 1218, 2, 27.6 | 16.4, 13.1 |
+| 25 | 1339, 0, 16.0 | 1558, 0, 19.3 | 16.0, 13.3 |
+| 26 | 332, 0, 16.1 | 1665, 0, 17.5 | 16.7, 15.4 |
+| 27 | 369, 0, 17.6 | 1630, 0, 16.2 | 30.3, 14.9 |
+| 28 | 364, 0, 17.2 | 1758, 1, 30.4 | 18.1, 15.0 |
+| 29 | 1058, 1, 21.0 | 1272, 1, 21.0 | 18.1, 15.1 |
+| 30 | 453, 0, 16.1 | 1244, 0, 16.6 | 16.8, 13.8 |
+
+Read from it: the per-sleep delay is 245 to 1869 overshoots/pauses of 10 ms or more per run; 20 ms or more at most 4 (monitor) and 7 (sender) per run. Worst sender pause 30.4 ms, below `SENDER_STALL` (50 ms); worst driver wake 30.3 ms and worst write 17.8 ms, far below `DRIVER_STALL` (100 ms): under the new bounds none of the 30 loaded runs would have had sender or driver evidence for a retry, and the monitor kind (20 ms) was met in 7 of 30 runs (no run needed a retry). The gap check (`gaps <= breaks + events`) passed in all 30 runs; the per-run gap and event counts are in the captured output only, which a passing run does not print.
+
+**Release, idle A (acceptance 11).** `two_clients_retry_after_a_render_stall` 3 of 3 pass (158 s each), each with exactly one `RETRY` line naming a WAV driver file write: `gate missed after 120.0012247s; render-side stall: a WAV driver file write took 2000.5 ms ending 114.0 s in` (run 1; runs 2 and 3: 120.007 s / 71.0 s in, 120.008 s / 41.0 s in). The retry attempts' `STALLS stall_retry` lines show monitor 0 >= 10 ms and worst write 0.2 to 1.1 ms. "repeated stalls no longer fit" was printed in none of the 3 runs: in each the last stall was injected 110 to 111 s after both slots streamed, and the 120 s gate deadline came before the next was due, so the miss came from the deadline. `two_clients_mix_to_the_wav` 10 of 10 and `two_clients_track_opposing_drift` 10 of 10 pass (35 to 37 s each), no `RETRY` line; their `STALLS` lines all show monitor 0 >= 10 ms, worst monitor 1.9 to 2.8 ms, worst driver write 0.2 to 2.3 ms.
+
+## [opus-worker] 2026-12-07 06:42 UTC · handoff
+Handoff (opus-worker). Code commit 911a76e; files changed: `crates/lanmixer/tests/common/mod.rs`, `crates/lanmixer/tests/server_runtime.rs`, `crates/lanmixer/tests/skeleton.rs` (plus `.skald/`). Nothing under `crates/*/src`, no SPEC or CONTRIBUTING change: a search of `docs/SPEC.md` finds no test bound (§3.6 and the 1 s network-join wait at line 1157 are server behaviour), and CONTRIBUTING's skeleton text names the kinds of stall without a number, so it stays correct.
+
+What changed:
+* `common`: `SENDER_STALL` = 50 ms (SPEC §5.5.2), `DRIVER_STALL` = `RENDER_GAP_NS` = 100 ms (SPEC §5.6.2; premise held, see the premise note), `STALL` = 20 ms for the monitor; `BREAKING_STALL` documented as feeding no limit, `breaking_sum` removed. `Overshoots` gained `start` (its clock), `count_sum`, `on_clock`; `monitor_stalls` returns the whole `Overshoots`. `stall_events` (pure, two (end, length) lists on one clock, 20 ms or more, overlaps merged). `shutdown_limit(during, returned)` = 1 s + min(sum of overshoots of 20 ms or more whose sleep began before `returned`, `SHUTDOWN_ALLOWANCE_CAP` = 500 ms); `check_shutdown(took, returned, during)` writes an uncaptured `SHUTDOWN ALLOWANCE <test>: ...` line (and `::warning title=shutdown allowance::` under `GITHUB_ACTIONS`) for a passing shutdown of 1 s or more, and its failure message adds the count and sum of 10 ms overshoots. `stalls_line`/`print_stalls` (one uncaptured `STALLS <attempt>:` line), `evidence_bounds` (the three bounds for the "no host stall" panics).
+* `server_runtime.rs`: the sender returns its pauses as `Overshoots`; `tone_session` checks `gaps <= breaks + events` and prints `STALLS`; new unit test `stall_events_count_overlaps_once`; `shutdown_limit_needs_a_stall` and `host_stall_names_the_sender` rewritten for the new rules (server_runtime: 22 tests, was 21).
+* `skeleton.rs`: `mix` prints `STALLS`; the restart test passes when `shutdown` returned, so overshoots during the second `Server::start` are not credited; `host_stall_evidence_is_never_the_render_callback` covers 99/100 ms for wake and write and 19/20 ms for the monitor. Test count unchanged (15, 4 ignored).
+
+Results (details in the two measurement notes): premise 5/5 (gate 33 to 34 s, no RETRY); slow shutdown 3/3 fail loaded with the new rule (0 credited, 13 to 45 overshoots of 10 ms) and 3/3 fail at the base too (limits 1.16 to 1.35 s); gate-never-opens fails with "no host stall (...)" and no RETRY; idle 10/10 pass; loaded 30/30 pass, no RETRY, no shutdown-allowance line, worst sender pause 30.4 ms, worst driver wake 30.3 ms; release retry test 3/3 with one RETRY naming a 2000.5 ms file write, mix 10/10 and drift 10/10 with no RETRY. fmt, clippy -D warnings, doc -D warnings and `cargo test --workspace` pass.
+
+Unmet / for the orchestrator: acceptance 14 (CI `STALLS` lines after the PR's run). All negative-check patches were reverted and the tree is clean; every busy loop was stopped (0 left after each batch).
