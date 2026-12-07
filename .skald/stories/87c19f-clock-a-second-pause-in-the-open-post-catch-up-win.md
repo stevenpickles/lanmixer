@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T09:03:59Z"
+updated_at: "2026-12-07T09:14:24Z"
 ---
 ## Requirements
 
@@ -164,3 +164,27 @@ Gate 2 (Fable, fresh reviewer), PR #123: CHANGES REQUIRED.
 4. Non-blocking: overlong module-doc line in `tests/clock_sim/render_stall.rs:20`.
 
 What holds: 4.5·S over 2.5·S is right in direction; the corrected limit paragraph, B.1 and §7 M1 item 5 match the constants and the reviewer's runs; RT safety (O(1), no new state); `Dll::shift`; local fmt, clippy, clock::tests 75, clock_sim default 23, full_render_stall_irregular 200/200, mixer and no_alloc pass. Probe source: session scratchpad `zz_g2probe.rs`.
+
+## [opus-worker] 2026-12-07 09:14 UTC · decision
+Decision (Gate 2 finding 1, PR #123): the reviewer's suggested gain gate, with the gain measured in half a period. A pause point re-bases (opens the window as its own reference, or restarts the open window) only if the best point collected has gained `r·CATCH_UP_RESTART_SPACINGS·S` in `X − r·t` on the best point stored at the last pause re-base; the first pause re-base after a gap always may. New state: `Dll::catch_up_pause_best: Option<Point>` (cleared with the other catch-up state at a gap, re-phase, re-initialisation, device open and window close; moved by `Dll::shift`). Still O(1), no allocation, lock or loop.
+
+Why half a period and not "any improvement": with wake jitter the best point of a burst device improves by a few µs at random, which a strict "improved" test would count; half a period is the same margin the draining test uses and is far above jitter, while a draining catch-up gains it within a few blocks.
+
+Termination: a pause re-base needs half a period of gain in the best point, which the backlog bounds; between two of them the draining restarts can only win back the pause and the backlog. On a burst device the first burst re-bases once, its other callbacks restart as draining, and the next burst's first point is not re-based (its burst ends where the one before did), so the window closes `W` after the last callback of that burst.
+
+Measured (`burst_callbacks_leave_the_catch_up` and the reviewer's `zz_g2probe.rs`, 1 µs jitter column): every row the reviewer listed recovers, bursts of 5 to 32 at 64 to 1024 frames get a point 0.032 to 0.300 s after the gap block (reviewer's base: 0.03 to 0.27 s). New asserted bound for bursts above 4: 0.35 s. Bursts of 16 at 480 are left out of the test (each burst interval is 160 ms, a render gap of its own). `CATCH_UP_PAUSE_SPACINGS` stays 4.5 (bursts of up to 4 pay nothing; the gate is what guarantees liveness now). P1 to P7, controls, residual rows, `pause_on_period_costs_at_most_a_window` and every other unit table are byte-identical to the previous branch head.
+
+## [opus-worker] 2026-12-07 09:14 UTC · handoff
+Handoff (Opus worker), Gate 2 round 2 (PR #123 CHANGES REQUIRED). Ready for re-review.
+
+**Finding 1 (BLOCKING), fixed** with the reviewer's gain gate (decision note): a pause point re-bases only if the best point has gained half a period (`r·CATCH_UP_RESTART_SPACINGS·S` in `X − r·t`) on the best point at the last pause re-base; the first may always. New field `Dll::catch_up_pause_best` (cleared with the catch-up state, moved by `shift`); O(1), no allocation, lock or loop.
+- `burst_callbacks_leave_the_catch_up`: bursts of 4 at 480/128/960 (0 restarts, point again 0.053 to 0.240 s); bursts of 5, 6, 8, 9, 16 at 128, 256, 480 (16 at 480 left out: 160 ms burst interval is itself a render gap) and 5 at 960, asserted ≤ 0.35 s: measured 0.053 to 0.300 s.
+- Reviewer probe `zz_g2probe.rs` (copied in, run, removed; 1 µs column): every row recovers, 0.032 to 0.300 s (reviewer's base 0.03 to 0.27 s).
+- P1 to P7, controls, residual rows, `pause_on_period_costs_at_most_a_window` (0.190 s) and every other unit table byte-identical to the previous branch head; `clock::tests` 75 pass.
+- Sims re-run on the branch (`branch2-*.log`): clock_sim full set, clock_sim default and pipeline_sim are identical to the previous branch run (so the comparison with base ad25531 in the earlier handoff still holds: only the two new cases and the TH-11 label differ; `full_render_stall_irregular` 200/200).
+
+**Docs**: termination text corrected in `clock.rs` (constant docs, `offer_catch_up`), SPEC §5.6.2 *Pause* (two guards: threshold with the frozen-`S` margin, gain test; termination; burst figures) and the B.1 row (gain test and burst figures). The "a quarter of the time" wording is gone (termination no longer rests on pause spacing).
+
+**Non-blocking**: `second_pause_keeps_the_device_line` doc now quotes this generator's before-values (−407, −1011, −790, −1068, −754 ms); SPEC burst sentence replaced; `render_stall.rs` module-doc line rewrapped.
+
+**Checks**: fmt, clippy `-D warnings`, `cargo doc` `-D warnings`, `cargo test --workspace` (41 test binaries ok) pass on A. Not pushed.

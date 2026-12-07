@@ -762,7 +762,9 @@ fn pauses(spacing_us: u64, p: &[(u64, u64)]) -> Comeback {
 /// P7) and three controls: `RenderDll` alone, exact 48 kHz line, 2 s stall,
 /// a catch-up with a pause of `pause_len` or more. Before 87c19f the window
 /// closed on a point late by the backlog left: `Ŷ − Y` 1 s after the true
-/// end −378, −527, −391, −476 and −362 ms in P1 to P5. Judged as
+/// end −407, −1011, −790, −1068 and −754 ms in P1 to P5 with this
+/// generator (the PR #118 probe, a different generator, had −362 to
+/// −527 ms). Judged as
 /// [`irregular_catch_up_keeps_the_device_line`]. The residual rows (a
 /// pause shorter than `pause_len` in a slow catch-up) are printed, not
 /// asserted (SPEC §5.6.2, *Limit*).
@@ -925,11 +927,17 @@ fn pause_on_period_costs_at_most_a_window() {
     }
 }
 
+/// Bursts longer than 4: a point again at most this long after the gap
+/// block, s. Measured 0.053 to 0.300 s; the rule before 87c19f took 0.03
+/// to 0.27 s (Gate 2 probe of PR #123).
+const BURST_AGAIN_S: f64 = 0.35;
+
 /// [`paired_callbacks_leave_the_catch_up`] with bursts of `n` callbacks
 /// (`n − 1` intervals of 50 µs, then `n` periods) of `block` frames at
 /// 48 kHz +30 ppm; returns the time from the gap block to the point
-/// again, s, and asserts that the open window never restarts.
-fn burst_run(n: u64, block: u64) -> f64 {
+/// again, s (`None` if there is none by the end of the run), and how often
+/// the open window restarted.
+fn burst_run(n: u64, block: u64) -> (Option<f64>, u32) {
     let period = block as f64 / GAP_FS;
     let stall = 500 * MS;
     let mut d = RenderDll::new(48_000);
@@ -937,6 +945,7 @@ fn burst_run(n: u64, block: u64) -> f64 {
     let mut gap_t = None;
     let mut again = None;
     let mut j = 0u64;
+    let mut restarts = 0;
     loop {
         let burst = j / n;
         let mut due = (burst as f64 * n as f64 * period + shift) * 1e9;
@@ -951,10 +960,7 @@ fn burst_run(n: u64, block: u64) -> f64 {
         let win = d.dll.catch_up_win;
         d.on_block(t, j * block);
         if let (Some(w), Some(now)) = (win, d.dll.catch_up_win) {
-            assert_eq!(
-                now, w,
-                "bursts of {n}, B{block}: the open window restarted at {t}"
-            );
+            restarts += u32::from(now != w);
         }
         if t >= GAP_AT && gap_t.is_none() {
             gap_t = Some(t);
@@ -966,28 +972,68 @@ fn burst_run(n: u64, block: u64) -> f64 {
         j += 1;
     }
     let g = gap_t.expect("a gap");
-    let a = again.unwrap_or_else(|| panic!("bursts of {n}, B{block}: never a point again"));
-    (a - g) as f64 / 1e9
+    (again.map(|a| (a - g) as f64 / 1e9), restarts)
 }
 
-/// A device that delivers its callbacks in bursts of 4 after a frames-lost
-/// gap, at 480 and 128 frames: no burst interval reaches `pause_len`, so
+/// A device that delivers its callbacks in bursts after a frames-lost gap
+/// (87c19f). Bursts of 4 at 480, 128 and 960 frames stay below `pause_len`:
 /// the window, once open, never restarts and the DLL has a point again
-/// within 0.25 s of the gap block. 960 frames (20 ms) is the row that set
-/// the `4.5·S` floor of `pause_len`: with Gate 1's `2.5·S` every burst
-/// restarted the window and the DLL never had a point again.
+/// within 0.25 s of the gap block. Longer bursts (5, 6, 8, 9 and 16 at
+/// 128, 256 and 480 frames, 5 at 960) start with a pause point, which
+/// re-bases the window once; the next burst's first point is a pause point
+/// too, but the best point has not gained on the burst before, so it does
+/// not re-base and the window closes. Without that gate (Gate 2 of PR
+/// #123) the window restarted at every burst and the DLL never had a point
+/// again. Bursts of 16 at 480 frames are left out: each burst interval
+/// (160 ms) is itself a render gap.
 #[test]
 fn burst_callbacks_leave_the_catch_up() {
+    let mut table = String::new();
     for block in [480, 128, 960] {
-        let after = burst_run(4, block);
+        let (after, restarts) = burst_run(4, block);
+        table.push_str(&format!(
+            "bursts of 4, B{block}: point again {after:?} s, {restarts} restarts
+"
+        ));
+        assert_eq!(
+            restarts, 0,
+            "bursts of 4, B{block}: the open window restarted"
+        );
         assert!(
-            after <= 0.25,
-            "B{block}: point again {after} s after the gap block"
+            after.is_some_and(|a| a <= 0.25),
+            "bursts of 4, B{block}: point again {after:?} s after the gap block"
         );
     }
+    let mut rows: Vec<(u64, u64)> = Vec::new();
+    for block in [128, 256, 480] {
+        for n in [5, 6, 8, 9, 16] {
+            if n * block < 16 * 480 {
+                rows.push((n, block));
+            }
+        }
+    }
+    rows.push((5, 960));
+    let mut failed = Vec::new();
+    for (n, block) in rows {
+        let (after, restarts) = burst_run(n, block);
+        table.push_str(&format!(
+            "bursts of {n}, B{block}: point again {after:?} s, {restarts} restarts
+"
+        ));
+        if !after.is_some_and(|a| a <= BURST_AGAIN_S) {
+            failed.push((n, block));
+        }
+    }
+    println!("{table}");
+    assert!(
+        failed.is_empty(),
+        "no point within {BURST_AGAIN_S} s: {failed:?}
+{table}"
+    );
 }
 
-/// `Dll::shift` moves the catch-up reference with the best point (87c19f).
+/// `Dll::shift` moves the catch-up reference and the pause re-base point
+/// with the best point (87c19f).
 #[test]
 fn shift_moves_the_catch_up_reference() {
     let (blocks, gap) = gap_blocks(2000 * MS, Comeback::CatchUp(100 * US));
@@ -1000,7 +1046,12 @@ fn shift_moves_the_catch_up_reference() {
         d.dll.catch_up_ref.expect("a reference"),
         d.dll.best.expect("a best"),
     );
+    d.dll.catch_up_pause_best = Some(rf);
     d.dll.shift(96.0);
+    assert_eq!(
+        d.dll.catch_up_pause_best.map(|p| (p.t, p.x)),
+        Some((rf.t, rf.x - 96.0))
+    );
     assert_eq!(
         d.dll.catch_up_ref.map(|p| (p.t, p.x)),
         Some((rf.t, rf.x - 96.0))

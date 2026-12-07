@@ -110,14 +110,18 @@ pub const CATCH_UP_RESTART_SPACINGS: f64 = 0.5;
 /// its predecessor by `pause_len = max(CATCH_UP_PAUSE_WINDOWS·W,
 /// CATCH_UP_PAUSE_SPACINGS·S)` or more, with `W = min(16·S, 0.1 s)` the
 /// window length, is a *pause point*: during the catch-up and the window
-/// after it, it (re)starts the window and becomes its reference; it never
-/// closes the window. 21.3 ms at 128 frames, 42.7 ms at 256, 50 ms at 480
-/// (48 kHz).
+/// after it, it (re)starts the window and becomes its reference, provided
+/// the best point has gained half a period since the last such re-base; it
+/// never closes the window. 21.3 ms at 128 frames, 42.7 ms at 256, 50 ms
+/// at 480 (48 kHz).
 pub const CATCH_UP_PAUSE_WINDOWS: f64 = 0.5;
 /// Catch-up pause floor in mean point spacings `S` (§5.6.2, *provisional*;
-/// 87c19f): see [`CATCH_UP_PAUSE_WINDOWS`]. Above bursts of 4 callbacks
-/// (an interval of about `4·S`) at any period, and at `RENDER_GAP` or more
-/// for periods of 22.2 ms or more, where the rule is off.
+/// 87c19f): see [`CATCH_UP_PAUSE_WINDOWS`]. Bursts of up to 4 callbacks
+/// (an interval of about `4·S`; `S` frozen at the gap can sit below the
+/// period on a burst device, leaving a few per cent of margin) stay below
+/// it; longer bursts are kept from re-basing for ever by the gain test.
+/// At periods of 22.2 ms or more it is `RENDER_GAP` or more, and the rule
+/// is off.
 pub const CATCH_UP_PAUSE_SPACINGS: f64 = 4.5;
 
 /// Acquisition bandwidth, Hz, and design damping (§5.6.3).
@@ -311,6 +315,10 @@ pub struct Dll {
     /// the restart test ([`CATCH_UP_RESTART_SPACINGS`]), the best point
     /// collected when the window (last) started.
     catch_up_ref: Option<Point>,
+    /// [`DllPhase::CatchUp`]: the best point collected when a pause point
+    /// last re-based the window (87c19f); a pause point re-bases again
+    /// only once the best point has gained half a period on it.
+    catch_up_pause_best: Option<Point>,
 }
 
 impl Dll {
@@ -350,6 +358,7 @@ impl Dll {
             last_ls: false,
             catch_up_win: None,
             catch_up_ref: None,
+            catch_up_pause_best: None,
         }
     }
 
@@ -482,6 +491,9 @@ impl Dll {
         if let Some(b) = &mut self.catch_up_ref {
             b.x -= fd;
         }
+        if let Some(b) = &mut self.catch_up_pause_best {
+            b.x -= fd;
+        }
     }
 
     /// Re-phase (§5.6.2): keep `r`, `n`, `T`, `σ_e²` and `S`; drop the
@@ -497,6 +509,7 @@ impl Dll {
                 self.best = None;
                 self.catch_up_win = None;
                 self.catch_up_ref = None;
+                self.catch_up_pause_best = None;
             }
         }
     }
@@ -520,6 +533,7 @@ impl Dll {
         self.best = None;
         self.catch_up_win = None;
         self.catch_up_ref = None;
+        self.catch_up_pause_best = None;
     }
 
     /// Re-initialise with nominal rate `nominal` (frames/s): clears the
@@ -618,21 +632,36 @@ impl Dll {
     /// window on a point late by the backlog left. A pause point that opens
     /// the window is the reference itself; in the open window (if it is not
     /// draining) it restarts the window and becomes the reference. It never
-    /// closes the window. Termination: a restart by a pause needs an
-    /// interval of `pause_len`, and the window closes once `W` passes
-    /// without a restart, so the DLL stays without a point only while
-    /// pauses of `pause_len` or more recur less than `W` apart.
+    /// closes the window. A pause point re-bases only if the best point
+    /// collected has gained half a period (`r·CATCH_UP_RESTART_SPACINGS·S`
+    /// in `X − r·t`) on the best point at the last pause re-base (the first
+    /// one always may): a draining catch-up gains, a device that delivers
+    /// its callbacks in bursts does not (each burst ends where the one
+    /// before it did). Termination: a pause re-base needs half a period of
+    /// gain in the best point, which the backlog bounds, and between two of
+    /// them the draining restarts can only win back the pause and the
+    /// backlog; so the restarts stop on any periodic pattern and the window
+    /// closes `W` after the last one.
     ///
     /// The point that closes the window sets the phase from the best point
     /// collected since the gap (no loop step, `n` and `T` unchanged) and
-    /// opens the next ordinary window. O(1): one stored reference, no
+    /// opens the next ordinary window. O(1): two stored points, no
     /// history.
     fn offer_catch_up(&mut self, pt: Point) {
         let s = self.spacing.unwrap_or(0.0);
         let win = (WINDOW_SPACINGS * s).min(WINDOW_MAX_S);
         let pause_len = (CATCH_UP_PAUSE_WINDOWS * win).max(CATCH_UP_PAUSE_SPACINGS * s);
         let interval = self.last_offer.replace(pt.t).map(|p| secs(pt.t, p));
-        let pause = interval.is_some_and(|d| d >= pause_len);
+        // A pause re-bases only if the best point has gained half a period
+        // since the last pause re-base: a draining catch-up does, a device
+        // that delivers its callbacks in bursts does not.
+        let gained = match (self.catch_up_pause_best, self.best) {
+            (Some(pb), Some(b)) => {
+                b.x - pb.x - self.r * secs(b.t, pb.t) >= self.r * CATCH_UP_RESTART_SPACINGS * s
+            }
+            _ => true,
+        };
+        let pause = gained && interval.is_some_and(|d| d >= pause_len);
         match self.catch_up_win {
             None => {
                 // The gap point itself only starts the collection.
@@ -643,6 +672,9 @@ impl Dll {
                     // A pause point is the reference itself: the best point
                     // is from before the pause and less late by about it.
                     self.catch_up_ref = if pause { Some(pt) } else { self.best };
+                    if pause {
+                        self.catch_up_pause_best = self.best;
+                    }
                 }
                 return;
             }
@@ -655,6 +687,9 @@ impl Dll {
                     self.catch_up_win = Some(pt.t);
                     self.catch_up_ref = Some(pt);
                     self.keep_if_best(pt);
+                    if pause && !draining {
+                        self.catch_up_pause_best = self.best;
+                    }
                     return;
                 }
                 if secs(pt.t, ws) >= win {
@@ -665,6 +700,7 @@ impl Dll {
                     self.phase = DllPhase::Live;
                     self.catch_up_win = None;
                     self.catch_up_ref = None;
+                    self.catch_up_pause_best = None;
                     self.win_start = pt.t;
                     self.best = Some(pt);
                     return;
