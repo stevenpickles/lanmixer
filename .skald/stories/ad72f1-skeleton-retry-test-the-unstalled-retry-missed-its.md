@@ -1,11 +1,12 @@
 ---
 title: "Skeleton retry test: the unstalled retry missed its gate on Windows CI with only a 45 ms host stall"
-status: "ready"
-rank: 750
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-07T20:12:01Z"
-updated_at: "2026-12-07T20:25:00Z"
+updated_at: "2026-12-07T20:26:17Z"
 ---
 ## Found by
 
