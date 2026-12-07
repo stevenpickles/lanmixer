@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: ["8e80f2"]
 assignee: "claude"
 created_at: "2026-12-06T20:23:36Z"
-updated_at: "2026-12-07T03:20:33Z"
+updated_at: "2026-12-07T03:20:42Z"
 ---
 ## Requirements
 
@@ -142,7 +142,7 @@ as a `--kind question` note and stop (the rule of SPEC §5.11,
 - [x] `clock_sim` "render stall" run, 20 seeds, stall at 30 s, lengths 0.15, 0.5, 1, 2 and 3 s; catch-up at 20, 100, 300 µs (and 1000 µs for 2 s) for 48 kHz +100 ppm 480/480, plus the 2 s / 100 µs case for 44.1 kHz and for render blocks 128 and 1024: (a) the estimator bound of the unit tests; (b) `e_f` within ±0.5 ms of the setpoint from 5 s after the first Streaming block that follows the catch-up, to the end of the run (TH-15); (c) `δ` never at a clamp and within ±16 ppm of the drift from 15 s after that block; (d) `rebuffers == 0`, `reacquires == 0`; (e) no entry into Concealing later than 1 s after the catch-up ends; TH-9, TH-11 hold throughout
 - [x] `clock_sim` "render stall", frames-lost pattern (0.5 and 2 s): bound (a) asserted; the fill error after recovery, the largest `|δ|` and the time at the clamp are printed, not asserted, and copied into a note on 709261
 - [x] `pipeline_sim` render-stall run (2 s / 100 µs, 480/480, +100 ppm, seeds 1 to 3) in the release set: (b) to (e), TH-13, TH-14 and `render_faults == 0`
-- [ ] No regression: the `--nocapture` tables of every existing `clock_sim` and `pipeline_sim` release scenario are identical before and after the change (diff recorded in the handoff note); the c11f29 matrices (loss-free, burst-step, "A trace", "random holds", "capped", "holds then quiet") keep their re-buffer and re-acquire counts; the `clock-sim` and `pipeline-sim` CI jobs pass, with the `pipeline-sim` grep count updated if a test function was added
+- [x] No regression: the `--nocapture` tables of every existing `clock_sim` and `pipeline_sim` release scenario are identical before and after the change (diff recorded in the handoff note); the c11f29 matrices (loss-free, burst-step, "A trace", "random holds", "capped", "holds then quiet") keep their re-buffer and re-acquire counts; the `clock-sim` and `pipeline-sim` CI jobs pass, with the `pipeline-sim` grep count updated if a test function was added
 - [x] `two_clients_recover_after_a_render_stall` passes 5 of 5 times in release on A (`cargo test --release --locked -p lanmixer --test skeleton -- --ignored --exact two_clients_recover_after_a_render_stall --test-threads=1 --nocapture`): no `RETRY` line, gate at most 60 s after the injection; the times are in the handoff note
 - [x] `two_clients_retry_after_a_render_stall` (repeated stalls) passes 3 of 3 times on A with exactly one `RETRY` line naming a WAV driver file write; the `skeleton` CI job runs both tests and fails unless both ran and passed (`ci.yml`, `macos-nightly.yml`, `CONTRIBUTING.md` updated)
 - [x] SPEC §5.6.2, §5.11, §7 M1 item 5 and Appendix B.1 updated; no TH-* value and no PI, setpoint, target or re-buffer rule changed
