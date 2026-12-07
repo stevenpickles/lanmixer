@@ -88,8 +88,15 @@ fn watchdog_with(
 }
 
 const LIMIT: Duration = Duration::from_secs(60);
-/// Two attempts of [`GATE_DEADLINE`], plus start, stop and analysis.
+/// Two attempts of [`GATE_DEADLINE`], plus start, stop and analysis: the
+/// two-client tests other than
+/// [`two_clients_retry_after_a_render_stall`], which have at most two
+/// attempts ([`next_step`]).
 const LIMIT_TWO_CLIENTS: Duration = Duration::from_secs(300);
+/// Three attempts of [`GATE_DEADLINE`], plus start, stop and analysis:
+/// [`two_clients_retry_after_a_render_stall`], whose unstalled attempt has
+/// its own host-stall retry (story ad72f1).
+const LIMIT_RETRY_TEST: Duration = Duration::from_secs(440);
 
 // ------------------------------------------------------ servers and clients
 
@@ -319,6 +326,14 @@ const GATE_PAIRS: usize = 12;
 /// after the gate starts; [`two_clients_recover_after_a_render_stall`]). Render stalls that come
 /// faster than the settle run never let it open; the retry on a
 /// render-side host stall handles them ([`two_clients_retry_after_a_render_stall`]).
+///
+/// With a 50 ms target and 10 ms blocks, one arrival interval above about
+/// 38 ms after the first lock, that is a host stall of about 28 ms that
+/// holds a sender, raises the target by 10 ms or more (SPEC §5.6.4) and
+/// closes the gate for the rest of the attempt (story ad72f1). Such an
+/// attempt ends as a miss as soon as the ramp can no longer end before this
+/// deadline ([`ramp_miss`]), and a miss is retried only with host-stall
+/// evidence.
 const GATE_DEADLINE: Duration = Duration::from_secs(120);
 /// Start and end of the measured window, before the gate sample.
 const WINDOW_NS: (u64, u64) = (11_500_000_000, 1_500_000_000);
@@ -464,12 +479,168 @@ fn run_key(t: &SlotTelemetrySnapshot) -> Option<RunKey> {
     Some((t.generation, r.rebuffers, r.reacquires))
 }
 
+/// The rate at which the PI setpoint moves towards the target after the
+/// first lock, ms per second (SPEC §5.6.3, "Setpoint rate").
+const SETPOINT_RATE_MS_S: f64 = 0.05;
+/// A setpoint this far from the target or more is a ramp for [`ramp_miss`].
+const RAMP_MIN_MS: f64 = 0.5;
+
+/// The early-miss rule of [`gate`] (story ad72f1): while the setpoint ramps
+/// towards the target (SPEC §5.6.3), the trim is about 50 ppm off the drift,
+/// outside [`TRIM_TOLERANCE_PPM`], so, barring a re-buffer, no run of
+/// [`GATE_PAIRS`] clean pairs can end before the ramp does. (An underrun
+/// with the setpoint 1 ms or more below the target re-buffers (SPEC
+/// §5.5.2), and the new start of Streaming puts the setpoint on the target,
+/// which ends the ramp at once; the gate then needs [`SETTLE`] and
+/// [`GATE_PAIRS`] again. The rule does not wait for such an underrun: an
+/// attempt it ends is a miss, retried only with host-stall evidence.) If a
+/// ramp of [`RAMP_MIN_MS`] or more needs at least the `left` time to the
+/// deadline, returns the line that ends the attempt as a miss. Slot `id`
+/// streams with a render part of `target_ms` and `setpoint_ms`. [`gate`]
+/// applies it only when [`ramp_may_end`] allows.
+fn ramp_miss(id: u16, target_ms: f64, setpoint_ms: f64, left: Duration) -> Option<String> {
+    let ramp_ms = (target_ms - setpoint_ms).abs();
+    let needs_s = ramp_ms / SETPOINT_RATE_MS_S;
+    let left_s = left.as_secs_f64();
+    (ramp_ms >= RAMP_MIN_MS && needs_s >= left_s).then(|| {
+        format!(
+            "gate: slot {id} target {target_ms:.2} ms, setpoint {setpoint_ms:.2} ms: the ramp \
+             needs {needs_s:.1} s, {left_s:.1} s are left; the attempt ends as a miss"
+        )
+    })
+}
+
+/// May a ramp miss ([`ramp_miss`]) end an attempt stalled as `stall` says
+/// now, `elapsed` into the gate, the last stall injected `injected` into it
+/// (Gate 2 of ad72f1)?
+///
+/// * Never in an attempt that must miss ([`Stalls::must_miss`]): it ends by
+///   [`StallStep::Miss`] with the injected write as its render-side
+///   evidence; an earlier end on a host stall would lose that evidence.
+/// * Not before [`Stalls::len`] plus [`STALL_END_MARGIN`] after an injected
+///   stall: the WAV driver may still be blocked in the injected write, and
+///   the attempt must not read its record or stop the clients then (the
+///   reason for [`stall_fits`]).
+/// * Otherwise, and in an unstalled attempt, yes.
+fn ramp_may_end(stall: Option<&Stalls>, injected: Option<Duration>, elapsed: Duration) -> bool {
+    match stall {
+        Some(st) if st.must_miss() => false,
+        Some(st) => injected.is_none_or(|at| elapsed >= at + st.len + STALL_END_MARGIN),
+        None => true,
+    }
+}
+
+/// One sample's target check of [`gate`], before its pair check: records
+/// each change of a streaming slot's `target_ms` since the last sample in
+/// which that slot streamed in the same generation (`targets`, per slot)
+/// into `changes`, for both slots, then returns the [`ramp_miss`] line of
+/// the first slot whose ramp outlasts the deadline, if both slots have
+/// streamed (`both`) and the rule may end the attempt (`may_end`,
+/// [`ramp_may_end`]). `slots` are the two slots of the sample, `elapsed`
+/// how long after the gate began it was read.
+fn target_step(
+    slots: [Option<&SlotTelemetrySnapshot>; 2],
+    elapsed: Duration,
+    both: bool,
+    may_end: bool,
+    targets: &mut [Option<(u32, f64)>; 2],
+    changes: &mut Vec<TargetChange>,
+) -> Option<String> {
+    let mut ramp = None;
+    for ((id, t), last) in (0..2u16).zip(slots).zip(targets) {
+        let Some(t) = t.filter(|t| is_streaming(t)) else {
+            continue;
+        };
+        let Some(r) = t.render else { continue };
+        if let Some((generation, from_ms)) = *last
+            && generation == t.generation
+            && from_ms != r.target_ms
+        {
+            changes.push(TargetChange {
+                slot: id,
+                at: elapsed,
+                from_ms,
+                to_ms: r.target_ms,
+                burst_ms: r.burst_ms,
+            });
+        }
+        *last = Some((t.generation, r.target_ms));
+        if both && may_end && ramp.is_none() {
+            let left = GATE_DEADLINE.saturating_sub(elapsed);
+            ramp = ramp_miss(id, r.target_ms, r.setpoint_ms, left);
+        }
+    }
+    ramp
+}
+
+/// A change of a slot's `target_ms` between two samples in which it streams.
+#[derive(Debug, Clone, Copy)]
+struct TargetChange {
+    slot: u16,
+    /// How long after the gate began.
+    at: Duration,
+    from_ms: f64,
+    to_ms: f64,
+    /// `burst_ms` of the sample with the new target.
+    burst_ms: f64,
+}
+
+/// Why the gate stayed shut (story ad72f1): how often each reason of
+/// [`unclean`] (or "not settled") broke a run of pairs, and each change of
+/// a streaming slot's target. Part of [`Miss::record`].
+#[derive(Debug, Default)]
+struct Shut {
+    reasons: BTreeMap<&'static str, usize>,
+    changes: Vec<TargetChange>,
+}
+
+impl std::fmt::Display for Shut {
+    /// `gate reasons: trim off the drift 90, trim slew 10; target changes:
+    /// slot 0 at 31.4 s 52.00 -> 66.23 ms (burst_ms 42.49)`; the reasons
+    /// most frequent first, "none" for an empty list.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut reasons: Vec<_> = self.reasons.iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        let reasons: Vec<String> = reasons.iter().map(|(r, n)| format!("{r} {n}")).collect();
+        let changes: Vec<String> = self
+            .changes
+            .iter()
+            .map(|c| {
+                format!(
+                    "slot {} at {:.1} s {:.2} -> {:.2} ms (burst_ms {:.2})",
+                    c.slot,
+                    c.at.as_secs_f64(),
+                    c.from_ms,
+                    c.to_ms,
+                    c.burst_ms
+                )
+            })
+            .collect();
+        let list = |v: Vec<String>| {
+            if v.is_empty() {
+                "none".to_string()
+            } else {
+                v.join(", ")
+            }
+        };
+        write!(
+            f,
+            "gate reasons: {}; target changes: {}",
+            list(reasons),
+            list(changes)
+        )
+    }
+}
+
 /// Waits until the last [`GATE_PAIRS`] sample pairs are clean and each
 /// slot's run had lasted [`SETTLE`] at the first sample of each of them, and
 /// returns them ([`GATE_PAIRS`] + 1 samples); `None` at [`GATE_DEADLINE`],
 /// once [`Stalls::gate_within`] has passed since the first injected stall,
-/// or as soon as a repeated stall ([`Stalls::every`]) no longer fits before
-/// the deadline ([`stall_fits`]).
+/// as soon as a repeated stall ([`Stalls::every`]) no longer fits before
+/// the deadline ([`stall_fits`]), or as soon as a setpoint ramp can no
+/// longer end before the deadline ([`ramp_miss`]; not in an attempt that
+/// must miss, nor while an injected stall may still block the WAV driver,
+/// [`ramp_may_end`]). `shut` receives why the gate was shut ([`Shut`]).
 /// `drift` is each slot's client drift in ppm. With `stall`, the WAV sink at
 /// that path stalls as [`Stalls`] says; `injected` receives the at_ns of the
 /// sample at which the first stall was injected.
@@ -479,14 +650,20 @@ fn gate(
     drift: [f64; 2],
     stall: Option<(&Path, Stalls)>,
     injected: &mut Option<u64>,
+    shut: &mut Shut,
 ) -> Option<Vec<GateSample>> {
     let mut log: Vec<GateSample> = Vec::new();
+    // Per slot: the generation and target_ms of the last sample in which it
+    // streamed.
+    let mut targets: [Option<(u32, f64)>; 2] = [None; 2];
     // Per slot: the key of the current run and the at_ns of its first sample.
     let mut runs: [Option<(RunKey, u64)>; 2] = [None; 2];
     // The at_ns of the first sample in which both slots stream.
     let mut both: Option<u64> = None;
     // When the next stall is due.
     let mut next: Option<u64> = None;
+    // How long after the gate began the last stall was injected.
+    let mut last_injected: Option<Duration> = None;
     let started = Instant::now();
     let passed = samples.until(GATE_DEADLINE, |s| {
         if both.is_none() && (0..2u16).all(|id| s.slot(id).is_some_and(is_streaming)) {
@@ -500,6 +677,7 @@ fn gate(
             if step == StallStep::Inject {
                 assert!(inject_wav_sink_stall(wav, st.len), "no WAV sink at {wav:?}");
                 injected.get_or_insert(s.at_ns);
+                last_injected = Some(started.elapsed());
                 eprintln!(
                     "inject: the WAV driver stalls for {:?}, {:.1} s after both slots streamed",
                     st.len,
@@ -540,6 +718,19 @@ fn gate(
             eprintln!("gate: not open {w:?} after the injected stall");
             return Some(false);
         }
+        let elapsed = started.elapsed();
+        let may_end = ramp_may_end(stall.as_ref().map(|(_, st)| st), last_injected, elapsed);
+        if let Some(line) = target_step(
+            [s.slot(0), s.slot(1)],
+            elapsed,
+            both.is_some(),
+            may_end,
+            &mut targets,
+            &mut shut.changes,
+        ) {
+            eprintln!("{line}");
+            return Some(false);
+        }
         for (id, run) in (0..2u16).zip(&mut runs) {
             let t = s.slot(id);
             let key = t.and_then(run_key);
@@ -577,6 +768,7 @@ fn gate(
             && let Some(reason) = unclean(a, b, drift).or((!settled(a)).then_some("not settled"))
         {
             eprintln!("gate: not clean: {reason}");
+            *shut.reasons.entry(reason).or_default() += 1;
             // No later run of clean pairs can contain this one.
             log.drain(..log.len() - 1);
         }
@@ -623,9 +815,8 @@ fn gate(
 fn two_clients_mix_to_the_wav() {
     two_clients(
         "two_clients_mix_to_the_wav",
-        ["mix", "mix_retry"],
+        &[("mix", None), ("mix_retry", None)],
         NO_DRIFT_PPM,
-        (None, None),
         Evidence::Any,
     );
 }
@@ -695,6 +886,16 @@ fn stall_step(elapsed: Duration, st: &Stalls) -> StallStep {
     }
 }
 
+impl Stalls {
+    /// An attempt stalled with `every` must miss: no run of clean pairs
+    /// exists while the stalls last, and the first that no longer fits ends
+    /// the attempt ([`StallStep::Miss`]). Its miss does not use up the
+    /// host-stall retry of the unstalled attempts ([`next_step`]).
+    fn must_miss(&self) -> bool {
+        self.every.is_some()
+    }
+}
+
 /// Stalls of the retry test: one of [`INJECTED_STALL`] every [`STALL_EVERY`]
 /// while one fits, so that no run of clean pairs exists.
 const REPEATED_STALLS: Stalls = Stalls {
@@ -736,9 +937,11 @@ enum Evidence {
 fn two_clients_recover_after_a_render_stall() {
     two_clients(
         "two_clients_recover_after_a_render_stall",
-        ["recover", "recover_retry"],
+        &[
+            ("recover", Some(ONE_STALL)),
+            ("recover_retry", Some(ONE_STALL)),
+        ],
         NO_DRIFT_PPM,
-        (Some(ONE_STALL), Some(ONE_STALL)),
         Evidence::Monitor,
     );
 }
@@ -753,14 +956,24 @@ fn two_clients_recover_after_a_render_stall() {
 /// fresh, unstalled attempt passes. This covers the retry path end to end
 /// (story 8e80f2); a single stall is recovered from
 /// ([`two_clients_recover_after_a_render_stall`]).
+///
+/// The stalled attempt is a fixture that must miss, so its retry does not
+/// use up the host-stall allowance of the unstalled attempt (story ad72f1):
+/// if that one misses with a host stall, a second `RETRY` line follows and a
+/// third attempt, also unstalled, runs on a fresh server with fresh clients;
+/// a miss of the third attempt fails ([`next_step`]). Watchdog:
+/// [`LIMIT_RETRY_TEST`].
 #[test]
 #[ignore = "timing-sensitive; run in release (CI job skeleton)"]
 fn two_clients_retry_after_a_render_stall() {
     let why = two_clients(
         "two_clients_retry_after_a_render_stall",
-        ["stall", "stall_retry"],
+        &[
+            ("stall", Some(REPEATED_STALLS)),
+            ("stall_retry", None),
+            ("stall_retry2", None),
+        ],
         NO_DRIFT_PPM,
-        (Some(REPEATED_STALLS), None),
         Evidence::Any,
     );
     let why = why.expect("the stalled attempt missed the gate and was retried");
@@ -781,52 +994,129 @@ fn two_clients_retry_after_a_render_stall() {
 fn two_clients_track_opposing_drift() {
     two_clients(
         "two_clients_track_opposing_drift",
-        ["drift", "drift_retry"],
+        &[("drift", None), ("drift_retry", None)],
         [DRIFT_A_PPM, DRIFT_B_PPM],
-        (None, None),
         Evidence::Any,
     );
 }
 
-/// The body of the two-client tests: one attempt in scratch directory
-/// `dirs[0]` (with the WAV driver stalled as `stalls.0` says, if given),
-/// and the retry, if a host stall of the `kind` allows it (each kind with
-/// its own bound, [`host_stall`]), in `dirs[1]` (stalled as `stalls.1`
-/// says). Returns the reason of the retry, if there was one.
+/// The body of the two-client tests: the `attempts`, each in its scratch
+/// directory and with the WAV driver stalled as its [`Stalls`] say, if
+/// given, each on a fresh server with fresh clients, until [`next_step`]
+/// says pass or fail. A miss is retried only with a host stall of the
+/// `kind` (each kind with its own bound, [`host_stall`]); each retry writes
+/// an uncaptured `RETRY` line (and a `::warning` under GitHub Actions).
+/// Returns the reason of the first retry, if there was one.
 fn two_clients(
     name: &'static str,
-    dirs: [&str; 2],
+    attempts: &[(&str, Option<Stalls>)],
     drift: [f64; 2],
-    stalls: (Option<Stalls>, Option<Stalls>),
     kind: Evidence,
 ) -> Option<String> {
-    let _watchdog = watchdog(name, LIMIT_TWO_CLIENTS);
-    let miss = mix(dirs[0], drift, stalls.0, kind).err()?;
-    let Some(evidence) = miss.evidence else {
-        panic!(
-            "gate missed after {:?}, with no host stall ({}): {}",
-            miss.took,
-            evidence_bounds(false),
-            miss.record
-        );
+    let limit = if attempts.len() > 2 {
+        LIMIT_RETRY_TEST
+    } else {
+        LIMIT_TWO_CLIENTS
     };
-    let why = format!("{name}: gate missed after {:?}; {evidence}", miss.took);
-    // Not captured by libtest, so it shows in a passing run.
-    let _ = writeln!(std::io::stderr(), "RETRY {why}");
-    if std::env::var_os("GITHUB_ACTIONS").is_some() {
-        let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
+    let _watchdog = watchdog(name, limit);
+    let plan: Vec<Option<Stalls>> = attempts.iter().map(|a| a.1).collect();
+    let mut outcomes: Vec<Option<Miss>> = Vec::new();
+    let mut first = None;
+    for (dir, stall) in attempts {
+        outcomes.push(mix(dir, drift, *stall, kind).err());
+        match next_step(name, &plan, &outcomes) {
+            Next::Pass => return first,
+            Next::Retry(why) => {
+                // Not captured by libtest, so it shows in a passing run.
+                let _ = writeln!(std::io::stderr(), "RETRY {why}");
+                if std::env::var_os("GITHUB_ACTIONS").is_some() {
+                    let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
+                }
+                first.get_or_insert(why);
+            }
+            Next::Fail(message) => panic!("{message}"),
+        }
     }
-    if let Err(again) = mix(dirs[1], drift, stalls.1, kind) {
-        panic!(
-            "gate missed twice: after {:?} ({}), then after {:?} ({}; {})",
-            miss.took,
-            evidence,
-            again.took,
-            again.evidence.as_deref().unwrap_or("no host stall"),
-            again.record
-        );
+    unreachable!("next_step retries only while an attempt is left")
+}
+
+/// What [`two_clients`] does after an attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Next {
+    /// The gate opened and every check passed: the test passes.
+    Pass,
+    /// Run the next attempt; the reason of the retry.
+    Retry(String),
+    /// The test fails with this message.
+    Fail(String),
+}
+
+/// The retry rule of the two-client tests (stories 8e80f2, ad72f1), given
+/// the `plan` (the [`Stalls`] of each attempt) and the `outcomes` so far
+/// (`None` for a pass, the [`Miss`] otherwise; the last one is the attempt
+/// just run).
+///
+/// A pass ends the test. A miss with no host stall ([`Miss::evidence`] is
+/// `None`) fails it. An attempt stalled with [`Stalls::every`] is a fixture
+/// that must miss: its miss is retried and does not count. Of the other
+/// attempts, the first miss with a host stall is retried; a second one
+/// fails, whatever its evidence. So a test without a fixture has at most
+/// two attempts, and the retry test at most three.
+fn next_step(name: &str, plan: &[Option<Stalls>], outcomes: &[Option<Miss>]) -> Next {
+    let Some(Some(last)) = outcomes.last() else {
+        return Next::Pass;
+    };
+    let misses = || outcomes.iter().flatten();
+    let Some(evidence) = &last.evidence else {
+        return Next::Fail(if outcomes.len() == 1 {
+            format!(
+                "gate missed after {:?}, with no host stall ({}): {}",
+                last.took,
+                evidence_bounds(false),
+                last.record
+            )
+        } else {
+            missed_text(misses())
+        });
+    };
+    let natural = plan
+        .iter()
+        .zip(outcomes)
+        .filter(|(st, o)| o.is_some() && !st.is_some_and(|st| st.must_miss()))
+        .count();
+    if natural > 1 || outcomes.len() >= plan.len() {
+        return Next::Fail(missed_text(misses()));
     }
-    Some(why)
+    Next::Retry(format!(
+        "{name}: gate missed after {:?}; {evidence}",
+        last.took
+    ))
+}
+
+/// `gate missed twice: after A (evidence), then after B (evidence; record)`:
+/// every miss with its host stall, and the record of the last one.
+fn missed_text<'m>(misses: impl Iterator<Item = &'m Miss>) -> String {
+    let misses: Vec<&Miss> = misses.collect();
+    let count = match misses.len() {
+        2 => "twice".to_string(),
+        n => format!("{n} times"),
+    };
+    let items: Vec<String> = misses
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let ev = m
+                .evidence
+                .clone()
+                .unwrap_or_else(|| format!("no host stall ({})", evidence_bounds(false)));
+            if i + 1 == misses.len() {
+                format!("after {:?} ({ev}; {})", m.took, m.record)
+            } else {
+                format!("after {:?} ({ev})", m.took)
+            }
+        })
+        .collect();
+    format!("gate missed {count}: {}", items.join(", then "))
 }
 
 /// What one attempt leaves for the checks after the server has stopped.
@@ -839,6 +1129,8 @@ struct Mixed {
     driver: Option<DriverDelays>,
     /// The at_ns of the sample at which the first stall was injected.
     injected_ns: Option<u64>,
+    /// Why the gate was shut.
+    shut: Shut,
     start_ns: u64,
     end_ns: u64,
 }
@@ -849,7 +1141,8 @@ struct Miss {
     took: Duration,
     /// The host stall that allows the retry ([`host_stall`]), if any.
     evidence: Option<String>,
-    /// The WAV driver's delay record and the monitor's worst overshoot.
+    /// The WAV driver's delay record, the monitor's worst overshoot and why
+    /// the gate was shut ([`Shut`]).
     record: String,
 }
 
@@ -871,8 +1164,9 @@ fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -
     print_stalls(name, &monitor, None, m.driver, None);
     let worst = monitor.worst;
     let record = format!(
-        "{}; worst monitor overshoot {worst:?}",
-        driver_text(m.driver, m.start_ns)
+        "{}; worst monitor overshoot {worst:?}; {}",
+        driver_text(m.driver, m.start_ns),
+        m.shut
     );
     eprintln!("attempt {name}: {record}");
 
@@ -1059,12 +1353,14 @@ fn run_mix(wav: &Path, drift: [f64; 2], stall: Option<Stalls>) -> Mixed {
     assert!(reset_wav_sink_delays(wav), "no WAV sink at {wav:?}");
     let t = Instant::now();
     let mut injected_ns = None;
+    let mut shut = Shut::default();
     let gate = gate(
         &mut samples,
         [&a, &b],
         drift,
         stall.map(|st| (wav, st)),
         &mut injected_ns,
+        &mut shut,
     );
     let gate_took = t.elapsed();
     let driver = wav_sink_delays(wav);
@@ -1082,6 +1378,7 @@ fn run_mix(wav: &Path, drift: [f64; 2], stall: Option<Stalls>) -> Mixed {
         samples,
         driver,
         injected_ns,
+        shut,
         start_ns: before.midpoint(after),
         end_ns: monotonic_ns(),
     }
@@ -2297,4 +2594,319 @@ fn host_stall_evidence_is_never_the_render_callback() {
         Some("host stall: a 2 ms monitor sleep overran by 20ms")
     );
     assert_eq!(host_stall(Duration::from_millis(19), None, 0), None);
+}
+
+// ------------------------------------------- 7. the retry rule (story ad72f1)
+
+/// A miss of `took_s` seconds with `evidence`, if any.
+fn miss(took_s: u64, evidence: Option<&str>) -> Option<Miss> {
+    Some(Miss {
+        took: Duration::from_secs(took_s),
+        evidence: evidence.map(str::to_string),
+        record: format!("record {took_s}"),
+    })
+}
+
+/// The steps of [`next_step`] after each of `outcomes` in turn.
+fn steps(plan: &[Option<Stalls>], outcomes: Vec<Option<Miss>>) -> Vec<Next> {
+    let mut so_far = Vec::new();
+    let mut out = Vec::new();
+    for o in outcomes {
+        so_far.push(o);
+        out.push(next_step("t", plan, &so_far));
+    }
+    out
+}
+
+const RENDER: &str = "render-side stall: a WAV driver file write took 2000.6 ms ending 72.0 s in";
+const HOST: &str = "host stall: a 2 ms monitor sleep overran by 44.9ms";
+
+/// The unstalled attempt of the retry test has its own host-stall retry;
+/// the other tests keep at most two attempts (story ad72f1, R1).
+#[test]
+fn the_retry_tests_unstalled_attempt_has_its_own_host_stall_retry() {
+    let retry_plan = [Some(REPEATED_STALLS), None, None];
+    let injected = || miss(80, Some(RENDER));
+    let first = Next::Retry(format!("t: gate missed after 80s; {RENDER}"));
+    let second = Next::Retry(format!("t: gate missed after 120s; {HOST}"));
+
+    // [injected miss, pass]: one retry.
+    assert_eq!(
+        steps(&retry_plan, vec![injected(), None]),
+        [first.clone(), Next::Pass]
+    );
+    // [injected miss, miss with a host stall, pass]: two retries.
+    assert_eq!(
+        steps(&retry_plan, vec![injected(), miss(120, Some(HOST)), None]),
+        [first.clone(), second.clone(), Next::Pass]
+    );
+    // [injected miss, miss without a host stall]: fails.
+    assert_eq!(
+        steps(&retry_plan, vec![injected(), miss(120, None)]),
+        [
+            first.clone(),
+            Next::Fail(format!(
+                "gate missed twice: after 80s ({RENDER}), then after 120s (no host stall ({}); \
+                 record 120)",
+                evidence_bounds(false)
+            ))
+        ]
+    );
+    // [injected miss, miss with a host stall, miss with a host stall]: fails,
+    // and the panic lists all three misses.
+    assert_eq!(
+        steps(
+            &retry_plan,
+            vec![injected(), miss(120, Some(HOST)), miss(33, Some(HOST))]
+        ),
+        [
+            first,
+            second,
+            Next::Fail(format!(
+                "gate missed 3 times: after 80s ({RENDER}), then after 120s ({HOST}), \
+                 then after 33s ({HOST}; record 33)"
+            ))
+        ]
+    );
+
+    // A plain test: [miss with a host stall, miss with a host stall] fails
+    // after two attempts, even with a longer plan (no third).
+    for plan in [&[None, None][..], &[None, None, None][..]] {
+        assert_eq!(
+            steps(plan, vec![miss(120, Some(HOST)), miss(120, Some(HOST))]),
+            [
+                Next::Retry(format!("t: gate missed after 120s; {HOST}")),
+                Next::Fail(format!(
+                    "gate missed twice: after 120s ({HOST}), then after 120s ({HOST}; record 120)"
+                ))
+            ]
+        );
+    }
+    // [miss without evidence]: fails at once, in every test.
+    for plan in [&[None, None][..], &retry_plan[..]] {
+        let [Next::Fail(m)] = &steps(plan, vec![miss(120, None)])[..] else {
+            panic!("a miss without a host stall fails at once");
+        };
+        assert!(
+            m.starts_with("gate missed after 120s, with no host stall ("),
+            "{m}"
+        );
+        assert!(m.ends_with("): record 120"), "{m}");
+    }
+    // The recover test's stall is not a fixture: its attempts are natural.
+    assert!(!ONE_STALL.must_miss());
+    assert!(REPEATED_STALLS.must_miss());
+    // A pass of the fixture ends the test; the retry test then fails on its
+    // missing retry reason (`two_clients_retry_after_a_render_stall`).
+    assert_eq!(steps(&retry_plan, vec![None]), [Next::Pass]);
+}
+
+/// The early miss on a setpoint ramp that outlasts the gate (story ad72f1,
+/// R2), with the values of the failed CI run 47906700837.
+#[test]
+fn a_ramp_that_outlasts_the_deadline_ends_the_attempt() {
+    let s = Duration::from_secs;
+    assert_eq!(
+        ramp_miss(0, 66.23, 52.05, s(87)).as_deref(),
+        Some(
+            "gate: slot 0 target 66.23 ms, setpoint 52.05 ms: the ramp needs 283.6 s, \
+             87.0 s are left; the attempt ends as a miss"
+        )
+    );
+    // A 3 ms rise needs 60 s.
+    assert_eq!(ramp_miss(1, 55.0, 52.0, s(100)), None);
+    assert!(ramp_miss(1, 55.0, 52.0, s(59)).is_some());
+    // Under 0.5 ms is no ramp.
+    assert_eq!(ramp_miss(0, 52.49, 52.0, s(1)), None);
+    // A falling target: the setpoint ramps down.
+    assert_eq!(
+        ramp_miss(1, 52.0, 66.0, s(87)).as_deref(),
+        Some(
+            "gate: slot 1 target 52.00 ms, setpoint 66.00 ms: the ramp needs 280.0 s, \
+             87.0 s are left; the attempt ends as a miss"
+        )
+    );
+    // On the target: no ramp.
+    assert_eq!(ramp_miss(0, 52.0, 52.0, Duration::ZERO), None);
+}
+
+/// A miss says why the gate stayed shut (story ad72f1, R3).
+#[test]
+fn a_miss_records_the_gate_reasons_and_target_changes() {
+    let mut shut = Shut::default();
+    assert_eq!(shut.to_string(), "gate reasons: none; target changes: none");
+    for (reason, n) in [
+        ("not settled", 9),
+        ("target_ms", 1),
+        ("trim off the drift", 90),
+        ("trim slew", 10),
+    ] {
+        shut.reasons.insert(reason, n);
+    }
+    shut.changes.push(TargetChange {
+        slot: 0,
+        at: Duration::from_millis(31_420),
+        from_ms: 52.0,
+        to_ms: 66.226,
+        burst_ms: 42.49,
+    });
+    assert_eq!(
+        shut.to_string(),
+        "gate reasons: trim off the drift 90, trim slew 10, not settled 9, target_ms 1; \
+         target changes: slot 0 at 31.4 s 52.00 -> 66.23 ms (burst_ms 42.49)"
+    );
+}
+
+/// The ramp rule never ends an attempt that must miss, nor one whose
+/// injected stall may still block the WAV driver (Gate 2 of ad72f1).
+#[test]
+fn the_ramp_rule_waits_out_injected_stalls() {
+    let s = Duration::from_secs;
+    // Fixture attempt: never, before, during or long after a stall.
+    for (injected, elapsed) in [(None, s(10)), (Some(s(15)), s(16)), (Some(s(15)), s(100))] {
+        assert!(!ramp_may_end(Some(&REPEATED_STALLS), injected, elapsed));
+    }
+    // Single stall: yes before it, no inside len + STALL_END_MARGIN after
+    // it, yes from then on.
+    let window = INJECTED_STALL + STALL_END_MARGIN;
+    assert!(ramp_may_end(Some(&ONE_STALL), None, s(10)));
+    assert!(!ramp_may_end(Some(&ONE_STALL), Some(s(15)), s(15)));
+    assert!(!ramp_may_end(Some(&ONE_STALL), Some(s(15)), s(16)));
+    assert!(!ramp_may_end(
+        Some(&ONE_STALL),
+        Some(s(15)),
+        s(15) + window - Duration::from_millis(1)
+    ));
+    assert!(ramp_may_end(Some(&ONE_STALL), Some(s(15)), s(15) + window));
+    // Unstalled attempt: always.
+    assert!(ramp_may_end(None, None, s(1)));
+}
+
+/// A streaming slot of generation 1 with the given gauges.
+fn streaming_slot(target_ms: f64, setpoint_ms: f64, burst_ms: f64) -> SlotTelemetrySnapshot {
+    SlotTelemetrySnapshot {
+        slot_state: SlotState::Active,
+        generation: 1,
+        ingest: None,
+        render: Some(RenderSample {
+            state: Some(StreamState::Streaming),
+            target_ms,
+            setpoint_ms,
+            burst_ms,
+            ..RenderSample::default()
+        }),
+        meters: None,
+    }
+}
+
+/// The wiring of the target check in [`gate`], with samples 31 to 34 of
+/// the failed run's unstalled attempt (CI 47906700837; client 0 | client 1).
+#[test]
+fn the_target_step_records_changes_and_ends_on_the_failed_runs_ramp() {
+    let s = Duration::from_secs;
+    let samples = [
+        (31, [(52.00, 52.00, 10.94), (52.02, 52.02, 10.91)]),
+        (32, [(66.23, 52.00, 42.49), (52.02, 52.02, 36.69)]),
+        (33, [(66.23, 52.05, 48.72), (52.02, 52.02, 36.69)]),
+        (34, [(66.23, 52.10, 48.72), (52.02, 52.02, 36.69)]),
+    ];
+    let slots = |g: [(f64, f64, f64); 2]| g.map(|(t, p, b)| streaming_slot(t, p, b));
+    let line = "gate: slot 0 target 66.23 ms, setpoint 52.00 ms: the ramp needs 284.6 s, \
+                88.0 s are left; the attempt ends as a miss";
+
+    // Unstalled attempt: sample 32 ends it, and its target change is
+    // recorded.
+    let mut targets = [None; 2];
+    let mut changes = Vec::new();
+    let mut ends = Vec::new();
+    for (at, g) in samples {
+        let [a, b] = slots(g);
+        ends.push(target_step(
+            [Some(&a), Some(&b)],
+            s(at),
+            true,
+            true,
+            &mut targets,
+            &mut changes,
+        ));
+    }
+    assert_eq!(ends[0], None);
+    assert_eq!(ends[1].as_deref(), Some(line));
+    let shut = Shut {
+        changes,
+        ..Shut::default()
+    };
+    assert_eq!(
+        shut.to_string(),
+        "gate reasons: none; target changes: slot 0 at 32.0 s 52.00 -> 66.23 ms (burst_ms 42.49)"
+    );
+
+    // Before both slots stream, or when the rule may not end the attempt:
+    // no miss, the change is still recorded once.
+    for (both, may_end) in [(false, true), (true, false)] {
+        let mut targets = [None; 2];
+        let mut changes = Vec::new();
+        for (at, g) in samples {
+            let [a, b] = slots(g);
+            let end = target_step(
+                [Some(&a), Some(&b)],
+                s(at),
+                both,
+                may_end,
+                &mut targets,
+                &mut changes,
+            );
+            assert_eq!(end, None);
+        }
+        assert_eq!(changes.len(), 1);
+    }
+
+    // Both slots' changes in the sample that ends the attempt are recorded.
+    let mut targets = [None; 2];
+    let mut changes = Vec::new();
+    let [a, b] = slots(samples[0].1);
+    target_step(
+        [Some(&a), Some(&b)],
+        s(31),
+        true,
+        true,
+        &mut targets,
+        &mut changes,
+    );
+    let (a, b) = (
+        streaming_slot(66.23, 52.0, 42.49),
+        streaming_slot(64.0, 52.02, 40.0),
+    );
+    let end = target_step(
+        [Some(&a), Some(&b)],
+        s(32),
+        true,
+        true,
+        &mut targets,
+        &mut changes,
+    );
+    assert_eq!(end.as_deref(), Some(line));
+    assert_eq!(changes.iter().map(|c| c.slot).collect::<Vec<_>>(), [0, 1]);
+
+    // A slot that does not stream is skipped and keeps its last target.
+    let mut idle = streaming_slot(66.23, 52.0, 42.49);
+    idle.render = idle.render.map(|r| RenderSample {
+        state: Some(StreamState::Concealing),
+        ..r
+    });
+    let mut targets = [Some((1, 52.0)), None];
+    let mut changes = Vec::new();
+    assert_eq!(
+        target_step(
+            [Some(&idle), None],
+            s(40),
+            true,
+            true,
+            &mut targets,
+            &mut changes
+        ),
+        None
+    );
+    assert!(changes.is_empty());
+    assert_eq!(targets, [Some((1, 52.0)), None]);
 }
