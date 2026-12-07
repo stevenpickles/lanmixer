@@ -2179,11 +2179,9 @@ fn session_epoch_wraps_255_to_0_over_256_reinits() {
     for k in 0..=256usize {
         let want = (k % 256) as u8;
         // A datagram of epoch k has arrived (k format_updates before it).
-        let mut got = Vec::new();
         let limit = Duration::from_secs(5);
-        serve_until(&mut conn, limit, &format!("epoch {k}"), |other| {
-            got.extend(other.iter().cloned());
-            updates.len() + got.len() >= k && last_epoch() == Some(want)
+        let got = serve_until(&mut conn, limit, &format!("epoch {k}"), |other| {
+            updates.len() + other.len() >= k && last_epoch() == Some(want)
         });
         for m in got {
             match m {

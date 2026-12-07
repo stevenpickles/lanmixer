@@ -4,11 +4,12 @@
 use std::time::{Duration, Instant};
 
 /// A repeated reopen failure (same message) is logged at most this often
-/// (module docs, "Output device").
+/// (SPEC §6.1; `server::runtime` module docs, "Output device").
 pub const REOPEN_LOG_INTERVAL: Duration = Duration::from_secs(60);
-/// The reopen log rule (module docs, "Output device"; the client's capture
-/// supervisor uses it too), without a clock:
-/// the caller passes the time.
+
+/// The reopen log rule (SPEC §6.1 and §6.2; `server::runtime` module docs,
+/// "Output device"), used by the server's output device and the client's
+/// capture supervisor, without a clock: the caller passes the time.
 #[derive(Debug)]
 pub(crate) struct ReopenLog {
     /// When the device was lost.

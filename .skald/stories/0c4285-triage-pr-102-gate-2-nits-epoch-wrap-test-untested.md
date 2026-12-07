@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #102 Gate 2 nits (epoch wrap test, untested R2 paths, stop racing a fault, ReopenLog module)"
-status: "review"
-rank: 10
+status: "done"
+rank: 50
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T00:37:30Z"
-updated_at: "2026-12-07T01:17:15Z"
+updated_at: "2026-12-07T01:26:02Z"
 ---
 ## Requirements
 
@@ -51,3 +51,6 @@ Changes: Supervisor::stop returns (); a stop-path capture error is logged at WAR
 Tests added: session_epoch_wraps_255_to_0_over_256_reinits (about 8 s in debug on A; whole-test time asserted < 30 s), welcomed_while_the_capture_is_away_sends_pings_only_then_format_update, a_failed_format_update_send_ends_the_session (session.rs), a_stop_racing_a_fault_exits_0 (new Step::StopFails). Renamed epoch_wraps_255_to_0 -> sender_core_epoch_wraps_255_to_0. capture_lost test: sleep replaced by the before-park signal.
 Results on A: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace all green (lanmixer lib 174 passed, sender_pump_does_not_allocate included). capture_lost test 200 consecutive runs of the debug test binary, 0 failures (9 s total). grep "server::runtime" in client: nothing.
 Unmet: CI on Windows and Ubuntu is not checked (no push); the 200-run loop ran the built test exe directly rather than via cargo.
+
+## [fable] 2026-12-07 01:25 UTC · decision
+Gate 2 (fresh Fable, PR #106 head b27934c, 2026-12-07): APPROVE, no blocking findings; CI green on Windows and Ubuntu (item 8 ticked on that evidence). Checked: the before-park hook is `None` in production and outside `SenderCore::pump`; the stop-racing-a-fault WARN path is reached only when stop was already requested, so a fault in normal running still goes through the counted fault path; the epoch-wrap test drives the real session counter (epochs 1..255 then 0, 257 runs, `seq` continuous); `ReopenLog` moved verbatim with the `server::runtime` re-export. Non-blocking findings: (1) the epoch-wrap test re-extended a cumulative list on every poll; (2) `reopen_log.rs` doc pointed at "module docs" of a file it no longer lives in and lacked a blank line — both fixed by the orchestrator in this PR. No change: (3) the no-goodbye half of `a_failed_format_update_send_ends_the_session` is weak because the write half is already shut (the `step` assertions carry the test; as Gate 1 specified); (4) a theoretical spurious-unpark race remains in the capture-lost sender test, far narrower than the old sleep; (5) the `capture stop` error arm in `run_client` is now unreachable for the supervised client.
