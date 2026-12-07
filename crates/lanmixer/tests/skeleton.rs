@@ -496,7 +496,8 @@ fn gate(
         if let (Some(due), Some((wav, st))) = (next, stall)
             && s.at_ns >= due
         {
-            if stall_fits(started.elapsed(), st.len) {
+            let step = stall_step(started.elapsed(), &st);
+            if step == StallStep::Inject {
                 assert!(inject_wav_sink_stall(wav, st.len), "no WAV sink at {wav:?}");
                 injected.get_or_insert(s.at_ns);
                 eprintln!(
@@ -518,7 +519,7 @@ fn gate(
                 // stall-free to the deadline, it could open its own gate
                 // about 17 s after the last stall (dev CI 47742685721: "gate
                 // 101.0 s after the injected stall"; story 9d75c4 item 3).
-                if st.every.is_some() {
+                if step == StallStep::Miss {
                     eprintln!("gate: repeated stalls no longer fit; the attempt ends as a miss");
                     return Some(false);
                 }
@@ -671,6 +672,36 @@ struct Stalls {
     gate_within: Option<Duration>,
 }
 
+/// What [`gate`] does when a stall falls due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StallStep {
+    /// The stall fits before the deadline: inject it.
+    Inject,
+    /// A single stall that does not fit: skip it, the attempt goes on.
+    Skip,
+    /// A repeated stall that no longer fits: the attempt ends as a miss.
+    Miss,
+}
+
+/// The decision of [`gate`] for a stall due `elapsed` after the gate began.
+fn stall_step(elapsed: Duration, st: &Stalls) -> StallStep {
+    if stall_fits(elapsed, st.len) {
+        StallStep::Inject
+    } else if st.every.is_some() {
+        StallStep::Miss
+    } else {
+        StallStep::Skip
+    }
+}
+
+/// Stalls of the retry test: one of [`INJECTED_STALL`] every [`STALL_EVERY`]
+/// while one fits, so that no run of clean pairs exists.
+const REPEATED_STALLS: Stalls = Stalls {
+    len: INJECTED_STALL,
+    every: Some(STALL_EVERY),
+    gate_within: None,
+};
+
 /// One stall of [`INJECTED_STALL`] that the attempt must recover from
 /// within [`RECOVER_WITHIN`].
 const ONE_STALL: Stalls = Stalls {
@@ -728,14 +759,7 @@ fn two_clients_retry_after_a_render_stall() {
         "two_clients_retry_after_a_render_stall",
         ["stall", "stall_retry"],
         NO_DRIFT_PPM,
-        (
-            Some(Stalls {
-                len: INJECTED_STALL,
-                every: Some(STALL_EVERY),
-                gate_within: None,
-            }),
-            None,
-        ),
+        (Some(REPEATED_STALLS), None),
         Evidence::Any,
     );
     let why = why.expect("the stalled attempt missed the gate and was retried");
@@ -2177,6 +2201,37 @@ fn stalls_end_before_the_gate_deadline() {
     assert!(!stall_fits(last + Duration::from_millis(1), len));
     assert!(!stall_fits(Duration::from_secs(119), len));
     assert!(!stall_fits(GATE_DEADLINE, len));
+}
+
+/// A repeated stall that no longer fits ends the attempt as a miss; a single
+/// one is skipped (story 3bb75e, PR #109 Gate 2: no run has taken this
+/// branch).
+#[test]
+fn repeated_stalls_that_no_longer_fit_end_the_attempt() {
+    let last = GATE_DEADLINE - INJECTED_STALL - STALL_END_MARGIN;
+    let ms = Duration::from_millis(1);
+    for (st, past) in [
+        (REPEATED_STALLS, StallStep::Miss),
+        (ONE_STALL, StallStep::Skip),
+    ] {
+        assert_eq!(stall_step(last, &st), StallStep::Inject);
+        assert_eq!(stall_step(last + ms, &st), past);
+    }
+    assert_eq!(
+        stall_step(Duration::ZERO, &REPEATED_STALLS),
+        StallStep::Inject
+    );
+    assert_eq!(
+        stall_step(Duration::from_secs(119), &REPEATED_STALLS),
+        StallStep::Miss
+    );
+    // The stretch between two stalls cannot hold the clean pairs a gate
+    // needs; the shortest stretch after the last fitting stall cannot
+    // either. A longer stretch after it is ended by the early miss above,
+    // not by this bound.
+    let least = Duration::from_secs(GATE_PAIRS as u64);
+    assert!(STALL_EVERY < least);
+    assert!(INJECTED_STALL + STALL_END_MARGIN < least);
 }
 
 /// The retry rule's evidence (stories 8e80f2 and 326842): a WAV driver
