@@ -166,7 +166,11 @@ pushes to `dev` and `main`:
   two-client test; it names the stall (the 2 ms monitor, or the WAV driver
   thread's sleep or file write) and when it happened. The recover test
   retries only on the 2 ms monitor, since its injected stall fills the
-  driver record.
+  driver record. In `server_runtime`, an `OVERRUN inject_1500` line is
+  expected in every run (the test stalls the WAV driver on purpose); an
+  `OVERRUN tone` or `OVERRUN tone_retry` line means that a host stall
+  overran the slot ring and cost an attempt of the tone test (story
+  afbe54).
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
   crate is a warning on a pull request into `dev` and on a push to `dev`
   (`yanked = "warn"` in `deny.toml`), so a crate yanked upstream does not turn

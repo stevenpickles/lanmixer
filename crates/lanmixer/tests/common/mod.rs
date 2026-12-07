@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use lanmixer::server::runtime::{ServerHandle, ShutdownTimings};
 use lanmixer_audio::mock::{DriverDelays, WorstDelay};
+use lanmixer_dsp::ingest::IngestCounters;
 
 pub const FS: u32 = 48_000;
 
@@ -47,7 +48,8 @@ pub fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<
 /// it: an overshoot of this much or more is a discrete stall, not the
 /// per-sleep delay of a loaded host (10 to 15 ms on an all-core-loaded
 /// Windows host, story 326842). It is the monitor's kind of evidence for
-/// the one retry of a missed gate (the rule of 9e8f77; [`host_stall`]), the
+/// the one retry of a miss (the rule of 9e8f77, and of afbe54 for an ingest
+/// overrun; [`host_stall`]), the
 /// only overshoots that the shutdown allowance credits ([`shutdown_limit`]),
 /// and the size of the stall events that the tone test's gap count allows
 /// for ([`stall_events`]). The tone sender and the WAV driver have their own
@@ -607,7 +609,7 @@ pub fn print_stalls(
 }
 
 /// The bounds of the retry evidence ([`host_stall_or_sender`]), for the
-/// message of a missed gate without it.
+/// message of a miss (a missed gate or an ingest overrun) without it.
 pub fn evidence_bounds(sender: bool) -> String {
     let sender = if sender {
         format!(", a tone sender pause of {SENDER_STALL:?}")
@@ -679,4 +681,92 @@ pub fn host_stall_or_sender(
     .flatten()
     .collect();
     (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// What the tone test's sample read after the tone makes of the slot's
+/// ingest counters ([`ingest_verdict`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IngestVerdict {
+    /// Every counter is 0: loopback lost and reordered nothing.
+    Clean,
+    /// One or more streaks of datagrams the server dropped for space, and
+    /// nothing else, with a measured host stall: the attempt is a miss.
+    StallOverrun,
+    /// Anything else; the message names the counters and the part of the
+    /// rule that failed.
+    Fail(String),
+}
+
+/// The rule for the ingest counters after the tone (story afbe54).
+///
+/// * [`IngestVerdict::Clean`]: all counters 0.
+/// * [`IngestVerdict::StallOverrun`]: `overrun > 0`, `lost == overrun`,
+///   `timeline_reset <= overrun`, `wrong_epoch`, `late`, `duplicate` and
+///   `event_overflow` 0, and `evidence` present. The evidence is what a
+///   missed gate accepts ([`host_stall_or_sender`], unchanged bounds); the
+///   render callback never is.
+/// * [`IngestVerdict::Fail`]: everything else, including that pattern
+///   without evidence (the message then carries [`evidence_bounds`]).
+///
+/// Why: a datagram is dropped for `overrun` (SPEC §5.5.2 step 6) only once
+/// the render side is about the slot ring's capacity (57,600 frames, 1.2 s
+/// at 48 kHz, SPEC §5.3.1) less the fill behind the sender. The next
+/// accepted datagram shows the streak as a gap in `seq`: it adds the streak
+/// to `lost` and starts a timeline (steps 5 and 6). So one streak gives
+/// `lost == overrun` and one `timeline_reset`. The failure of story afbe54
+/// had exactly that (lost 249, overrun 249, timeline_reset 1, the other
+/// four 0) in a 1.7 s host-wide episode that the test's own threads
+/// measured (sender: 44 pauses of 20 ms or more, 1354 ms in all; monitor:
+/// 16 overshoots, 674 ms, worst 242 ms). The evidence is far weaker than
+/// the lag an overrun needs (20 ms against about 1.1 s); that is accepted
+/// because it only buys the tone test's single retry, which must then pass
+/// every check, as for a missed gate.
+///
+/// `lost == overrun` keeps "loopback loses and reorders nothing" in the
+/// stalled case: every datagram counted lost is one the server dropped for
+/// space. A streak still running when the tone ends has not yet been added
+/// to `lost` (`lost < overrun`) and fails: the conservative side. A loss
+/// without an overrun, a late, duplicate or wrong-epoch datagram, or an
+/// event overflow fails even with a stall.
+pub fn ingest_verdict(c: &IngestCounters, evidence: Option<&str>) -> IngestVerdict {
+    if *c == IngestCounters::default() {
+        return IngestVerdict::Clean;
+    }
+    let others = [
+        ("wrong_epoch", c.wrong_epoch),
+        ("late", c.late),
+        ("duplicate", c.duplicate),
+        ("event_overflow", c.event_overflow),
+    ];
+    let nonzero: Vec<String> = others
+        .iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect();
+    let broken = if c.overrun == 0 {
+        Some("overrun 0: not an overrun streak".to_owned())
+    } else if !nonzero.is_empty() {
+        Some(format!("{} not 0", nonzero.join(", ")))
+    } else if c.lost != c.overrun {
+        Some(format!("lost {} != overrun {}", c.lost, c.overrun))
+    } else if c.timeline_reset > c.overrun {
+        Some(format!(
+            "timeline_reset {} > overrun {}",
+            c.timeline_reset, c.overrun
+        ))
+    } else if evidence.is_none() {
+        Some(format!(
+            "an overrun with no host stall ({})",
+            evidence_bounds(true)
+        ))
+    } else {
+        None
+    };
+    match broken {
+        None => IngestVerdict::StallOverrun,
+        Some(why) => IngestVerdict::Fail(format!(
+            "ingest counters {c:?}: {why} (expected all 0, or an overrun streak with \
+             lost == overrun, timeline_reset <= overrun, the other four 0 and a host stall)"
+        )),
+    }
 }
