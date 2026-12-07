@@ -356,7 +356,8 @@ as given (a relative path is relative to the working directory, like
 client name or the network. `"default"` is resolved only by the CLI; the
 library entry points (`Server::start`, `Server::bind`) use a state file
 only for an explicit directory. `--validate-config` and `--list-devices`
-do not touch the file.
+do not touch the file. `state_dir` should be on a local disk: a file
+system that hangs stalls the control thread and the stop (§5.6.5).
 
 ### 3.2 Validation rules
 
@@ -2844,16 +2845,26 @@ a server restart.
   order, so replacement after a restart picks the same entry as before.
   * *Load*, once at startup, before the control thread starts. A missing
     file is an empty table, without a warning. The path must be a regular
-    file; at most 16 KiB (`BURST_STATE_MAX_BYTES`, provisional, Appendix
+    file (a symbolic link to one is followed). On Unix the file is opened
+    without blocking (`O_NONBLOCK`), so a FIFO or device at the path,
+    also one put there after the first check, is ignored as not a regular
+    file instead of hanging the startup. On Windows a FIFO cannot exist
+    in a directory; a link to a pipe or device is not checked beyond the
+    regular-file test (accepted). At most 16 KiB (`BURST_STATE_MAX_BYTES`, provisional, Appendix
     B.1) is read, counted on the bytes read; a longer file is ignored. Any
     I/O error, invalid UTF-8 or TOML, unknown or missing key, wrong
     `version`, more than 64 entries, invalid or duplicate name, or
     `burst_ns` out of range ignores **the whole file**: values are
     rejected, never clamped, and nothing is loaded partly. An ignored file
     gives one warning naming the path and the reason, and an empty table;
-    it is never a startup error or a nonzero exit code, is left in place
-    and is replaced by the next save. A load logs the path and the entry
-    count.
+    it is never a startup error or a nonzero exit code. The reason is at
+    most 200 bytes (`BURST_STATE_REASON_MAX`), escaped to printable
+    ASCII, and does not include the file's source line (a key or name it
+    quotes is cut to 48 characters). The ignored file is left in place;
+    the next successful save replaces it. A save happens only once the
+    table is not empty, and it fails (with the save warning) while the
+    path cannot be replaced, for example while it is a directory. A load
+    logs the path and the entry count.
   * *Save*, on the control thread only: from the 1 Hz summary, when the
     table's encoding differs from the file's (the loaded one, or the last
     saved), at most once per 10 s (`BURST_STATE_SAVE_PERIOD`, provisional,
@@ -2861,7 +2872,14 @@ a server restart.
     session has ended, ignoring the period. With no file at startup and an
     empty table nothing is created. The text is written to
     `burst-memory.toml.tmp` in the same directory, which is then renamed
-    over the file; there is no `fsync` (the file is advisory, and a torn
+    over the file (the rename replaces a link at the file's path itself,
+    never writing through it). Whatever is at the temporary name is
+    removed first and the name is then created exclusively (`create_new`:
+    `O_CREAT | O_EXCL` on Unix, `CREATE_NEW` on Windows), so a symbolic or
+    hard link there is never written through or chmod-ed; if the name
+    cannot be created (a directory, a Windows junction or read-only file
+    that cannot be removed, or a link put back in between) the save fails
+    as any other. There is no `fsync` (the file is advisory, and a torn
     file after a power loss is ignored at the next load). A missing
     directory is created; on Unix created directories get mode 0700 and
     the file 0600; on Windows the file inherits the directory's ACL. A
@@ -2872,6 +2890,11 @@ a server restart.
     updates. Two servers that share a state directory overwrite each
     other's file (the last writer wins; the file stays well formed).
     Both are accepted.
+  * `state_dir` should be on a local disk. Saves run on the control
+    thread, and the stop waits for the last one without a limit. On a
+    file system that hangs, a save stalls the control thread (no control
+    traffic, so connected clients time out), and the stop, the device
+    stop and the WAV finalize wait behind it. Accepted (story `2d474c`).
 * **Use at admission** (§4.A.5 step 3). The burst seed of §5.6.4 is the
   entry of the hello's `client_name`, or 0 when there is none. It is
   stored with the hint word (Release) before the slot is admitted, and
@@ -3820,6 +3843,8 @@ criteria**. PLAN §5 adds the process rules.
 ## 9. Recommended Crates (starting point)
 
 * **CLI and config:** `clap` (derive), `serde`, `toml`; `ctrlc` for the Ctrl-C handler.
+* **State file:** `libc`, Unix only, for the `O_NONBLOCK` constant of the
+  state file's open (§5.6.5); no `unsafe`.
 * **Control plane:** `serde_json`; `uuid` (v4); `getrandom` for
   `session_id`.
 * **Networking:** `std::net` and `socket2` (DSCP, buffer sizes, bind).
