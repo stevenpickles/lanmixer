@@ -167,7 +167,12 @@ pushes to `dev` and `main`:
   thread's sleep or file write) and when it happened. The recover test
   retries only on the 2 ms monitor, since its injected stall fills the
   driver record.
-* `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
+* `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
+  crate is a warning on a pull request into `dev` and on a push to `dev`
+  (`yanked = "warn"` in `deny.toml`), so a crate yanked upstream does not turn
+  every open PR red. It is an error (`-D yanked`) on a pull request into
+  `main`, a push to `main`, and every run called from `release.yml` (a tag
+  push or a dry run). Vulnerability advisories are an error everywhere.
 * `ci-ok`: succeeds only if `check`, `clock-sim`, `pipeline-sim`, `skeleton`
   and `deny` all succeeded.
   **`ci-ok` is the single required check** for merging.
@@ -257,6 +262,9 @@ uses no secrets other than `GITHUB_TOKEN`.
 1. Cut `release/vX.Y.Z` from `dev`.
 2. Bump the crate versions to `X.Y.Z` (the `lanmixer` package version must
    equal the tag) and commit the updated `Cargo.lock` with the bump.
+   Run `cargo deny check -D yanked` on the release branch before the release
+   PR, and fix a yanked crate there with `cargo update -p <crate>`: the
+   release PR and the tag run fail on a yanked crate.
 3. Run `skald release X.Y.Z`. It writes the `## X.Y.Z` section of
    `CHANGELOG.md`, which becomes the GitHub Release body.
 4. Open a PR from `release/vX.Y.Z` to `main` (Gate 3, PLAN.md section 3);
