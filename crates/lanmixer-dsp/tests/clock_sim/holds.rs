@@ -124,7 +124,7 @@ fn base(name: String, seed: u64, drift_ppm: f64, duration_s: f64) -> Config {
         holds: Vec::new(),
         burst_seed_ns: 0,
         max_target_ms: None,
-        render_stall: None,
+        render_stalls: Vec::new(),
     }
 }
 

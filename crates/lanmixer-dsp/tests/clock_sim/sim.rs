@@ -126,7 +126,8 @@ pub enum StallPattern {
 
 /// A stall of the render side (a00397): no render block from the first
 /// one due at or after `at_s` until `at_s + len_s`, then `pattern`. It
-/// changes no RNG draw.
+/// changes no RNG draw. A run may have several (9a7ea3), in time order,
+/// each starting after the previous one's catch-up has ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderStall {
     pub at_s: f64,
@@ -164,8 +165,9 @@ pub struct Config {
     pub burst_seed_ns: u32,
     /// `server.max_target_ms` (§3.3; c11f29 D7); `None` for no cap.
     pub max_target_ms: Option<f64>,
-    /// A render-side stall (a00397); `None` for none.
-    pub render_stall: Option<RenderStall>,
+    /// Render-side stalls (a00397; a list since 9a7ea3), in time order;
+    /// empty for none.
+    pub render_stalls: Vec<RenderStall>,
 }
 
 impl Config {
@@ -435,13 +437,15 @@ pub struct Timing {
     tb: f64,
     duration_s: f64,
     last_wake: u64,
-    stall: Option<RenderStall>,
-    /// The stall has begun (its first block was taken).
+    stalls: Vec<RenderStall>,
+    /// Index into `stalls` of the next stall not yet over.
+    stall_next: usize,
+    /// That stall has begun (its first block was taken).
     stall_begun: bool,
-    /// The catch-up is over (catch-up pattern).
-    stall_over: bool,
     /// How far the device line has moved (frames-lost pattern), s.
     shift_s: f64,
+    /// `(at_s, shift_s)` from each frames-lost stall on, in time order.
+    shifts: Vec<(f64, f64)>,
 }
 
 impl Timing {
@@ -489,10 +493,11 @@ impl Timing {
             tb,
             duration_s: cfg.duration_s,
             last_wake: 0,
-            stall: cfg.render_stall,
+            stalls: cfg.render_stalls.clone(),
+            stall_next: 0,
             stall_begun: false,
-            stall_over: false,
             shift_s: 0.0,
+            shifts: Vec::new(),
         }
     }
 
@@ -500,7 +505,12 @@ impl Timing {
     /// ns; `None` once the block's nominal time is past the run.
     pub fn wake(&mut self, j: u64) -> Option<u64> {
         let mut t_dev = self.t_r0 + j as f64 * self.tb + self.shift_s;
-        let Some(st) = self.stall.filter(|st| !self.stall_over && t_dev >= st.at_s) else {
+        let Some(st) = self
+            .stalls
+            .get(self.stall_next)
+            .copied()
+            .filter(|st| t_dev >= st.at_s)
+        else {
             if t_dev > self.duration_s {
                 return None;
             }
@@ -524,7 +534,8 @@ impl Timing {
                 let t_w = if normal < due {
                     due
                 } else {
-                    self.stall_over = true;
+                    self.stall_next += 1;
+                    self.stall_begun = false;
                     normal.max(self.last_wake)
                 };
                 self.last_wake = t_w;
@@ -535,7 +546,8 @@ impl Timing {
                 // line moves by the time it lost.
                 self.shift_s += end - t_dev;
                 t_dev = end;
-                self.stall_over = true;
+                self.shifts.push((st.at_s, self.shift_s));
+                self.stall_next += 1;
                 if t_dev > self.duration_s {
                     return None;
                 }
@@ -552,10 +564,12 @@ impl Timing {
     /// `t_r0 + j·T_block`, moved by the frames-lost shift from its stall on.
     pub fn device_frames(&self, t_ns: u64) -> f64 {
         let t = t_ns as f64 / 1e9;
-        let shift = match self.stall {
-            Some(st) if self.stall_over && t >= st.at_s => self.shift_s,
-            _ => 0.0,
-        };
+        let shift = self
+            .shifts
+            .iter()
+            .rev()
+            .find(|&&(at_s, _)| t >= at_s)
+            .map_or(0.0, |&(_, s)| s);
         (t - self.t_r0 - shift) * f64::from(FS_OUT)
     }
 }
