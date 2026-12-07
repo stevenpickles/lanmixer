@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["d2a788", "f181a5"]
 assignee: "agent"
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T10:01:14Z"
+updated_at: "2026-12-07T10:12:05Z"
 ---
 ## Requirements
 
@@ -224,3 +224,6 @@ With 600 ms instead the test passes and writes:
 > SHUTDOWN SLOW binds_only_bind_ip_and_reports_addresses: shutdown took 621.7337ms; phases: ... device stop 605.1961ms; ... total 612.0095ms; outside the record 9.7242ms; worst monitor overshoot 994.1µs
 
 Reading of the two CI occurrences (before any run): in both Ubuntu logs (runs 47773947753 and 47784957975) `raw_socket_session_writes_the_tone_to_the_wav` was the last test still running in `server_runtime` (every other test had reported `ok` 6 to 8 s earlier), so no other server of the process was starting or stopping. The 2.52 s case is longer than every server-chosen wait of the chain together (`SHUTDOWN_WAIT` 200 ms plus `JOIN_LIMIT` 1 s plus ticks), so at least 1.3 s of it was spent outside those waits. The only unbounded call in the chain on the WAV path is the finalize's `file.sync_all()` (`lanmixer-audio` `mock/wav.rs` `patch_sizes`) inside the device stop; on ext4 an fsync can wait for the writeback of other dirty data (cargo had just linked the test binaries). This is a hypothesis, not a measurement: the next CI occurrence's phase record (device stop vs network stop) decides it, and the PR's own CI run will print any `SHUTDOWN SLOW` line.
+
+## [opus-worker] 2026-12-07 10:12 UTC
+Idle reproduction on A (before the loaded batches; A was quiet at the start, 8 % CPU and no cargo or test process, but other workers may have built during the loop, so read it as "mostly idle"): 40 runs of `cargo test --locked -p lanmixer --test server_runtime -- raw_socket_session_writes_the_tone_to_the_wav --exact` at 3924a6c, with a temporary uncommitted patch that printed the time of the WAV finalize's `file.sync_all()` (`lanmixer-audio` `mock/wav.rs` `patch_sizes`). Result: 40 pass, 0 fail, no `SHUTDOWN SLOW` (>= 500 ms) or `SHUTDOWN ALLOWANCE` line. `sync_all` of the 5.4 MB WAV: 0.85 to 6.0 ms (median about 4.5 ms). So the tone-test shape does not reproduce on Windows/NTFS when idle, and fsync on A is fast; the fsync hypothesis for the Ubuntu cases (ext4 fsync waiting on other writeback right after cargo linked the binaries) is neither shown nor ruled out here. The phase record on this PR's own CI runs, and any later Ubuntu occurrence, decides it. Loaded batches 1 and 2 not started: waiting for the exclusive slot on A. Scripts: session scratchpad `495628-runs/loaded.sh` (326842's script, plus counts of `SHUTDOWN SLOW` and `IDLE` lines) and `495628-runs/tone-loop.sh`.
