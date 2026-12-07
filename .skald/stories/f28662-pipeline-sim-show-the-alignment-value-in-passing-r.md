@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T15:28:47Z"
-updated_at: "2026-12-07T18:43:47Z"
+updated_at: "2026-12-07T18:55:30Z"
 ---
 ## Requirements
 
@@ -37,11 +37,11 @@ The run is deterministic and its results do not depend on host load, but it load
 
 ## Acceptance
 
-- [ ] `checks.rs`: one helper yields (measured, limit) in ppm of DC; `level_alignment` uses it; the check's name, limit and `.no_margin()` are unchanged
-- [ ] `impair_table` (random and burst loss) prints `align/limit ppm` and `align frames min` per scenario and cell; the injection table and the control table are unchanged
-- [ ] The render-stall report (`release_set_render_stall`) prints "TH-14 alignment / limit (ppm of DC)" and "alignment frames" per seed
-- [ ] `cargo test --locked -p lanmixer-dsp --test pipeline_sim` passes (8 tests, `report_is_deterministic` included), and `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set` ends with `test result: ok. 6 passed`; the printed values agree with 3adacd's (48 kHz at most 0.3775/1.1118, 44.1 kHz 4.0134/8.6294, 96 kHz 0.3179/1.0663, render stall 0.2583/1.1118, `align_frames` at least 251 in loss runs and 191 in render-stall runs)
-- [ ] Release-set log against the base (`dev` at the branch point, same command): the only differences are the two new columns and the two new info rows (diff summarised in the handoff)
+- [x] `checks.rs`: one helper yields (measured, limit) in ppm of DC; `level_alignment` uses it; the check's name, limit and `.no_margin()` are unchanged
+- [x] `impair_table` (random and burst loss) prints `align/limit ppm` and `align frames min` per scenario and cell; the injection table and the control table are unchanged
+- [x] The render-stall report (`release_set_render_stall`) prints "TH-14 alignment / limit (ppm of DC)" and "alignment frames" per seed
+- [x] `cargo test --locked -p lanmixer-dsp --test pipeline_sim` passes (8 tests, `report_is_deterministic` included), and `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set` ends with `test result: ok. 6 passed`; the printed values agree with 3adacd's (48 kHz at most 0.3775/1.1118, 44.1 kHz 4.0134/8.6294, 96 kHz 0.3179/1.0663, render stall 0.2583/1.1118, `align_frames` at least 251 in loss runs and 191 in render-stall runs)
+- [x] Release-set log against the base (`dev` at the branch point, same command): the only differences are the two new columns and the two new info rows (diff summarised in the handoff)
 - [ ] `manual_full_16_cells` run once in release on A; a note records commit, wall time, pass counts and the alignment value against its limit and the frame count for all 160 loss rows; every row at most its limit, or a blocker note and a new story name the rows that are not
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; CI green
 
