@@ -1,11 +1,12 @@
 ---
 title: "Pipeline sim: show the alignment value in passing reports; run the 16-cell set"
-status: "ready"
-rank: 720
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-07T15:28:47Z"
-updated_at: "2026-12-07T16:15:43Z"
+updated_at: "2026-12-07T18:43:47Z"
 ---
 ## Requirements
 
