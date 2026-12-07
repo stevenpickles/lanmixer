@@ -1,11 +1,12 @@
 ---
 title: "Skeleton/server_runtime timing checks fail with every core busy (tone gap, 1 s shutdown)"
-status: "backlog"
-rank: 300
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["8e80f2"]
+assignee: "claude"
 created_at: "2026-12-04T17:24:38Z"
-updated_at: "2026-12-07T03:37:12Z"
+updated_at: "2026-12-07T03:39:31Z"
 ---
 ## Requirements
 
