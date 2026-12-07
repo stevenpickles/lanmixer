@@ -23,10 +23,14 @@
 //! * Irregular render-stall runs (story 9d75c4, `render_stall.rs`): seed 1
 //!   of the 2 s stall with overdue blocks 1000 µs apart and one 6 ms pause
 //!   in the default run (`render_stall_2s_irregular_catch_up`); seeds 1 to
-//!   20 of the ten irregular cases in the full set
-//!   (`full_render_stall_irregular`), two of them with a pause of
+//!   20 of the twelve irregular cases in the full set
+//!   (`full_render_stall_irregular`), four of them with a pause of
 //!   `pause_len` or more (story 87c19f; render 128 at 300 µs with 5 and
-//!   50 ms pauses, render 480 at 8000 µs with a 70 ms pause).
+//!   50 ms pauses, render 480 at 8000 µs with a 70 ms pause) and two of
+//!   those with a second such pause before the first is won back (story
+//!   7e8817; render 128 at 300 µs with 50 ms pauses after 200 and 210
+//!   overdue blocks, render 480 at 8000 µs with 70 ms pauses after 100 and
+//!   120).
 //! * Pre-lock render-stall runs (story 9a7ea3, `prelock_stall.rs`): seed 1
 //!   of the 115 ms stall 1.0 s after the first Primed block in the default
 //!   run; seeds 1 to 20 of the asserted set (every run judged) and the
