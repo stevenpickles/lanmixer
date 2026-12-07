@@ -1,12 +1,12 @@
 ---
 title: "Wake-timer test assumes at most one queued datagram; small 495628 nits"
-status: "review"
-rank: 10
+status: "done"
+rank: 230
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T15:29:05Z"
+updated_at: "2026-12-07T15:38:14Z"
 ---
 ## Requirements
 
@@ -48,7 +48,7 @@ The warning "the network thread did not stop within 1 s; left behind" hardcodes 
 - [x] R2: the warning takes the limit from `net::JOIN_LIMIT`; `grep -n "within 1 s" crates/lanmixer/src/server/runtime.rs` finds no log string (doc comments may remain)
 - [x] R3: unit test `test_label_names_the_call_site` (in `server_runtime.rs`, beside the `shutdown_verdict` tests): on a thread spawned with the name "main" and on an unnamed thread the label is the `file:line` of the call and contains neither "main" nor "?"; on a named thread it starts with the name and ends with the `file:line`
 - [x] R3: one `server_runtime` test that calls `check_idle_loop`, run alone with `-- --test-threads=1 --nocapture`, prints an `IDLE` line whose label is a `file:line` and not "main" (command and line quoted in the handoff)
-- [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green
+- [x] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green
 
 ## [fable] 2026-12-07 14:53 UTC · decision
 Gate 1 (Fable): APPROVE with a rewritten body. Checked against the code on `dev` after v0.2.0 (`server/runtime/net.rs` `stop_threads` and the test near line 804, `server/runtime.rs` `join_workers`, `tests/common/mod.rs` `check_shutdown` and `shutdown_verdict`, `tests/server_runtime.rs` `check_idle_loop`), PLAN §5. No SPEC section applies: tests and one log string.
@@ -89,3 +89,6 @@ Gate 2 round 1 fixes (test-only). Finding 1: net.rs test now asserts record.wake
 
 ## [fable] 2026-12-07 15:29 UTC · review
 Gate 2 round 2 (Fable), PR #134 at 7efd226: APPROVE; no blocking findings. Finding 1 fixed: `record.wakes_sent >= 9` holds on any hold-back (the stop wake is counted on the stopping thread before the wait, and the timer's first eight counts land before its ninth send); `waker.wakes_sent() >= 10` asserted after `stop_threads` returns, both threads joined, so exact; comments correct; change still inside `mod tests`. Finding 2 fixed: label compared for equality with `file!()`:`line!()` of the call for "main", unnamed and "worker_x" threads, plus a case through `shutdown_verdict`; `#[rustfmt::skip]` justified and commented. Local: fmt and clippy clean; wake-timer test 10/10; `test_label_names_the_call_site` and `shutdown_verdict_uses_the_record_clock` pass. Non-blocking: `#[track_caller]` on `check_shutdown` and `stop_server` is still untested (would need a real slow shutdown); acceptable to leave.
+
+## [orchestrator] 2026-12-07 15:37 UTC
+CI run 47854644742 on 6547c4d: all 10 checks green, ci-ok success.
