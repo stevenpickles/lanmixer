@@ -1,12 +1,12 @@
 ---
 title: "Shutdown device stop (WAV sink stop) takes 1.1 s at times: split driver join from finalize"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T13:55:28Z"
-updated_at: "2026-12-07T15:10:49Z"
+updated_at: "2026-12-07T18:38:18Z"
 ---
 ## Requirements
 
@@ -92,9 +92,9 @@ Also list the CI runs of the PR: any `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` lin
 - [x] Real-time rule: the handoff lists every statement added on the driver thread (atomic stores, one clock read at thread end) and confirms no new clock read per block, lock, allocation or log there; `cargo test -p lanmixer-audio` passes, and the existing `DriverDelays` tests pass unchanged
 - [x] No bound changed: `git diff origin/dev` shows `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP`, `SHUTDOWN_SLOW`, `JOIN_LIMIT`, `control::SHUTDOWN_WAIT`, `shutdown_limit` and `WavWriter`'s `sync_all` call untouched
 - [x] SPEC §3.6 `wav` item updated (R4)
-- [ ] Loaded A batch (R5), agent-run: 250 whole-binary runs with the variable set; a note gives the counts, the per-step median, p99 and max, the cause of every device stop of 500 ms or more, and "1 s event caught" or "not caught"
-- [ ] A `--kind handoff` note for the follow-up story states which branch of it the evidence selects (or "no event: distribution only") and pastes each slow record
-- [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green on both OSes, with any `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` line of the PR's runs listed
+- [x] Loaded A batch (R5), agent-run: 250 whole-binary runs with the variable set; a note gives the counts, the per-step median, p99 and max, the cause of every device stop of 500 ms or more, and "1 s event caught" or "not caught"
+- [x] A `--kind handoff` note for the follow-up story states which branch of it the evidence selects (or "no event: distribution only") and pastes each slow record
+- [x] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green on both OSes, with any `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` line of the PR's runs listed
 
 ## [orchestrator] 2026-12-07 14:08 UTC
 From 495628 Gate 2: the device stop's join waits on a driver thread that may be inside `device.fire` (render callback plus WAV write), so a long render callback is a candidate cause alongside the finalize; see afbe54 (615 ms callback on loaded A). The sink's existing `DriverDelays` (wake, callback, output) can be printed with the device stop to separate "driver in a long callback" from "driver not scheduled" from "finalize".
@@ -132,3 +132,44 @@ Item 8: with `LANMIXER_TEST_SHUTDOWN_RECORDS=1`, `cargo test --locked -p lanmixe
 `SHUTDOWN RECORD binds_only_bind_ip_and_reports_addresses: shutdown took 18.0768ms; phases: control join 7.7µs; network stop 1.5597ms (joined, net::run returned, passes 2 -> 2, wakes sent 2, wake send failures 0); wake join 4.4312ms; device stop 2.1267ms (driver join 996.3µs (driver exit 933.6µs, join after exit 62.7µs); last block start -5.9975ms, callback 39.4µs, write 32.3µs, end -5.9258ms; lock 2.9µs; flush 172.6µs; sync 833.2µs; close 114.1µs; driver worst wake 543.9µs ending -3.381ms callback 39.4µs ending -5.9581ms output 32.3µs ending -5.9258ms); render shutdown 168.6µs; total 8.3013ms; outside the record 9.7755ms`
 
 Checks on A (shared, unloaded): fmt --check, clippy -D warnings, doc -D warnings clean; `cargo test --workspace --locked` all pass (server_runtime 29, mock 34, lanmixer-audio lib 54, lanmixer lib 181).
+
+## [opus-worker] 2026-12-07 18:37 UTC
+R5 loaded batch on A (agent-run, A to myself, confirmed by the orchestrator). Head 1af6960 (PR #132). 32 `bash -c 'while :; do :; done'` loops, trap-stopped, debug, `LANMIXER_TEST_SHUTDOWN_RECORDS=1 cargo test --locked --no-fail-fast -p lanmixer --test server_runtime`, 250 whole-binary runs, 2026-12-07 15:29 to 18:36 UTC. Logs: scratchpad `batch11a734/run-N.log`, `summary.txt`, `analysis.txt` (script `analyze.py`).
+
+Runs: 250. Passed: 249. Failures by test: `raw_socket_session_writes_the_tone_to_the_wav` 1 (run 189): `a gap of 90 ms (limit 80ms) in [90, 10, 10, 10, 10, 10, 10], worst host stall 16.3214ms, worst sender pause 17.8262ms`. That is the tone test's gap check, not a shutdown; its shutdown record was normal. Not fixed here (out of scope).
+`check_shutdown` failures: 0. `SHUTDOWN SLOW` lines: 0. `SHUTDOWN ALLOWANCE` lines: 0.
+
+`SHUTDOWN RECORD` lines: 4,750 (19 per run, every run complete), every one with a device stop detail. Per step, ms (count, median, p99, max):
+* device stop: 4750, 9.990, 48.540, 314.260
+* join: 4750, 4.392, 24.924, 79.343
+* driver_exit: 4750, 2.028, 15.452, 27.641
+* join - driver_exit: 4750, 0.088, 18.847, 78.543
+* lock: 4750, 0.006, 0.011, 0.548
+* flush: 4750, 0.145, 1.453, 309.251
+* sync: 4750, 2.478, 30.259, 104.190
+* close: 4750, 0.181, 0.308, 4.054
+* last block that ended after the request (58 stops): callback 0.054, 1.955, 15.344; write 0.056, 0.776, 14.907
+
+Device stops of 500 ms or more: none. Largest (cause = largest step):
+* run 34 `no_state_file_without_an_explicit_state_dir`: device stop 314.3 ms, D flush (flush 309.3 ms; join 2.1 ms, sync 2.6 ms).
+* run 113 `a_session_survives_device_loss_and_reopen`: 114.0 ms, D sync (sync 104.2 ms, close 4.1 ms, join 5.6 ms).
+* run 113 `a_non_reading_ping_flooder_is_closed_and_its_slot_freed`: 109.0 ms, D sync (sync 92.2 ms; join 16.5 ms of which 15.0 ms after the driver's exit).
+* run 21 `no_state_file_without_an_explicit_state_dir`: 96.1 ms, D sync (sync 78.8 ms; join 16.8 ms, 13.0 ms after exit).
+Device stops of 100 ms or more: 3; of 200 ms or more: 1.
+
+Result: **1 s event not caught.**
+
+CI of PR #132 at 1af6960 (run 47852708186, and the earlier run 47850972479): green on Ubuntu and Windows; no `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` line in either OS's logs.
+
+## [opus-worker] 2026-12-07 18:37 UTC · handoff
+Handoff for be2d1b (and Gate 2 of 11a734).
+
+Branch the evidence selects: **no event: distribution only.** The 250-run loaded batch caught no 1 s device stop (none of 500 ms or more; 0 `SHUTDOWN SLOW` lines). The distribution leans to the finalize (cause D), not the driver: the long tail of the device stop is the finalize's `sync_all` (p99 30.3 ms, max 104.2 ms) and once its flush (309.3 ms: the buffered write plus size patch, before `sync_all`), while the join's tail is the join returning after the driver ended (join - driver_exit p99 18.8 ms, max 78.5 ms; cause C) and the driver's own exit is short (driver_exit max 27.6 ms; no cause B event). A long last block (cause A) was never large: of 58 stops that landed inside a block, the worst callback was 15.3 ms and the worst write 14.9 ms. This is a distribution, not the 1 s event, so it does not by itself select a be2d1b branch; the record is now permanent, so the next 1 s occurrence (in CI or a later batch) prints its step.
+
+Slow records (every device stop of 100 ms or more, verbatim from the batch):
+* run 34 `no_state_file_without_an_explicit_state_dir`, shutdown took 346.2 ms: `device stop 314.2601ms (driver join 2.0832ms (driver exit 2.0155ms, join after exit 67.7µs); last block start -15.6473ms, callback 48.8µs, write 55.3µs, end -15.5432ms; lock 7µs; flush 309.2506ms; sync 2.645ms; close 249.7µs; driver worst wake 17.4569ms ending -594.2013ms callback 5.9606ms ending -301.1072ms output 6.8311ms ending -944.4723ms)`
+* run 113 `a_session_survives_device_loss_and_reopen`, took 135.5 ms: `device stop 113.9707ms (driver join 5.5654ms (driver exit 5.4945ms, join after exit 70.9µs); last block start -9.5692ms, callback 49.5µs, write 55.4µs, end -9.4643ms; lock 6.8µs; flush 136.9µs; sync 104.1902ms; close 4.0543ms; driver worst wake 16.1064ms ending -1.2140745s callback 16.5243ms ending -1.4695681s output 14.4437ms ending -1.5611193s)`
+* run 113 `a_non_reading_ping_flooder_is_closed_and_its_slot_freed`, took 366.6 ms: `device stop 109.0404ms (driver join 16.4578ms (driver exit 1.43ms, join after exit 15.0278ms); last block start -5.3541ms, callback 52µs, write 56.1µs, end -5.246ms; lock 7.5µs; flush 235.9µs; sync 92.1547ms; close 158.3µs; driver worst wake 614.1µs ending -312.598ms callback 103.1µs ending -335.1757ms output 292.2µs ending -414.5484ms)`
+
+What I changed (commit 82638e9 plus this one): see the earlier progress note (files, real-time statements, retention 64, `sync_all` moved into `finalize_timed`, unchanged otherwise). Checks: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` on A; CI green on both OSes at 1af6960. Unmet: nothing in the acceptance; the 1 s event itself was not caught (allowed by R5).
+Other failure in the batch, not fixed: run 189 `raw_socket_session_writes_the_tone_to_the_wav` gap check (90 ms over its 80 ms limit, worst host stall 16.3 ms); listed for the owner of that check (afbe54 area).
