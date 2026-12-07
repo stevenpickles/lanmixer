@@ -1,12 +1,12 @@
 ---
 title: "Device-loss tests: record the loss stop, the reopen and the samples after it (evidence for be2d1b's loaded batch)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T19:52:52Z"
-updated_at: "2026-12-07T20:42:25Z"
+updated_at: "2026-12-07T20:44:43Z"
 ---
 ## Requirements
 
@@ -30,7 +30,7 @@ R4. **Docs.** `CONTRIBUTING.md`: the `REOPEN` line beside the `SHUTDOWN SLOW` an
 - [x] Unit test `reopen_line_names_the_test_and_the_steps` (the line's format from fixed values, as `SHUTDOWN RECORD`'s test does)
 - [x] Both tests assert that the record is complete (a missing `stop` record or `reopened` time fails with a message that names the missing part)
 - [x] Negative check, recorded in the handoff and not committed: with the session limit lowered to 1 s the test fails and its panic message and an uncaptured `REOPEN` line carry the record
-- [ ] 20 idle runs of the two tests (`cargo test ... device_loss a_session_survives`): 20 of 20 pass, 40 `REOPEN` lines, the largest `stop` and `after_stop` reported
+- [x] 20 idle runs of the two tests (`cargo test ... device_loss a_session_survives`): 20 of 20 pass, 40 `REOPEN` lines, the largest `stop` and `after_stop` reported
 - [x] `git diff dev -- crates/*/src` is empty, and no limit constant changed
 - [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
@@ -78,3 +78,9 @@ Acceptance 4 (session LIMIT set to 1 s, not committed): the test failed with "no
 Acceptance 6: `git diff 1b6c3ac -- crates/*/src` is empty.
 Acceptance 7: fmt, clippy -D warnings, doc -D warnings and cargo test --workspace --locked pass on A; CI has not run (nothing pushed).
 Still open: acceptance 5. Script: sh scratchpad/wt/3148b6-batch.sh (20 runs, logs to scratchpad/wt/3148b6-runs/, REOPEN lines collected in reopen.txt). Then tick 5 and 7 and move the story to review.
+
+## [opus-worker] 2026-12-07 20:44 UTC · handoff
+Handoff (opus-worker), final. This adds to the previous handoff, which has the files, the format and acceptance items 1, 4 and 6.
+
+Acceptance 5 (A idle; the coordinator confirmed no other cargo processes at the start): 20 runs of `LANMIXER_TEST_SHUTDOWN_RECORDS=1 cargo test --locked -p lanmixer --test server_runtime -- device_loss a_session_survives`. All 20 passed (2 tests each), with 40 REOPEN lines and no `none` field in any of them. Largest `stop` (join + lock + flush + sync + close): 8.39 ms. `after_stop` (the reopen period plus the new open): 998.0 to 1014.6 ms. The reopen test's reopen took at most 1.031 s (limit 2.5 s). The session test was Streaming again after 2.989 to 3.007 s (limit 5 s); its samples show a Priming sample at about 1.0 s and then Streaming at 2.0 and 3.0 s, as Fable's Gate 1 reading of the 1 Hz notice predicts. Logs: scratchpad/wt/3148b6-runs/run1..20.log and reopen.txt.
+Acceptance 7: the local half (fmt, clippy, doc, workspace tests on A) passed; it stays unticked until CI has run on both OSes.
