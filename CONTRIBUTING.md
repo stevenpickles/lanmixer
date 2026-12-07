@@ -174,12 +174,15 @@ pushes to `dev` and `main`:
   `REOPEN` line (story 3148b6): the time to Streaming again (session test)
   or to the reopen, then, from the `report_device_lost()` call, the first
   read of the closed device, the lost WAV sink's stop record (as the
-  `SHUTDOWN RECORD` line prints it) and when it was seen, the reopen with
-  the service passes then and its time after the stop, and (session test)
+  `SHUTDOWN RECORD` line prints it) with its request time on the server's
+  clock and when it was seen, the reopen with the service passes then and
+  its time after the end of the stop (request plus steps), the poller's
+  worst gap between reads (how late its times can be), and (session test)
   each telemetry sample with the slot's render state. It is in the message
   of every limit of the two tests, and is written uncaptured when the time
-  is 4/5 of its limit or more (4 s of 5 s, 2 s of 2.5 s) and in every run
-  with `LANMIXER_TEST_SHUTDOWN_RECORDS` set, the switch that also prints a
+  is 4/5 of its limit or more (4 s of 5 s, 2 s of 2.5 s), with a `::warning
+  title=reopen slow::` line under GitHub Actions, and in every run with
+  `LANMIXER_TEST_SHUTDOWN_RECORDS` set, the switch that also prints a
   `SHUTDOWN RECORD` line for every shutdown.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
   crate is a warning on a pull request into `dev` and on a push to `dev`

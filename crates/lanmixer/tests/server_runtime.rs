@@ -1363,26 +1363,28 @@ fn reopen_line_names_the_test_and_the_steps() {
     let record = ReopenRecord {
         closed: Some(ms(10)),
         stop: Some((stop, ms(60))),
+        requested: Some(ms(8)),
         reopened: Some((ms(1100), 98)),
         samples: Some(vec![
             (ms(900), "no render part".to_owned()),
             (ms(1900), "Streaming".to_owned()),
         ]),
+        worst_gap: ms(7),
     };
     let line = reopen_line("t (f.rs:1)", "Streaming again after 1.9s", &record);
     assert_eq!(
         line,
         format!(
-            "REOPEN t (f.rs:1): Streaming again after 1.9s; closed 10ms; stop ({stop}) seen 60ms; \
-             reopened 1.1s, service passes 98 (after the stop 1.04s); samples 900ms no render \
-             part, 1.9s Streaming"
+            "REOPEN t (f.rs:1): Streaming again after 1.9s; closed 10ms; stop ({stop}) requested 8ms \
+             seen 60ms; reopened 1.1s, service passes 98 (after the stop 1.042s); poller worst \
+             gap 7ms; samples 900ms no render part, 1.9s Streaming"
         )
     );
     let empty = reopen_line("t", "reopened after 3s", &ReopenRecord::default());
     assert_eq!(
         empty,
         "REOPEN t: reopened after 3s; closed none; stop none; reopened none (after the stop \
-         unknown)"
+         unknown); poller worst gap 0ns"
     );
     assert_eq!(
         ReopenRecord::default().missing(),
@@ -1682,14 +1684,14 @@ fn device_loss_runs_service_passes_and_reopens_after_1_s() {
     assert_eq!(h.stats().device_opens, 1);
     let (closed, reopened, took, record) = std::thread::scope(|s| {
         let watch = ReopenWatch::start(s, &h, &wav);
-        let t = Instant::now();
+        let (t, t_ns) = (Instant::now(), monotonic_ns());
         h.report_device_lost();
         let closed = wait_for(Duration::from_millis(500), || {
             h.device_rate().is_none().then_some(())
         });
         let reopened = wait_for(Duration::from_secs(3), || h.device_rate());
         let took = t.elapsed();
-        (closed, reopened, took, watch.finish(t))
+        (closed, reopened, took, watch.finish(t, t_ns))
     });
     let line = reopen_line(&test_label(), &format!("reopened after {took:?}"), &record);
     print_reopen(&line, took, LIMIT);
@@ -1758,7 +1760,7 @@ fn a_session_survives_device_loss_and_reopen() {
         let after = t.elapsed();
         let record = ReopenRecord {
             samples: Some(samples),
-            ..watch.finish(t)
+            ..watch.finish(t, t_ns)
         };
         drop(end);
         sender.join().unwrap();

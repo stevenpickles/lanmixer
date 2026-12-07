@@ -790,12 +790,19 @@ pub struct ReopenRecord {
     pub closed: Option<Duration>,
     /// The lost sink's stop record and when it was first seen.
     pub stop: Option<(StopDelays, Duration)>,
+    /// The stop record's request (`requested_ns`) after the
+    /// `report_device_lost()` call's `monotonic_ns()`: the server's own
+    /// clock, not the poller's.
+    pub requested: Option<Duration>,
     /// The first read of `stats().device_opens == 2`, and `service_passes`
     /// then.
     pub reopened: Option<(Duration, u64)>,
     /// Session test only: each telemetry sample after the request, when the
     /// test read it and the slot's render state.
     pub samples: Option<Vec<(Duration, String)>>,
+    /// The poller's longest time between the starts of two passes (it
+    /// asks for [`REOPEN_POLL`]): how late any of its times can be.
+    pub worst_gap: Duration,
 }
 
 impl ReopenRecord {
@@ -811,15 +818,16 @@ impl ReopenRecord {
         .collect()
     }
 
-    /// `reopened` less the closing and the lost sink's stop steps: the
-    /// reopen period plus the new file's open. Signed text.
+    /// `reopened` less the end of the lost sink's stop (its request plus
+    /// its steps): the reopen period plus the new file's open, late by at
+    /// most the poller's gap. Signed text.
     fn after_stop(&self) -> Option<String> {
-        let (Some(closed), Some((s, _)), Some((reopened, _))) =
-            (self.closed, self.stop, self.reopened)
+        let (Some(requested), Some((s, _)), Some((reopened, _))) =
+            (self.requested, self.stop, self.reopened)
         else {
             return None;
         };
-        let stop = closed + s.join + s.lock + s.flush + s.sync + s.close;
+        let stop = requested + s.join + s.lock + s.flush + s.sync + s.close;
         Some(match reopened.checked_sub(stop) {
             Some(d) => format!("{d:?}"),
             None => format!("-{:?}", stop - reopened),
@@ -832,7 +840,7 @@ impl ReopenRecord {
 pub fn reopen_line(test: &str, outcome: &str, r: &ReopenRecord) -> String {
     let opt = |d: Option<Duration>| d.map_or("none".to_owned(), |d| format!("{d:?}"));
     let stop = r.stop.map_or("none".to_owned(), |(s, seen)| {
-        format!("({s}) seen {seen:?}")
+        format!("({s}) requested {} seen {seen:?}", opt(r.requested))
     });
     let reopened = r.reopened.map_or("none".to_owned(), |(at, passes)| {
         format!("{at:?}, service passes {passes}")
@@ -849,8 +857,9 @@ pub fn reopen_line(test: &str, outcome: &str, r: &ReopenRecord) -> String {
     });
     format!(
         "REOPEN {test}: {outcome}; closed {}; stop {stop}; reopened {reopened} (after the \
-         stop {after}){samples}",
-        opt(r.closed)
+         stop {after}); poller worst gap {:?}{samples}",
+        opt(r.closed),
+        r.worst_gap
     )
 }
 
@@ -879,18 +888,22 @@ pub struct ReopenWatch<'s> {
 
 /// What the [`ReopenWatch`] thread saw: when it first read the close, the
 /// stop record and the reopen; the stop record; `service_passes` at the
-/// reopen.
-type Seen = ([Option<Instant>; 3], Option<StopDelays>, u64);
+/// reopen; the longest time between the starts of two passes.
+type Seen = ([Option<Instant>; 3], Option<StopDelays>, u64, Duration);
 
 impl<'s> ReopenWatch<'s> {
     pub fn start<'e>(s: &'s Scope<'s, 'e>, h: &'e ServerHandle, wav: &'e Path) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let thread = s.spawn(move || {
-            let (mut at, mut record, mut passes): Seen = ([None; 3], None, 0);
-            let mut stopping: Option<Instant> = None;
+            let (mut at, mut record, mut passes, mut gap): Seen =
+                ([None; 3], None, 0, Duration::ZERO);
+            let (mut stopping, mut last): (Option<Instant>, Option<Instant>) = (None, None);
             loop {
                 let now = Instant::now();
+                if let Some(l) = last.replace(now) {
+                    gap = gap.max(now - l);
+                }
                 if at[0].is_none() && h.device_rate().is_none() {
                     at[0] = Some(now);
                 }
@@ -911,7 +924,7 @@ impl<'s> ReopenWatch<'s> {
                     || (flag.load(Ordering::Acquire)
                         && now - *stopping.get_or_insert(now) >= REOPEN_GRACE);
                 if done {
-                    return (at, record, passes);
+                    return (at, record, passes, gap);
                 }
                 std::thread::sleep(REOPEN_POLL);
             }
@@ -922,10 +935,12 @@ impl<'s> ReopenWatch<'s> {
         }
     }
 
-    /// Stops the watch and returns the record, as durations from `t`.
-    pub fn finish(mut self, t: Instant) -> ReopenRecord {
+    /// Stops the watch and returns the record, as durations from `t`; `t_ns`
+    /// is `monotonic_ns()` at the same request, for the stop's own request
+    /// time.
+    pub fn finish(mut self, t: Instant, t_ns: u64) -> ReopenRecord {
         self.stop.store(true, Ordering::Release);
-        let (at, stop, passes) = self
+        let (at, stop, passes, worst_gap) = self
             .thread
             .take()
             .expect("running")
@@ -935,8 +950,10 @@ impl<'s> ReopenWatch<'s> {
         ReopenRecord {
             closed: rel(0),
             stop: stop.zip(rel(1)),
+            requested: stop.map(|s| Duration::from_nanos(s.requested_ns.saturating_sub(t_ns))),
             reopened: rel(2).map(|d| (d, passes)),
             samples: None,
+            worst_gap,
         }
     }
 }

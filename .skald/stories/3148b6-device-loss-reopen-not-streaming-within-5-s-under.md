@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T19:52:52Z"
-updated_at: "2026-12-07T20:44:43Z"
+updated_at: "2026-12-07T20:50:08Z"
 ---
 ## Requirements
 
@@ -20,7 +20,7 @@ R1. **The reopen record** (test code only: `crates/lanmixer/tests/server_runtime
    * `reopened`: the first read of `stats().device_opens == 2`, by the same poller (not by the 1 Hz sample closure), with `service_passes` at that moment;
    * derived `after_stop = reopened - (closed + stop.join + stop.lock + stop.flush + stop.sync + stop.close)`: the reopen period plus the new file's open;
    * session test only: for each telemetry sample after the request, when the test read it and the slot's render state (or "no render part"), up to the sample that ends the wait.
-R2. **The line.** One line per test, `REOPEN <test> (<file>:<line>): Streaming again after <t> | reopened after <t>; closed <t>; stop <StopDelays as the shutdown record prints it> seen <t>; reopened <t> (after the stop <t>); samples <t state, ...>`, built by one function in `common` with a unit test. It is in the panic message of every limit assertion of the two tests, written uncaptured to stderr (as `SHUTDOWN SLOW` is) when the measured time is near its limit (4 s or more of the 5 s in the session test; 2 s or more of the 2.5 s in the reopen test), and written uncaptured for every run when `LANMIXER_TEST_SHUTDOWN_RECORDS` is set (the batch's switch).
+R2. **The line.** One line per test, `REOPEN <test> (<file>:<line>): [not ]Streaming again after <t> | reopened after <t>; closed <t>; stop (<StopDelays as the shutdown record prints it>) requested <t> seen <t>; reopened <t>, service passes <N> (after the stop <t>); poller worst gap <t>; samples <t state, ...>` (as built at Gate 2: the stop record in parentheses; `requested` is the record's `requested_ns` after `monotonic_ns()` at the call; `after the stop` is `reopened` less `requested + join + lock + flush + sync + close`; `samples` only in the session test; any part not seen reads `none`, and `after the stop` reads `unknown`), built by one function in `common` with a unit test. It is in the panic message of every limit assertion of the two tests, written uncaptured to stderr (as `SHUTDOWN SLOW` is) when the measured time is near its limit (4 s or more of the 5 s in the session test; 2 s or more of the 2.5 s in the reopen test), and written uncaptured for every run when `LANMIXER_TEST_SHUTDOWN_RECORDS` is set (the batch's switch).
 R3. **No behaviour change.** The 5 s limit, the 900 ms to 2500 ms window, `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP` and `JOIN_LIMIT` keep their values; the tests' assertions keep their order. The poller sleeps; it holds no lock of the server.
 R4. **Docs.** `CONTRIBUTING.md`: the `REOPEN` line beside the `SHUTDOWN SLOW` and `STALLS` lines (what it carries, when it prints). `docs/SPEC.md` is unchanged (test output only; if a SPEC passage lists the tests' lines, add it there too).
 
@@ -84,3 +84,14 @@ Handoff (opus-worker), final. This adds to the previous handoff, which has the f
 
 Acceptance 5 (A idle; the coordinator confirmed no other cargo processes at the start): 20 runs of `LANMIXER_TEST_SHUTDOWN_RECORDS=1 cargo test --locked -p lanmixer --test server_runtime -- device_loss a_session_survives`. All 20 passed (2 tests each), with 40 REOPEN lines and no `none` field in any of them. Largest `stop` (join + lock + flush + sync + close): 8.39 ms. `after_stop` (the reopen period plus the new open): 998.0 to 1014.6 ms. The reopen test's reopen took at most 1.031 s (limit 2.5 s). The session test was Streaming again after 2.989 to 3.007 s (limit 5 s); its samples show a Priming sample at about 1.0 s and then Streaming at 2.0 and 3.0 s, as Fable's Gate 1 reading of the 1 Hz notice predicts. Logs: scratchpad/wt/3148b6-runs/run1..20.log and reopen.txt.
 Acceptance 7: the local half (fmt, clippy, doc, workspace tests on A) passed; it stays unticked until CI has run on both OSes.
+
+## [opus-worker] 2026-12-07 20:50 UTC · handoff
+Handoff (opus-worker), Gate 2 follow-ups. Merged origin/dev (bd9cc75) with no conflicts. PR #138 (2c1a06) was not on origin/dev at fetch time, so its merge is still to come.
+1. The record now has `requested` (the stop record's `requested_ns` less `monotonic_ns()` taken at the `report_device_lost()` call; the reopen test now also takes it). `after the stop` = reopened - (requested + join + lock + flush + sync + close). The poller's times are kept as before.
+2. The line now has `poller worst gap <t>` (the longest time between the starts of two poller passes).
+3. CONTRIBUTING.md names the `::warning title=reopen slow::` line, the request time and the gap.
+4. Story R2 template updated to the real format.
+The unit test covers the new fields (after the stop 1.042s from requested 8ms). fmt, clippy -D warnings, doc -D warnings: pass. server_runtime: 34/34. A run with LANMIXER_TEST_SHUTDOWN_RECORDS=1 printed:
+REOPEN device_loss_runs_service_passes_and_reopens_after_1_s (crates\lanmixer\tests\server_runtime.rs:1696): reopened after 1.0257533s; closed 10.4629ms; stop (driver join 139.6µs (driver exit 64.1µs, join after exit 75.5µs); last block start -1.8µs, callback 37.8µs, write 26µs, end +62µs; lock 3.8µs; flush 5.7913ms; sync 1.6612ms; close 106.4µs; driver worst wake 273.6µs ending -2.7µs callback 37.8µs ending +36µs output 26µs ending +62µs) requested 9.9351ms seen 20.9454ms; reopened 1.0262894s, service passes 98 (after the stop 1.008652s); poller worst gap 5.4915ms
+REOPEN a_session_survives_device_loss_and_reopen (crates\lanmixer\tests\server_runtime.rs:1769): Streaming again after 2.9957797s; closed 5.1274ms; stop (driver join 1.1042ms ...; sync 4.6112ms; close 144.2µs; ...) requested 3.0438ms seen 10.444ms; reopened 1.0127767s, service passes 98 (after the stop 1.0037573s); poller worst gap 5.4775ms; samples 992.1541ms Priming, 1.9908118s Streaming, 2.9957713s Streaming
+`after the stop` is now 1.004 to 1.009 s, at or above REOPEN_PERIOD, where the old derivation gave 998 ms. Item 7 stays unticked until CI has run.
