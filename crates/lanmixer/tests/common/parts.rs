@@ -89,11 +89,12 @@ pub fn fresh_session(t: &SlotTelemetrySnapshot) -> Result<(), String> {
             r.reacquires,
             r.pending_overflow,
             r.render_faults,
+            r.restarts,
         ];
-        if counters != [0; 5] {
+        if counters != [0; 6] {
             return Err(format!(
                 "render counters {counters:?} (underrun, rebuffers, reacquires, \
-                 pending_overflow, render_faults), expected all 0"
+                 pending_overflow, render_faults, restarts), expected all 0"
             ));
         }
     }

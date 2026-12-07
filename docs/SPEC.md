@@ -1353,7 +1353,12 @@ control thread owns the release.
   **50 ms + 2 ms** whenever `buffered_ms ≤ 50 ms`. The target can be above
   50 ms (§5.6.4), and in that case the buffered audio plays out first. When
   the concealment debt passes 50 ms, the render thread moves to Stalled,
-  abandons the timeline, and sets `restart_request` (§5.5.2).
+  abandons the timeline, and sets `restart_request` (§5.5.2). A drained
+  buffer counts the break as `underrun` (§5.12). A restart that arrives
+  while audio is still buffered (a fill above the gap, or a host stall
+  that froze the render thread together with the sender) reaches the
+  stream in Streaming: it plays out to the `Reset`'s `at`, fades out and
+  re-primes, and the break counts `restarts` instead (§5.5.3).
 * **3 s.** The control thread polls `stalled_since` for every Active slot
   at least every 100 ms. It loads the `stalled_since` word first, then
   samples `now_ms`, so a control thread delayed between the two steps
@@ -1954,10 +1959,17 @@ their `at`, otherwise the low watermark would already have triggered
     the slot (§5.3.4), so the output is never audible then and this
     fade is not reached;
   * if in Streaming: play through to `at` with the fade-out ending at
-    `at`, then rebind the format and go to Priming;
+    `at`, then rebind the format and go to Priming. This ends the
+    timeline under an audible stream and counts `restarts` once (§5.12),
+    in the block in which the `Reset` takes effect. Exception: a Streaming
+    entered from Concealing in that same block (check 1 of §5.5.2) whose
+    fade-out ends at its first frame (`at ≤ R + φ + debt`) played nothing,
+    and the `Reset` counts no `restarts`: the silence is the `underrun`
+    already counted;
   * if in Priming, Concealing, Stalled or Idle: discard frames before
-    `at`, rebind the format, and go to Priming. A Priming entered by a
-    re-buffer is the exception below.
+    `at`, rebind the format, and go to Priming. No `restarts` count (a
+    break that ended in Concealing or Stalled was counted as `underrun`).
+    A Priming entered by a re-buffer is the exception below.
 * **Final segment after a re-buffer.** A re-buffer (§5.5.2) keeps `R`
   inside a timeline that has not ended, so the frames from `R` on are
   audio that Streaming would have played. Discarding them on an end of
@@ -1976,7 +1988,10 @@ their `at`, otherwise the low watermark would already have triggered
     fade-out that overlap combine by minimum (§5.5.2). When the
     segment ends inside this first block, the block reports the
     event's cause (`EndOfStream` or `Reset`), the last change in the
-    block, rather than the final-segment entry;
+    block, rather than the final-segment entry. A same-generation
+    `Reset` that ends the segment counts `restarts` (§5.12), also when
+    the segment ends in its entry block: the re-buffer dip counted
+    `rebuffers`, and the end of the played-out tail is a second dip;
   * the clock loop stays frozen throughout, because a known final
     segment is pending (§5.6.3). `ρ` comes from the held `δ`;
   * until `W ≥ at`, the stream stays in Priming, and the ordinary
@@ -1996,7 +2011,9 @@ their `at`, otherwise the low watermark would already have triggered
 * **Late events.** An event with `at ≤ R` processed while the output is
   audible is handled the same way: fade out from the current level over
   `F` frames, then discard and move to Priming (or Idle for an
-  `EndOfStream`). There is no instant cut.
+  `EndOfStream`). There is no instant cut. A same-generation `Reset`
+  handled this way in Streaming counts `restarts` (§5.12), unless the
+  Streaming was entered in the same block and rendered nothing (above).
 * **No Priming exit in a rebind block.** The Priming exit is not taken
   in the block that applies a `Reset` rebind (same or foreign
   generation). It is tested again from the next block. The Priming-exit
@@ -2287,9 +2304,9 @@ and makes the loop warble.
     Priming entered by a re-buffer also becomes an ordinary Priming: its
     held tail is stale after the reopen. A fade-out latched at the reopen
     (low watermark, re-buffer or end of timeline) is abandoned, without a
-    `rebuffers` or `underrun` count: the device discontinuity has already
-    cut the output, and the new device starts silent. The slot does not
-    restart its loop in place. Frames that arrived while no device ran
+    `rebuffers`, `underrun` or `restarts` count: the device discontinuity
+    has already cut the output, and the new device starts silent. The slot
+    does not restart its loop in place. Frames that arrived while no device ran
     are a stale backlog above target. The restarted loop is in
     acquisition, so it could burn the backlog off only at the 2000 ppm
     clamp, about 25 s per 50 ms, with an audible pitch offset all that
@@ -3456,7 +3473,9 @@ Per slot, lock-free, readable off the real-time threads: `malformed`
 `duplicate`, `timeline_reset`, `overrun`, `event_overflow`,
 `pending_overflow` (pending-list drops, §5.5.3), `underrun`
 (entries into Concealing), `rebuffers` (re-buffers, §5.5.2; not counted as
-`underrun`), `reacquires` (returns of the clock loop from tracking to
+`underrun`), `restarts` (same-generation `Reset`s that take effect while the
+stream is in Streaming, §5.5.3: a timeline that ended under an audible
+stream; story `2161ad`), `reacquires` (returns of the clock loop from tracking to
 acquisition after the first lock, §5.6.3; a re-buffer is not one; since
 story `c11f29` the clock never re-acquires, and the counter stays
 published and is 0),
@@ -3477,6 +3496,37 @@ the render thread with the others in every block:
 
 A non-real-time thread logs a periodic summary (1 Hz), which prints every
 counter and gauge above under its name.
+
+* **Breaks.** The render thread counts every unplanned loss of an
+  audible stream inside a session, as one of three counts: `underrun` (the
+  stream left Streaming for Concealing), `rebuffers` (it left Streaming or
+  Concealing for Priming on the re-buffer input) or `restarts` (a
+  same-generation `Reset` ended, in Streaming, a Streaming run that played
+  something: the block started in Streaming or rendered frames). A
+  `Reset` applied in Priming, Concealing, Stalled or Idle, a
+  foreign-generation `Reset` and every `EndOfStream` count none of them,
+  and neither does a `Reset` that ends a Streaming entered from
+  Concealing in the same block before any frame was rendered (a `Reset`
+  with `at ≤ R + φ + debt` that arrives with audio covering the debt):
+  that silence is the one `underrun` counted. Counts by silence:
+  * one silence, one count: the usual case for each of the three;
+  * one silence, two counts: an underrun followed by a re-buffer from
+    Concealing (`underrun`, then `rebuffers`);
+  * two dips, two counts: the final segment after a re-buffer (§5.5.3)
+    counts `rebuffers` and then `restarts`; a final segment resumed from
+    Concealing (check 1 of §5.5.2 with a same-generation `Reset` at
+    `at > R + φ + debt`) counts `underrun` and then `restarts`.
+
+  Designed exits that count none of them: an output device (re)open
+  (§5.6.2, the device discontinuity), an `EndOfStream` (the sender ended
+  the stream) and a release (§5.3.4, the session ends; a release fade can
+  still meet the low watermark and count `underrun` in the old session).
+  `timeline_reset` is different in kind: an ingest count of a cause (a
+  forced timeline start, §5.4 step 5). A forced start that reaches a slot
+  in Streaming counts `timeline_reset` on the network thread and
+  `restarts` on the render thread, one each; an unforced start (the 50 ms
+  rule, `RESET_STREAM`, an epoch change, a late-run resync or a restart
+  request) counts no ingest counter.
 
 * **Per session and global.** Every per-slot counter counts from 0 for
   each session (generation). `malformed`, `unknown_session` and the
