@@ -1,12 +1,12 @@
 ---
 title: "Device-loss tests: record the loss stop, the reopen and the samples after it (evidence for be2d1b's loaded batch)"
-status: "review"
-rank: 10
+status: "done"
+rank: 260
 tags: ["epic:m1-foundation", "lane:srt-record", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T19:52:52Z"
-updated_at: "2026-12-07T20:50:43Z"
+updated_at: "2026-12-07T20:59:27Z"
 ---
 ## Requirements
 
@@ -32,7 +32,7 @@ R4. **Docs.** `CONTRIBUTING.md`: the `REOPEN` line beside the `SHUTDOWN SLOW` an
 - [x] Negative check, recorded in the handoff and not committed: with the session limit lowered to 1 s the test fails and its panic message and an uncaptured `REOPEN` line carry the record
 - [x] 20 idle runs of the two tests (`cargo test ... device_loss a_session_survives`): 20 of 20 pass, 40 `REOPEN` lines, the largest `stop` and `after_stop` reported
 - [x] `git diff dev -- crates/*/src` is empty, and no limit constant changed
-- [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
+- [x] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## Background (from the filing, 2026-12-07)
 
@@ -106,3 +106,6 @@ Non-blocking findings, all fixed by the worker in e472bc6 before the batch:
 2. A starved poller fails the test with `record lacks ["stop"]`. The line now ends with the poller's worst gap between passes (about 5.5 ms idle); be2d1b's batch should count `record lacks` failures apart from limit failures.
 3. CONTRIBUTING now names the `::warning title=reopen slow::` line.
 4. Story R2 template updated to the real line format.
+
+## [orchestrator] 2026-12-07 20:59 UTC · review
+CI at 8e8c951 (run 47916085459): green on Ubuntu and Windows, all jobs; no `REOPEN`, `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` lines (none near a limit).
