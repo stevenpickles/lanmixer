@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-02T20:47:56Z"
-updated_at: "2026-12-07T14:45:11Z"
+updated_at: "2026-12-07T14:52:59Z"
 ---
 ## Requirements
 
@@ -114,3 +114,13 @@ Item 6, run on A with nothing else running (coordinator confirmed):
 No gap is uncounted: in every run, the number of gaps is at most the number of counted breaks. Runs 3 and 7 have one more break than gaps, because a re-buffer from Concealing follows an underrun inside the same silence (two counts, one gap; that is the existing re-buffer path, story 0ceaa0). `restarts` counted 4 breaks, in runs 1, 5, 6 and 8. Before this story those 4 would have been gaps with no count, the 0e1b25 signature.
 
 Unmet: CI on the PR (item 8). No human step is needed. Discovered, not filed (minor): in render_scenarios, the release block of `new_session` can count an underrun on the old session.
+
+## [fable] 2026-12-07 14:52 UTC · review
+Gate 2 round 1 (Fable, fresh reviewer), PR #131 at c6032ef: CHANGES REQUIRED.
+
+1. BLOCKING: one silence counts both `underrun` and `restarts`. In Concealing (underrun counted), a same-generation `Reset` with `at <= R + debt` arriving in the same block as enough new-timeline audio to cover the debt: `conceal_checks` check 1 (`plc.rs` ~818) enters Streaming (`Resumed`) with 0 rendered frames, then `finish_fade` (`plc.rs` ~1063) applies the Reset with `state == Streaming` and sets `restarted` (`apply_event`, `plc.rs` ~896). Reproduced with a scratch scenario: `Rig::new(default)`, `run_ms(1500)`, `stall_ms(ms)`, `run_ms(700)` gives `(1, 0, 1)` with one silence for holds 45 to 60 ms at the default target (45 to 70 ms at 30 ms, 45 to 80 ms at 40 ms); the counting block is `before=Concealing, after=Priming, cause=Reset, render_frames=0`. Missed because the TH-14 property invariant (`plc.rs` ~3257) accepts it, the tone test only checks gaps <= breaks, and the A runs freeze sender and renderer together. Fix: in the `Pending::Front` branch of `finish_fade`, set `restarted` only if `plan.before == Streaming || plan.render_frames > 0` (or equivalent); tighten the property invariant; add a `render_scenarios` test (`stall_ms(55)` at the default target gives `(1, 0, 0)`) and a `plc.rs` table case; correct SPEC 5.12 "Breaks" and 5.5.3.
+2. NON-BLOCKING: SPEC 5.12 "Breaks" omits the resumed final segment from Concealing (`at > R + debt`: underrun then restarts) as a two-count case, and should name the designed uncounted exits (device reopen 5.6.2, `EndOfStream`, release).
+3. NON-BLOCKING: the worker's correction to the Requirements (a latched low-watermark fade always ends in Concealing) is right.
+4. NON-BLOCKING: `server_runtime.rs` tone test prints "N underruns" for what is now underrun + rebuffers + restarts - 1; rename to "breaks".
+
+Fine: real-time safety (plain `u64` with `wrapping_add`, one `bool` in `BlockPlan`), cell layout (104 of 128 bytes, asserted), no Streaming exit uncounted, named tests assert what the items say, fmt/clippy clean, `cargo test -p lanmixer-dsp` green, scope. The stall injector matches the 0e1b25 pattern and the handoff table matches the 8 logs; it is a whole-process freeze so it cannot show finding 1. The `new_session` release-block underrun is real behaviour within the old session's fade-out; no story needed.
