@@ -1,11 +1,12 @@
 ---
 title: "render_faults and PLC dropped counters saturate instead of wrapping"
-status: "ready"
-rank: 670
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-03T03:26:19Z"
-updated_at: "2026-12-07T06:47:08Z"
+updated_at: "2026-12-07T06:52:15Z"
 ---
 ## Requirements
 
