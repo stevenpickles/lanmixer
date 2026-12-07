@@ -88,6 +88,10 @@ Docs and gates:
 - [ ] Smoke on A, agent-run, no device setting changed: server with `output_backend = "wav"` on 127.0.0.1 and a client with `capture_mode = "loopback"`, `capture_device = "Realtek"` for 30 s: the session streams, no capture fault, clean stop with exit 0 (the re-init path is not triggered; this checks the supervisor did not break the real backend). Log excerpt in the handoff note
 - [ ] A `## Changelog` section in this story (one or two sentences for users)
 
+## Changelog
+
+A Windows client whose capture device changes rate or format, or goes away and comes back, now keeps its session: it re-opens the capture (at once, after 1 s, then every 5 s) and tells the server the new format, instead of exiting. At startup an unsupported capture format is retried every 5 s instead of failing.
+
 ## [claude] 2026-12-04 16:04 UTC · context
 Fast-path 0.2.0 (2026-12-04): this story now also owns, from 534d97, the client's default-device change and capture re-init (SPEC §6.2), the §4.C downmix of more than 2 channels, and the 5 s retry on an unsupported rate.
 

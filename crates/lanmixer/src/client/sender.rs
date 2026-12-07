@@ -9,9 +9,14 @@
 //!
 //! Sender rules implemented here:
 //!
-//! * `seq` starts at 0 for the session and increments per datagram,
-//!   wrapping; the EOS marker's 3 copies share one `seq`.
-//! * The first timeline of a session starts at `frame_index` 0 and stays
+//! * `seq` starts at [`StreamParams::first_seq`] (0 for a session's first
+//!   sender; after a capture re-init, the previous sender's last `seq` + 1,
+//!   so `seq` is continuous across epochs, §4.B.4) and increments per
+//!   datagram, wrapping; the EOS marker's 3 copies share one `seq`.
+//! * Every datagram carries [`StreamParams::stream_epoch`] (0 from the
+//!   hello; the session thread increments it with each `format_update`,
+//!   §4.B.5). One sender serves one epoch.
+//! * A sender's first timeline starts at `frame_index` 0 and stays
 //!   contiguous (`prev.frame_index + prev.frame_count`).
 //! * A capture-ring overrun of `L` frames (a [`Gap`](super::capture::Gap))
 //!   skips `frame_index` ahead by `L` if `L ≤ round(fs_in × 0.050)`;
@@ -23,6 +28,10 @@
 //!   the EOS marker (one zero frame, `END_OF_STREAM`, continuing the
 //!   timeline) 3 times with the same `seq`, as in §4.B.4 case 3. A session
 //!   that never sent a datagram sends nothing.
+//! * A lost capture ([`SenderMode::CaptureLost`], story fc1f21) ends the
+//!   timeline as §4.B.4 case 3: the remaining frames with `END_OF_STREAM`
+//!   on the last datagram, then **always** the EOS marker (3 copies). A
+//!   sender that never sent a datagram sends nothing.
 //! * A send error (for example `WSAECONNRESET` on Windows after an ICMP
 //!   port-unreachable on localhost) is counted in
 //!   [`ClientStats::send_errors`] and otherwise ignored: the datagram
@@ -104,6 +113,11 @@ pub struct StreamParams {
     pub channels: u8,
     /// Packetizer for this format and `packet_duration_ms`.
     pub packetizer: Packetizer,
+    /// `stream_epoch` of every datagram (§4.B.5).
+    pub stream_epoch: u8,
+    /// `seq` of the first datagram: 0 for a session's first sender, the
+    /// previous sender's next `seq` after a capture re-init (§4.B.4).
+    pub first_seq: u32,
 }
 
 /// Sans-I/O sender state for one session. See the [module docs](self).
@@ -130,7 +144,7 @@ impl SenderCore {
         Self {
             params,
             stats,
-            seq: 0,
+            seq: params.first_seq,
             next_frame_index: 0,
             started: false,
             pending_reset: false,
@@ -153,8 +167,14 @@ impl SenderCore {
     /// Drains every available frame from `ring` as one block, applies the
     /// gaps recorded in it, and sends the datagrams. With `eos`, the last
     /// datagram carries `END_OF_STREAM` (or the EOS marker is sent if no
-    /// frames remain). Does not allocate.
-    pub fn pump(&mut self, ring: &mut CaptureConsumer, sink: &mut dyn DatagramSink, eos: bool) {
+    /// frames remain). Returns true if it sent the EOS marker. Does not
+    /// allocate.
+    pub fn pump(
+        &mut self,
+        ring: &mut CaptureConsumer,
+        sink: &mut dyn DatagramSink,
+        eos: bool,
+    ) -> bool {
         let ch = usize::from(self.params.channels.max(1));
         let start = ring.position();
         let n = ring.pop_frames(&mut self.scratch);
@@ -173,6 +193,18 @@ impl SenderCore {
         if n > cursor {
             self.send_block(cursor * ch, n * ch, eos, sink);
         } else if eos && self.started {
+            self.send_eos_marker(sink);
+            return true;
+        }
+        false
+    }
+
+    /// The capture-lost ending (§4.B.4 case 3): the remaining frames with
+    /// `END_OF_STREAM` on the last datagram, then the EOS marker (3
+    /// copies). Nothing if this sender never sent a datagram. Does not
+    /// allocate.
+    pub fn end_capture_lost(&mut self, ring: &mut CaptureConsumer, sink: &mut dyn DatagramSink) {
+        if !self.pump(ring, sink, true) && self.started {
             self.send_eos_marker(sink);
         }
     }
@@ -248,7 +280,7 @@ impl SenderCore {
             seq: self.seq,
             frame_index: self.next_frame_index,
             frame_count,
-            stream_epoch: 0,
+            stream_epoch: self.params.stream_epoch,
         }
     }
 
@@ -293,12 +325,14 @@ pub enum SenderMode {
     Abort = 1,
     /// Send what remains with `END_OF_STREAM`, then stop (clean stop).
     FinishEos = 2,
+    /// The capture was lost: [`SenderCore::end_capture_lost`], then stop.
+    CaptureLost = 3,
 }
 
 /// A running sender thread.
 pub struct SenderThread {
     mode: Arc<AtomicU8>,
-    handle: JoinHandle<CaptureConsumer>,
+    handle: JoinHandle<(CaptureConsumer, u32)>,
     priority: Option<Priority>,
 }
 
@@ -315,8 +349,9 @@ impl SenderThread {
     }
 
     /// Tells the thread to stop in `mode`, wakes it and joins it, returning
-    /// the ring consumer. A panic on the sender thread is re-raised.
-    pub fn finish(self, mode: SenderMode) -> CaptureConsumer {
+    /// the ring consumer and the `seq` the next datagram of the session
+    /// would carry. A panic on the sender thread is re-raised.
+    pub fn finish(self, mode: SenderMode) -> (CaptureConsumer, u32) {
         self.mode.store(mode as u8, Ordering::Release);
         self.handle.thread().unpark();
         match self.handle.join() {
@@ -364,10 +399,14 @@ pub fn spawn_sender(
                     core.pump(&mut ring, sink.as_mut(), true);
                     break;
                 }
+                if m == SenderMode::CaptureLost as u8 {
+                    core.end_capture_lost(&mut ring, sink.as_mut());
+                    break;
+                }
                 core.pump(&mut ring, sink.as_mut(), false);
                 thread::park_timeout(safety_park);
             }
-            ring
+            (ring, core.next_seq())
         })?;
     let priority = priority_rx.recv_timeout(PRIORITY_REPORT_WAIT).ok();
     Ok(SenderThread {

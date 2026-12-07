@@ -18,11 +18,38 @@
 //!    target, and pings every
 //!    `heartbeat_interval_ms`, the first ping right away. No `pong` for
 //!    3 × the interval since the last one (or since the welcome) ends the
-//!    session with `goodbye timeout`.
+//!    session with `goodbye timeout`. A session without a capture (it was
+//!    lost and is not back yet) sends pings only.
 //! 4. A server `goodbye`, EOF, an I/O error or a protocol error ends the
 //!    session; the sender stops without `END_OF_STREAM` (the server has
 //!    released the slot or is about to). A stop request instead finishes
 //!    the sender with `END_OF_STREAM` and then sends `goodbye shutdown`.
+//!
+//! # Capture re-init (story fc1f21, SPEC §4.B.5, §6.2)
+//!
+//! The capture thread ([`super::supervisor`]) sends [`CaptureEvent`]s; the
+//! session thread applies them every loop tick (2 ms) in a session, while
+//! it waits for a welcome, and before each connect.
+//!
+//! * [`CaptureEvent::Lost`]: a running sender ends its timeline as §4.B.4
+//!   case 3 (the remaining frames with `END_OF_STREAM` on the last
+//!   datagram, then the EOS marker, 3 copies; nothing if it never sent a
+//!   datagram) and is joined; the old ring is dropped. The control session
+//!   stays up: pings continue, no `goodbye`, no reconnect.
+//! * [`CaptureEvent::Ready`]: the `client_hello` for later attempts is
+//!   rebuilt from the new format (`sample_rate`, `channels`,
+//!   `capture_block_frames`). With a live session the thread then sends
+//!   `format_update` (`stream_epoch` = previous + 1, wrapping 255 → 0) and
+//!   starts a new sender at the new epoch, whose `seq` continues from the
+//!   old sender's last datagram + 1 and whose `frame_index` starts at 0. A
+//!   re-init always sends `format_update`, even with an unchanged format.
+//!   A failed `format_update` send ends the session like a failed ping.
+//! * Every capture has a generation. A session knows the generation of
+//!   its hello; when a capture of another generation is present and no
+//!   sender runs, it announces it first. So a re-init between the hello
+//!   and the welcome sends nothing while waiting and `format_update`
+//!   (epoch 1) right after the welcome, before the first datagram; a
+//!   re-init with no session changes only the next hello (epoch 0).
 //!
 //! Between attempts the thread waits the [`Backoff`] delay, interruptibly.
 //! After sending `goodbye`, the thread flushes, shuts down its write half
@@ -55,22 +82,24 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use lanmixer_audio::monotonic_ns;
 use lanmixer_audio::thread_priority::Priority;
 use lanmixer_protocol::control::{
-    ClientHello, ControlMessage, FrameDecoder, Goodbye, GoodbyeReason, MAX_PAYLOAD, Ping,
-    ProtocolError, ServerWelcome, Versioned, encode_frame,
+    ClientHello, ControlMessage, FormatUpdate, FrameDecoder, Goodbye, GoodbyeReason, MAX_PAYLOAD,
+    Ping, ProtocolError, ServerWelcome, Versioned, encode_frame,
 };
 use lanmixer_protocol::packet::Packetizer;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tracing::{error, info, warn};
 
 use super::ClientStats;
-use super::capture::{CaptureConsumer, WakeRegistrar};
-use super::sender::{SenderMode, StreamParams, UdpSink, spawn_sender};
+use super::capture::WakeRegistrar;
+use super::sender::{SenderMode, SenderThread, StreamParams, UdpSink, spawn_sender};
+use super::supervisor::{CaptureEvent, CaptureLink, LinkFormat};
 use crate::dscp::{self, Dscp};
 
 /// Connect timeout (SPEC §4.A.5 client step 1, §4.A.6).
@@ -161,7 +190,8 @@ pub struct SessionConfig {
     pub bind_ip: Ipv4Addr,
     /// Server control endpoint (`network.server_addr`).
     pub server: SocketAddrV4,
-    /// The hello to send on every attempt (same `client_uuid` each time).
+    /// The first hello (same `client_uuid` on every attempt). Its format
+    /// fields follow the capture: a capture re-init rebuilds them.
     pub hello: ClientHello,
     /// `client.reconnect_backoff_ms`.
     pub reconnect_backoff_ms: u32,
@@ -172,20 +202,65 @@ pub struct SessionConfig {
     pub sender_safety_park: Duration,
 }
 
+/// The session thread's view of the capture: the current link (absent
+/// while the capture is away or lent to a sender), the hello built from
+/// the latest capture, and the capture generation (incremented by every
+/// [`CaptureEvent::Ready`]).
+struct CaptureSide {
+    events: Receiver<CaptureEvent>,
+    link: Option<CaptureLink>,
+    hello: ClientHello,
+    generation: u64,
+}
+
+impl CaptureSide {
+    /// Applies one event while no sender runs.
+    fn apply(&mut self, ev: CaptureEvent) {
+        match ev {
+            CaptureEvent::Lost => {
+                // The consumer of a stopped capture's ring is dropped here,
+                // on the session thread.
+                self.link = None;
+            }
+            CaptureEvent::Ready(link) => {
+                self.hello.sample_rate = link.format.sample_rate;
+                self.hello.channels = link.format.channels;
+                self.hello.capture_block_frames = link.format.period_frames;
+                self.generation = self.generation.wrapping_add(1);
+                self.link = Some(link);
+            }
+        }
+    }
+
+    /// Applies every queued event (no sender runs).
+    fn drain(&mut self) {
+        while let Ok(ev) = self.events.try_recv() {
+            self.apply(ev);
+        }
+    }
+}
+
 /// Body of the session thread: attempts, sessions and backoff until `stop`
-/// is set. The thread is unparked by whoever sets `stop`.
+/// is set. The thread is unparked by whoever sets `stop`. `link` is the
+/// running capture; `events` brings capture faults and re-inits from the
+/// capture thread ([`super::supervisor`]).
 pub fn run_session_thread(
     cfg: &SessionConfig,
-    ring: CaptureConsumer,
-    mut wake: WakeRegistrar,
+    link: CaptureLink,
+    events: Receiver<CaptureEvent>,
     stats: &Arc<ClientStats>,
     stop: &AtomicBool,
 ) {
     let mut backoff = Backoff::new(cfg.reconnect_backoff_ms);
-    let mut ring = Some(ring);
+    let mut side = CaptureSide {
+        events,
+        link: Some(link),
+        hello: cfg.hello.clone(),
+        generation: 0,
+    };
     while !stop.load(Ordering::Acquire) {
         stats.connect_attempts.fetch_add(1, Ordering::Relaxed);
-        let end = attempt(cfg, &mut ring, &mut wake, stats, stop);
+        let end = attempt(cfg, &mut side, stats, stop);
         if end == AttemptEnd::Fatal {
             error!("client session thread stopped after a fatal error");
             stats.session_fatal.store(true, Ordering::Release);
@@ -217,11 +292,12 @@ fn wait_or_stop(delay: Duration, stop: &AtomicBool) {
 
 fn attempt(
     cfg: &SessionConfig,
-    ring: &mut Option<CaptureConsumer>,
-    wake: &mut WakeRegistrar,
+    side: &mut CaptureSide,
     stats: &Arc<ClientStats>,
     stop: &AtomicBool,
 ) -> AttemptEnd {
+    // A re-init during the backoff changes this hello (epoch 0).
+    side.drain();
     let (mut conn, dscp_tcp) = match Conn::connect(cfg.bind_ip, cfg.server, cfg.dscp_ef) {
         Ok(c) => c,
         Err(e) => {
@@ -229,31 +305,53 @@ fn attempt(
             return AttemptEnd::Failed;
         }
     };
-    if let Err(e) = conn.send(&ControlMessage::ClientHello(cfg.hello.clone())) {
+    side.drain();
+    let hello_generation = side.generation;
+    if let Err(e) = conn.send(&ControlMessage::ClientHello(side.hello.clone())) {
         warn!(error = %e, "sending client_hello failed");
         return AttemptEnd::Failed;
     }
-    let (conn, welcome) = match await_welcome(conn, stop) {
+    let (conn, welcome) = match await_welcome(conn, side, stop) {
         Ok(cw) => cw,
         Err(end) => return end,
     };
     stats.sessions.fetch_add(1, Ordering::Relaxed);
-    let end = run_session(conn, &welcome, dscp_tcp, cfg, ring, wake, stats, stop);
+    let end = run_session(
+        conn,
+        &welcome,
+        dscp_tcp,
+        hello_generation,
+        cfg,
+        side,
+        stats,
+        stop,
+    );
+    let s = stats.snapshot();
     info!(
         session_id = welcome.session_id,
-        datagrams_sent = stats.datagrams_sent.load(Ordering::Relaxed),
-        send_errors = stats.send_errors.load(Ordering::Relaxed),
-        dropped_frames = stats.dropped_frames.load(Ordering::Relaxed),
+        datagrams_sent = s.datagrams_sent,
+        send_errors = s.send_errors,
+        dropped_frames = s.dropped_frames,
+        capture_faults = s.capture_faults,
+        capture_reopens = s.capture_reopens,
+        capture_open_failures = s.capture_open_failures,
+        format_updates = s.format_updates,
         "session ended"
     );
     end
 }
 
-fn await_welcome(mut conn: Conn, stop: &AtomicBool) -> Result<(Conn, ServerWelcome), AttemptEnd> {
+fn await_welcome(
+    mut conn: Conn,
+    side: &mut CaptureSide,
+    stop: &AtomicBool,
+) -> Result<(Conn, ServerWelcome), AttemptEnd> {
     let deadline = Instant::now() + WELCOME_TIMEOUT;
     loop {
         // Before the welcome the client sends nothing, not even a goodbye:
         // a parked admission (§4.A.5) treats any frame as protocol_error.
+        // A capture re-init meanwhile is announced after the welcome.
+        side.drain();
         if stop.load(Ordering::Acquire) {
             conn.close_now();
             return Err(AttemptEnd::Stopped);
@@ -332,37 +430,206 @@ fn await_welcome(mut conn: Conn, stop: &AtomicBool) -> Result<(Conn, ServerWelco
 /// Latch of the sender-priority warning: once per process.
 static SENDER_PRIORITY_WARNED: AtomicBool = AtomicBool::new(false);
 
+/// A sender running on the capture link it borrowed.
+struct Running {
+    sender: SenderThread,
+    wake: WakeRegistrar,
+    format: LinkFormat,
+}
+
+/// The stream state of one session: the current epoch, the `seq` the
+/// next sender starts at, and the capture generation the server knows
+/// (from the hello or the last `format_update`).
+struct Stream {
+    client_id: u16,
+    session_id: u32,
+    /// The session's audio socket; each sender gets a clone of it.
+    socket: UdpSocket,
+    dest: SocketAddr,
+    epoch: u8,
+    next_seq: u32,
+    announced: u64,
+    running: Option<Running>,
+}
+
+impl Stream {
+    /// Finishes the running sender in `mode` and returns its link to
+    /// `side` (unless the capture was lost: then its ring is dropped).
+    fn finish(&mut self, mode: SenderMode, side: &mut CaptureSide) {
+        if let Some(r) = self.running.take() {
+            let (ring, next_seq) = r.sender.finish(mode);
+            self.next_seq = next_seq;
+            if mode != SenderMode::CaptureLost {
+                side.link = Some(CaptureLink {
+                    ring,
+                    wake: r.wake,
+                    format: r.format,
+                });
+            }
+        }
+    }
+
+    /// Ends the session after a failed [`step`](Self::step): the sender
+    /// stops without `END_OF_STREAM`; a fatal error says `goodbye
+    /// shutdown`, a failed `format_update` send (a broken connection)
+    /// closes like a failed ping.
+    fn fail(
+        &mut self,
+        end: AttemptEnd,
+        conn: Conn,
+        sid: Option<u32>,
+        side: &mut CaptureSide,
+    ) -> AttemptEnd {
+        self.finish(SenderMode::Abort, side);
+        if end == AttemptEnd::Fatal {
+            conn.close_with(GoodbyeReason::Shutdown, sid, None);
+        }
+        end
+    }
+
+    /// Applies queued capture events: a lost capture ends the running
+    /// sender's timeline (§4.B.4 case 3). Then, with a capture and no
+    /// sender, announces a new capture with `format_update` (§4.B.5) and
+    /// starts a sender at the current epoch.
+    fn step(
+        &mut self,
+        conn: &mut Conn,
+        cfg: &SessionConfig,
+        side: &mut CaptureSide,
+        stats: &Arc<ClientStats>,
+    ) -> Result<(), AttemptEnd> {
+        while let Ok(ev) = side.events.try_recv() {
+            // A Ready without a Lost first cannot happen; end the old
+            // timeline anyway.
+            self.finish(SenderMode::CaptureLost, side);
+            side.apply(ev);
+        }
+        if self.running.is_some() || side.link.is_none() {
+            return Ok(());
+        }
+        if side.generation != self.announced {
+            let Some(format) = side.link.as_ref().map(|l| l.format) else {
+                return Ok(());
+            };
+            let epoch = self.epoch.wrapping_add(1);
+            let update = FormatUpdate {
+                session_id: self.session_id,
+                stream_epoch: epoch,
+                sample_rate: format.sample_rate,
+                channels: format.channels,
+            };
+            if let Err(e) = conn.send(&ControlMessage::FormatUpdate(update)) {
+                warn!(error = %e, "sending format_update failed");
+                return Err(AttemptEnd::SessionEnded);
+            }
+            stats.format_updates.fetch_add(1, Ordering::Relaxed);
+            info!(
+                session_id = self.session_id,
+                stream_epoch = epoch,
+                fs_in = format.sample_rate,
+                channels = format.channels,
+                first_seq = self.next_seq,
+                "format_update sent"
+            );
+            self.epoch = epoch;
+            self.announced = side.generation;
+        }
+        self.start_sender(cfg, side, stats)
+    }
+
+    fn start_sender(
+        &mut self,
+        cfg: &SessionConfig,
+        side: &mut CaptureSide,
+        stats: &Arc<ClientStats>,
+    ) -> Result<(), AttemptEnd> {
+        let Some(link) = side.link.take() else {
+            return Ok(());
+        };
+        let f = link.format;
+        let packetizer =
+            match Packetizer::new(f.sample_rate, f.channels, side.hello.packet_duration_ms) {
+                Ok(p) => p,
+                Err(e) => {
+                    // Checked when the capture was opened; unreachable.
+                    error!(error = %e, "stream format cannot be packetized");
+                    return Err(AttemptEnd::Fatal);
+                }
+            };
+        let params = StreamParams {
+            client_id: self.client_id,
+            session_id: self.session_id,
+            sample_rate: f.sample_rate,
+            channels: f.channels,
+            packetizer,
+            stream_epoch: self.epoch,
+            first_seq: self.next_seq,
+        };
+        let socket = match self.socket.try_clone() {
+            Ok(s) => s,
+            Err(e) => {
+                error!(error = %e, "cannot clone the audio socket");
+                side.link = Some(link);
+                return Err(AttemptEnd::SessionEnded);
+            }
+        };
+        let sink = UdpSink {
+            socket,
+            dest: self.dest,
+        };
+        let CaptureLink { ring, wake, format } = link;
+        let sender = match spawn_sender(
+            params,
+            ring,
+            Box::new(sink),
+            Arc::clone(stats),
+            cfg.sender_safety_park,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                error!(error = %e, "cannot spawn the sender thread");
+                return Err(AttemptEnd::Fatal);
+            }
+        };
+        let priority = sender.priority();
+        stats
+            .sender_priority
+            .store(priority.map_or(0, Priority::to_bits), Ordering::Relaxed);
+        match priority {
+            Some(Priority::Elevated | Priority::Unsupported) => {}
+            _ if !dscp::first_time(&SENDER_PRIORITY_WARNED) => {}
+            Some(Priority::Failed(e)) => {
+                warn!(error = %e, "sender thread priority not elevated; continuing (logged once)");
+            }
+            None => {
+                warn!("the sender thread did not report its priority; continuing (logged once)");
+            }
+        }
+        let mut wake = wake;
+        if !wake.register(sender.thread().clone()) {
+            warn!("capture wake mailbox full; the sender relies on its safety timeout");
+        }
+        self.running = Some(Running {
+            sender,
+            wake,
+            format,
+        });
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_session(
     mut conn: Conn,
     w: &ServerWelcome,
     dscp_tcp: Dscp,
+    hello_generation: u64,
     cfg: &SessionConfig,
-    ring: &mut Option<CaptureConsumer>,
-    wake: &mut WakeRegistrar,
+    side: &mut CaptureSide,
     stats: &Arc<ClientStats>,
     stop: &AtomicBool,
 ) -> AttemptEnd {
     let sid = Some(w.session_id);
-    let params = match Packetizer::new(
-        cfg.hello.sample_rate,
-        cfg.hello.channels,
-        cfg.hello.packet_duration_ms,
-    ) {
-        Ok(packetizer) => StreamParams {
-            client_id: w.client_id,
-            session_id: w.session_id,
-            sample_rate: cfg.hello.sample_rate,
-            channels: cfg.hello.channels,
-            packetizer,
-        },
-        Err(e) => {
-            // Checked by `Client::start`; unreachable in practice.
-            error!(error = %e, "stream format cannot be packetized");
-            conn.close_with(GoodbyeReason::Shutdown, sid, None);
-            return AttemptEnd::Fatal;
-        }
-    };
     let (socket, dscp_udp) = match open_udp(cfg.bind_ip, cfg.dscp_ef) {
         Ok(s) => s,
         Err(e) => {
@@ -371,54 +638,35 @@ fn run_session(
             return AttemptEnd::SessionEnded;
         }
     };
-    let sink = UdpSink {
+    let mut stream = Stream {
+        client_id: w.client_id,
+        session_id: w.session_id,
         socket,
         dest: SocketAddr::V4(SocketAddrV4::new(*cfg.server.ip(), w.udp_port)),
+        epoch: 0,
+        next_seq: 0,
+        announced: hello_generation,
+        running: None,
     };
-    let Some(r) = ring.take() else {
-        error!("capture ring missing");
-        conn.close_with(GoodbyeReason::Shutdown, sid, None);
-        return AttemptEnd::Fatal;
-    };
-    let sender = match spawn_sender(
-        params,
-        r,
-        Box::new(sink),
-        Arc::clone(stats),
-        cfg.sender_safety_park,
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            error!(error = %e, "cannot spawn the sender thread");
-            conn.close_with(GoodbyeReason::Shutdown, sid, None);
-            return AttemptEnd::Fatal;
-        }
-    };
-    let priority = sender.priority();
-    stats
-        .sender_priority
-        .store(priority.map_or(0, Priority::to_bits), Ordering::Relaxed);
+    // A capture re-init between the hello and the welcome is announced
+    // here, before the first datagram.
+    if let Err(end) = stream.step(&mut conn, cfg, side, stats) {
+        return stream.fail(end, conn, sid, side);
+    }
+    let priority = stream.running.as_ref().map(|r| r.sender.priority());
     info!(
         client_id = w.client_id,
         session_id = w.session_id,
         udp_port = w.udp_port,
         server_sample_rate = w.server_sample_rate,
         heartbeat_interval_ms = w.heartbeat_interval_ms,
-        sender_priority = %priority.map_or("failed", Priority::label),
+        sender_priority = %match priority {
+            Some(p) => p.map_or("failed", Priority::label),
+            None => "none (no capture)",
+        },
         dscp_ef = %dscp_tcp.and(dscp_udp).label(),
         "session started"
     );
-    match priority {
-        Some(Priority::Elevated | Priority::Unsupported) => {}
-        _ if !dscp::first_time(&SENDER_PRIORITY_WARNED) => {}
-        Some(Priority::Failed(e)) => {
-            warn!(error = %e, "sender thread priority not elevated; continuing (logged once)");
-        }
-        None => warn!("the sender thread did not report its priority; continuing (logged once)"),
-    }
-    if !wake.register(sender.thread().clone()) {
-        warn!("capture wake mailbox full; the sender relies on its safety timeout");
-    }
 
     let interval = Duration::from_millis(u64::from(w.heartbeat_interval_ms));
     let loss = interval * HEARTBEAT_LOSS_INTERVALS;
@@ -429,9 +677,12 @@ fn run_session(
     let mut last_rtt_us: Option<u64> = None;
     loop {
         if stop.load(Ordering::Acquire) {
-            *ring = Some(sender.finish(SenderMode::FinishEos));
+            stream.finish(SenderMode::FinishEos, side);
             conn.close_with(GoodbyeReason::Shutdown, sid, None);
             return AttemptEnd::Stopped;
+        }
+        if let Err(end) = stream.step(&mut conn, cfg, side, stats) {
+            return stream.fail(end, conn, sid, side);
         }
         let now = Instant::now();
         if now.duration_since(last_pong) >= loss {
@@ -439,7 +690,7 @@ fn run_session(
                 session_id = w.session_id,
                 "no pong for 3 heartbeat intervals; disconnecting"
             );
-            *ring = Some(sender.finish(SenderMode::Abort));
+            stream.finish(SenderMode::Abort, side);
             conn.close_with(GoodbyeReason::Timeout, sid, Some("no pong"));
             return AttemptEnd::SessionEnded;
         }
@@ -451,7 +702,7 @@ fn run_session(
             };
             if let Err(e) = conn.send(&ControlMessage::Ping(ping)) {
                 warn!(error = %e, "sending ping failed");
-                *ring = Some(sender.finish(SenderMode::Abort));
+                stream.finish(SenderMode::Abort, side);
                 return AttemptEnd::SessionEnded;
             }
             ping_seq = ping_seq.wrapping_add(1);
@@ -469,7 +720,7 @@ fn run_session(
             }
             Recv::Msg(ControlMessage::Goodbye(g)) => {
                 log_server_goodbye(&g);
-                *ring = Some(sender.finish(SenderMode::Abort));
+                stream.finish(SenderMode::Abort, side);
                 conn.close_now();
                 return if g.reason == GoodbyeReason::VersionMismatch {
                     AttemptEnd::VersionMismatch
@@ -479,7 +730,7 @@ fn run_session(
             }
             Recv::Msg(other) => {
                 warn!(message = ?other, "unexpected message in session");
-                *ring = Some(sender.finish(SenderMode::Abort));
+                stream.finish(SenderMode::Abort, side);
                 conn.close_with(
                     GoodbyeReason::ProtocolError,
                     sid,
@@ -489,7 +740,7 @@ fn run_session(
             }
             Recv::Protocol(e) => {
                 warn!(error = %e, "control protocol violation by the server");
-                *ring = Some(sender.finish(SenderMode::Abort));
+                stream.finish(SenderMode::Abort, side);
                 // No message is awaited in a session, so a bad version is
                 // a protocol_error too (SPEC §4.A.2), as on the server.
                 conn.close_with(GoodbyeReason::ProtocolError, sid, None);
@@ -497,12 +748,12 @@ fn run_session(
             }
             Recv::Eof => {
                 warn!("server closed the control connection");
-                *ring = Some(sender.finish(SenderMode::Abort));
+                stream.finish(SenderMode::Abort, side);
                 return AttemptEnd::SessionEnded;
             }
             Recv::Io(e) => {
                 warn!(error = %e, "control read failed");
-                *ring = Some(sender.finish(SenderMode::Abort));
+                stream.finish(SenderMode::Abort, side);
                 return AttemptEnd::SessionEnded;
             }
         }

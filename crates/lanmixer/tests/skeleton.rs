@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -1072,7 +1072,189 @@ fn client_reconnects_after_a_server_restart_on_the_same_port() {
     assert!(windows >= 100, "{windows} windows of 10 ms with the tone");
 }
 
-// ----------------------------------------------------------- 5. the binaries
+// ------------------------------------------------ 5. capture rate change
+
+/// A wall-clock mock capture that faults once `faults` exceeds its index,
+/// like a WASAPI loopback whose device was invalidated by a rate change.
+struct FaultingMock {
+    inner: MockCapture,
+    index: usize,
+    faults: Arc<AtomicUsize>,
+}
+
+impl lanmixer_audio::DeviceInfo for FaultingMock {
+    fn name(&self) -> &str {
+        "faulting mock"
+    }
+    fn id(&self) -> &str {
+        "faulting mock"
+    }
+    fn is_default(&self) -> bool {
+        false
+    }
+}
+
+impl lanmixer_audio::AudioCapture for FaultingMock {
+    fn format(&self) -> lanmixer_audio::StreamFormat {
+        self.inner.format()
+    }
+    fn period_frames(&self) -> u32 {
+        self.inner.period_frames()
+    }
+    fn start(
+        &mut self,
+        callback: lanmixer_audio::CaptureCallback,
+    ) -> Result<(), lanmixer_audio::AudioError> {
+        self.inner.start(callback)
+    }
+    fn stop(&mut self) -> Result<(), lanmixer_audio::AudioError> {
+        self.inner.stop()
+    }
+    fn is_faulted(&self) -> bool {
+        self.faults.load(Ordering::Relaxed) > self.index
+    }
+}
+
+/// Story fc1f21: a supervised client streams 3 s at 48 kHz, its capture
+/// faults and re-opens at 44.1 kHz, and it streams 5 s more in the same
+/// session; the server adopts the new rate without a click.
+#[test]
+fn client_rate_change_keeps_the_session() {
+    let _watchdog = watchdog("client_rate_change_keeps_the_session", LIMIT);
+    let wav = scratch_in("skeleton", "rate_change").join("out.wav");
+    let h = Server::start(&server_config(&wav, 1, (0, 0))).expect("server starts");
+    let faults = Arc::new(AtomicUsize::new(0));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let opener: client::supervisor::CaptureOpener = {
+        let (faults, opened) = (Arc::clone(&faults), Arc::clone(&opened));
+        Arc::new(move || {
+            let index = opened.fetch_add(1, Ordering::Relaxed);
+            let params = if index == 0 {
+                mock(48_000, 2, TONE_A, 480)
+            } else {
+                mock(44_100, 2, TONE_A, 441)
+            };
+            let inner = MockCapture::new(&params, &Pacing::WallClock)?;
+            Ok(Box::new(FaultingMock {
+                inner,
+                index,
+                faults: Arc::clone(&faults),
+            }) as Box<dyn lanmixer_audio::AudioCapture>)
+        })
+    };
+    let params = ClientParams {
+        bind_ip: Ipv4Addr::LOCALHOST,
+        server: h.control_addr(),
+        name: "rate".to_owned(),
+        packet_duration_ms: 1,
+        reconnect_backoff_ms: 200,
+        dscp_ef: true,
+        client_uuid: None,
+    };
+    let c = Client::start_supervised(params, opener).expect("client starts");
+    let mut samples = Samples::of(&h);
+    let first = samples
+        .streaming(0, ACTIVE_WITHIN)
+        .expect("Streaming at 48 kHz");
+    let generation = first.generation;
+    let since = Instant::now();
+    samples.until(Duration::from_secs(5), |_| {
+        (since.elapsed() >= Duration::from_secs(3)).then_some(())
+    });
+    let before = samples
+        .log
+        .iter()
+        .rev()
+        .find_map(|s| s.slot(0)?.ingest)
+        .expect("an ingest part before the change");
+
+    let t_change = Instant::now();
+    faults.fetch_add(1, Ordering::Relaxed);
+    wait_for(Duration::from_secs(2), || {
+        (c.stats().format_updates == 1).then_some(())
+    })
+    .expect("format_update sent within 2 s");
+    // The first Streaming sample taken well after the format_update: the
+    // stream re-primed at the new rate (the 1 Hz samples can miss the
+    // short Idle and Priming in between).
+    let announced_ns = monotonic_ns() + 300_000_000;
+    let limit = Duration::from_secs(5).saturating_sub(t_change.elapsed());
+    let back = samples
+        .until(limit, |s| {
+            let t = s.slot(0)?;
+            assert_eq!(
+                (t.slot_state, t.generation),
+                (SlotState::Active, generation),
+                "the slot keeps its session: {}",
+                s.summary_line()
+            );
+            (is_streaming(t) && s.at_ns > announced_ns).then_some(())
+        })
+        .map(|()| t_change.elapsed());
+    let back = back.expect("Streaming at 44.1 kHz within 5 s of the change");
+    eprintln!("Streaming at 44.1 kHz {back:?} after the change");
+    let streaming_again = samples.log.len();
+    samples.until(Duration::from_secs(6), |_| {
+        (t_change.elapsed() >= Duration::from_secs(5)).then_some(())
+    });
+    for s in &samples.log[streaming_again..] {
+        let t = s.slot(0).expect("slot 0");
+        assert_eq!(
+            (t.slot_state, t.generation),
+            (SlotState::Active, generation)
+        );
+        if t.render.is_some() {
+            assert!(is_streaming(t), "stays Streaming: {}", s.summary_line());
+        }
+    }
+    for s in &samples.log {
+        if let Some(r) = s.slot(0).and_then(|t| t.render) {
+            assert_eq!(r.render_faults, 0, "{}", s.summary_line());
+        }
+    }
+    let after = samples
+        .log
+        .iter()
+        .rev()
+        .find_map(|s| s.slot(0)?.ingest)
+        .expect("an ingest part after the change");
+    let wrong_epoch = after.wrong_epoch - before.wrong_epoch;
+    let st = c.stats();
+    eprintln!("wrong_epoch +{wrong_epoch}; client {st:?}");
+    assert!(wrong_epoch <= 50, "wrong_epoch rose by {wrong_epoch}");
+    assert_eq!((st.sessions, st.format_updates), (1, 1), "{st:?}");
+    assert_eq!((st.capture_faults, st.capture_reopens), (1, 1), "{st:?}");
+
+    drop(samples);
+    c.stop().expect("client stops");
+    stop_server(h);
+    let x = read_wav(&wav);
+    let fs = f64::from(FS);
+    // In the last 2 s before the stop (the WAV ends a few ms after it):
+    // 2^16 frames (1.37 s, the analysis length) ending 0.5 s before it.
+    let end = x.left.len().saturating_sub((fs * 0.5) as usize);
+    let tail = |ch: &[f32]| to_f64(&ch[end - (1 << 16)..end]);
+    for (name, ch) in [("left", &x.left), ("right", &x.right)] {
+        let t = tail(ch);
+        let f = tone_frequency_hz(&t, fs, TONE_A, 20.0);
+        let level = tone_level_db(&t, fs, f);
+        eprintln!("{name}: last 2 s {f:.3} Hz at {level:.2} dBFS");
+        assert!((f - TONE_A).abs() <= 1.0, "{name}: {f} Hz");
+        assert!((level + 20.0).abs() <= 1.0, "{name}: {level} dBFS");
+        // Click-free (TH-14 at the output): no step larger than 1.5 x the
+        // tone's own largest step.
+        let bound = 1.5 * AMP * std::f64::consts::TAU * TONE_A / fs;
+        let (at, step) = ch
+            .windows(2)
+            .enumerate()
+            .map(|(i, w)| (i, f64::from((w[1] - w[0]).abs())))
+            .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+        eprintln!("{name}: largest step {step:.5} at frame {at} (bound {bound:.5})");
+        assert!(step <= bound, "{name}: step {step} at frame {at}");
+    }
+}
+
+// ----------------------------------------------------------- 6. the binaries
 
 /// The children, shared with the watchdog.
 #[derive(Clone, Default)]
