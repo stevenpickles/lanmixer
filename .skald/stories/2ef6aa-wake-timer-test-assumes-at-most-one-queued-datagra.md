@@ -1,12 +1,12 @@
 ---
 title: "Wake-timer test assumes at most one queued datagram; small 495628 nits"
-status: "review"
+status: "in_progress"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T14:08:56Z"
-updated_at: "2026-12-07T15:14:26Z"
+updated_at: "2026-12-07T15:22:07Z"
 ---
 ## Requirements
 
@@ -75,3 +75,11 @@ UNMET: item 1 (200 consecutive runs on idle A) is waiting for an idle machine A;
 
 ## [sonnet-worker] 2026-12-07 15:14 UTC · handoff
 Acceptance 1: on idle A (no other workers or builds), a shell loop of 200 runs of 'cargo test --locked -p lanmixer --lib the_wake_timer_runs_until_the_network_thread_exits' passed 200 of 200, 0 failures.
+
+## [fable] 2026-12-07 15:21 UTC · review
+Gate 2 round 1 (Fable, fresh reviewer), PR #134 at afba815: CHANGES REQUIRED (test-only).
+
+1. BLOCKING: `record.wakes_sent >= 10` (`net.rs` ~838) can still fail. `Waker::wake` does `send_to` then `fetch_add`; the fake network thread exits on the 9th datagram, `stop_threads` sees `is_finished()` within about 1 ms, joins and reads `waker.wakes_sent()` (~430) before the timer is joined (~438). If the timer is descheduled between `send_to` and `fetch_add` (likely right where the send readies the receiver), the record holds 9. Reasoned from the code, not reproduced. Fix: after `stop_threads` returns assert `waker.wakes_sent() >= 10` (exact: both threads joined); relax the record assertion to `>= 9` with a comment that the last send's count may land after the record is read; rewrite the comments at ~821-824 and ~835-837. `record.joined` still catches a timer that stops early.
+2. NON-BLOCKING: `test_label_names_the_call_site` only checks `server_runtime.rs:` and calls `test_label()` directly; removing `#[track_caller]` from `stop_server`, `check_shutdown` or `shutdown_verdict` would pass. Fix: compare against `line!()` and add a case through a `#[track_caller]` helper (for example `shutdown_verdict` in the allowance range).
+
+Fine: the `runtime.rs` change is only the warn line's field and text on the shutdown thread; both `net.rs` hunks are in `mod tests`; the `#[track_caller]` chain is all direct calls; the origin/dev merge keeps PR #131's edits intact; scope matches R1-R3. fmt and clippy clean; the wake-timer test, `test_label_names_the_call_site` and the IDLE line check pass locally.
