@@ -1,11 +1,12 @@
 ---
 title: "Skeleton: client_rate_change_keeps_the_session pitch check fails during a legitimate rate-loop slew"
-status: "ready"
-rank: 580
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-07T01:45:37Z"
-updated_at: "2026-12-07T02:25:02Z"
+updated_at: "2026-12-07T02:25:48Z"
 ---
 ## Requirements
 
