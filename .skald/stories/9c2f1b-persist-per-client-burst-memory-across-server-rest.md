@@ -1,12 +1,12 @@
 ---
 title: "Persist per-client burst memory across server restarts"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T15:13:09Z"
-updated_at: "2026-12-07T00:12:22Z"
+updated_at: "2026-12-07T00:33:48Z"
 ---
 ## Background
 
@@ -95,39 +95,39 @@ Time expiry of entries, a CLI command to clear the file, persisting anything els
 
 Unit tests, `crates/lanmixer/src/server/burst_memory.rs` (and the store module, if separate):
 
-- [ ] `state_round_trips_and_keeps_recency_order`: a table of several names encodes and decodes to the same names and values; after the round trip a 65th name on a full table replaces the same entry it would have replaced before.
-- [ ] `state_decode_rejects_the_whole_file`: a table of cases, each returning an error and no entries: invalid TOML, empty input, missing `version`, `version = 2`, an unknown top-level key, an unknown entry key, 65 entries, names `""`, 33 characters, `../x`, `a b` and a non-ASCII name, a duplicate name, `burst_ns` of 50_000_001, -1, 1.5 and `"1"`.
-- [ ] `state_decode_never_panics_on_mutated_input`: at least 10 000 deterministic mutations (fixed-seed PRNG: byte flips, truncations, insertions) of a valid full file; each call returns `Ok` or `Err`, and every `Ok` holds at most 64 unique names that pass the client-name rule with values <= 50 ms.
-- [ ] `a_full_table_fits_the_size_limit`: 64 entries with 32-character names and 50 ms encode to no more than `BURST_STATE_MAX_BYTES`.
-- [ ] `load_of_a_missing_file_is_empty_and_not_a_warning`: outcome `Missing`.
-- [ ] `load_ignores_an_oversized_file`: a syntactically valid file of `BURST_STATE_MAX_BYTES + 1` bytes and a 1 MiB file both give `Ignored`, empty table.
-- [ ] `load_ignores_a_directory_and_non_utf8`: a directory at the file path and a file of invalid UTF-8 both give `Ignored`.
-- [ ] `save_replaces_atomically_and_leaves_no_temp_file`: save over an existing file; the result decodes to the new table and `burst-memory.toml.tmp` does not exist; a missing directory is created.
-- [ ] `a_failed_save_is_reported_and_not_fatal`: a state directory whose parent is a regular file gives an error value, no panic; a later save to a good directory works.
-- [ ] `saves_are_rate_limited_and_only_when_changed`: with the time injected, no save for an unchanged table, one save for a changed one, none again before 10 s, and the shutdown save ignores the period; no file is created for an empty table when none existed.
+- [x] `state_round_trips_and_keeps_recency_order`: a table of several names encodes and decodes to the same names and values; after the round trip a 65th name on a full table replaces the same entry it would have replaced before.
+- [x] `state_decode_rejects_the_whole_file`: a table of cases, each returning an error and no entries: invalid TOML, empty input, missing `version`, `version = 2`, an unknown top-level key, an unknown entry key, 65 entries, names `""`, 33 characters, `../x`, `a b` and a non-ASCII name, a duplicate name, `burst_ns` of 50_000_001, -1, 1.5 and `"1"`.
+- [x] `state_decode_never_panics_on_mutated_input`: at least 10 000 deterministic mutations (fixed-seed PRNG: byte flips, truncations, insertions) of a valid full file; each call returns `Ok` or `Err`, and every `Ok` holds at most 64 unique names that pass the client-name rule with values <= 50 ms.
+- [x] `a_full_table_fits_the_size_limit`: 64 entries with 32-character names and 50 ms encode to no more than `BURST_STATE_MAX_BYTES`.
+- [x] `load_of_a_missing_file_is_empty_and_not_a_warning`: outcome `Missing`.
+- [x] `load_ignores_an_oversized_file`: a syntactically valid file of `BURST_STATE_MAX_BYTES + 1` bytes and a 1 MiB file both give `Ignored`, empty table.
+- [x] `load_ignores_a_directory_and_non_utf8`: a directory at the file path and a file of invalid UTF-8 both give `Ignored`.
+- [x] `save_replaces_atomically_and_leaves_no_temp_file`: save over an existing file; the result decodes to the new table and `burst-memory.toml.tmp` does not exist; a missing directory is created.
+- [x] `a_failed_save_is_reported_and_not_fatal`: a state directory whose parent is a regular file gives an error value, no panic; a later save to a good directory works.
+- [x] `saves_are_rate_limited_and_only_when_changed`: with the time injected, no save for an unchanged table, one save for a changed one, none again before 10 s, and the shutdown save ignores the period; no file is created for an empty table when none existed.
 - [ ] `#[cfg(unix)] the_state_file_is_0600_and_a_created_directory_0700` (runs on the ubuntu CI job).
 
 Config tests, `crates/lanmixer/src/config.rs`:
 
-- [ ] `state_dir_key`: absent means default; `"none"`, `"default"` and a path parse; `""` and a 1025-character value are errors naming `server.state_dir`; the key under `role = "client"` is an error naming it.
-- [ ] `default_state_dir_per_os`: Windows uses `LOCALAPPDATA`; macOS `~/Library/Application Support/lanmixer`; Linux uses an absolute `XDG_STATE_HOME`, ignores a relative one, falls back to `~/.local/state/lanmixer`; missing variables give no directory.
-- [ ] `tests/config_examples.rs` still passes with the §3.4 example carrying the commented `state_dir` line.
+- [x] `state_dir_key`: absent means default; `"none"`, `"default"` and a path parse; `""` and a 1025-character value are errors naming `server.state_dir`; the key under `role = "client"` is an error naming it.
+- [x] `default_state_dir_per_os`: Windows uses `LOCALAPPDATA`; macOS `~/Library/Application Support/lanmixer`; Linux uses an absolute `XDG_STATE_HOME`, ignores a relative one, falls back to `~/.local/state/lanmixer`; missing variables give no directory.
+- [x] `tests/config_examples.rs` still passes with the §3.4 example carrying the commented `state_dir` line.
 
 Session and runtime tests:
 
-- [ ] `session_tests.rs` `a_loaded_burst_memory_seeds_admission`: a manager built with a table holding `win-c` = 23.5 ms stores seed 23_500_000 with the hint for a `win-c` hello and 0 for another name.
-- [ ] `tests/server_runtime.rs` `burst_memory_survives_a_server_restart`: server 1 (WAV backend, `state_dir` = a fresh temp directory) runs a session that raises `burst_ms` to >= 30 ms (as `burst_memory_seeds_the_next_session_with_the_same_name` does) and is shut down; the file exists and decodes; server 2 with the same directory gives a session of the same name a first Streaming `burst_ms` at least as large, and a session with another name a smaller one.
-- [ ] `tests/server_runtime.rs` `a_corrupt_state_file_is_ignored_and_replaced`: with garbage (and, as a second case, a 1 MiB file) at the path the server starts, a session of a name gets no seed, and after shutdown the file decodes.
-- [ ] `tests/server_runtime.rs` `no_state_file_without_an_explicit_state_dir`: `Server::start` with `"none"` and with `"default"` ends a session, shuts down, and has loaded no entries; with `"none"` no `burst-memory.toml` exists in the test's directory. Every existing test config is `"none"` or a temp directory.
-- [ ] The existing shutdown-bound tests (`shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` and the `server_runtime` shutdown tests) pass unchanged with a state directory configured in at least one of them.
+- [x] `session_tests.rs` `a_loaded_burst_memory_seeds_admission`: a manager built with a table holding `win-c` = 23.5 ms stores seed 23_500_000 with the hint for a `win-c` hello and 0 for another name.
+- [x] `tests/server_runtime.rs` `burst_memory_survives_a_server_restart`: server 1 (WAV backend, `state_dir` = a fresh temp directory) runs a session that raises `burst_ms` to >= 30 ms (as `burst_memory_seeds_the_next_session_with_the_same_name` does) and is shut down; the file exists and decodes; server 2 with the same directory gives a session of the same name a first Streaming `burst_ms` at least as large, and a session with another name a smaller one.
+- [x] `tests/server_runtime.rs` `a_corrupt_state_file_is_ignored_and_replaced`: with garbage (and, as a second case, a 1 MiB file) at the path the server starts, a session of a name gets no seed, and after shutdown the file decodes.
+- [x] `tests/server_runtime.rs` `no_state_file_without_an_explicit_state_dir`: `Server::start` with `"none"` and with `"default"` ends a session, shuts down, and has loaded no entries; with `"none"` no `burst-memory.toml` exists in the test's directory. Every existing test config is `"none"` or a temp directory.
+- [x] The existing shutdown-bound tests (`shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` and the `server_runtime` shutdown tests) pass unchanged with a state directory configured in at least one of them.
 
 Review items:
 
-- [ ] `grep` shows file I/O for the state file only in the load path (before the control thread starts) and in `summary` / `stop_sequence` on the control thread; no change under the network or render thread code.
-- [ ] No `unwrap`/`expect` on the load path outside tests; no path is built from a client name.
-- [ ] SPEC §1.3, §2, §3.1, §3.3, §3.4, §5.6.5 and the Appendix B.1 burst-memory row are updated as in R6, and nothing in §4, §5.6.4 or §6.2 is touched.
+- [x] `grep` shows file I/O for the state file only in the load path (before the control thread starts) and in `summary` / `stop_sequence` on the control thread; no change under the network or render thread code.
+- [x] No `unwrap`/`expect` on the load path outside tests; no path is built from a client name.
+- [x] SPEC §1.3, §2, §3.1, §3.3, §3.4, §5.6.5 and the Appendix B.1 burst-memory row are updated as in R6, and nothing in §4, §5.6.4 or §6.2 is touched.
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on machine A; CI is green on Windows and Ubuntu.
-- [ ] Smoke on machine A, run by an agent, no audio hardware (WAV backend server and a `capture_mode = "mock"` client on 127.0.0.1, `state_dir` left at its default): after at least 15 s `%LOCALAPPDATA%\lanmixer\burst-memory.toml` exists and holds the client's name; the server process is then killed (no clean stop) and started again, and its startup log reports one entry loaded from that path. The command lines and the log lines go into a story note. This creates that file in the user's profile on A; the agent deletes it afterwards if it did not exist before.
+- [x] Smoke on machine A, run by an agent, no audio hardware (WAV backend server and a `capture_mode = "mock"` client on 127.0.0.1, `state_dir` left at its default): after at least 15 s `%LOCALAPPDATA%\lanmixer\burst-memory.toml` exists and holds the client's name; the server process is then killed (no clean stop) and started again, and its startup log reports one entry loaded from that path. The command lines and the log lines go into a story note. This creates that file in the user's profile on A; the agent deletes it afterwards if it did not exist before.
 
 ## Changelog
 
@@ -157,3 +157,91 @@ D8. SPEC edits are limited to §1.3, §2, §3.1, §3.3, §3.4, §5.6.5 and the b
 D9. Hardware: none needed. The last acceptance item is an agent-run smoke on machine A with the WAV backend and a mock client; it creates `%LOCALAPPDATA%\lanmixer\burst-memory.toml` in the user's profile (deleted afterwards if it did not exist before).
 
 D10. Tag `model:opus` kept: the work is well specified but touches untrusted-input parsing and the control thread's stop sequence.
+
+## [opus-worker] 2026-12-07 00:33 UTC · handoff
+Acceptance 24 smoke on machine A (agent-run, no audio hardware), 2026-12-07 00:29 UTC, binary target\debug\lanmixer.exe of b305fc2 copied into the smoke directory.
+
+Orchestrator change applied: the human's real profile was not touched. `server.state_dir` was left at its default, but the server process alone ran with `LOCALAPPDATA` set to a fresh directory `<scratchpad>\smoke-9c2f1b\localappdata`, so the CLI's default resolution (`%LOCALAPPDATA%\lanmixer\burst-memory.toml`) was exercised there. The real `%LOCALAPPDATA%\lanmixer` (C:\Users\Steven\AppData\Local\lanmixer) did not exist before the smoke and does not exist after it.
+
+Configs (in the smoke directory):
+* server.toml: role server, bind_ip 127.0.0.1, control_port 56211, audio_port 56210, mdns_enabled false, dscp_ef false, output_backend "wav", [server.wav] path = '<smoke>\out.wav'; no state_dir key.
+* client.toml: role client, server_addr 127.0.0.1:56211, dscp_ef false, name "smoke-9c2f1b", capture_mode "mock".
+
+Commands (PowerShell):
+```
+$env:LOCALAPPDATA = "$S\localappdata"     # this shell only, for the server
+Start-Process "$S\lanmixer.exe" -ArgumentList '--config',"$S\server.toml" -RedirectStandardError "$S\server1.log" ...
+Remove-Item Env:LOCALAPPDATA
+Start-Process "$S\lanmixer.exe" -ArgumentList '--config',"$S\client.toml" -RedirectStandardError "$S\client.log" ...
+# 20 s later (> 15 s):
+Get-Content "$S\localappdata\lanmixer\burst-memory.toml"
+Stop-Process -Id <server 1> -Force        # killed, no clean stop
+$env:LOCALAPPDATA = "$S\localappdata"
+Start-Process "$S\lanmixer.exe" -ArgumentList '--config',"$S\server.toml" -RedirectStandardError "$S\server2.log" ...
+# then server 2 and the client were killed
+```
+
+Server 1 log:
+```
+2026-12-07T00:29:25.379807Z  INFO lanmixer::server::burst_state: no burst memory state file; starting empty path=C:\Users\Steven\AppData\Local\Temp\claude\9101e44ae487e235\59252222-3920-4241-ab8c-01b44b5ad8f5\scratchpad\smoke-9c2f1b\localappdata\lanmixer\burst-memory.toml
+2026-12-07T00:29:25.380850Z  INFO lanmixer::server::runtime: server listening control=127.0.0.1:56211 audio=127.0.0.1:56210 fs_out=48000 net_priority=ok dscp_ef=off
+2026-12-07T00:29:26.861948Z  INFO lanmixer::server::session: session admitted conn=0 client_id=0 generation=1 client=smoke-9c2f1b
+2026-12-07T00:29:27.385482Z  INFO lanmixer::telemetry: ... clients=1 | client=0 gen=1 slot=active state=streaming ... burst_ms=10.41 ...
+```
+
+The file at 00:29:52 (26 s after the server started), and again just after the kill at 00:29:58:
+```
+version = 1
+
+[[entry]]
+name = "smoke-9c2f1b"
+burst_ns = 11457900
+```
+(At 00:29:52 it held burst_ns = 11306200; a later 10 s save wrote 11457900.)
+
+Server 2 log (after the kill, same environment):
+```
+2026-12-07T00:29:58.333343Z  INFO lanmixer::server::burst_state: burst memory loaded path=C:\Users\Steven\AppData\Local\Temp\claude\9101e44ae487e235\59252222-3920-4241-ab8c-01b44b5ad8f5\scratchpad\smoke-9c2f1b\localappdata\lanmixer\burst-memory.toml entries=1
+2026-12-07T00:29:58.335534Z  INFO lanmixer::server::runtime: server listening control=127.0.0.1:56211 audio=127.0.0.1:56210 fs_out=48000 net_priority=ok dscp_ef=off
+2026-12-07T00:29:58.732479Z  INFO lanmixer::server::session: session admitted conn=0 client_id=0 generation=1 client=smoke-9c2f1b
+2026-12-07T00:29:59.338610Z  INFO lanmixer::telemetry: ... state=streaming fill_ms=27.36 target_ms=27.44 ... burst_ms=11.46 ...
+```
+The reconnected client's first reading shows burst_ms 11.46, the restored seed.
+
+## [opus-worker] 2026-12-07 00:33 UTC · handoff
+Handoff (Opus worker). Branch feature/9c2f1b/burst-state-file; origin/dev (a7b1abe, PR #100) merged in cleanly. PR #102 had not merged at hand-off, so the B.1 conflict it may cause has not come up yet.
+
+Files changed:
+* `crates/lanmixer/src/config.rs`: `server.state_dir` (`StateDir::{Default, None, Path}`, 1-1024 chars, default `"default"`), `STATE_FILE_NAME`, `StateDir::explicit_file`, `LookupEnv.localappdata` / `.xdg_state_home`, pure `default_state_dir(&LookupEnv)`. `execute` passes `env` to `run_cli`.
+* `crates/lanmixer/src/server/burst_memory.rs`: pure `encode_state` / `decode_state` (serde with `deny_unknown_fields`, `toml::to_string`, whole-file rejection, `is_valid_client_name` from lanmixer-protocol reused, recency order kept).
+* `crates/lanmixer/src/server/burst_state.rs` (new): `load` (regular-file check before and after open, `Read::take(16 KiB + 1)`, typed `LoadOutcome::{Disabled, Missing, Loaded(n), Ignored(reason)}`), `save` (tmp + rename, no fsync, `DirBuilder` 0700 and file 0600 on Unix), pure `SaveSchedule` (time injected), `Saver` (warns once while failing).
+* `server/runtime.rs`: load in `bind_impl` before the control thread starts. New `Server::bind_with_state_file`. `bind` / `bind_with_stop` / `start` use only an explicit directory (rustdoc says so). `ServerHandle::burst_load()`. `run_cli(config, env, err)` resolves `"default"` and warns once if it cannot.
+* `server/runtime/control.rs`: `Saver` owned by `Control`, called at the end of `summary` and at the end of `stop_sequence` (after `shutdown()` and the release wait). The tick does no file I/O.
+* `server/session.rs`: `SessionManager::with_burst_memory`. Module docs updated.
+* SPEC §1.3, §2 (tree), §3.1 ("State directory"), §3.3 row, §3.4 example (and `config/server.example.toml`), §5.6.5 (intro, Lifetime, new State file bullet, Real-time rules, Trust), and the Appendix B.1 burst-memory row only.
+* Tests: `tests/server_runtime.rs`, `tests/config_cli.rs`, `tests/skeleton.rs`, `tests/render_host.rs`, `session_tests.rs`, and the runtime.rs unit test.
+
+Tests added (acceptance numbers):
+* 1-4: `state_round_trips_and_keeps_recency_order`, `state_decode_rejects_the_whole_file` (20 cases), `state_decode_never_panics_on_mutated_input` (10 000 mutations with a fixed seed: 1027 decoded, 8973 rejected, all invariants held), `a_full_table_fits_the_size_limit` (4684 bytes <= 16384).
+* 5-11: in `burst_state.rs`. Item 11 is left unticked: it is `#[cfg(unix)]` and runs only on the ubuntu CI job, so it was not run on A.
+* 12-13: `state_dir_key`, `default_state_dir_per_os`.
+* 15: `a_loaded_burst_memory_seeds_admission` (a new `harness_loaded` helper).
+* 16-18: `burst_memory_survives_a_server_restart` (server 1 raised held-c to 38.0 ms; file `held-c = 38000000`; server 2 Loaded(1), first Streaming 38.0 ms; other-d 2.79 ms), `a_corrupt_state_file_is_ignored_and_replaced` (garbage case and 1 MiB valid-TOML case, each Ignored; held-a first reading 2.8-2.9 ms against a listed 50 ms; the file decodes after shutdown), `no_state_file_without_an_explicit_state_dir`. Every in-process test config is `StateDir::None` or a temp directory. The existing burst test was refactored into the helpers `raise_burst`, `first_reading` and `others_are_not_seeded`, with the same assertions.
+* 19: `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` now has a state directory. The restart and corrupt-file tests stop through `stop()` (1 s bound) with a directory configured.
+
+Incident, fixed in b305fc2: my first full `cargo test --workspace` run wrote the real `%LOCALAPPDATA%\lanmixer\burst-memory.toml` (client "smoke", 58 bytes, created 2026-12-06 19:24:05 local). It came from the binary test `skeleton.rs binaries_reach_a_streaming_summary`, whose server config left `state_dir` at `"default"` on the CLI path; `config_cli.rs server_runs_until_ctrl_c` would also have read that directory. The directory did not exist before that run (its creation time is the file's), so I deleted it. The fix: the config_cli tests now run the binary with every per-user directory moved under the test directory (`LOCALAPPDATA`, `XDG_STATE_HOME`, `HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`). `server_runs_until_ctrl_c` asserts that the CLI's default state file resolves there, which also tests the CLI resolution end to end. The skeleton server config sets `state_dir = "none"` and its spawn also redirects `LOCALAPPDATA` and `XDG_STATE_HOME`. After the fix, a full workspace run leaves the real directory absent.
+
+Results on A (Windows): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` all pass after the merge of origin/dev (41 test binaries, all ok: lanmixer lib 158 passed / 1 ignored, server_runtime 18, config_cli 18, skeleton 5 + 3 ignored); the real %LOCALAPPDATA%\lanmixer is still absent after that run. CI (item 23, Windows and Ubuntu) has not run yet: the orchestrator pushes.
+
+Item 20 (grep): the state file is read only in `burst_state::load` (called from `bind_impl` before the control thread spawns) and written only through `Saver::tick` (`Control::summary` and `Control::stop_sequence`). `runtime/net.rs` and `render_host.rs` are unchanged.
+
+Item 21: no `unwrap`/`expect`/panicking index in the non-test parts of `burst_state.rs` and `burst_memory.rs`. The path is `<state_dir>/burst-memory.toml`, a constant name.
+
+Item 24: see the smoke note. Run with `LOCALAPPDATA` redirected for the server process only, per the orchestrator's change. The real `%LOCALAPPDATA%\lanmixer` was absent before and after the smoke.
+
+Choices the reviewer may question:
+* The rate limit counts from the last save attempt (success or failure). The first change after startup is saved at the next summary.
+* After an ignored file, a server whose table stays empty does not overwrite the bad file. It is replaced at the first save of a non-empty table (R4: nothing is created for an empty table).
+* `burst_ns` and `version` are read as `i64` and range-checked, so `-1` and `50_000_001` are value errors, and `1.5` and `"1"` are type errors.
+
+Unticked: item 11 (Unix-only test, written but not run on A; check the ubuntu CI job) and item 23 (CI on Windows and Ubuntu, after the push). Everything else is ticked.
