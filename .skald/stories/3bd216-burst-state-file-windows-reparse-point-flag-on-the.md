@@ -1,12 +1,12 @@
 ---
 title: "Burst state file: Windows reparse-point flag on the tmp open; keep short toml diagnostics"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "security", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-07T01:29:22Z"
-updated_at: "2026-12-07T01:48:44Z"
+updated_at: "2026-12-07T01:57:30Z"
 ---
 ## Requirements
 
@@ -101,14 +101,14 @@ thread and at startup only).
 
 ## Acceptance
 
-- [ ] `open_tmp` passes `FILE_FLAG_OPEN_REPARSE_POINT` (0x0020_0000) under `cfg(windows)` through `OpenOptionsExt::custom_flags`; no `unsafe`, no new dependency; the Unix code is unchanged
-- [ ] `server::burst_state::tests::open_tmp_does_not_follow_a_file_symlink` (Windows only): `open_tmp` on a dangling file symlink fails with `AlreadyExists` and leaves the target absent; the control with a plain `create_new` open asserts the measured Windows behaviour
-- [ ] Skip handling: on OS error 1314 the test panics when `GITHUB_ACTIONS` is set and otherwise prints a line starting `SKIPPED open_tmp_does_not_follow_a_file_symlink`; on A the worker runs it with `--nocapture` and records the output (expected: the SKIPPED line) in the handoff note
-- [ ] `ci.yml` job `check` has a `windows-latest`-only step that runs exactly this test and fails unless the log shows `test result: ok. 1 passed; 0 failed; 0 ignored` and no `SKIPPED` line
+- [x] `open_tmp` passes `FILE_FLAG_OPEN_REPARSE_POINT` (0x0020_0000) under `cfg(windows)` through `OpenOptionsExt::custom_flags`; no `unsafe`, no new dependency; the Unix code is unchanged
+- [x] `server::burst_state::tests::open_tmp_does_not_follow_a_file_symlink` (Windows only): `open_tmp` on a dangling file symlink fails with `AlreadyExists` and leaves the target absent; the control with a plain `create_new` open asserts the measured Windows behaviour
+- [x] Skip handling: on OS error 1314 the test panics when `GITHUB_ACTIONS` is set and otherwise prints a line starting `SKIPPED open_tmp_does_not_follow_a_file_symlink`; on A the worker runs it with `--nocapture` and records the output (expected: the SKIPPED line) in the handoff note
+- [x] `ci.yml` job `check` has a `windows-latest`-only step that runs exactly this test and fails unless the log shows `test result: ok. 1 passed; 0 failed; 0 ignored` and no `SKIPPED` line
 - [ ] (Orchestrator, at the PR) the `check (windows-latest)` log of the PR's CI run shows that step passed and what the control found; the run URL is recorded in a note. If the control's assertion had to be changed after the first CI run, the comment and SPEC text match the final result
-- [ ] The `burst_state.rs` module comment, the `open_tmp` doc comment and SPEC §5.6.5 *Save* state the Windows behaviour as verified
-- [ ] New test `a_short_unknown_field_diagnostic_keeps_its_tail` in `burst_memory.rs`: for `version = 1\nfoo = 1\n` and for an unknown key inside an `[[entry]]`, the `decode_state` error contains the message's whole "expected ..." tail and no `...`; a 9000-character unknown key is still cut, to 96 characters plus `...`
-- [ ] `the_ignored_reason_is_bounded_and_escaped` passes unchanged (200-byte cap, printable ASCII, no 100-character run of source text); SPEC §5.6.5 *Load* names both limits
+- [x] The `burst_state.rs` module comment, the `open_tmp` doc comment and SPEC §5.6.5 *Save* state the Windows behaviour as verified
+- [x] New test `a_short_unknown_field_diagnostic_keeps_its_tail` in `burst_memory.rs`: for `version = 1\nfoo = 1\n` and for an unknown key inside an `[[entry]]`, the `decode_state` error contains the message's whole "expected ..." tail and no `...`; a 9000-character unknown key is still cut, to 96 characters plus `...`
+- [x] `the_ignored_reason_is_bounded_and_escaped` passes unchanged (200-byte cap, printable ASCII, no 100-character run of source text); SPEC §5.6.5 *Load* names both limits
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on Windows and Ubuntu
 
 ## [fable] 2026-12-07 01:47 UTC · decision
@@ -122,3 +122,13 @@ Decisions:
 4. **Junctions** (same comment bullet): checked on A that a junction to a missing target at the name is neither deletable by `DeleteFile` nor followed by a `CREATE_NEW` open (access denied, target not created). The existing text stands; no test added.
 5. **Diagnostics**: a separate 96-character limit for the TOML message, 48 kept for names. Cutting "only the quoted file text" would need parsing of serde's message; 96 keeps the no-100-character-run property by construction and keeps every short "unknown field ..., expected ..." message whole.
 6. No human step and no machine other than A and CI. Enabling Developer Mode on A would let the test run locally, but it changes a system setting and is not needed.
+
+## [sonnet-worker] 2026-12-07 01:57 UTC · handoff
+Handoff (sonnet-worker).
+Files: crates/lanmixer/src/server/burst_state.rs (FILE_FLAG_OPEN_REPARSE_POINT const + custom_flags in open_tmp under cfg(windows), new test open_tmp_does_not_follow_a_file_symlink, module and open_tmp comments), crates/lanmixer/src/server/burst_memory.rs (STATE_ERROR_MESSAGE_CHARS = 96, excerpt takes a limit, names keep 48, new test a_short_unknown_field_diagnostic_keeps_its_tail), docs/SPEC.md 5.6.5 Load and Save, .github/workflows/ci.yml (windows-only step after Test).
+Item 3 output on A (cargo test --locked -p lanmixer --lib -- --exact server::burst_state::tests::open_tmp_does_not_follow_a_file_symlink --nocapture):
+  SKIPPED open_tmp_does_not_follow_a_file_symlink: no symlink privilege (OS error 1314)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 176 filtered out
+Results on A: fmt --check ok, clippy -D warnings ok, cargo test --workspace all ok (lanmixer lib 176 passed, 1 ignored), cargo doc -D warnings ok.
+Unverified here: the symlink assertions and the control (expected: plain create_new follows a dangling link and creates the target) never ran locally; comments and SPEC say the control's result is read from the check (windows-latest) CI log. If the control fails on CI, change the control assertion and the module comment, SPEC 5.6.5 Save and the open_tmp doc to say CREATE_NEW alone was enough (item 5).
+Unticked: 5 and 9 (CI part is the orchestrator's). Release-mode tests not needed. Linux build not run here (new code is cfg(windows) or portable).

@@ -41,9 +41,19 @@
 //!   read-only file that cannot be removed, or a link put back in
 //!   between), the save fails with `AlreadyExists` like any other failed
 //!   save: one warning, a retry every 10 s, never fatal. Nothing removes a
-//!   directory and nothing retries in a loop. Windows needs no extra code:
-//!   `remove_file` deletes a file symbolic link itself, not its target, and
-//!   `CREATE_NEW` fails on any existing name, reparse points included.
+//!   directory and nothing retries in a loop. On Windows `remove_file`
+//!   deletes a file symbolic link itself, not its target, and the open
+//!   carries `FILE_FLAG_OPEN_REPARSE_POINT`, so a link put back between the
+//!   removal and the open is opened as itself and the exclusive create
+//!   fails instead of creating the link's target. The Windows-only test
+//!   `open_tmp_does_not_follow_a_file_symlink` plants a dangling file
+//!   symbolic link and asserts that `open_tmp` fails with `AlreadyExists`
+//!   and creates no target, and (control) that a plain `create_new` open
+//!   of another dangling link does create its target. Creating a file
+//!   symbolic link needs a privilege: the test prints a `SKIPPED` line
+//!   without it, panics without it when `GITHUB_ACTIONS` is set, and the
+//!   `check (windows-latest)` CI step requires that it ran; the claim about
+//!   the plain open holds only as far as that CI log shows.
 //! * On Unix, directories created here get mode 0700 and the temporary
 //!   file is created 0600 (the mode of the open; the umask may only
 //!   remove bits), which the rename keeps. On Windows the file inherits the
@@ -237,12 +247,26 @@ fn create_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).create(dir)
 }
 
+/// `FILE_FLAG_OPEN_REPARSE_POINT` (`winbase.h`): open a symbolic link or
+/// junction itself instead of following it.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
 /// Creates the temporary file exclusively: fails with `AlreadyExists` on
 /// any existing name, a link included, and never opens a link's target.
-/// On Unix the new file gets mode 0600 from the open.
+/// On Unix the new file gets mode 0600 from the open. On Windows the open
+/// carries `FILE_FLAG_OPEN_REPARSE_POINT`, so a link at the name is opened
+/// as itself and the exclusive create fails (test
+/// `open_tmp_does_not_follow_a_file_symlink`; whether the plain `CREATE_NEW`
+/// follows a dangling link is that test's control).
 fn open_tmp(tmp: &Path) -> std::io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -650,6 +674,63 @@ mod tests {
             assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
             assert_eq!(std::fs::read(&target).unwrap(), b"target");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows only; needs the symbolic-link privilege (OS error 1314
+    /// without it): skipped with a `SKIPPED` line locally, a panic on CI,
+    /// where the `check (windows-latest)` step also rejects a `SKIPPED` line.
+    #[cfg(windows)]
+    #[test]
+    fn open_tmp_does_not_follow_a_file_symlink() {
+        const NAME: &str = "open_tmp_does_not_follow_a_file_symlink";
+        const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+        let d = scratch("tmp-symlink");
+        let link = |target: &Path, at: &Path| match std::os::windows::fs::symlink_file(target, at) {
+            Ok(()) => true,
+            Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
+                assert!(
+                    std::env::var_os("GITHUB_ACTIONS").is_none(),
+                    "the symlink privilege is missing on CI; this test must run here"
+                );
+                eprintln!("SKIPPED {NAME}: no symlink privilege (OS error 1314)");
+                false
+            }
+            Err(e) => panic!("symlink_file: {e}"),
+        };
+
+        // The open under test: the link is kept and its target not created.
+        let tmp = d.join(BURST_STATE_TMP_NAME);
+        let target = d.join("target");
+        if !link(&target, &tmp) {
+            let _ = std::fs::remove_dir_all(&d);
+            return;
+        }
+        let e = open_tmp(&tmp).expect_err("a dangling file symlink");
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}");
+        assert!(!target.exists(), "open_tmp created the link's target");
+        assert!(
+            std::fs::symlink_metadata(&tmp)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link is gone"
+        );
+
+        // Control: without the flag, `CREATE_NEW` is expected to follow a
+        // dangling link and create its target, which is what the flag
+        // prevents.
+        let control_link = d.join("control-link");
+        let control_target = d.join("control-target");
+        assert!(link(&control_target, &control_link));
+        let plain = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&control_link);
+        eprintln!("control: plain create_new on a dangling link: {plain:?}");
+        assert!(plain.is_ok(), "the plain open did not follow: {plain:?}");
+        assert!(control_target.exists(), "the plain open created no target");
+        drop(plain);
         let _ = std::fs::remove_dir_all(&d);
     }
 

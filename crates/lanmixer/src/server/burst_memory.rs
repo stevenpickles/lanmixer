@@ -187,12 +187,18 @@ pub fn encode_state(memory: &BurstMemory) -> Result<String, StateError> {
 /// Characters of file text a [`StateError`] quotes at most.
 const STATE_ERROR_EXCERPT_CHARS: usize = 48;
 
-/// At most [`STATE_ERROR_EXCERPT_CHARS`] characters of `text`, with `...`
-/// when it was cut: an error quotes a key or name from the file, never a
-/// long run of it.
-fn excerpt(text: &str) -> String {
+/// Characters of the TOML parser's message a [`StateError`] keeps at most.
+/// Longer than [`STATE_ERROR_EXCERPT_CHARS`] so that a short message such
+/// as "unknown field `foo`, expected `version` or `entry`" (49 characters)
+/// keeps its tail (3bd216); still far below a 100-character run of the
+/// file's text.
+const STATE_ERROR_MESSAGE_CHARS: usize = 96;
+
+/// At most `limit` characters of `text`, with `...` when it was cut: an
+/// error quotes a key or name from the file, never a long run of it.
+fn excerpt(text: &str, limit: usize) -> String {
     let mut chars = text.chars();
-    let mut out: String = chars.by_ref().take(STATE_ERROR_EXCERPT_CHARS).collect();
+    let mut out: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() {
         out.push_str("...");
     }
@@ -213,9 +219,13 @@ pub fn decode_state(text: &str) -> Result<BurstMemory, StateError> {
     // `message()`, not `Display`: the latter quotes the offending source
     // line, which is untrusted text and may be long. The message itself may
     // still quote a key or value (serde's "unknown field"), so it is cut
-    // too (2d474c).
-    let file: StateFile = toml::from_str(text)
-        .map_err(|e| StateError(format!("invalid state file: {}", excerpt(e.message()))))?;
+    // too (2d474c), at its own, longer limit.
+    let file: StateFile = toml::from_str(text).map_err(|e| {
+        StateError(format!(
+            "invalid state file: {}",
+            excerpt(e.message(), STATE_ERROR_MESSAGE_CHARS)
+        ))
+    })?;
     if file.version != BURST_STATE_VERSION {
         return Err(StateError(format!(
             "version {} is not {BURST_STATE_VERSION}",
@@ -233,7 +243,7 @@ pub fn decode_state(text: &str) -> Result<BurstMemory, StateError> {
         if !is_valid_client_name(&e.name) {
             return Err(StateError(format!(
                 "entry {i}: name {:?} is not a valid client name",
-                excerpt(&e.name)
+                excerpt(&e.name, STATE_ERROR_EXCERPT_CHARS)
             )));
         }
         let burst_ns = match u32::try_from(e.burst_ns) {
@@ -248,7 +258,7 @@ pub fn decode_state(text: &str) -> Result<BurstMemory, StateError> {
         if memory.lookup(&e.name).is_some() {
             return Err(StateError(format!(
                 "entry {i}: name {:?} appears twice",
-                excerpt(&e.name)
+                excerpt(&e.name, STATE_ERROR_EXCERPT_CHARS)
             )));
         }
         if !memory.update(&e.name, burst_ns, |_| true) {
@@ -546,5 +556,41 @@ mod tests {
         eprintln!("full table: {} bytes", text.len());
         assert!(text.len() as u64 <= crate::server::burst_state::BURST_STATE_MAX_BYTES);
         assert_eq!(decode_state(&text).unwrap().len(), BURST_MEMORY_ENTRIES);
+    }
+
+    #[test]
+    fn a_short_unknown_field_diagnostic_keeps_its_tail() {
+        let top = decode_state(
+            "version = 1
+foo = 1
+",
+        )
+        .expect_err("unknown key");
+        let entry = decode_state(
+            "version = 1
+[[entry]]
+name = \"a\"
+burst_ns = 1
+foo = 2
+",
+        )
+        .expect_err("unknown entry key");
+        for (what, e) in [("top level", top), ("entry", entry)] {
+            let text = e.to_string();
+            assert!(text.contains("`foo`"), "{what}: {text}");
+            assert!(text.contains("expected"), "{what}: {text}");
+            assert!(!text.contains("..."), "{what}: cut: {text}");
+        }
+        let key = "k".repeat(9000);
+        let text = decode_state(&format!(
+            "version = 1
+{key} = 1
+"
+        ))
+        .expect_err("long unknown key")
+        .to_string();
+        let message = text.strip_prefix("invalid state file: ").expect("prefix");
+        assert!(message.ends_with("..."), "{text}");
+        assert_eq!(message.chars().count(), STATE_ERROR_MESSAGE_CHARS + 3);
     }
 }

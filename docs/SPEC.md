@@ -2857,7 +2857,7 @@ a server restart.
     it is never a startup error or a nonzero exit code. The reason is at
     most 200 bytes (`BURST_STATE_REASON_MAX`), escaped to printable
     ASCII, and does not include the file's source line (a key or name it
-    quotes is cut to 48 characters). The ignored file is left in place;
+    quotes is cut to 48 characters, and the TOML parser's message to 96). The ignored file is left in place;
     the next successful save replaces it. A save happens only once the
     table is not empty, and it fails (with the save warning) while the
     path cannot be replaced, for example while it is a directory. A load
@@ -2872,8 +2872,16 @@ a server restart.
     over the file (the rename replaces a link at the file's path itself,
     never writing through it). Whatever is at the temporary name is
     removed first and the name is then created exclusively (`create_new`:
-    `O_CREAT | O_EXCL` on Unix, `CREATE_NEW` on Windows), so a symbolic or
-    hard link there is never written through or chmod-ed; if the name
+    `O_CREAT | O_EXCL` on Unix; `CREATE_NEW` with
+    `FILE_FLAG_OPEN_REPARSE_POINT` on Windows, so a link put back at the
+    name is opened as itself and the create fails), so a symbolic or
+    hard link there is never written through or chmod-ed. The Windows-only
+    test `open_tmp_does_not_follow_a_file_symlink` asserts this with a
+    dangling file symbolic link, and with a control that a plain
+    `create_new` open follows such a link and creates its target; it needs
+    the symbolic-link privilege, and the `check (windows-latest)` CI step
+    fails unless it ran and passed, so what the control found is read from
+    that CI log. If the name
     cannot be created (a directory, a Windows junction or read-only file
     that cannot be removed, or a link put back in between) the save fails
     as any other. There is no `fsync` (the file is advisory, and a torn
