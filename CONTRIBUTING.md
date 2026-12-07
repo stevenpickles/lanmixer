@@ -160,8 +160,17 @@ pushes to `dev` and `main`:
   and passed). In the recover test one 2 s stall of the WAV driver must not
   cost the gate: the stalled attempt opens it within 60 s of the stall
   (story a00397). In the retry test the first attempt is stalled every 10 s
-  on purpose and must be retried (story 8e80f2). Run them on an otherwise
-  idle machine. A `RETRY` line or a `skeleton retry` warning outside the
+  on purpose and must be retried (story 8e80f2): one `RETRY` line is
+  expected there. A second `RETRY` line in the retry test means that a host
+  stall cost its unstalled attempt, which then gets one more unstalled
+  attempt (story ad72f1); a miss of that third attempt fails. An attempt
+  whose setpoint ramp can no longer end before the gate deadline ends as a
+  miss at once (a `gate: slot N target ... the attempt ends as a miss`
+  line), except the retry test's stalled attempt, which always runs on to
+  its last stall, and except within 5 s after the end of an injected stall,
+  while the WAV driver may still be blocked; each miss records how often
+  each gate reason broke a run of clean pairs and each target change. Run them on an otherwise idle
+  machine. A `RETRY` line or a `skeleton retry` warning outside the
   retry test means that a host stall cost the first attempt of a
   two-client test; it names the stall (the 2 ms monitor, or the WAV driver
   thread's sleep or file write) and when it happened. The recover test
