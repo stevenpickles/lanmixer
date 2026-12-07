@@ -1,12 +1,12 @@
 ---
 title: "Shutdown device stop (WAV sink stop) takes 1.1 s at times: split driver join from finalize"
-status: "review"
-rank: 10
+status: "done"
+rank: 240
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T13:55:28Z"
-updated_at: "2026-12-07T18:38:18Z"
+updated_at: "2026-12-07T18:51:04Z"
 ---
 ## Requirements
 
@@ -173,3 +173,17 @@ Slow records (every device stop of 100 ms or more, verbatim from the batch):
 
 What I changed (commit 82638e9 plus this one): see the earlier progress note (files, real-time statements, retention 64, `sync_all` moved into `finalize_timed`, unchanged otherwise). Checks: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` on A; CI green on both OSes at 1af6960. Unmet: nothing in the acceptance; the 1 s event itself was not caught (allowed by R5).
 Other failure in the batch, not fixed: run 189 `raw_socket_session_writes_the_tone_to_the_wav` gap check (90 ms over its 80 ms limit, worst host stall 16.3 ms); listed for the owner of that check (afbe54 area).
+
+## [fable] 2026-12-07 18:50 UTC · review
+Gate 2 (Fable), PR #132 at b07ae2f: APPROVE, no blocking findings.
+
+Checked: the diff matches R1-R4 and the Gate 1 decision (no bound, wait or order changed; `sync_all` still called once, after a successful size patch, error priority unchanged). Driver thread gains three relaxed stores of values it already read in `Device::fire` and one `monotonic_ns()` store at the end of `wall_thread`; no new per-block clock read, lock, allocation or log; no `unsafe`. fmt, clippy, doc clean; `lanmixer-audio` lib 54 and `tests/mock.rs` 34 pass; `server_runtime` 30 pass, 19 `SHUTDOWN RECORD` lines with the variable set and 0 without. All 250 batch logs re-parsed independently: every count, median, p99 and max in the item-12 note reproduces (device stop median 9.996 vs 9.990, a median-index convention); 0 SLOW, 0 ALLOWANCE; "1 s event not caught" is correct. The batch ran at 1af6960; the later dev merge does not touch `lanmixer-audio`, so it stands.
+
+Non-blocking findings (filed as a triage story):
+1. `runtime.rs` ~1021: the detail is read by path whatever `host.device_lost()` did; a stop while the device is away can print an earlier stop's record (or the abandoned pending sink's) beside a microsecond device stop. Keep the detail only if `requested_ns` is at or after a clock read taken just before `device_lost()`; test a stop during the away window.
+2. `tests/mock.rs` `wav_sink_stop_record_names_a_long_callback`: the 300 ms hold counts from before `sink.stop()` reads `requested_ns`, so a 300 ms test-thread stall there fails the block asserts; and `flush + sync + close < join` is not a lower bound (the batch saw a 309 ms flush). Guard the block asserts on `released >= requested_ns` and drop or relax the finalize assert.
+3. No test that a finalize error still leaves the record (the code is right).
+4. The item-8 note's "29 passed" and bare-thread-name example are stale (30 tests; label is now `name (file:line)`).
+
+## [orchestrator] 2026-12-07 18:50 UTC · review
+CI at b07ae2f (run 47893967411): green on Ubuntu and Windows, all jobs; 0 `SHUTDOWN SLOW` and 0 `SHUTDOWN ALLOWANCE` lines in the log. Gate 2 findings filed as 2c1a06.
