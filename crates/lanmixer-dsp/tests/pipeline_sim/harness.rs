@@ -152,6 +152,13 @@ pub struct Th14 {
     /// Largest `|v| / (DC·level/F)` over those frames with `level ≥ 10`
     /// (as `render_continuity::th14_dc`): the margin to `1 + OVERSHOOT`.
     pub zero_ratio: f64,
+    /// Largest `|v − DC·level/F|` over rendered clean frames (not in a gap
+    /// or zeroed window) at a partial level (`0 < level < F`): the frame
+    /// alignment of `Mixer::last_levels` and the output (3adacd). A
+    /// one-frame shift gives about `DC/F`.
+    pub align_err: f64,
+    /// How many frames `align_err` covers.
+    pub align_frames: u64,
     /// Fade length `F` of the last block.
     pub fade_len: u32,
 }
@@ -589,6 +596,11 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
                     if level >= 10 {
                         pt.th14.zero_ratio = pt.th14.zero_ratio.max(v.abs() / g);
                     }
+                }
+                if rendered && !in_gap && !in_zero && level > 0 && f64::from(level) < fl {
+                    let e = (v - dc * f64::from(level) / fl).abs();
+                    pt.th14.align_err = pt.th14.align_err.max(e);
+                    pt.th14.align_frames += 1;
                 }
                 let st = in_gap || in_zero;
                 if st {
