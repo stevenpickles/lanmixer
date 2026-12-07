@@ -1,11 +1,12 @@
 ---
 title: "Tests: busy-host evidence rules (shutdown allowance, gap count, retry evidence per kind incl. WAV driver at 100 ms)"
-status: "ready"
-rank: 660
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-07T05:18:46Z"
-updated_at: "2026-12-07T05:32:00Z"
+updated_at: "2026-12-07T05:33:03Z"
 ---
 ## Requirements
 
