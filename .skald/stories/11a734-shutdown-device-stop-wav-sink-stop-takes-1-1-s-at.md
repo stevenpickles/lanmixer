@@ -5,7 +5,7 @@ rank: 700
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-07T13:55:28Z"
-updated_at: "2026-12-07T13:55:28Z"
+updated_at: "2026-12-07T14:08:55Z"
 ---
 ## Requirements
 
@@ -28,3 +28,6 @@ Proposal (Gate 1 decides):
 - [ ] Device stop split (driver join, finalize, `sync_all`) recorded and printed in the shutdown phase record; tests show it
 - [ ] The next loaded-A or CI occurrence names the step; the fix or a further story follows from it
 - [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace` pass; CI green
+
+## [orchestrator] 2026-12-07 14:08 UTC
+From 495628 Gate 2: the device stop's join waits on a driver thread that may be inside `device.fire` (render callback plus WAV write), so a long render callback is a candidate cause alongside the finalize; see afbe54 (615 ms callback on loaded A). The sink's existing `DriverDelays` (wake, callback, output) can be printed with the device stop to separate "driver in a long callback" from "driver not scheduled" from "finalize".

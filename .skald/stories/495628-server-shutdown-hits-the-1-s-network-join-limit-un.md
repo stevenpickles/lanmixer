@@ -1,12 +1,12 @@
 ---
 title: "Server shutdown takes over 1 s under all-core load with no stall seen: find the slow phase"
-status: "review"
-rank: 10
+status: "done"
+rank: 200
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["d2a788", "f181a5"]
 assignee: "agent"
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T14:00:11Z"
+updated_at: "2026-12-07T14:09:12Z"
 ---
 ## Requirements
 
@@ -180,7 +180,7 @@ of none in the 150 runs of batch 1 alone is under 1 %).
 - [x] Other failures in the loaded batches are listed with test, message and records (d2a788 named where it matches) and not fixed here
 - [x] `git diff origin/dev --stat` shows only `crates/lanmixer/src/server/runtime.rs`, `runtime/net.rs`, `crates/lanmixer/tests/`, `.skald/`, plus the files of a fix within the limits of C and `docs/SPEC.md` only under D; `JOIN_LIMIT`, `SHUTDOWN_WAIT`, `CLOSE_DEADLINE`, `WAKE_INTERVAL`, `SHUTDOWN_BOUND` and `SHUTDOWN_ALLOWANCE_CAP` are unchanged
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
-- [ ] After the PR's CI run (orchestrator): CI green; any `SHUTDOWN SLOW` line of the Windows and Ubuntu jobs is copied to a note with its phases
+- [x] After the PR's CI run (orchestrator): CI green; any `SHUTDOWN SLOW` line of the Windows and Ubuntu jobs is copied to a note with its phases
 
 ## [fable] 2026-12-07 07:08 UTC · decision
 Gate 1 (Fable, 2026-12-07): APPROVE with the body rewritten and the title changed. Checked against dev at ddaf13b (PR #115 merged), `runtime.rs`, `runtime/net.rs`, `runtime/control.rs`, `lanmixer-audio` `thread_priority.rs`, `tests/common/mod.rs`, `tests/server_runtime.rs`, SPEC §4.D and the real-time section, and the e00bda logs (before-loaded runs 10 and 29, after-loaded run 24).
@@ -288,3 +288,22 @@ Tests: no-wake unit test asserts the record (network stop >= JOIN_LIMIT, left be
 Results: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace` green on the merged tree (7d614aa). Instrument check, batches and classification are in the notes above. Batches 1 (150) and 2 (500) did not reproduce. A phase-print batch reproduced once (five shutdowns at 1.09 to 1.22 s, all in the **device stop**, the WAV sink's stop), which classifies it as one OS call inside the device stop, outside this story's file limits. Filed 11a734 (split driver join from finalize) and afbe54 (the tone test's after-tone ingest check under a 0.6 s render stall).
 
 Unmet / open: acceptance 9 does not apply (reproduced). Acceptance 14 is the orchestrator's: PR #128's CI `SHUTDOWN SLOW` lines, which should name the phase of the Ubuntu tone-test case. Note for the merge: origin/dev has moved since 7d614aa (CI, deny, SPEC, clock_sim changes); a merge before Gate 2 is needed, no conflict expected in these files.
+
+## [fable] 2026-12-07 14:08 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #128 head 964ca96: APPROVE, no blocking findings.
+
+Checked: diff scope (only runtime.rs, runtime/net.rs, crates/lanmixer/tests/, .skald/; no constant, bound or SPEC change); fmt, clippy, doc clean; `cargo test -p lanmixer --lib` 180 ok, server_runtime 28 ok, skeleton 13 ok; CI run 47836864615 all 10 checks green. Real-time safety: the network thread gains one `AtomicBool` store after `net::run` returns; `Waker::wake` gains one relaxed `fetch_add`; all `Instant` reads, the `OnceLock` set and the log line are on the host thread. Shutdown behaviour unchanged apart from the `JOIN_LIMIT` timer starting before `request_stop`. The run-15 log matches the phase records in the notes.
+
+Non-blocking findings:
+1. "One OS call" is not shown. The device stop is the driver-thread join plus the finalize; the join can wait on a driver thread inside the render callback (see afbe54's 615 ms callback). Corrected in the decision note below; 11a734 gets the pointer.
+2. The Ubuntu CI occurrences still have no phase record; the `sync_all` hypothesis is unmeasured.
+3. `the_wake_timer_runs_until_the_network_thread_exits` (`runtime/net.rs:827`) asserts `wakes_sent >= 8`, resting on "at most one datagram queued before the stop", which is not an invariant; a ~15 ms hold-back of the fake network thread could fail it. Filed as a follow-up story.
+4. The reproduction came from batch 3a, run with an uncommitted patch that prints every record (printing happens after each shutdown returns, so the failure is real); observed rate 1 in 250 loaded whole-binary runs versus 3 in 96 originally.
+5. Nits: `runtime.rs:1087` hardcodes "within 1 s" instead of `JOIN_LIMIT`; `render_shutdown` not asserted in the clean-stop test; `SHUTDOWN SLOW` takes the test name from the thread name.
+
+Acceptance 14: CI green, no `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` lines in the check or skeleton jobs on either OS.
+
+## [orchestrator] 2026-12-07 14:08 UTC · decision
+Correction to the classification (Gate 2 finding 1). The evidence supports: the slow phase is the device stop; the step within it is unknown (driver-thread join, including a driver thread held in or before a long render callback, versus the finalize's `sync_all`/close); no server-chosen wait in `runtime.rs` or `runtime/net.rs` ran out. It does not support "one OS call". The outcome is unchanged: the fix lies in `lanmixer-audio/src/mock/`, outside this story's files, and is tracked in 11a734.
+
+Batch note addendum (Gate 2 finding 4): the one reproduction came from batch 3a, run with an uncommitted patch that printed every phase record (after each shutdown returned, outside the timed phases). Observed rate on loaded A: 1 run in 250 whole-binary runs, against 3 in 96 originally.
