@@ -541,7 +541,13 @@ hardware:
   Neither changes the audio or the block timing of a run. The wait for the
   device lock before a block fires, and the driver's own bookkeeping
   between blocks, are not part of the record (a few microseconds on a
-  running stream; a host stall there is in no kind).
+  running stream; a host stall there is in no kind). Its stop also
+  records, for tests and the server's shutdown log, how long each step
+  took: the driver thread's join (with the time the driver ended and the
+  last block it fired), the device lock, and the finalize's flush,
+  `sync_all` and close (story `11a734`,
+  `lanmixer_audio::mock::wav_sink_stop_delays`). This changes no audio,
+  timing or wait.
 * In unit tests, the same mock types run on the virtual clock from
   `lanmixer-audio::mock` instead of the wall clock.
 

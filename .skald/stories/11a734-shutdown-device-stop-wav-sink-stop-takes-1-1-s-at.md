@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T13:55:28Z"
-updated_at: "2026-12-07T14:55:14Z"
+updated_at: "2026-12-07T15:10:49Z"
 ---
 ## Requirements
 
@@ -82,16 +82,16 @@ Also list the CI runs of the PR: any `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` lin
 ## Acceptance
 
 - [x] Gate 1 decision on the instrument and on what a fix may change (decision note, 2026-12-07)
-- [ ] `lanmixer-audio` `tests/mock.rs`, `wav_sink_stop_record_splits_join_and_finalize`: a wall-clock sink that ran blocks and stopped has a record from `WavSink::stop_delays` equal to `wav_sink_stop_delays(&path)`, still returned after the sink is dropped; `join > 0`, `driver_exit <= join`, and `join + lock + flush + sync + close` is at most the time the test measured around `stop`; `None` before the stop; `None` on the virtual clock; a second sink at the same path replaces the record
-- [ ] `tests/mock.rs`, `wav_sink_stop_record_names_a_long_callback`: the callback of one block blocks until a helper thread releases it at least 300 ms after the test called `stop`; the record's last block ended after `requested_ns` and at or after the release, its callback length covers the time from its start to the release, `driver_exit` and `join` end at or after the release, and `flush + sync + close < join`. Lower bounds only, each true on any host
-- [ ] `tests/mock.rs`, `wav_sink_stop_record_names_a_long_write`: with `inject_wav_sink_stall` of 300 ms on the last block, the record's `driver.output` is at least 300 ms, and if the last block ended after `requested_ns` then `requested_ns + driver_exit` is at or after that end and the block's write length is at least 300 ms
-- [ ] `mock/wav.rs` unit test: the finalize's three times are reported, and the file is byte-identical to the one the present finalize writes (existing finalize tests pass unchanged)
-- [ ] Bounded storage: a test opens and stops more wall-clock sinks at distinct paths than the stated retention and shows the oldest record is gone and the newest are present
-- [ ] `server_runtime.rs` `a_clean_shutdown_has_a_phase_record`: `device_stop_detail` is `Some`, its parts sum to at most `device_stop`, and the record's text names the driver join, the last block, the lock, the flush, the sync and the close; a `runtime.rs` unit test shows `Display` with `None` prints as today
-- [ ] `LANMIXER_TEST_SHUTDOWN_RECORDS`: a unit test of the line's text (built by a function, as `shutdown_verdict` is); a run of `server_runtime` with the variable set prints one `SHUTDOWN RECORD` line per shutdown and none without it (both outputs quoted in the handoff)
-- [ ] Real-time rule: the handoff lists every statement added on the driver thread (atomic stores, one clock read at thread end) and confirms no new clock read per block, lock, allocation or log there; `cargo test -p lanmixer-audio` passes, and the existing `DriverDelays` tests pass unchanged
-- [ ] No bound changed: `git diff origin/dev` shows `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP`, `SHUTDOWN_SLOW`, `JOIN_LIMIT`, `control::SHUTDOWN_WAIT`, `shutdown_limit` and `WavWriter`'s `sync_all` call untouched
-- [ ] SPEC §3.6 `wav` item updated (R4)
+- [x] `lanmixer-audio` `tests/mock.rs`, `wav_sink_stop_record_splits_join_and_finalize`: a wall-clock sink that ran blocks and stopped has a record from `WavSink::stop_delays` equal to `wav_sink_stop_delays(&path)`, still returned after the sink is dropped; `join > 0`, `driver_exit <= join`, and `join + lock + flush + sync + close` is at most the time the test measured around `stop`; `None` before the stop; `None` on the virtual clock; a second sink at the same path replaces the record
+- [x] `tests/mock.rs`, `wav_sink_stop_record_names_a_long_callback`: the callback of one block blocks until a helper thread releases it at least 300 ms after the test called `stop`; the record's last block ended after `requested_ns` and at or after the release, its callback length covers the time from its start to the release, `driver_exit` and `join` end at or after the release, and `flush + sync + close < join`. Lower bounds only, each true on any host
+- [x] `tests/mock.rs`, `wav_sink_stop_record_names_a_long_write`: with `inject_wav_sink_stall` of 300 ms on the last block, the record's `driver.output` is at least 300 ms, and if the last block ended after `requested_ns` then `requested_ns + driver_exit` is at or after that end and the block's write length is at least 300 ms
+- [x] `mock/wav.rs` unit test: the finalize's three times are reported, and the file is byte-identical to the one the present finalize writes (existing finalize tests pass unchanged)
+- [x] Bounded storage: a test opens and stops more wall-clock sinks at distinct paths than the stated retention and shows the oldest record is gone and the newest are present
+- [x] `server_runtime.rs` `a_clean_shutdown_has_a_phase_record`: `device_stop_detail` is `Some`, its parts sum to at most `device_stop`, and the record's text names the driver join, the last block, the lock, the flush, the sync and the close; a `runtime.rs` unit test shows `Display` with `None` prints as today
+- [x] `LANMIXER_TEST_SHUTDOWN_RECORDS`: a unit test of the line's text (built by a function, as `shutdown_verdict` is); a run of `server_runtime` with the variable set prints one `SHUTDOWN RECORD` line per shutdown and none without it (both outputs quoted in the handoff)
+- [x] Real-time rule: the handoff lists every statement added on the driver thread (atomic stores, one clock read at thread end) and confirms no new clock read per block, lock, allocation or log there; `cargo test -p lanmixer-audio` passes, and the existing `DriverDelays` tests pass unchanged
+- [x] No bound changed: `git diff origin/dev` shows `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP`, `SHUTDOWN_SLOW`, `JOIN_LIMIT`, `control::SHUTDOWN_WAIT`, `shutdown_limit` and `WavWriter`'s `sync_all` call untouched
+- [x] SPEC §3.6 `wav` item updated (R4)
 - [ ] Loaded A batch (R5), agent-run: 250 whole-binary runs with the variable set; a note gives the counts, the per-step median, p99 and max, the cause of every device stop of 500 ms or more, and "1 s event caught" or "not caught"
 - [ ] A `--kind handoff` note for the follow-up story states which branch of it the evidence selects (or "no event: distribution only") and pastes each slow record
 - [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green on both OSes, with any `SHUTDOWN SLOW` or `SHUTDOWN ALLOWANCE` line of the PR's runs listed
@@ -113,3 +113,22 @@ Decisions:
 7. **No fix here and no bound raised.** `sync_all` stays in this story. Decided in advance for be2d1b: if `sync_all` is the slow step, the sink may stop syncing, because SPEC §3.6 and Q2 require only finalized sizes on clean shutdown, not durability; a long callback goes to afbe54; a driver that is not scheduled goes to 498115 with no server change. No question for the human.
 8. Observation for the worker, not a requirement: five stops ending together points at something shared. Candidates that fit are one journal flush behind five `sync_all` calls on the same volume, and one process-wide stall of the driver threads. The record tells them apart (D sync against A or B); do not chase either before the batch.
 9. Tags stay `model:opus`, `lane:a-load`, `release:0.2.1`. The batch needs the exclusive A slot from the orchestrator (afbe54 and 498115 share the lane).
+
+## [opus-worker] 2026-12-07 15:10 UTC
+Progress (opus-worker): instrument done, items 2-11 met; item 12 (loaded batch) waits for the exclusive A slot, items 13-14 follow it.
+
+Files: `crates/lanmixer-audio/src/mock/engine.rs` (`StopDelays`, `LastBlock`, driver stores, `Stream::stop` record), `mock/wav.rs` (`finalize_timed` returns `(io::Result<()>, FinalizeTimes)`; `finalize` kept as a `cfg(test)` wrapper so the existing finalize tests are unchanged), `mock.rs` (registry with outliving records, `wav_sink_stop_delays`, `WavSink::stop_delays`, `WAV_SINK_STOP_RECORDS = 64`), `crates/lanmixer/src/server/runtime.rs` (`ShutdownTimings::device_stop_detail`, Display, `server stopped` field `device_stop_detail`, module docs), `tests/common/mod.rs` (`SHUTDOWN_RECORDS_VAR`, `shutdown_record_line`, call in `check_shutdown` only), `tests/server_runtime.rs`, `crates/lanmixer-audio/tests/mock.rs`, `docs/SPEC.md` §3.6.
+
+Retention: a new sink at a path removes the dropped-sink entries at that path; at most 64 entries of dropped sinks are kept, the oldest removed first (pruned when a sink registers). Live sinks are not counted.
+
+Real-time rule (item 9), every statement added on the driver thread:
+* `Device::fire`, wall-clock playback branch, after the existing `record` calls: `block_start_ns.store(timestamp_ns, Relaxed)`, `block_called_ns.store(called, Relaxed)`, `block_end_ns.store(written, Relaxed)`: values the driver already read.
+* `wall_thread`, after `catch_unwind` on the normal return: `exit_ns.store(monotonic_ns(), Release)`: the one new clock read, once per thread.
+No new clock read per block, no lock, no allocation, no log on the driver thread. All other clock reads (request, join return, finalize start, the finalize's flush/sync/close) are on the stopping thread. Existing `DriverDelays` tests pass unchanged.
+
+Item 10: `git diff origin/dev` touches none of `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP`, `SHUTDOWN_SLOW`, `JOIN_LIMIT`, `control::SHUTDOWN_WAIT`, `shutdown_limit`. `sync_all` is still called, once, in the same place in the sequence and under the same condition (only if the size patch succeeded); it moved from the end of `patch_sizes` into `finalize_timed` so it can be timed alone, as R1 item 6 asks.
+
+Item 8: with `LANMIXER_TEST_SHUTDOWN_RECORDS=1`, `cargo test --locked -p lanmixer --test server_runtime` (unloaded): 29 passed, 19 `SHUTDOWN RECORD` lines (16 tests; three tests shut down two servers). Without it: 29 passed, 0 lines. Example:
+`SHUTDOWN RECORD binds_only_bind_ip_and_reports_addresses: shutdown took 18.0768ms; phases: control join 7.7µs; network stop 1.5597ms (joined, net::run returned, passes 2 -> 2, wakes sent 2, wake send failures 0); wake join 4.4312ms; device stop 2.1267ms (driver join 996.3µs (driver exit 933.6µs, join after exit 62.7µs); last block start -5.9975ms, callback 39.4µs, write 32.3µs, end -5.9258ms; lock 2.9µs; flush 172.6µs; sync 833.2µs; close 114.1µs; driver worst wake 543.9µs ending -3.381ms callback 39.4µs ending -5.9581ms output 32.3µs ending -5.9258ms); render shutdown 168.6µs; total 8.3013ms; outside the record 9.7755ms`
+
+Checks on A (shared, unloaded): fmt --check, clippy -D warnings, doc -D warnings clean; `cargo test --workspace --locked` all pass (server_runtime 29, mock 34, lanmixer-audio lib 54, lanmixer lib 181).
