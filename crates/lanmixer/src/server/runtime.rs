@@ -59,7 +59,9 @@
 //! `network.bind_ip` only (`socket2`; `SO_RCVBUF` 1 MiB requested on the
 //! UDP socket; both marked DSCP EF before `bind` when `network.dscp_ef`,
 //! see [`crate::dscp`], and so is every accepted stream), the output
-//! device is opened, and the control and network
+//! device is opened, the burst memory's state file is loaded (when one is
+//! used, see [`Server::bind`]; a missing or bad file is never an error,
+//! [`burst_state`]), and the control and network
 //! threads start. Any failure is a [`StartError`] naming the config key
 //! (exit code 1 in the CLI).
 //!
@@ -106,11 +108,13 @@ use tracing::{error, info, warn};
 
 use self::control::{Control, RuntimeEnv};
 use self::net::{NetIngest, NetStats, Waker};
+use super::burst_memory::BurstMemory;
+use super::burst_state::{self, LoadOutcome, Saver};
 use super::mixer_state::MixerState;
 use super::render_host::RenderHost;
 use super::session::{CaptureHints, SessionConfig, SessionManager};
 use super::telemetry::TelemetrySample;
-use crate::config::{Config, OutputBackend, ServerConfig};
+use crate::config::{Config, LookupEnv, OutputBackend, ServerConfig, StateDir, default_state_dir};
 use crate::dscp::{self, Dscp};
 
 /// Host tick: a service pass while no device is open.
@@ -284,6 +288,8 @@ struct Shared {
     telemetry: Arc<Mutex<Option<TelemetrySample>>>,
     control_addr: SocketAddrV4,
     audio_addr: SocketAddrV4,
+    /// What loading the burst memory's state file found.
+    burst_load: LoadOutcome,
 }
 
 impl Shared {
@@ -584,6 +590,13 @@ impl Server {
     /// the output device and starts the control and network threads. The
     /// host loop does not run until [`Server::run`].
     ///
+    /// The burst memory's state file (SPEC §5.6.5) is read and written only
+    /// when `server.state_dir` is an explicit directory: with `"default"`
+    /// or `"none"` no file is touched (the per-user default is resolved
+    /// only by the CLI, [`run_cli`], which uses
+    /// [`Server::bind_with_state_file`]). The same holds for
+    /// [`Server::bind_with_stop`] and [`Server::start`].
+    ///
     /// # Errors
     ///
     /// [`StartError`], naming the config key.
@@ -602,13 +615,46 @@ impl Server {
         Self::bind_inner(config, stop, None, None)
     }
 
-    /// The common body; `factory` replaces the config's device and `waker`
-    /// the network thread's waker (test seams).
+    /// [`Server::bind_with_stop`] with the burst memory's state file given
+    /// resolved: `None` uses no file, whatever `server.state_dir` says. The
+    /// file is loaded here, before the control thread starts, and saved by
+    /// the control thread (SPEC §5.6.5).
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`], naming the config key. A missing or bad state file
+    /// is not one.
+    pub fn bind_with_state_file(
+        config: &Config,
+        stop: StopSignal,
+        state_file: Option<PathBuf>,
+    ) -> Result<Self, StartError> {
+        Self::bind_impl(config, stop, None, None, state_file)
+    }
+
+    /// [`Server::bind_impl`] with the state file of an explicit
+    /// `server.state_dir` only; `factory` replaces the config's device and
+    /// `waker` the network thread's waker (test seams).
     fn bind_inner(
         config: &Config,
         stop: StopSignal,
         factory: Option<DeviceFactory>,
         waker: Option<Waker>,
+    ) -> Result<Self, StartError> {
+        let state_file = config
+            .server
+            .as_ref()
+            .and_then(|s| s.state_dir.explicit_file());
+        Self::bind_impl(config, stop, factory, waker, state_file)
+    }
+
+    /// The common body.
+    fn bind_impl(
+        config: &Config,
+        stop: StopSignal,
+        factory: Option<DeviceFactory>,
+        waker: Option<Waker>,
+        state_file: Option<PathBuf>,
     ) -> Result<Self, StartError> {
         // Decision 5: the time base starts before any runtime thread.
         let _ = monotonic_ns();
@@ -660,6 +706,17 @@ impl Server {
         })?;
         fs_out.store(fs, Ordering::Release);
 
+        // The burst memory's state file: read once, on this thread, before
+        // the control thread starts (SPEC §5.6.5). Never a start error.
+        let (bursts, burst_load, saver) = match state_file {
+            Some(path) => {
+                let (memory, outcome) = burst_state::load(&path);
+                let saver = Saver::new(path, &memory, &outcome);
+                (memory, outcome, Some(saver))
+            }
+            None => (BurstMemory::new(), LoadOutcome::Disabled, None),
+        };
+
         let shared = Arc::new(Shared {
             stop,
             net_stop: AtomicBool::new(false),
@@ -675,6 +732,7 @@ impl Server {
             telemetry: Arc::new(Mutex::new(None)),
             control_addr,
             audio_addr,
+            burst_load,
         });
 
         let hints = Arc::new(CaptureHints::new());
@@ -685,7 +743,8 @@ impl Server {
             session_cfg,
             RuntimeEnv::new(fs_out),
             Arc::clone(&hints),
-        );
+        )
+        .with_burst_memory(bursts);
         let mut ingest = NetIngest::new(net_slots, hints);
 
         let mut server = Self {
@@ -728,7 +787,7 @@ impl Server {
             net::run_wake_timer(&s.waker, &s.wake_done);
         })?);
         let s = Arc::clone(&shared);
-        let control = Control::new(listener, mgr, Arc::clone(&shared.telemetry), dscp_ef);
+        let control = Control::new(listener, mgr, Arc::clone(&shared.telemetry), dscp_ef, saver);
         match spawn("lanmixer-control", move || control.run(&s.stop.0)) {
             Ok(h) => server.control = Some(h),
             Err(e) => {
@@ -1011,6 +1070,13 @@ impl ServerHandle {
         self.shared.stats()
     }
 
+    /// What loading the burst memory's state file found at startup
+    /// ([`LoadOutcome::Disabled`] when no file is used).
+    #[must_use]
+    pub fn burst_load(&self) -> &LoadOutcome {
+        &self.shared.burst_load
+    }
+
     /// Reports output device loss to the host thread, which closes the
     /// device, runs service passes and reopens it (an attempt every 1 s,
     /// none of them blocking the host loop). For tests. For the WAV sink
@@ -1052,11 +1118,36 @@ impl Drop for ServerHandle {
     }
 }
 
-/// The CLI server role: [`Server::bind`], a Ctrl-C handler that stops it,
-/// then [`Server::run`] on this (the main) thread. Returns the exit code
-/// (0, or 1 for a start or shutdown error, which is written to `err`).
-pub fn run_cli(config: &Config, err: &mut dyn std::io::Write) -> u8 {
-    run_cli_with(config, err, ctrlc::set_handler)
+/// The CLI server role: [`Server::bind_with_state_file`], a Ctrl-C handler
+/// that stops it, then [`Server::run`] on this (the main) thread. Returns
+/// the exit code (0, or 1 for a start or shutdown error, which is written
+/// to `err`).
+///
+/// `server.state_dir = "default"` is resolved here, from `env`, to the
+/// per-user state directory ([`default_state_dir`]); when that cannot be
+/// resolved the server warns once and runs without a state file.
+pub fn run_cli(config: &Config, env: &LookupEnv, err: &mut dyn std::io::Write) -> u8 {
+    let state_file = config
+        .server
+        .as_ref()
+        .and_then(|s| cli_state_file(&s.state_dir, env));
+    run_cli_with(config, state_file, err, ctrlc::set_handler)
+}
+
+/// The state file the CLI uses for `state_dir` (see [`run_cli`]).
+fn cli_state_file(state_dir: &StateDir, env: &LookupEnv) -> Option<PathBuf> {
+    match state_dir {
+        StateDir::Default => {
+            let file = default_state_dir(env).map(|d| d.join(burst_state::BURST_STATE_FILE_NAME));
+            if file.is_none() {
+                warn!(
+                    "server.state_dir = \"default\": no per-user state directory (environment variable missing); the burst memory is not saved"
+                );
+            }
+            file
+        }
+        other => other.explicit_file(),
+    }
 }
 
 /// [`run_cli`] with the installation of the signal handler passed in: a
@@ -1064,6 +1155,7 @@ pub fn run_cli(config: &Config, err: &mut dyn std::io::Write) -> u8 {
 /// Windows.
 fn run_cli_with<E: fmt::Display>(
     config: &Config,
+    state_file: Option<PathBuf>,
     err: &mut dyn std::io::Write,
     install: impl FnOnce(Box<dyn FnMut() + Send>) -> Result<(), E>,
 ) -> u8 {
@@ -1074,7 +1166,7 @@ fn run_cli_with<E: fmt::Display>(
     if let Err(e) = install(Box::new(move || on_signal.stop())) {
         warn!(error = %e, "Ctrl-C handler not installed");
     }
-    exit_code(Server::bind_with_stop(config, stop), err)
+    exit_code(Server::bind_with_state_file(config, stop, state_file), err)
 }
 
 /// Runs a bound server to its exit code: 1 (with the error on `err`) for
@@ -1184,6 +1276,7 @@ mod tests {
                 limiter_ceiling_db: -0.3,
                 api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_102),
                 clients: BTreeMap::new(),
+                state_dir: StateDir::None,
                 wav: Some(WavConfig {
                     path: "unused.wav".to_owned(),
                     sample_rate: 48_000,
@@ -1544,7 +1637,7 @@ mod tests {
             // stalling it.
             std::thread::spawn(move || {
                 let mut err = Vec::new();
-                let code = run_cli_with(&cfg, &mut err, |mut handler| {
+                let code = run_cli_with(&cfg, None, &mut err, |mut handler| {
                     if early {
                         handler();
                     } else {
@@ -1577,7 +1670,14 @@ mod tests {
     /// still returns, gives up on the network thread, and finalizes the WAV.
     #[test]
     fn shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives() {
-        let (cfg, path) = wav_config("no-wake");
+        let (mut cfg, path) = wav_config("no-wake");
+        // With a state directory (9c2f1b): loaded at bind, saved at stop.
+        let state =
+            std::env::temp_dir().join(format!("lanmixer-no-wake-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        if let Some(s) = cfg.server.as_mut() {
+            s.state_dir = StateDir::Path(state.clone());
+        }
         // On its own thread, so a hang fails the test instead of stalling it.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1606,6 +1706,7 @@ mod tests {
         assert!(stats.wake_send_failures > 0);
         assert_eq!(stats.network_passes, 1, "no wake was delivered");
         assert!(stats.wake_check_failed, "the start-up wake check warned");
+        assert!(!state.exists(), "no file for an empty table");
         let wav = std::fs::read(&path).expect("wav");
         let _ = std::fs::remove_file(&path);
         let u32_at = |o: usize| {

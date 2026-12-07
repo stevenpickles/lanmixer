@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lanmixer::config::{OutputBackend, ServerConfig};
+use lanmixer::config::{OutputBackend, ServerConfig, StateDir};
 use lanmixer::server::render_host::{OpenError, RenderHost, max_period_frames};
 use lanmixer_audio::mock::{MockPlayback, MockPlaybackParams, Pacing, VirtualClock};
 use lanmixer_audio::{
@@ -44,6 +44,7 @@ fn server_config() -> ServerConfig {
         limiter_ceiling_db: -0.3,
         api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 47_102),
         clients: BTreeMap::new(),
+        state_dir: StateDir::None,
         wav: None,
     }
 }

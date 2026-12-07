@@ -23,7 +23,9 @@
 //!   summary line, updates the burst memory from it
 //!   ([`SessionManager::note_telemetry`]) and copies it into the cell the
 //!   [`ServerHandle`] reads. It is the only telemetry reader (the burst
-//!   memory also reads a session's render part once at its end).
+//!   memory also reads a session's render part once at its end). Then
+//!   the burst memory's [`Saver`] writes the state file if a save is due
+//!   (the table changed, at most every 10 s; SPEC §5.6.5).
 //! * Stop: [`SessionManager::shutdown`] (`goodbye shutdown` to every
 //!   connection, release of every slot), then poll and flush until no
 //!   release is pending and every connection is closed, for at most
@@ -33,7 +35,12 @@
 //!   Windows a reset can destroy a `goodbye` that the peer has received but
 //!   not yet read. That is accepted: the `goodbye` was sent 200 ms earlier,
 //!   only a longer wait would help (the shutdown bound excludes it), and a
-//!   peer that misses it still sees the connection end.
+//!   peer that misses it still sees the connection end. Last, the
+//!   [`Saver`] writes the state file once more (ignoring the 10 s period),
+//!   so the end-of-session updates are in it.
+//!
+//! The summary and the stop sequence are the only places where this thread
+//! does file I/O; the 5 ms tick does none.
 //!
 //! [`ServerHandle`]: super::ServerHandle
 
@@ -50,6 +57,7 @@ use lanmixer_dsp::slot::MAX_CLIENTS;
 use tracing::{debug, info, warn};
 
 use crate::dscp::{self, Dscp};
+use crate::server::burst_state::Saver;
 use crate::server::session::{
     Action, CaptureHints, ConnId, MAX_AWAIT_HELLO, SessionEnv, SessionManager,
 };
@@ -146,6 +154,8 @@ pub struct Control {
     buf: Box<[u8]>,
     /// `network.dscp_ef`: mark every accepted stream.
     dscp_ef: bool,
+    /// The burst memory's state file, when one is used.
+    saver: Option<Saver>,
 }
 
 impl std::fmt::Debug for Control {
@@ -159,12 +169,14 @@ impl std::fmt::Debug for Control {
 impl Control {
     /// The thread state over a non-blocking `listener`. With `dscp_ef`,
     /// every accepted stream is marked DSCP EF explicitly ([`crate::dscp`]).
+    /// `saver` writes the burst memory's state file.
     #[must_use]
     pub fn new(
         listener: TcpListener,
         mgr: SessionManager<RuntimeEnv, Arc<CaptureHints>>,
         telemetry: Arc<Mutex<Option<TelemetrySample>>>,
         dscp_ef: bool,
+        saver: Option<Saver>,
     ) -> Self {
         Self {
             listener,
@@ -173,6 +185,7 @@ impl Control {
             telemetry,
             buf: vec![0u8; READ_CAP_PER_TICK].into_boxed_slice(),
             dscp_ef,
+            saver,
         }
     }
 
@@ -214,6 +227,15 @@ impl Control {
         if let Ok(mut cell) = self.telemetry.lock() {
             *cell = Some(sample);
         }
+        self.save_burst_memory(false);
+    }
+
+    /// Writes the burst memory's state file if a save is due (always
+    /// considered at `shutdown`).
+    fn save_burst_memory(&mut self, shutdown: bool) {
+        if let Some(saver) = self.saver.as_mut() {
+            saver.tick(self.mgr.burst_memory(), Instant::now(), shutdown);
+        }
     }
 
     fn stop_sequence(&mut self) {
@@ -235,6 +257,9 @@ impl Control {
         for (_, io) in std::mem::take(&mut self.conns) {
             let _ = io.stream.shutdown(Shutdown::Both);
         }
+        // After `shutdown` ended every session: their last updates are in
+        // the table.
+        self.save_burst_memory(true);
     }
 
     fn accept(&mut self) {
@@ -441,7 +466,7 @@ mod tests {
             let env = RuntimeEnv::new(Arc::new(AtomicU32::new(48_000)));
             let mgr = SessionManager::new(MixerState::new(control), cfg, env, Arc::default());
             Self {
-                ctl: Control::new(listener, mgr, Arc::default(), false),
+                ctl: Control::new(listener, mgr, Arc::default(), false, None),
                 _slots: (net, render),
             }
         }

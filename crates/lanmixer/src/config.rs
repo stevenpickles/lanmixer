@@ -86,6 +86,11 @@ pub struct LookupEnv {
     pub appdata: Option<PathBuf>,
     /// `$XDG_CONFIG_HOME` (Linux and others).
     pub xdg_config_home: Option<PathBuf>,
+    /// `%LOCALAPPDATA%` (Windows; the default `server.state_dir`).
+    pub localappdata: Option<PathBuf>,
+    /// `$XDG_STATE_HOME` (Linux and others; the default
+    /// `server.state_dir`).
+    pub xdg_state_home: Option<PathBuf>,
     /// Home directory (`$HOME`).
     pub home: Option<PathBuf>,
 }
@@ -103,6 +108,8 @@ impl LookupEnv {
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             appdata: var("APPDATA"),
             xdg_config_home: var("XDG_CONFIG_HOME"),
+            localappdata: var("LOCALAPPDATA"),
+            xdg_state_home: var("XDG_STATE_HOME"),
             home: var("HOME").or_else(|| var("USERPROFILE")),
         }
     }
@@ -134,6 +141,35 @@ pub fn config_candidates(env: &LookupEnv) -> Vec<PathBuf> {
         out.push(d.join(CONFIG_FILE_NAME));
     }
     out
+}
+
+/// The per-user state directory that `server.state_dir = "default"`
+/// names (SPEC §3.1 "State directory"): `%LOCALAPPDATA%\lanmixer` on
+/// Windows, `~/Library/Application Support/lanmixer` on macOS, and
+/// `$XDG_STATE_HOME/lanmixer` (when absolute) else
+/// `~/.local/state/lanmixer` elsewhere. `None` when the variable it needs
+/// is missing.
+#[must_use]
+pub fn default_state_dir(env: &LookupEnv) -> Option<PathBuf> {
+    match env.os {
+        Os::Windows => env.localappdata.as_ref().map(|a| a.join("lanmixer")),
+        Os::MacOs => env.home.as_ref().map(|h| {
+            h.join("Library")
+                .join("Application Support")
+                .join("lanmixer")
+        }),
+        Os::Linux | Os::Other => env
+            .xdg_state_home
+            .as_ref()
+            // As for XDG_CONFIG_HOME, a relative value is ignored.
+            .filter(|x| x.is_absolute())
+            .map(|x| x.join("lanmixer"))
+            .or_else(|| {
+                env.home
+                    .as_ref()
+                    .map(|h| h.join(".local").join("state").join("lanmixer"))
+            }),
+    }
 }
 
 /// Pick the first candidate for which `exists` is true. On failure returns
@@ -223,7 +259,38 @@ pub struct ServerConfig {
     pub clients: BTreeMap<String, ClientDefaults>,
     /// `server.wav`; `Some` iff the backend is `wav`.
     pub wav: Option<WavConfig>,
+    /// `server.state_dir`.
+    pub state_dir: StateDir,
 }
+
+/// `server.state_dir`: where the burst memory's state file lives (SPEC
+/// §3.1 "State directory", §5.6.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StateDir {
+    /// `"default"`: the per-user state directory ([`default_state_dir`]).
+    /// Resolved only on the CLI path; the library entry points treat it as
+    /// [`StateDir::None`].
+    Default,
+    /// `"none"`: no state file is read or written.
+    None,
+    /// A directory, used as given (relative to the working directory).
+    Path(PathBuf),
+}
+
+impl StateDir {
+    /// The state file in this directory: `Some` only for
+    /// [`StateDir::Path`] (what the library entry points use).
+    #[must_use]
+    pub fn explicit_file(&self) -> Option<PathBuf> {
+        match self {
+            StateDir::Path(d) => Some(d.join(STATE_FILE_NAME)),
+            StateDir::Default | StateDir::None => None,
+        }
+    }
+}
+
+/// The burst memory's state file name in `server.state_dir`.
+pub const STATE_FILE_NAME: &str = "burst-memory.toml";
 
 /// Saved per-client defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -1000,6 +1067,18 @@ fn read_server(
         cr.finish(e);
     }
 
+    let present = r.has("state_dir");
+    let state_dir = with_default(
+        present,
+        r.string_len("state_dir", 1, 1024, e)
+            .map(|s| match s.as_str() {
+                "default" => StateDir::Default,
+                "none" => StateDir::None,
+                _ => StateDir::Path(PathBuf::from(s)),
+            }),
+        StateDir::Default,
+    );
+
     let had_wav = r.has("wav");
     let wav_reader = r.table("wav", e);
     let wav = match (output_backend, wav_reader) {
@@ -1035,6 +1114,7 @@ fn read_server(
             OutputBackend::Wav => Some(wav?),
             OutputBackend::Wasapi => None,
         },
+        state_dir: state_dir?,
     })
 }
 
@@ -1240,7 +1320,7 @@ pub fn execute(cli: &Cli, env: &LookupEnv, out: &mut dyn Write, err: &mut dyn Wr
         list_devices(&cfg, env.os, out, err)
     } else {
         match cfg.role {
-            Role::Server => crate::server::runtime::run_cli(&cfg, err),
+            Role::Server => crate::server::runtime::run_cli(&cfg, env, err),
             Role::Client => crate::client::run_role(&cfg, err),
         }
     }
@@ -1830,8 +1910,103 @@ mod tests {
             cwd: PathBuf::from("cwd"),
             appdata: Some(PathBuf::from("appdata")),
             xdg_config_home: Some(xdg()),
+            localappdata: Some(PathBuf::from("localappdata")),
+            xdg_state_home: Some(xdg_state()),
             home: Some(PathBuf::from("home")),
         }
+    }
+
+    fn xdg_state() -> PathBuf {
+        std::env::temp_dir().join("xdg-state")
+    }
+
+    #[test]
+    fn default_state_dir_per_os() {
+        assert_eq!(
+            default_state_dir(&env(Os::Windows)),
+            Some(PathBuf::from("localappdata").join("lanmixer"))
+        );
+        assert_eq!(
+            default_state_dir(&env(Os::MacOs)),
+            Some(
+                PathBuf::from("home")
+                    .join("Library")
+                    .join("Application Support")
+                    .join("lanmixer")
+            )
+        );
+        let local_state = PathBuf::from("home")
+            .join(".local")
+            .join("state")
+            .join("lanmixer");
+        for os in [Os::Linux, Os::Other] {
+            let mut e = env(os);
+            assert_eq!(default_state_dir(&e), Some(xdg_state().join("lanmixer")));
+            e.xdg_state_home = Some(PathBuf::from("relative-state"));
+            assert_eq!(
+                default_state_dir(&e),
+                Some(local_state.clone()),
+                "relative: ignored"
+            );
+            e.xdg_state_home = None;
+            assert_eq!(default_state_dir(&e), Some(local_state.clone()));
+            e.home = None;
+            assert_eq!(default_state_dir(&e), None);
+        }
+        // Missing variables give no directory; APPDATA is not a fallback.
+        let mut w = env(Os::Windows);
+        w.localappdata = None;
+        assert_eq!(default_state_dir(&w), None);
+        let mut m = env(Os::MacOs);
+        m.home = None;
+        assert_eq!(default_state_dir(&m), None);
+    }
+
+    #[test]
+    fn state_dir_key() {
+        let dir = |text: &str| cfg(&server_with(text)).server.unwrap().state_dir;
+        assert_eq!(dir(""), StateDir::Default, "absent");
+        assert_eq!(dir("state_dir = \"default\""), StateDir::Default);
+        assert_eq!(dir("state_dir = \"none\""), StateDir::None);
+        assert_eq!(
+            dir("state_dir = \"./none\""),
+            StateDir::Path(PathBuf::from("./none"))
+        );
+        assert_eq!(
+            dir(r"state_dir = 'C:\state\lanmixer'"),
+            StateDir::Path(PathBuf::from(r"C:\state\lanmixer"))
+        );
+        let long = "d".repeat(1024);
+        assert_eq!(
+            dir(&format!("state_dir = \"{long}\"")),
+            StateDir::Path(PathBuf::from(&long))
+        );
+        assert_eq!(
+            StateDir::Path(PathBuf::from("s")).explicit_file(),
+            Some(PathBuf::from("s").join("burst-memory.toml"))
+        );
+        assert_eq!(StateDir::Default.explicit_file(), None);
+        assert_eq!(StateDir::None.explicit_file(), None);
+
+        let e = errs(&server_with("state_dir = \"\""));
+        assert!(
+            has(&e, "server.state_dir: length 0 is out of range 1..=1024"),
+            "{e:?}"
+        );
+        let e = errs(&server_with(&format!("state_dir = \"{long}d\"")));
+        assert!(has(&e, "server.state_dir: length 1025"), "{e:?}");
+        let e = errs(&server_with("state_dir = 3"));
+        assert!(has(&e, "server.state_dir: expected a string"), "{e:?}");
+        let e = errs(&format!(
+            "{}[server]
+state_dir = \"x\"
+",
+            client_with("")
+        ));
+        assert!(
+            has(&e, "server.state_dir: only valid when role = \"server\""),
+            "{e:?}"
+        );
     }
 
     #[test]

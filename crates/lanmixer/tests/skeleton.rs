@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use lanmixer::client::{self, Client, ClientParams, ClientStatsSnapshot};
 use lanmixer::config::{
     CaptureMode, ClientConfig, Config, MockConfig, Network, OutputBackend, Role, ServerAddr,
-    ServerConfig, WavConfig,
+    ServerConfig, StateDir, WavConfig,
 };
 use lanmixer::server::runtime::{Server, ServerHandle, StartError};
 use lanmixer::server::telemetry::TelemetrySample;
@@ -105,6 +105,7 @@ fn server_config(wav: &Path, max_clients: u8, (control_port, audio_port): Ports)
             limiter_ceiling_db: -0.3,
             api_bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 55_102),
             clients: BTreeMap::new(),
+            state_dir: StateDir::None,
             wav: Some(WavConfig {
                 path: wav.to_string_lossy().into_owned(),
                 sample_rate: FS,
@@ -1400,6 +1401,10 @@ impl Children {
             .arg("--config")
             .arg(config)
             .current_dir(dir)
+            // The per-user state directories, in case a config leaves
+            // `server.state_dir` at "default" (9c2f1b).
+            .env("LOCALAPPDATA", dir.join("localappdata"))
+            .env("XDG_STATE_HOME", dir.join("xdg-state"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1484,7 +1489,7 @@ fn spawn_server(all: &Children, dir: &Path, wav: &Path) -> (Process, SocketAddrV
         let text = format!(
             "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\ncontrol_port = {control}\n\
              audio_port = {audio}\nmdns_enabled = false\n[server]\noutput_backend = \"wav\"\n\
-             [server.wav]\npath = '{}'\n",
+             state_dir = \"none\"\n[server.wav]\npath = '{}'\n",
             wav.display()
         );
         std::fs::write(&config, text).unwrap();
