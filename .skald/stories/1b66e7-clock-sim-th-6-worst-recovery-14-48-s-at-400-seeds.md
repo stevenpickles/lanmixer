@@ -1,12 +1,12 @@
 ---
 title: "Clock sim: TH-6 lock-time tail (worst 11.68 s at 400 seeds, bound 15 s): cause and margin"
-status: "review"
-rank: 10
+status: "done"
+rank: 140
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-02T20:49:41Z"
-updated_at: "2026-12-07T07:13:43Z"
+updated_at: "2026-12-07T07:34:58Z"
 ---
 ## Requirements
 
@@ -173,3 +173,6 @@ Files changed:
 9. cargo fmt --all --check, cargo clippy --workspace --all-targets -D warnings, cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings), cargo test --workspace: all pass.
 
 Raw outputs (scratchpad, not committed): 1b66e7-repro.txt, 1b66e7-tail.txt, 1b66e7-full.txt.
+
+## [fable] 2026-12-07 07:34 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #117: APPROVE, no blocking findings; CI green on all 10 checks. The only src change is two read-only getters on SlotClock. The reviewer reproduced `manual_startup_400_seeds` at HEAD: 32,000 runs, 0 failing, worst 11.680 s seed 352. All SPEC numbers match `1b66e7-tail.txt`, and the cause analysis is supported by the probe (|ē| is the last condition false in all 10 probed runs; t_acq never binds). Non-blocking findings 1-3 (SPEC B.1 row: the "median 3.2 s" scope, seed 423 where σ was out until 9.0 s, and the commit wording) were fixed by the orchestrator in the same row. Not acted on: the "about 6 min" run-time comment (measured 419 s on a shared machine), the duplicated TH6_S literal in a manual test, and `report_is_deterministic` comparing only in-process runs (pre-existing).
