@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #100 Gate 2 nits (workflow continuations, mock timing assertion, lock wait, stall hook)"
-status: "review"
-rank: 10
+status: "done"
+rank: 50
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T23:34:58Z"
-updated_at: "2026-12-07T01:18:12Z"
+updated_at: "2026-12-07T01:27:28Z"
 ---
 ## Requirements
 
@@ -28,8 +28,8 @@ Non-blocking findings from the PR #100 (8e80f2, skeleton retry on a host stall) 
 
 - [x] `grep -nE '[^ ] {4,}--' .github/workflows/*.yml` prints nothing (it prints 4 lines on dev), and the two commands in each workflow use ` \` continuations like the drift step.
 - [x] The workflow diff changes only whitespace and `\` in those four commands: `git diff dev -- .github/workflows | grep '^[-+]' | grep -v '^[-+][-+]' | sed 's/^[-+]//; s/\\$//' | tr -s ' \n' ' '` shows the removed and the added text as the same words in the same order (pasted in the closing note).
-- [ ] On the PR, CI `skeleton` is green on Windows and Ubuntu, and its three step logs still end in `7 passed`, `1 passed` (drift) and `1 passed` (render-stall retry).
-- [ ] macOS (not a PR check): the orchestrator runs `gh workflow run macos-nightly.yml --ref <branch>` after the push and records the result of the skeleton steps in the story; a failure unrelated to this change does not block the merge.
+- [x] On the PR, CI `skeleton` is green on Windows and Ubuntu, and its three step logs still end in `7 passed`, `1 passed` (drift) and `1 passed` (render-stall retry).
+- [x] macOS (not a PR check): the orchestrator runs `gh workflow run macos-nightly.yml --ref <branch>` after the push and records the result of the skeleton steps in the story; a failure unrelated to this change does not block the merge.
 - [x] `wav_sink_driver_records_its_delays_by_kind` has no upper bound on any `DriverDelays` duration (`grep -n "wake.duration" crates/lanmixer-audio/tests/mock.rs` prints nothing) and still passes; its other assertions are unchanged.
 - [x] The `DriverDelays` doc, the `wall_thread` comment, the `driver_text` and `host_stall` docs and SPEC §3.6 say that the device-lock wait is not recorded; no code path in `engine.rs` changes (`git diff dev -- crates/lanmixer-audio/src/mock/engine.rs` shows comment lines only).
 - [x] `inject_wav_sink_stall` and `Device::inject_output_stall` are documented as test only; `grep -rn "inject_wav_sink_stall" crates/*/src` shows the definition and doc references only (no caller outside `tests/`).
@@ -49,3 +49,6 @@ Handoff (sonnet-worker). Files: .github/workflows/ci.yml, macos-nightly.yml (4 c
 
 ## [fable] 2026-12-07 01:18 UTC · decision
 Gate 2 (fresh Fable, PR #105, 2026-12-07): APPROVE on the diff, conditional on CI and the macOS dispatch (items 3 and 4). Checked: the four workflow commands differ only by whitespace and `\` (same flags, skips, tee targets; grep lines 7/1/1 untouched); every `engine.rs` addition is a comment; `wav_sink_driver_records_its_delays_by_kind` still fails if kinds are mixed or the injection is lost; the test-only docs and the "lock wait not recorded" statements match the code. Three non-blocking wording findings were applied by the orchestrator in the PR: `host_stall` doc now says the monitor can still supply evidence for a stall in the driver's unrecorded window; the `DriverDelays` list of unrecorded time adds the driver's own bookkeeping between blocks; the SPEC §3.6 sentence moved after the story reference.
+
+## [claude] 2026-12-07 01:27 UTC · context
+Items 3 and 4 (orchestrator, 2026-12-07): PR #105 CI green on Windows and Ubuntu; each skeleton job's three steps report `7 passed`, `1 passed`, `1 passed`. macOS nightly dispatch 47727918206 on this branch: both jobs ran the restored multi-line commands (the skeleton step ran 7 tests with the two skips, so the continuations work on macOS), but the run failed on three tests unrelated to this change (a 06af49 timing test, `client_rate_change_keeps_the_session` at 998.99 Hz, `two_clients_mix_to_the_wav` with host stalls). The macOS nightly has been red on dev since 2026-12-03 (b1a48d); details added there. Not a blocker per Gate 1.
