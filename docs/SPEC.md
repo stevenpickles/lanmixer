@@ -1051,20 +1051,29 @@ convert it before sending (*Ruled (Q4)*). More than 2 channels are
 downmixed to stereo:
 
 ```text
-L = FL + 0.7071·FC + 0.7071·SL + 0.7071·BL
-R = FR + 0.7071·FC + 0.7071·SR + 0.7071·BR
+k = 0.7071
+L = FL + k·(FC + SL + BL + FLC + TFL + TBL) + 0.5·(BC + TC + TFC + TBC)
+R = FR + k·(FC + SR + BR + FRC + TFR + TBR) + 0.5·(BC + TC + TFC + TBC)
 ```
 
-A term whose channel is absent from the source is omitted. For example,
-5.1 with side channels has no BL/BR terms, and 7.1 uses all of them. LFE
-is discarded. There is **no normalization**: the server's ±4.0 ingest
-clamp (§5.2) and the limiter (§5.9) cover the headroom. A client that
-cannot get a supported rate at startup logs an error naming
-`client.capture_device` and the format and retries the capture init every
-5 s without connecting; any other startup open error exits 1. While
-running, every failed re-init (§6.2), whatever the error, is retried 1 s
-after the first failure and then every 5 s, with the control session
-kept.
+A term whose speaker is absent from the channel mask is omitted. For
+example, 5.1 with side channels has no BL/BR terms, and 7.1 uses all of
+them. LFE and any speaker above `SPEAKER_TOP_BACK_RIGHT` are discarded.
+The FL, FR, FC, SL, SR, BL and BR terms are *Ruled (Q4)*; the FLC, FRC, BC
+and top-speaker terms are *Provisional* (Appendix B.1). There is **no
+normalization**. The largest per-side gain sum of 7.1 is 1 + 3k = 3.12
+(+9.9 dB), below the server's ±4.0 ingest clamp (§5.2). 7.1.4 sums to
+1 + 5k = 4.54 (+13.1 dB) per side, and a mask with every speaker of the
+formula to 1 + 6k + 4·0.5 = 7.24 (+17.2 dB), so a layout with more
+speakers than 7.1 can exceed ±4.0 when its channels are near full scale
+and in phase. The ingest clamp then hard-limits that sample at ±4.0
+before the limiter (§5.9); below ±4.0 the limiter alone handles the
+level. A client that cannot get a supported rate at startup logs an error
+naming `client.capture_device` and the format and retries the capture
+init every 5 s without connecting; any other startup open error exits 1.
+While running, every failed re-init (§6.2), whatever the error, is
+retried 1 s after the first failure and then every 5 s, with the control
+session kept.
 
 ### 4.D Socket options and threads
 
@@ -3911,6 +3920,7 @@ update.
 | Burst memory (human decisions 2026-12-06; story `c11f29` D8, D9) | a fixed 64-entry table keyed by `client_name`, the last `observed_burst_ms` (≤ 50 ms) per name, updated about once a second and at session end, least recently updated entry without a live session replaced, no time expiry (an entry falls only through a session of that name with 600 s of active time, so shorter sessions keep at least their seed: accepted, story `ac9c71`), saved to the state file `burst-memory.toml` (at most 16 KiB read, saved at most every 10 s and at shutdown; story `9c2f1b`); applied at admission as the burst seed (one interval in the cleared window). **`c11f29` "reconnect" (40 runs):** with the seed (26.3 ms) session 2 has no underrun, re-buffer or re-acquire, locks in 3.0–5.6 s; without it 1 to 5 underruns. The seeded pre-lock target is 47.02 ms (`required_frames` 1777 + the 10 ms head), inside the run's band of 46.5–47.5 ms (a Gate 1 correction by the human on 2026-12-06: the earlier 43.5–45.5 ms band was the A trace's, while 47.02 ms is the D9 arithmetic for the 26.3 ms seed) | §5.6.5 |
 | "No output gap" run (**PROVISIONAL** bound; story `c11f29`) | at most one concealment gap before t = 35 s, shorter than 100 ms. **`c11f29` (seed 1, +21 ppm):** one gap of 36.96 ms at 30.01 s (the first hold's underrun and the re-buffer), none after; TH-14 level step ≤ 1/F; `render_faults == 0` | §7 M1 |
 | Held period floor of the cap (**PROVISIONAL**; story `c11f29` Gate 2) | the `max_target_ms` cap uses a period floor that rises at once and falls only past `round(fs_in / 1000)` frames (1 ms), reset on a new generation or `fs_in` change. **`c11f29` "capped 20 ms (below the floor)" (A trace, `max_target_ms = 20`, ±21 ppm, 20 seeds):** applied target 22.71–22.79 ms (the held floor), 1 to 3 target changes after the first Primed block, lock 3.13–5.77 s in 40 of 40 (TH-6: 15 s) | §5.6.4 |
+| Downmix of speakers outside the Q4 ruling (**PROVISIONAL**; story `04d651`, fc1f21 D7) | FLC, TFL, TBL at 0.7071 to the left; FRC, TFR, TBR at 0.7071 to the right; BC, TC, TFC, TBC at 0.5 to both sides; LFE and speakers above `SPEAKER_TOP_BACK_RIGHT` discarded; no normalization. Largest per-side gain sum: 7.1 (the ruled formula) 1 + 3k = 3.12 (+9.9 dB), 7.1.4 1 + 5k = 4.54 (+13.1 dB), every speaker of the formula 1 + 6k + 4·0.5 = 7.24 (+17.2 dB), with k = 0.7071; above 7.1, in-phase near-full-scale content can pass the server's ±4.0 ingest clamp. Open question Q1 of `04d651` | §4.C |
 
 ### B.2 Rulings on questions Q1–Q4 (`d28b0b`)
 
