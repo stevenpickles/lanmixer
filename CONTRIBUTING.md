@@ -168,8 +168,8 @@ pushes to `dev` and `main`:
   miss at once (a `gate: slot N target ... the attempt ends as a miss`
   line), except the retry test's stalled attempt, which always runs on to
   its last stall, and except within 5 s after the end of an injected stall,
-  while the WAV driver may still be blocked; each miss records how often each gate reason broke a run of
-  clean pairs and each target change. Run them on an otherwise idle
+  while the WAV driver may still be blocked; each miss records how often
+  each gate reason broke a run of clean pairs and each target change. Run them on an otherwise idle
   machine. A `RETRY` line or a `skeleton retry` warning outside the
   retry test means that a host stall cost the first attempt of a
   two-client test; it names the stall (the 2 ms monitor, or the WAV driver

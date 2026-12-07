@@ -497,8 +497,7 @@ const RAMP_MIN_MS: f64 = 0.5;
 /// ramp of [`RAMP_MIN_MS`] or more needs at least the `left` time to the
 /// deadline, returns the line that ends the attempt as a miss. Slot `id`
 /// streams with a render part of `target_ms` and `setpoint_ms`. [`gate`]
-/// applies it only
-/// when [`ramp_may_end`] allows.
+/// applies it only when [`ramp_may_end`] allows.
 fn ramp_miss(id: u16, target_ms: f64, setpoint_ms: f64, left: Duration) -> Option<String> {
     let ramp_ms = (target_ms - setpoint_ms).abs();
     let needs_s = ramp_ms / SETPOINT_RATE_MS_S;

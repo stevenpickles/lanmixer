@@ -1,12 +1,12 @@
 ---
 title: "Skeleton retry test: the unstalled retry missed its gate on Windows CI with only a 45 ms host stall"
-status: "review"
-rank: 10
+status: "done"
+rank: 260
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T20:12:01Z"
-updated_at: "2026-12-07T20:50:23Z"
+updated_at: "2026-12-07T21:00:11Z"
 ---
 ## Found by
 
@@ -68,7 +68,7 @@ One PR, one worker, `crates/lanmixer/tests/skeleton.rs` plus two doc/CI files. N
 - [x] `git diff origin/dev` changes none of the constants named under "Not changed", nothing under `crates/*/src`, and not `docs/SPEC.md`.
 - [x] The retry test's watchdog limit is 440 s and the CI step's `timeout-minutes` is 16; `CONTRIBUTING.md` and the doc comments of R4 are updated.
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass on A (single runs; no load or timing batch on A).
-- [ ] CI green on Ubuntu and Windows; in both logs of the step "End-to-end render-stall tests (release)": `test result: ok. 2 passed`, and the retry test shows its expected first `RETRY` line. (One local release run of the two render-stall tests on A is optional and only when the orchestrator says A is free.)
+- [x] CI green on Ubuntu and Windows; in both logs of the step "End-to-end render-stall tests (release)": `test result: ok. 2 passed`, and the retry test shows its expected first `RETRY` line. (One local release run of the two render-stall tests on A is optional and only when the orchestrator says A is free.)
 
 ## [fable] 2026-12-07 20:25 UTC · decision
 Gate 1 (Fable): APPROVE with the requirements written. Verdict on the failure: a test-criterion problem, not a product defect. No split; one worker, one PR, tests and docs only; finishable on A alone with CI as the timing evidence.
@@ -130,3 +130,17 @@ CI run 47913380863 green on both OSes (first step 17 passed, render-stall step 2
 3. `next_step`: a no-evidence miss on attempt 2 or 3 dropped the `evidence_bounds(false)` text.
 4. The wiring in `gate` was untested; suggested a pure step function tested on the failed run's samples 31 to 34.
 5. Job timeout: optional, no action.
+
+## [fable] 2026-12-07 20:59 UTC · review
+Gate 2 round 2 (Fable), PR #139 at 4f946e9: APPROVE, no blocking findings.
+
+Finding 1 resolved: `ramp_may_end` is false for any `must_miss` attempt and until `len + STALL_END_MARGIN` (7 s) after the last injection; `last_injected` is set before `target_step` in the same sample, so the injecting sample cannot end the attempt; a deferred miss stays within the 300 s and 440 s watchdogs. Round 1 items 2-4 done; the two new tests assert exact boundaries and text and would fail on round 1's behaviour. Count 17 → 19 correct (18 plain, 4 ignored, 3 skipped). Local: fmt passes; skeleton (debug) 18 passed, 4 ignored.
+
+CI run 47916027146 on 4f946e9: all 10 checks pass; on both OSes the first step 19 passed, drift 1 passed, render-stall 2 passed with exactly one RETRY naming the render-side write (192 s, 193 s). Windows fixture attempt took a real 24.8 ms host stall and still ended by "repeated stalls no longer fit" at 118 s with both write and monitor evidence. Windows `recover` logged a 52.02 → 56.01 ms target rise before lock; the rule did not fire, gate opened 18 s after the stall. No CI run has yet fired the ramp rule or a third attempt; those paths rest on the unit tests.
+
+Story-file merge (4f3b1aa) kept the branch's Gate 1 rewrite; dropped from dev's as-filed text: the original "This story" question (answered by the Gate 1 decision note), a sentence whose figures remain in the panic quote and evidence, and client 1's delta_ppm range of -1.4 to -2.9 ppm at the end of the retry attempt (recorded here).
+
+Non-blocking: a CONTRIBUTING line over the wrap width and a stray line break in the `ramp_miss` doc (both fixed by the orchestrator); job timeout 40 min, raising to 45 optional (left as is).
+
+## [orchestrator] 2026-12-07 20:59 UTC · review
+CI at 4f946e9 (run 47916027146): green on Ubuntu and Windows, all jobs (see the round 2 note). The final commit changes only comment wrapping in CONTRIBUTING.md and skeleton.rs and the story file.
