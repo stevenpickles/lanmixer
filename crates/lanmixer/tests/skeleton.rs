@@ -2225,8 +2225,10 @@ fn repeated_stalls_that_no_longer_fit_end_the_attempt() {
         stall_step(Duration::from_secs(119), &REPEATED_STALLS),
         StallStep::Miss
     );
-    // Neither the stretch between two stalls nor the one from the last
-    // fitting stall to the deadline can hold the clean pairs a gate needs.
+    // The stretch between two stalls cannot hold the clean pairs a gate
+    // needs; the shortest stretch after the last fitting stall cannot
+    // either. A longer stretch after it is ended by the early miss above,
+    // not by this bound.
     let least = Duration::from_secs(GATE_PAIRS as u64);
     assert!(STALL_EVERY < least);
     assert!(INJECTED_STALL + STALL_END_MARGIN < least);

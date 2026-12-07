@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["eb7b19"]
 assignee: "agent"
 created_at: "2026-12-07T07:09:43Z"
-updated_at: "2026-12-07T08:44:59Z"
+updated_at: "2026-12-07T08:47:54Z"
 ---
 ## Requirements
 
@@ -72,3 +72,6 @@ Acceptance 5, on A alone (nothing else running), release, 3 of 3 `2 passed`:
  run 3 (188.8 s): RETRY ... gate missed after 113.9935762s; ... took 2000.5 ms ending 95.0 s in. Early-miss line printed.
 So the early-miss branch was taken for the first time in a real run (runs 2 and 3), and the attempt ended as a miss and the retry passed.
 Unmet: acceptance 8 (CI on the PR) is for the orchestrator.
+
+## [fable] 2026-12-07 08:47 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #121 at 11503b7: APPROVE, no blocking findings. `gate()` behaviour is unchanged (same decisions via `stall_step`, the three printed lines untouched); `REPEATED_STALLS` equals the old inline value. The count of 14 is right after the dev merge (17 tests, 3 skipped); the workflow `\` continuations are intact. The reviewer re-ran the mutation (on_block in the sub-block loop): the 192 kHz test fails at mixer.rs:654 while the old long-callback test still passes. Local: fmt, clippy clean; mixer 19 passed; debug skeleton 13 passed, 4 ignored. Item 5's figures (early misses at 113.99 and 119.997 s) fit the story's predicted window. Finding 1 (non-blocking): the comment above the second invariant overstated what it proves (it bounds the shortest tail after the last fitting stall; the early miss handles longer ones). Reworded by the orchestrator.
