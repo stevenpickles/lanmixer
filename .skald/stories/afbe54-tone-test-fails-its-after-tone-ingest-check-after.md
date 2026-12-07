@@ -1,11 +1,12 @@
 ---
 title: "Tone test fails its after-tone ingest check after a 0.6 s render stall under all-core load"
-status: "ready"
-rank: 690
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-07T12:34:29Z"
-updated_at: "2026-12-07T16:17:45Z"
+updated_at: "2026-12-07T18:44:06Z"
 ---
 ## Requirements
 
