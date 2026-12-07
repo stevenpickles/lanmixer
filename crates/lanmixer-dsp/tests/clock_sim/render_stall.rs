@@ -15,14 +15,17 @@
 //! pause (`StallPattern::CatchUpPause`), at 48 kHz +100 ppm, 480/480, and
 //! (story 87c19f) two catch-ups with a pause of `pause_len` or more: render
 //! 128 at 300 µs with pauses of 5 and 50 ms, render 480 at 8000 µs with a
-//! 70 ms pause. Seed 1 of the 2 s stall at 1000 µs with a 6 ms pause runs
-//! in the default run (`render_stall_2s_irregular_catch_up`), seeds 1 to 20
-//! of all ten cases in `full_render_stall_irregular`. Their checks measure
+//! 70 ms pause; and (story 7e8817) two with a second such pause before the
+//! first is won back: render 128 at 300 µs with 50 ms pauses after 200 and
+//! 210 overdue blocks, render 480 at 8000 µs with 70 ms pauses after 100
+//! and 120. Seed 1 of the 2 s stall at 1000 µs with a 6 ms pause runs in
+//! the default run (`render_stall_2s_irregular_catch_up`), seeds 1 to 20 of
+//! all twelve cases in `full_render_stall_irregular`. Their checks measure
 //! "the catch-up ends" from the true end the sim records (the first block
 //! not held back by the backlog), not from the first interval of half a
 //! period.
 
-use lanmixer_dsp::clock::{ACQ_CLAMP, TRK_CLAMP};
+use lanmixer_dsp::clock::{ACQ_CLAMP, RENDER_GAP_NS, TRK_CLAMP};
 use lanmixer_dsp::plc::StreamState;
 use lanmixer_dsp::ringbuf::SLOT_RING_FRAMES;
 
@@ -174,7 +177,10 @@ pub fn irregular_reference() -> Case {
 /// catch-up at 8000 µs; and two cases with a pause of `pause_len` or more
 /// (87c19f): render 128 at 300 µs with a 5 ms pause after 200 overdue
 /// blocks and a 50 ms pause after 400 (Gate 2 probe P3 of PR #118), and
-/// render 480 at 8000 µs with one 70 ms pause after 100.
+/// render 480 at 8000 µs with one 70 ms pause after 100; and two cases with
+/// a second such pause before the first is won back (7e8817): render 128
+/// at 300 µs with 50 ms pauses after 200 and 210 overdue blocks, render 480
+/// at 8000 µs with 70 ms pauses after 100 and 120.
 pub fn irregular_cases() -> Vec<Case> {
     vec![
         irregular(2.0, 1000, Some(6)),
@@ -187,6 +193,8 @@ pub fn irregular_cases() -> Vec<Case> {
         irregular(2.0, 8000, None),
         paused(128, 300, &[(200, 5), (400, 50)]),
         paused(480, 8000, &[(100, 70)]),
+        paused(128, 300, &[(200, 50), (210, 50)]),
+        paused(480, 8000, &[(100, 70), (120, 70)]),
     ]
 }
 
@@ -253,7 +261,9 @@ fn ns(s: f64) -> u64 {
 /// Where the stall shows in a run's blocks.
 #[derive(Debug, Clone, Copy)]
 pub struct Marks {
-    /// The first block after the stall (the render gap).
+    /// The first block after the stall (the render gap): the first block at
+    /// or after the stall's start that follows its predecessor by
+    /// `RENDER_GAP` or more.
     pub gap: usize,
     /// The end of the catch-up: the first block after `gap` that follows
     /// its predecessor by half a render period or more (SPEC §5.6.2); for
@@ -267,7 +277,12 @@ pub struct Marks {
 
 pub fn marks(tr: &Trace, irregular: bool) -> Option<Marks> {
     let at = ns(STALL_AT_S);
-    let gap = tr.blocks.iter().position(|b| b.t_ns >= at)?;
+    // The gap block follows its predecessor by `RENDER_GAP` or more: with
+    // the sim's exponential wake jitter the block due just before the stall
+    // can itself wake at or after `at` (7e8817).
+    let gap = (1..tr.blocks.len()).find(|&i| {
+        tr.blocks[i].t_ns >= at && tr.blocks[i].t_ns - tr.blocks[i - 1].t_ns >= RENDER_GAP_NS
+    })?;
     let half = ns(tr.cfg.tb_s() / 2.0);
     let catch_up_end = if irregular {
         let end = usize::try_from(*tr.catch_up_ends.first()?).ok()?;
