@@ -5,6 +5,7 @@
 mod mixer_rig;
 
 use lanmixer_dsp::channel::StripParams;
+use lanmixer_dsp::clock::{DllPhase, RenderDll};
 use lanmixer_dsp::ingest::SlotState;
 use lanmixer_dsp::limiter::MasterBus;
 use lanmixer_dsp::mixer::{MIXER_MAX_BLOCK, MixerConfig};
@@ -626,6 +627,51 @@ fn long_callbacks_split_and_short_ones_work() {
         tail.iter()
             .all(|f| (f[0] - 0.25).abs() < 1e-3 && f[0] + f[1] == 0.0)
     );
+}
+
+/// A long callback is one render DLL point, not one per sub-block (story
+/// 3bb75e, PR #109 Gate 2). At 192 kHz 2.2 × `MIXER_MAX_BLOCK` frames last
+/// 88 ms, below the render gap, so the loop steps on the ordinary path.
+#[test]
+fn long_callback_is_one_render_dll_point_at_192k() {
+    let mut w = World::new(1, 192_000, 2, 1920);
+    let (i, _) = w.admit(antiphase(0.25));
+    w.run_ms(300.0);
+    let n = 2 * MIXER_MAX_BLOCK + MIXER_MAX_BLOCK / 5;
+    assert_eq!(n, 16_896);
+    // The reference gets one point per callback, as `process` documents.
+    let mut reference = RenderDll::new(192_000);
+    let mut fed = 0;
+    let mut check = |w: &World, what: &str| {
+        for cb in &w.cbs[fed..] {
+            reference.on_block(cb.t_ns, cb.start as u64);
+        }
+        fed = w.cbs.len();
+        let (a, b) = (w.mixer.render_dll().dll(), reference.dll());
+        let t = w.now();
+        assert_eq!(a.points(), b.points(), "points {what}");
+        assert_eq!(a.age_s(), b.age_s(), "age {what}");
+        assert_eq!(a.spacing_s(), b.spacing_s(), "spacing {what}");
+        assert_eq!(a.rate(), b.rate(), "rate {what}");
+        assert_eq!(a.last_measurement(), b.last_measurement(), "last {what}");
+        assert_eq!(a.eval(t), b.eval(t), "eval {what}");
+    };
+    check(&w, "after 300 ms");
+    let points = w.mixer.render_dll().dll().points();
+    for k in 0..20 {
+        let y = w.mixer.frames_rendered();
+        w.callback_n(n);
+        assert_eq!(w.mixer.frames_rendered(), y + n as u64);
+        assert_eq!(w.mixer.render_dll().dll().phase(), DllPhase::Live);
+        check(&w, &format!("after long callback {k}"));
+    }
+    let grown = w.mixer.render_dll().dll().points() - points;
+    assert!(grown >= 5, "the loop steps during long callbacks: {grown}");
+    assert_eq!(w.render_faults(i), 0);
+    w.run_ms(1000.0);
+    check(&w, "at the end");
+    assert_eq!(w.mixer.render_dll().dll().phase(), DllPhase::Live);
+    assert_eq!(w.render_faults(i), 0);
 }
 
 #[test]
