@@ -641,7 +641,12 @@ impl Dll {
     /// gain in the best point, which the backlog bounds, and between two of
     /// them the draining restarts can only win back the pause and the
     /// backlog; so the restarts stop on any periodic pattern and the window
-    /// closes `W` after the last one.
+    /// closes `W` after the last one. Limit (SPEC §5.6.2, story 7e8817): a
+    /// second pause point that comes before the first pause is won back is
+    /// refused the re-base and closes the window on a late point (`Ŷ` 0.4
+    /// to 1.2 s behind in the unit rows); re-basing when the predecessor
+    /// is still behind the best point would fix those rows but loses the
+    /// point for ever on a device with bursts of mixed size.
     ///
     /// The point that closes the window sets the phase from the best point
     /// collected since the gap (no loop step, `n` and `T` unchanged) and

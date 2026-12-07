@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T09:18:12Z"
+updated_at: "2026-12-07T09:25:04Z"
 ---
 ## Requirements
 
@@ -197,3 +197,24 @@ Gate 2 round 2 (Fable), head 53141b9: CHANGES REQUIRED. The burst liveness defec
 3. Non-blocking: mixed burst sizes take up to 0.31 s (alternating 5 and 8 at 480: 0.31 s vs 0.18 s pre-PR); SPEC's "0.03 to 0.30 s" was uniform bursts; say so or widen.
 4. Non-blocking: three format strings in `burst_callbacks_leave_the_catch_up` contain raw line breaks where `\n` was meant.
 CI: `deny` red on RUSTSEC-2026-0649 (serde_json), outside this PR; hotfix PR #124 (story d777a5). Probe: session scratchpad `zz_g2probe2.rs`.
+
+## [opus-worker] 2026-12-07 09:21 UTC · decision
+Decision (Gate 2 round 2 of PR #123, close second pause): option (a) failed, so (b) is taken.
+
+(a), "also re-base when the pause point's predecessor is still half a period or more behind the best point", was implemented (one more stored point, O(1)). It fixed all four reviewer rows (point again 0.043 to 0.100 s after the true end, `Ŷ − Y` at +1 s 0.000 ms in `zz_g2probe2.rs`) and kept every uniform burst row, P1 to P7 and every other unit table unchanged. It fails on bursts of mixed size in `zz_g2probe2.rs`: alternating 6 and 9 callbacks at 480 frames never has a point again (jitter 0, 300 µs and 3 ms; 0.30 s on the gain gate alone), and [7,16,9] at 128 (3 ms jitter) 0.128 → 0.341 s, [32] at 64 (3 ms) 0.086 → 0.512 s, [5,8] at 480 (3 ms) 0.312 → 0.830 s. Cause: a short burst ends behind the best point set by a longer burst, which is exactly the "predecessor still behind best" shape of a pause not yet won back, so every long burst after a short one re-bases; and since the pause test runs before the close test, the window never closes when those re-bases come less than `W` apart.
+
+(b): `offer_catch_up` is unchanged from 53141b9. The limit is stated in SPEC §5.6.2 (*Limit (close second pause)*, with the numbers and why (a) was not taken), the B.1 row and the `offer_catch_up` doc; the four rows are printed in the residual table of `second_pause_keeps_the_device_line` (−1108, −1107, −1176, −400 ms at +1 s with this generator; the reviewer measured −1115, −1089, −1198, −399), and the five passing controls are asserted there. Added to 7e8817 with the (a) attempt (its code is in the scratch logs as `clock.rs.option-a`) and the 960-frame 3 ms-jitter burst note.
+
+## [opus-worker] 2026-12-07 09:25 UTC · handoff
+Handoff (Opus worker), Gate 2 round 3 (PR #123 round 2 CHANGES REQUIRED). Ready for re-review.
+
+**Blocking finding (close second pause): option (a) tried and failed, (b) taken** (decision note). (a) fixed the four rows but alternating 6- and 9-callback bursts at 480 frames then never get a point again (and three other mixed/jittered burst rows of `zz_g2probe2.rs` slow to 0.34 to 0.83 s). `offer_catch_up` is therefore unchanged from 53141b9 (`clock.rs` changes only in the doc comment: the limit).
+- `second_pause_keeps_the_device_line`: five passing two-pause controls asserted (128 at 300 µs, 50 ms after 200 and 225 / 400; 480 at 1000 µs, 70 ms after 50 and 53 / 60; 480 at 9000 µs, 70 ms after 100 and 170: point again 0.043 to 0.100 s, `|Ŷ − Y|` ≤ 0.044 ms); the four reviewer rows printed in the residual table: −1108, −1107, −1176, −400 ms at +1 s (reviewer: −1115, −1089, −1198, −399).
+- SPEC §5.6.2 new *Limit (close second pause)* bullet (numbers, controls, why (a) was not taken), "three limits"; B.1 row: the limit; `offer_catch_up` doc: the limit.
+- 7e8817 extended (close second pause rows, the (a) attempt and its failing burst rows, the 960-frame 3 ms-jitter burst note) and retitled.
+
+**Non-blocking**: SPEC burst figures now say "uniform bursts" and add alternating 5 and 8 at 480 (0.31 s), in §5.6.2 and B.1; the three raw line breaks in `burst_callbacks_leave_the_catch_up` format strings are `\n`.
+
+**Unchanged**: P1 to P7, controls, the earlier residual rows, every burst row, `pause_on_period_costs_at_most_a_window` and every other unit table print exactly as at 53141b9; `clock::tests` 75 pass. Sims not re-run: `clock.rs` code is byte-identical to 53141b9 (only a doc comment changed) and no sim file changed, so the round-2 logs (`branch2-*.log`) stand.
+
+**Checks**: fmt, clippy `-D warnings`, `cargo doc` `-D warnings`, `cargo test --workspace` on A (see report). Not pushed. CI `deny` red is the serde_json advisory outside this PR (hotfix PR #124).

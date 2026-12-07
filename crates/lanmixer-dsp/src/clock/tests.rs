@@ -765,9 +765,11 @@ fn pauses(spacing_us: u64, p: &[(u64, u64)]) -> Comeback {
 /// end −407, −1011, −790, −1068 and −754 ms in P1 to P5 with this
 /// generator (the PR #118 probe, a different generator, had −362 to
 /// −527 ms). Judged as
-/// [`irregular_catch_up_keeps_the_device_line`]. The residual rows (a
-/// pause shorter than `pause_len` in a slow catch-up) are printed, not
-/// asserted (SPEC §5.6.2, *Limit*).
+/// [`irregular_catch_up_keeps_the_device_line`]; also two pauses of
+/// `pause_len` or more where the second comes after the first is won back.
+/// The residual rows (a pause shorter than `pause_len` in a slow catch-up;
+/// a second pause of `pause_len` or more before the first is won back) are
+/// printed, not asserted (SPEC §5.6.2, the two *Limit* bullets).
 #[test]
 fn second_pause_keeps_the_device_line() {
     let rows = [
@@ -826,6 +828,33 @@ fn second_pause_keeps_the_device_line() {
             480,
             Comeback::CatchUp(9000 * US),
         ),
+        // Two pauses of `pause_len` or more, the second after the first
+        // has been won back (Gate 2 round 2 of PR #123).
+        (
+            "two 128, 300 us, 50 ms after 200 and 225",
+            128,
+            pauses(300, &[(200, 50), (225, 50)]),
+        ),
+        (
+            "two 128, 300 us, 50 ms after 200 and 400",
+            128,
+            pauses(300, &[(200, 50), (400, 50)]),
+        ),
+        (
+            "two 480, 1000 us, 70 ms after 50 and 53",
+            480,
+            pauses(1000, &[(50, 70), (53, 70)]),
+        ),
+        (
+            "two 480, 1000 us, 70 ms after 50 and 60",
+            480,
+            pauses(1000, &[(50, 70), (60, 70)]),
+        ),
+        (
+            "two 480, 9000 us, 70 ms after 100 and 170",
+            480,
+            pauses(9000, &[(100, 70), (170, 70)]),
+        ),
     ];
     let residual = [
         (
@@ -862,6 +891,28 @@ fn second_pause_keeps_the_device_line() {
             "residual 128, 1500 us, 20 ms after 300",
             128,
             pauses(1500, &[(300, 20)]),
+        ),
+        // A second pause of `pause_len` or more before the first is won
+        // back: refused the re-base (no gain yet), not draining.
+        (
+            "residual 128, 300 us, 50 ms after 200 and 210",
+            128,
+            pauses(300, &[(200, 50), (210, 50)]),
+        ),
+        (
+            "residual 256, 300 us, 90 ms after 100 and 110",
+            256,
+            pauses(300, &[(100, 90), (110, 90)]),
+        ),
+        (
+            "residual 480, 5000 us, 60 ms after 50 and 55",
+            480,
+            pauses(5000, &[(50, 60), (55, 60)]),
+        ),
+        (
+            "residual 480, 9000 us, 70 ms after 100 and 130",
+            480,
+            pauses(9000, &[(100, 70), (130, 70)]),
         ),
     ];
     let (table, failed) = judge_irregular(&rows);
@@ -992,8 +1043,7 @@ fn burst_callbacks_leave_the_catch_up() {
     for block in [480, 128, 960] {
         let (after, restarts) = burst_run(4, block);
         table.push_str(&format!(
-            "bursts of 4, B{block}: point again {after:?} s, {restarts} restarts
-"
+            "bursts of 4, B{block}: point again {after:?} s, {restarts} restarts\n"
         ));
         assert_eq!(
             restarts, 0,
@@ -1017,8 +1067,7 @@ fn burst_callbacks_leave_the_catch_up() {
     for (n, block) in rows {
         let (after, restarts) = burst_run(n, block);
         table.push_str(&format!(
-            "bursts of {n}, B{block}: point again {after:?} s, {restarts} restarts
-"
+            "bursts of {n}, B{block}: point again {after:?} s, {restarts} restarts\n"
         ));
         if !after.is_some_and(|a| a <= BURST_AGAIN_S) {
             failed.push((n, block));
@@ -1027,8 +1076,7 @@ fn burst_callbacks_leave_the_catch_up() {
     println!("{table}");
     assert!(
         failed.is_empty(),
-        "no point within {BURST_AGAIN_S} s: {failed:?}
-{table}"
+        "no point within {BURST_AGAIN_S} s: {failed:?}\n{table}"
     );
 }
 
