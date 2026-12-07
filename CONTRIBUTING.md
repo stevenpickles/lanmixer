@@ -145,21 +145,28 @@ pushes to `dev` and `main`:
   aa635f). `cargo test` in `check` runs its small default subset.
 * `skeleton`: on `windows-latest` and `ubuntu-latest`, the end-to-end tests
   (real server and clients on localhost, mock captures, WAV sink) in release,
-  in three steps of at most 10 minutes each: every test except the drift
+  in three steps of at most 12 minutes each: every test except the drift
   and render-stall tests (`cargo test --release --locked -p lanmixer --test
   skeleton -- --include-ignored --test-threads=1 --nocapture --skip
   two_clients_track_opposing_drift --skip
+  two_clients_recover_after_a_render_stall --skip
   two_clients_retry_after_a_render_stall`; story 9e8f77), then the drift
   test, two clients at +100 and -100 ppm (`cargo test --release --locked -p
   lanmixer --test skeleton -- --ignored --exact
   two_clients_track_opposing_drift --test-threads=1 --nocapture`; story
-  9d54f9), then the render-stall test, whose first attempt is stalled on
-  purpose and must be retried (`--ignored --exact
-  two_clients_retry_after_a_render_stall`; story 8e80f2). Run them on an
-  otherwise idle machine. A `RETRY` line or a `skeleton retry` warning
-  outside the render-stall test means that a host stall cost the first
-  attempt of a two-client test; it names the stall (the 2 ms monitor, or the
-  WAV driver thread's sleep or file write) and when it happened.
+  9d54f9), then the two render-stall tests (`--ignored --exact
+  two_clients_recover_after_a_render_stall
+  two_clients_retry_after_a_render_stall`; the step fails unless both ran
+  and passed). In the recover test one 2 s stall of the WAV driver must not
+  cost the gate: the stalled attempt opens it within 60 s of the stall
+  (story a00397). In the retry test the first attempt is stalled every 10 s
+  on purpose and must be retried (story 8e80f2). Run them on an otherwise
+  idle machine. A `RETRY` line or a `skeleton retry` warning outside the
+  retry test means that a host stall cost the first attempt of a
+  two-client test; it names the stall (the 2 ms monitor, or the WAV driver
+  thread's sleep or file write) and when it happened. The recover test
+  retries only on the 2 ms monitor, since its injected stall fills the
+  driver record.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
 * `ci-ok`: succeeds only if `check`, `clock-sim`, `pipeline-sim`, `skeleton`
   and `deny` all succeeded.
