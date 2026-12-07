@@ -158,7 +158,8 @@ jobs:
         run: |
           cargo test --release --locked -p lanmixer --test skeleton -- \
             --include-ignored --test-threads=1 --nocapture \
-            --skip two_clients_track_opposing_drift             --skip two_clients_retry_after_a_render_stall 2>&1 | tee skeleton.log
+            --skip two_clients_track_opposing_drift \
+            --skip two_clients_retry_after_a_render_stall 2>&1 | tee skeleton.log
           grep -q "test result: ok. 7 passed; 0 failed; 0 ignored" skeleton.log
 
       # Fails unless the drift test ran and passed.
@@ -177,7 +178,9 @@ jobs:
         shell: bash
         timeout-minutes: 10
         run: |
-          cargo test --release --locked -p lanmixer --test skeleton --             --ignored --exact two_clients_retry_after_a_render_stall             --test-threads=1 --nocapture 2>&1 | tee skeleton-stall.log
+          cargo test --release --locked -p lanmixer --test skeleton -- \
+            --ignored --exact two_clients_retry_after_a_render_stall \
+            --test-threads=1 --nocapture 2>&1 | tee skeleton-stall.log
           grep -q "test result: ok. 1 passed; 0 failed; 0 ignored" skeleton-stall.log
 
   deny:

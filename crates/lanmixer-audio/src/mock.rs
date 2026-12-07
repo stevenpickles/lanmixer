@@ -632,6 +632,10 @@ pub fn reset_wav_sink_delays(path: &Path) -> bool {
 /// most recently opened at `path` blocks its driver thread for `stall`
 /// after the file write (counted in [`DriverDelays::output`]). Returns
 /// `false` if there is no such sink.
+///
+/// Test only: nothing in the shipped code calls it (the tests of this and
+/// the `lanmixer` crate do, so it cannot be `cfg(test)`). Without a call the
+/// driver never stalls; the idle cost is one relaxed atomic load per block.
 pub fn inject_wav_sink_stall(path: &Path, stall: Duration) -> bool {
     wav_sink_at(path).is_some_and(|d| {
         d.inject_output_stall(stall);
