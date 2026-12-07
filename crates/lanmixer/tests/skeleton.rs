@@ -306,8 +306,8 @@ const GATE_PAIRS: usize = 12;
 /// stall long enough to overrun the slot ring (1.2 s) restarts the stream
 /// through Priming; since story a00397 the render DLL keeps the device
 /// timeline across it (SPEC §5.6.2, render gap), so the stream restarts at
-/// the target and the gate opens about 33 s after the stall
-/// ([`two_clients_recover_after_a_render_stall`]). Render stalls that come
+/// the target and the gate opens 17 to 18 s after the stall (33 to 34 s
+/// after the gate starts; [`two_clients_recover_after_a_render_stall`]). Render stalls that come
 /// faster than the settle run never let it open; the retry on a
 /// render-side host stall handles them ([`two_clients_retry_after_a_render_stall`]).
 const GATE_DEADLINE: Duration = Duration::from_secs(120);
@@ -476,6 +476,7 @@ fn gate(
     let mut both: Option<u64> = None;
     // When the next stall is due.
     let mut next: Option<u64> = None;
+    let started = Instant::now();
     let passed = samples.until(GATE_DEADLINE, |s| {
         if both.is_none() && (0..2u16).all(|id| s.slot(id).is_some_and(is_streaming)) {
             both = Some(s.at_ns);
@@ -484,14 +485,25 @@ fn gate(
         if let (Some(due), Some((wav, st))) = (next, stall)
             && s.at_ns >= due
         {
-            assert!(inject_wav_sink_stall(wav, st.len), "no WAV sink at {wav:?}");
-            injected.get_or_insert(s.at_ns);
-            eprintln!(
-                "inject: the WAV driver stalls for {:?}, {:.1} s after both slots streamed",
-                st.len,
-                (s.at_ns - both.unwrap_or(s.at_ns)) as f64 * 1e-9
-            );
-            next = st.every.map(|e| s.at_ns + e.as_nanos() as u64);
+            if stall_fits(started.elapsed(), st.len) {
+                assert!(inject_wav_sink_stall(wav, st.len), "no WAV sink at {wav:?}");
+                injected.get_or_insert(s.at_ns);
+                eprintln!(
+                    "inject: the WAV driver stalls for {:?}, {:.1} s after both slots streamed",
+                    st.len,
+                    (s.at_ns - both.unwrap_or(s.at_ns)) as f64 * 1e-9
+                );
+                next = st.every.map(|e| s.at_ns + e.as_nanos() as u64);
+            } else {
+                // It could still block the WAV driver when the attempt stops
+                // its clients at the deadline (Gate 2 of a00397): no more
+                // stalls in this attempt.
+                eprintln!(
+                    "inject: skipped, {:?} would not end {STALL_END_MARGIN:?} before the gate deadline",
+                    st.len
+                );
+                next = None;
+            }
         }
         if let (
             Some(at),
@@ -611,6 +623,16 @@ const RECOVER_WITHIN: Duration = Duration::from_secs(60);
 /// last. (20 s, the Gate 1 value, is not: since story a00397 the gate opens
 /// about 17 s after a stall, before the next one.)
 const STALL_EVERY: Duration = Duration::from_secs(10);
+
+/// A stall must end at least this long before [`GATE_DEADLINE`], so that it
+/// is over when the attempt stops its clients.
+const STALL_END_MARGIN: Duration = Duration::from_secs(5);
+
+/// May a stall of `len` start `elapsed` into the gate? Only if it ends
+/// [`STALL_END_MARGIN`] or more before [`GATE_DEADLINE`].
+fn stall_fits(elapsed: Duration, len: Duration) -> bool {
+    elapsed + len + STALL_END_MARGIN <= GATE_DEADLINE
+}
 
 /// Render stalls injected into one attempt's WAV driver.
 #[derive(Debug, Clone, Copy)]
@@ -1708,6 +1730,20 @@ fn binaries_reach_a_streaming_summary() {
 /// The retry rule's evidence (story 8e80f2): a long WAV driver sleep or
 /// file write, or a long monitor sleep, allows the retry; a long render
 /// callback, which is the server's own code, never does.
+/// A stall that would still block the WAV driver within
+/// [`STALL_END_MARGIN`] of the gate deadline is not injected (a00397 Gate 2:
+/// a stall at 119 s outlived the stop of the clients).
+#[test]
+fn stalls_end_before_the_gate_deadline() {
+    let len = INJECTED_STALL;
+    let last = GATE_DEADLINE - len - STALL_END_MARGIN;
+    assert!(stall_fits(Duration::ZERO, len));
+    assert!(stall_fits(last, len));
+    assert!(!stall_fits(last + Duration::from_millis(1), len));
+    assert!(!stall_fits(Duration::from_secs(119), len));
+    assert!(!stall_fits(GATE_DEADLINE, len));
+}
+
 #[test]
 fn host_stall_evidence_is_never_the_render_callback() {
     use lanmixer_audio::mock::WorstDelay;

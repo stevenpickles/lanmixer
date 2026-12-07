@@ -41,6 +41,9 @@ pub const TRIM_FROM_S: f64 = 15.0;
 /// ends, s.
 pub const CONCEAL_BY_S: f64 = 1.0;
 
+/// The slot ring at 48 kHz, s (`SLOT_RING_FRAMES`, 1.2 s).
+pub const RING_S: f64 = 1.2;
+
 /// One render-stall case.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Case {
@@ -373,6 +376,12 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         ));
         c.push(Check::yes("finite state", tr.finite));
     }
+    // The TH-11 window follows the observed overrun; it must be the stall's
+    // length that decides it (Gate 2 of a00397).
+    c.push(Check::yes(
+        "overran iff stall > ring",
+        overran == (case.len_s > RING_S),
+    ));
 
     info.push((
         "gap / catch-up end (s)",

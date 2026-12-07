@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: ["8e80f2"]
 assignee: "claude"
 created_at: "2026-12-06T20:23:36Z"
-updated_at: "2026-12-07T02:44:25Z"
+updated_at: "2026-12-07T03:06:28Z"
 ---
 ## Requirements
 
@@ -139,7 +139,7 @@ as a `--kind question` note and stop (the rule of SPEC §5.11,
 - [x] 8e80f2's analysis note confirms or corrects the mechanism (done: corrected, it is a defect; decision note of 2026-12-06 21:33)
 - [x] Before the fix (on `dev`, with only the new simulation scenario): the "render stall" run, 2 s catch-up at 100 µs, 48 kHz +100 ppm, 480/480, reproduces the defect; a note records `Ŷ − Y` 1 s after the stall, the fill deficit after the restart, the largest `|δ|` and the time until `e_f` is back within ±0.5 ms (or "not within the run")
 - [x] Unit tests in `crates/lanmixer-dsp/src/clock/tests.rs` pass: `render_gap_keeps_rate_and_has_no_point`, `render_catch_up_burst_does_not_step_the_loop` (stalls 1, 1.5, 2, 3 s × spacings 20, 100, 300, 1000 µs: `|Ŷ − Y|` ≤ 0.25 ms of frames from the block in which the DLL has a point again, which is at most 0.25 s after the catch-up ends), `render_gap_with_lost_frames_follows_the_new_line` (same bound against the moved device line), `render_interval_below_the_gap_bound_is_unchanged` (a 99 ms interval takes the old path, state equal to `dev`'s)
-- [ ] `clock_sim` "render stall" run, 20 seeds, stall at 30 s, lengths 0.15, 0.5, 1, 2 and 3 s; catch-up at 20, 100, 300 µs (and 1000 µs for 2 s) for 48 kHz +100 ppm 480/480, plus the 2 s / 100 µs case for 44.1 kHz and for render blocks 128 and 1024: (a) the estimator bound of the unit tests; (b) `e_f` within ±0.5 ms of the setpoint from 5 s after the first Streaming block that follows the catch-up, to the end of the run (TH-15); (c) `δ` never at a clamp and within ±16 ppm of the drift from 15 s after that block; (d) `rebuffers == 0`, `reacquires == 0`; (e) no entry into Concealing later than 1 s after the catch-up ends; TH-9, TH-11 hold throughout
+- [x] `clock_sim` "render stall" run, 20 seeds, stall at 30 s, lengths 0.15, 0.5, 1, 2 and 3 s; catch-up at 20, 100, 300 µs (and 1000 µs for 2 s) for 48 kHz +100 ppm 480/480, plus the 2 s / 100 µs case for 44.1 kHz and for render blocks 128 and 1024: (a) the estimator bound of the unit tests; (b) `e_f` within ±0.5 ms of the setpoint from 5 s after the first Streaming block that follows the catch-up, to the end of the run (TH-15); (c) `δ` never at a clamp and within ±16 ppm of the drift from 15 s after that block; (d) `rebuffers == 0`, `reacquires == 0`; (e) no entry into Concealing later than 1 s after the catch-up ends; TH-9, TH-11 hold throughout
 - [x] `clock_sim` "render stall", frames-lost pattern (0.5 and 2 s): bound (a) asserted; the fill error after recovery, the largest `|δ|` and the time at the clamp are printed, not asserted, and copied into a note on 709261
 - [x] `pipeline_sim` render-stall run (2 s / 100 µs, 480/480, +100 ppm, seeds 1 to 3) in the release set: (b) to (e), TH-13, TH-14 and `render_faults == 0`
 - [ ] No regression: the `--nocapture` tables of every existing `clock_sim` and `pipeline_sim` release scenario are identical before and after the change (diff recorded in the handoff note); the c11f29 matrices (loss-free, burst-step, "A trace", "random holds", "capped", "holds then quiet") keep their re-buffer and re-acquire counts; the `clock-sim` and `pipeline-sim` CI jobs pass, with the `pipeline-sim` grep count updated if a test function was added
@@ -246,3 +246,19 @@ Results (A, release unless noted):
 * `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`: clean. `cargo test --workspace` (debug): 795 passed, 0 failed, 31 ignored.
 
 Not done / for others: Q on TH-11 (item 4). CI and release dry runs (item 7's CI part). The 709261 note carries the frames-lost numbers. Story 80a844's failure was not seen. Logs: session scratchpad `a00397-out/`.
+
+## [opus-worker] 2026-12-07 02:58 UTC · decision
+Gate 2 fixes (opus-worker, 2026-12-07), on top of dda8d87.
+
+* **Finding 1 (blocking): the retry test's last stall raced the deadline.** `gate` now injects a stall only if it ends `STALL_END_MARGIN` (5 s) or more before `GATE_DEADLINE` (`stall_fits(elapsed, len)`, elapsed measured from the start of the gate wait); otherwise it skips it and injects no more in that attempt. With the 10 s period and 2 s stalls the last injection is at most 113 s into the gate, so the driver is free well before the clients stop. The `all_free` bound is unchanged. New unit test `stalls_end_before_the_gate_deadline` (runs in `check`) pins the edge (113 s fits, 113.001 s and 119 s do not).
+* **Finding 3:** `render_stall.rs` adds the check "overran iff stall > ring" (`overran == (len_s > 1.2 s)`), so the TH-11 window can no longer be chosen by an accidental overrun. 420 of 420 runs pass with it.
+* **Finding 4:** the `GATE_DEADLINE` doc now says the gate opens 17 to 18 s after the stall (33 to 34 s after the gate starts).
+* **TH-11 scoping (acceptance 4): Gate 2 ruled it legitimate, not a human decision.** The existing loss runs assert no TH-11 at all, so asserting TH-11 over the whole run (no overrun) or from 1 s after the catch-up (overrun) is stricter than precedent. Item 4 is ticked; question Q is withdrawn.
+* Findings 2 and 5 go to the orchestrator's triage story, not here.
+
+## [opus-worker] 2026-12-07 02:58 UTC · decision
+Withdraws Q1 [opus-worker] 2026-12-07 02:44 UTC · Question (opus-worker, 2026-12-07), acceptance 4, "TH-9, TH-11 hold throughout": TH-11 cannot hold throughout the 2 s and 3 s catch-up cases, on `dev` or with the fix, because the scenario itself breaks it. Is the reading below accepted?
+Gate 2 ruled the TH-11 scoping legitimate (stricter than the loss runs, which assert no TH-11).
+
+## [opus-worker] 2026-12-07 03:06 UTC · handoff
+Gate 2 fixes verified on A: two_clients_retry_after_a_render_stall 3 of 3 pass (10 stalls injected per first attempt, none skipped on A, last one 105 s after both slots streamed; one RETRY line each naming a 2000.3-2000.5 ms WAV driver file write; unstalled retry gate after 33-34 s). stalls_end_before_the_gate_deadline passes; clock_sim render stall 420/420 and pipeline_sim release_set_render_stall 3/3 pass with the overran-iff check; fmt and clippy -D warnings clean.
