@@ -1,11 +1,12 @@
 ---
 title: "Burst state file: Windows reparse-point flag on the tmp open; keep short toml diagnostics"
-status: "ready"
-rank: 610
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1", "security", "triage"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-07T01:29:22Z"
-updated_at: "2026-12-07T01:47:44Z"
+updated_at: "2026-12-07T01:48:44Z"
 ---
 ## Requirements
 
