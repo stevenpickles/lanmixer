@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use lanmixer::server::runtime::{ServerHandle, ShutdownTimings};
 use lanmixer_audio::mock::{DriverDelays, StopDelays, WorstDelay, wav_sink_stop_delays};
 use lanmixer_dsp::ingest::IngestCounters;
+use lanmixer_dsp::telemetry::RenderSample;
 
 pub const FS: u32 = 48_000;
 
@@ -557,6 +558,84 @@ pub struct ToneCounts {
     /// Breaks counted by the server in the tone (`underrun`, `rebuffers`
     /// and `restarts`, without the tone's end).
     pub breaks: usize,
+    /// The longest gap and its start from the first loud window, in ms
+    /// (story 5286d5).
+    pub longest: (u32, u32),
+    /// The gap limit in force (`tone_gap_limit`).
+    pub limit: Duration,
+    /// `target_ms` (min, max) and the largest `burst_ms` of the slot's
+    /// render part over the attempt's telemetry log, if it had one.
+    pub target: Option<(f64, f64, f64)>,
+    /// The final `underrun`, `rebuffers` and `restarts`, from the sample
+    /// read after the tone: they include the underrun at the tone's end.
+    pub counters: (u64, u64, u64),
+    /// The render parts that bracket the longest gap on the telemetry clock
+    /// (`at_ns`): the last sample at least `error` before the gap and the
+    /// first at least `error` after it (`None` where there is none), and
+    /// the approximate error of the mapping from WAV time to that clock.
+    /// `None` without a gap or a stop record.
+    pub bracket: Option<(Option<GapSample>, Option<GapSample>, Duration)>,
+}
+
+/// One render sample of [`ToneCounts::bracket`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapSample {
+    /// The slot's render part.
+    pub render: RenderSample,
+    /// Its time from the gap's start (the sample before) or end (after), s.
+    pub offset_s: f64,
+    /// The sample read after the tone: its counters include the tone's end.
+    pub post_tone: bool,
+}
+
+impl ToneCounts {
+    /// The gap, target and counter figures, for the `STALLS` line and the
+    /// gap assertion's message.
+    pub fn gap_text(&self) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let (len, at) = self.longest;
+        let at = if len == 0 {
+            String::new()
+        } else {
+            format!(" at {at} ms")
+        };
+        let target = self
+            .target
+            .map_or("no render samples".to_owned(), |(lo, hi, b)| {
+                format!("target {lo:.1}..{hi:.1} ms, burst {b:.1} ms")
+            });
+        let (u, rb, rs) = self.counters;
+        let sample = |s: Option<GapSample>| {
+            s.map_or("none".to_owned(), |g| {
+                let r = g.render;
+                let state = r.state.map_or("gate off".to_owned(), |s| format!("{s:?}"));
+                let post = if g.post_tone { ", after the tone" } else { "" };
+                let fill = r
+                    .fill_ms
+                    .map_or("none".to_owned(), |f| format!("{f:.1} ms"));
+                format!(
+                    "[{:+.1} s{post}, {state}, target {:.1} ms, burst {:.1} ms, fill {fill}, \
+                     underrun {}, rebuffers {}, restarts {}]",
+                    g.offset_s, r.target_ms, r.burst_ms, r.underrun, r.rebuffers, r.restarts
+                )
+            })
+        };
+        let bracket = match (len, self.bracket) {
+            (0, _) => String::new(),
+            (_, None) => "; no bracket (no stop record)".to_owned(),
+            (_, Some((before, after, error))) => format!(
+                "; before the gap {}, after it {} (mapping error {:.1} ms)",
+                sample(before),
+                sample(after),
+                ms(error)
+            ),
+        };
+        format!(
+            "longest gap {len} ms{at} (limit {:.1} ms); {target}; underrun {u}, rebuffers {rb}, \
+             restarts {rs}{bracket}",
+            ms(self.limit)
+        )
+    }
 }
 
 /// One line per attempt for the log of a passing run: "STALLS `name`:" and
@@ -574,8 +653,11 @@ pub fn stalls_line(
 ) -> String {
     let counts = counts.map_or(String::new(), |c| {
         format!(
-            "; {} stall events, {} gaps, {} breaks",
-            c.events, c.gaps, c.breaks
+            "; {} stall events, {} gaps, {} breaks; {}",
+            c.events,
+            c.gaps,
+            c.breaks,
+            c.gap_text()
         )
     });
     let sender = sender.map_or(String::new(), |s| format!("; sender {}", s.summary()));
