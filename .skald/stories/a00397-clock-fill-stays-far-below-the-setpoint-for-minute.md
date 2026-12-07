@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: ["8e80f2"]
 assignee: "claude"
 created_at: "2026-12-06T20:23:36Z"
-updated_at: "2026-12-07T03:06:28Z"
+updated_at: "2026-12-07T03:06:36Z"
 ---
 ## Requirements
 
@@ -262,3 +262,6 @@ Gate 2 ruled the TH-11 scoping legitimate (stricter than the loss runs, which as
 
 ## [opus-worker] 2026-12-07 03:06 UTC · handoff
 Gate 2 fixes verified on A: two_clients_retry_after_a_render_stall 3 of 3 pass (10 stalls injected per first attempt, none skipped on A, last one 105 s after both slots streamed; one RETRY line each naming a 2000.3-2000.5 ms WAV driver file write; unstalled retry gate after 33-34 s). stalls_end_before_the_gate_deadline passes; clock_sim render stall 420/420 and pipeline_sim release_set_render_stall 3/3 pass with the overran-iff check; fmt and clippy -D warnings clean.
+
+## [opus-worker] 2026-12-07 03:06 UTC
+Correction to the previous handoff note: the last stall in those 3 runs was injected 112 s after both slots streamed (about 113 s into the gate, inside the 113 s limit of stall_fits), not 105 s.
