@@ -4,15 +4,22 @@ name: Release
 # vX.Y.Z on the merge commit of the release PR into main; this workflow never
 # creates or moves tags. See "Release process" in CONTRIBUTING.md.
 #
-#   plan (validate) -> ci (ci.yml) -> build (v0.2.0+ only) -> release
+#   plan (validate) -> ci (ci.yml) -> build (v0.2.0+ only) -> attest -> release
 #   plan -> notices (v0.2.0+ only) -> build
 #
 # notices (story 8e59a3) generates THIRD-PARTY-NOTICES.txt with cargo-about
 # in its own job, so the tool's code never runs in the job that builds
 # lanmixer.exe; build refuses to package without the file.
 #
-# workflow_dispatch is a dry run: it runs plan, ci, notices and build and never
-# publishes (the release job only runs for a push). In a dry run the
+# attest (story dd3eb7) signs a build-provenance attestation for the zip and
+# SHA256SUMS in its own job, the only one with an OIDC token, then verifies
+# both with `gh attestation verify`; release needs it, so nothing is published
+# without a verified attestation.
+#
+# workflow_dispatch is a dry run: it runs plan, ci, notices, build and attest
+# and never publishes (the release job only runs for a push). A dry run's
+# attestation names its own branch ref, so the documented verify command
+# (which requires the tag ref) rejects it. In a dry run the
 # repository-state checks (main ancestry, Cargo version, CHANGELOG section)
 # only warn, because the dispatched ref is not a release commit.
 # A job that calls a reusable workflow (ci) cannot carry timeout-minutes; the
@@ -320,16 +327,82 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Own job so that only this job gets an OIDC token (build runs cargo, build
+  # scripts and proc macros; release has contents: write). No checkout, no
+  # cargo. Runs in a dry run too (story dd3eb7 Q1). To attest on tag pushes
+  # only, add `github.event_name == 'push' &&` to this `if`.
+  attest:
+    name: attest
+    needs: [plan, build]
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Verify checksums
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/SHA256SUMS
+
+      # The attestation may not be listed at once; retry briefly, then fail.
+      # --source-digest pins the commit this run built; a tag ref check is in
+      # CONTRIBUTING.md (a dry run has a branch ref, so it cannot pass that).
+      - name: Verify attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SOURCE_DIGEST: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(dist/*.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one zip in dist, found ${#zips[@]}."
+            exit 1
+          fi
+          for f in "${zips[0]}" dist/SHA256SUMS; do
+            ok=0
+            for attempt in 1 2 3 4 5; do
+              if gh attestation verify "$f" \
+                --repo "$REPO" \
+                --signer-workflow "$REPO/.github/workflows/release.yml" \
+                --source-digest "$SOURCE_DIGEST"; then
+                ok=1
+                break
+              fi
+              echo "Attempt $attempt for $f failed; retrying."
+              sleep 10
+            done
+            if [ "$ok" != 1 ]; then
+              echo "::error::Attestation for $f did not verify."
+              exit 1
+            fi
+          done
+
   release:
     name: release
-    needs: [plan, ci, notices, build]
-    # Only a tag push publishes; notices and build are skipped for v0.1.*.
+    needs: [plan, ci, notices, build, attest]
+    # Only a tag push publishes; notices, build and attest are skipped for v0.1.*.
     if: >-
       github.event_name == 'push' && !cancelled()
       && needs.plan.result == 'success'
       && needs.ci.result == 'success'
       && (needs.notices.result == 'success' || needs.notices.result == 'skipped')
       && (needs.build.result == 'success' || needs.build.result == 'skipped')
+      && (needs.attest.result == 'success' || needs.attest.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

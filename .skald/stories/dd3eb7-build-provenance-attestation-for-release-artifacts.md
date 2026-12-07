@@ -1,12 +1,12 @@
 ---
 title: "Build-provenance attestation for release artifacts"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-07T09:41:17Z"
+updated_at: "2026-12-07T09:50:56Z"
 ---
 ## Requirements
 
@@ -33,14 +33,18 @@ Out of scope: code-signing the exe, an SBOM, uploading the attestation bundle as
 
 ## Acceptance
 
-- [ ] `release.yml`: job `attest` as specified; `id-token: write` and `attestations: write` appear in that job only (`grep -n "id-token\|attestations" .github/workflows/release.yml`); the action is pinned by a 40-character SHA with a version comment that matches the tag
-- [ ] `release` needs `attest` and runs only if it succeeded or was skipped; the v0.1.* path (no build, no attest) is unchanged by reading
+- [x] `release.yml`: job `attest` as specified; `id-token: write` and `attestations: write` appear in that job only (`grep -n "id-token\|attestations" .github/workflows/release.yml`); the action is pinned by a 40-character SHA with a version comment that matches the tag
+- [x] `release` needs `attest` and runs only if it succeeded or was skipped; the v0.1.* path (no build, no attest) is unchanged by reading
 - [ ] Dry run on the pushed branch (after Q1 is answered yes): `plan`, `ci`, `notices`, `build` and `attest` succeed and `release` is skipped; the `attest` log shows the attestation URL and both in-workflow `gh attestation verify` calls passing. Run URL in a note
 - [ ] From machine A, on that run's `dist` artifact (`gh run download <run-id> -n dist -D <dir>`), commands and exit codes in a note: `gh attestation verify <zip> --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml` exits 0, the same for `SHA256SUMS` exits 0, with `--source-ref refs/tags/v0.2.1` added it exits non-zero (a dry-run build does not pass as the release), and a copy of the zip with one byte appended exits non-zero
 - [ ] If Q1 is answered no: `attest` runs on tag pushes only, the dry run shows it skipped and `release` skipped, and the note says the first proof is the v0.2.1 release run (the in-workflow verify step stops the release before the draft is created if it fails)
-- [ ] `CONTRIBUTING.md` and `README.md` updated as specified; no text says a v0.2.0 download has an attestation; "Nothing is signed" is gone
-- [ ] `## Changelog` section present in the story
+- [x] `CONTRIBUTING.md` and `README.md` updated as specified; no text says a v0.2.0 download has an attestation; "Nothing is signed" is gone
+- [x] `## Changelog` section present in the story
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass (no Rust change expected); PR CI green
+
+## Changelog
+
+Releases after 0.2.0 carry a GitHub build-provenance attestation for the zip and `SHA256SUMS`, which `gh attestation verify` can check against the release tag.
 
 ## [fable] 2026-12-07 09:39 UTC · decision
 Gate 1 verdict: APPROVE with changes; no split; one question for the human (Q1, with a default, does not block the worker). Machine A is used only to run `gh` commands.
@@ -56,3 +60,27 @@ D7. README must not imply v0.2.0 is attested (it was released today without one)
 
 ## [fable] 2026-12-07 09:39 UTC · question
 Q for the human (default: yes). With this story a release dry run (`workflow_dispatch`) also creates an attestation, so the step is tested before the first real tag. For a public repository the signature goes to the public Sigstore transparency log, which is permanent: each dry run leaves a public record naming the repository, the workflow, the branch and commit, and the digest of a zip that was never released (the zip itself expires with the run's artifacts after 7 days; the GitHub-side attestation can be deleted later, the log entry cannot). It cannot be mistaken for a release by the documented verify command, which requires the tag ref. Is that acceptable? If no, the `attest` job runs on tag pushes only and its first real test is the v0.2.1 release (a failure there stops the run before the release is created, and the run can be re-run). The worker can implement everything before the answer; only the dry run waits for it.
+
+## [sonnet-worker] 2026-12-07 09:50 UTC · handoff
+Implemented per Gate 1, default Q1 = yes (dry runs attest).
+
+Files: .github/workflows/release.yml (new job `attest`, `release` needs it, header comment), CONTRIBUTING.md (Release process: exe not code-signed, attestation from v0.2.1, dry-run list, verify command, recovery bullet), README.md (line 24), this story (## Changelog). No Rust change.
+
+Details:
+- `attest`: needs [plan, build], if build == 'true', ubuntu-latest, 15 min; permissions exactly id-token: write and attestations: write (only occurrences in a job; grep shows them once). Steps: download dist, sha256sum -c, actions/attest pinned 1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2 (gh api git/ref/tags/v4.2.2 returns this SHA, type commit), subject-path `dist/*.zip` + `dist/SHA256SUMS`, then `gh attestation verify` on each with --repo, --signer-workflow, --source-digest "$GITHUB_SHA" (via github.sha env), up to 5 attempts 10 s apart, fails the job otherwise. No checkout, no cargo.
+- artifact-metadata: write NOT added: the action README says storage records are emitted only with push-to-registry (not used for file subjects). If the run warns, add it.
+- `release`: needs gains attest; if gains `needs.attest.result == 'success' || 'skipped'`. v0.1.* path unchanged.
+- Q1 switch: in release.yml job `attest`, change `if: needs.plan.outputs.build == 'true'` to `if: needs.plan.outputs.build == 'true' && github.event_name == 'push'` (comment above the job says so). The `release` clause already accepts skipped.
+- The `\` continuations in the verify step were checked after editing.
+
+Unmet / for the human (not run: cannot push or start runs): acceptance 3, 4, 5, and "PR CI green" part of 8.
+Dry run: git push -u origin feature/dd3eb7/build-attestation ; gh workflow run release.yml --ref feature/dd3eb7/build-attestation -f version=0.2.1 ; gh run watch <id>
+Then on its dist (accept 4):
+  gh run download <run-id> -n dist -D d
+  gh attestation verify d/lanmixer-v0.2.1-x86_64-pc-windows-msvc.zip --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml   (expect 0)
+  gh attestation verify d/SHA256SUMS --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml   (expect 0)
+  same zip command plus --source-ref refs/tags/v0.2.1   (expect non-zero)
+  cp d/<zip> t.zip; printf x >> t.zip; gh attestation verify t.zip --repo stevenpickles/lanmixer --signer-workflow ...   (expect non-zero)
+Record run URL and exit codes in a note.
+
+Checks: cargo fmt --all --check OK; cargo clippy --workspace --all-targets --locked -D warnings OK; cargo test --workspace --locked: 22 test binaries reported "ok, 0 failed"; the last binary (`holds_no_output_gap`, a slow debug-mode sim test, with other workers' builds contending for CPU) had not finished after ~10 minutes of waiting, so the full run was not seen to complete. No Rust change in this branch. Acceptance 8 left unticked for that reason; PR CI will settle it. cargo doc not run (no Rust or doc-comment change).

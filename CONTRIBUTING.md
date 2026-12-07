@@ -283,7 +283,10 @@ set runs on the tagged commit. For `v0.1.*` the release is notes only. From
 `v0.2.0` a Windows build (`cargo build --release --locked`) produces
 `lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip` (exe, LICENSE, README,
 THIRD-PARTY-NOTICES.txt) and `SHA256SUMS`; the release is created as a draft,
-the assets are uploaded, then it is published. Nothing is signed.
+the assets are uploaded, then it is published. The exe is not code-signed.
+From `v0.2.1` the zip and `SHA256SUMS` carry a GitHub build-provenance
+attestation, made and verified by the `attest` job before `release` can run
+(`v0.2.0` has none).
 
 The notices file is made on every run by the `notices` job, which `build`
 needs; it is never committed. The job installs `cargo-about` with
@@ -314,7 +317,7 @@ on that branch (never publishes):
 gh workflow run release.yml --ref <branch> -f version=X.Y.Z
 ```
 
-`plan`, `ci`, `notices` and `build` run and `release` is skipped. The
+`plan`, `ci`, `notices`, `build` and `attest` run and `release` is skipped. The
 repository-state checks (main ancestry, Cargo version, CHANGELOG section) only
 warn, because the ref is not a release commit. The run uploads the `notices`
 artifact (`THIRD-PARTY-NOTICES.txt`) and the `dist` artifact (the zip and
@@ -330,6 +333,16 @@ $want -eq $got
 ```
 
 or `sha256sum -c SHA256SUMS` on Linux or Git Bash.
+
+To check where a download came from, use the GitHub CLI (needs network
+access):
+
+```sh
+gh attestation verify lanmixer-vX.Y.Z-x86_64-pc-windows-msvc.zip --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z
+```
+
+This proves the file was built by this repository's release workflow from
+that tag. It works for releases from `v0.2.1`; `v0.2.0` has no attestation.
 
 ### Recovering from a failed release
 
@@ -348,5 +361,9 @@ fails part-way, a draft release may be left behind; nothing is public.
   the run was triggered for. Do not move tags to force it through: delete the
   bad tag and push a new one (a new patch version if the old one was ever
   public), after fixing what moved it.
+- A re-run that rebuilds makes a new zip with a new digest and a new
+  attestation. Attestations of unpublished builds and of dry runs exist and
+  are harmless: they name their own ref, so the verify command above rejects
+  them.
 - The tag is never deleted by the workflow. Removing a tag is a manual,
   deliberate step.
