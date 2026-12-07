@@ -1,12 +1,12 @@
 ---
 title: "Pipeline sim: show the alignment value in passing reports; run the 16-cell set"
-status: "review"
-rank: 10
+status: "done"
+rank: 250
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T15:28:47Z"
-updated_at: "2026-12-07T20:02:28Z"
+updated_at: "2026-12-07T20:18:01Z"
 ---
 ## Requirements
 
@@ -43,7 +43,7 @@ The run is deterministic and its results do not depend on host load, but it load
 - [x] `cargo test --locked -p lanmixer-dsp --test pipeline_sim` passes (8 tests, `report_is_deterministic` included), and `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set` ends with `test result: ok. 6 passed`; the printed values agree with 3adacd's (48 kHz at most 0.3775/1.1118, 44.1 kHz 4.0134/8.6294, 96 kHz 0.3179/1.0663, render stall 0.2583/1.1118, `align_frames` at least 251 in loss runs and 191 in render-stall runs)
 - [x] Release-set log against the base (`dev` at the branch point, same command): the only differences are the two new columns and the two new info rows (diff summarised in the handoff)
 - [x] `manual_full_16_cells` run once in release on A; a note records commit, wall time, pass counts and the alignment value against its limit and the frame count for all 160 loss rows; every row at most its limit, or a blocker note and a new story name the rows that are not
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; CI green
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; CI green
 
 ## [fable] 2026-12-07 16:15 UTC · decision
 Gate 1 verdict: APPROVE, no split (checked against `dev` at 8277d17: `pipeline_sim/{checks,tables,main}.rs`, `clock_sim/{report,scenarios}.rs`, SPEC §7, the CI job; no code run, machine A was in an exclusive timing batch). Sonnet is right: test report code and one recorded run.
@@ -246,3 +246,6 @@ Non-blocking findings (no change made):
 1. The 16-cell note's "random min 111982" names no row (it is 48k -30ppm+0.3ppm/s, C480/B1024), and "above the 251/191 floors" is loose: the 44.1 kHz burst rows are exactly 251, and the 191 floor belongs to render stall, which is not in the 16-cell set.
 2. `tables.rs:150`: the limit cell takes `max_of` over seeds; harmless while the limit depends only on `fs_in`.
 3. The handoff's "66 differing table rows" is 69 lines (63 data rows plus 6 header and separator lines); the conclusion is unaffected.
+
+## [orchestrator] 2026-12-07 20:17 UTC · review
+CI at 733bc9e (run 47906700837): attempt 1 failed only `skeleton (windows-latest)`, in `two_clients_retry_after_a_render_stall` (gate missed twice), a test this story does not touch; filed as ad72f1. Attempt 2 (re-run of the failed job) green on Ubuntu and Windows, all jobs.
