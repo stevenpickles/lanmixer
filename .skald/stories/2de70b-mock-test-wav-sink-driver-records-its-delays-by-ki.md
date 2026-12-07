@@ -1,12 +1,12 @@
 ---
 title: "Mock test wav_sink_driver_records_its_delays_by_kind flakes when a host write before the injection is the worst"
-status: "review"
-rank: 10
+status: "done"
+rank: 180
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T08:55:44Z"
-updated_at: "2026-12-07T09:55:11Z"
+updated_at: "2026-12-07T10:04:31Z"
 ---
 ## Requirements
 
@@ -34,7 +34,7 @@ Out of scope: the users of the same helpers in `crates/lanmixer/tests/skeleton.r
 - [x] The accepted reset/record race is stated in a comment in the test
 - [x] No file under `crates/lanmixer-audio/src/` changed; `virtual_wav_sink_records_no_delays` unchanged
 - [x] The unpatched test passes 50 of 50 consecutive local runs (command and count in the handoff)
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass; CI green
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass; CI green
 
 ## [fable] 2026-12-07 09:35 UTC · decision
 Gate 1 verdict: APPROVE with changes; no split; no question for the human. Machine A is enough (no timing run on a named machine; the proof is a temporary driver patch).
@@ -55,3 +55,6 @@ Checks: cargo fmt --all --check, clippy --workspace --all-targets --locked -D wa
 
 ## [fable] 2026-12-07 09:55 UTC · review
 Gate 2 (Fable, fresh reviewer), PR #127: APPROVE, no blocking findings. Diff is the one test and the story. Checked against `src/mock/engine.rs`: with the order callback read, `injected_at`, reset, inject, any surviving `output` was stored after the reset, and the injected block's `output` is at least `STALL`; `stop` joins the driver thread, so the compared readings are exact. Assertion strength kept. Runs on A (debug): unpatched new test 20/20; with a 300 ms sleep in `Device::fire` on the 21st timed block the new test passes 20/20 and the dev version fails at mock.rs:1314 (output 300.1 ms), reproducing the CI failure. The story file after the add/add conflict resolution is byte-identical to the branch version. Non-blocking: a second reset/record interleaving leaves a long duration with `at_ns` 0; same conditions and same outcome (the test fails), so the accepted-risk comment covers it.
+
+## [agent] 2026-12-07 10:04 UTC
+Item 8: CI run 47794872687 on 4812bbb green on all checks.
