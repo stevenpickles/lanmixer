@@ -1,12 +1,12 @@
 ---
 title: "Clock sim: TH-6 lock-time tail (worst 11.68 s at 400 seeds, bound 15 s): cause and margin"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-02T20:49:41Z"
-updated_at: "2026-12-07T06:52:28Z"
+updated_at: "2026-12-07T07:13:43Z"
 ---
 ## Requirements
 
@@ -110,15 +110,15 @@ TH-6 time to lock took 14.48 s at worst over 400 seeds, against the 15 s bound. 
 
 ## Acceptance
 
-- [ ] Reproduced: `cargo test --release --locked -p lanmixer-dsp --test clock_sim_startup -- --ignored --nocapture manual_startup_400_seeds` passes on the branch, and the handoff note quotes its "TH-6 lock (s)" line (expected 11.680, 48k −30ppm+0.3ppm/s C1024 B480 seed 352)
-- [ ] `manual_lock_time_tail` exists in the `clock_sim_startup` target, runs seeds 1-2000 (160,000 runs), prints the per-cell median/p99/p99.9/max tables, the counts over 10, 12, 13.5 and 15 s, the 20 slowest runs and any non-TH-6 failures, and asserts every run locks within 15 s
-- [ ] `cargo test --release --locked -p lanmixer-dsp --test clock_sim_startup -- --ignored --nocapture manual_lock_time_tail` was run; its worst lock time, worst cell, median and the four counts are in the handoff note with the commit hash and run time
-- [ ] The cause probe prints, for the 10 slowest runs and seed 352, the last-false time of each §5.6.3 lock condition, the hold restarts with their causes and the pre-lock `target_ms` changes; the handoff note states which condition delays the lock in the slow runs
-- [ ] SPEC Appendix B.1 has the "TH-6 lock time" row with those numbers and the cause; §5.6.3 median corrected if it is off by more than 0.2 s; TH-6 and all other thresholds unchanged
-- [ ] No behaviour change in `crates/lanmixer-dsp/src` (`git diff dev -- crates/lanmixer-dsp/src` is empty or adds read-only accessors only); `report_is_deterministic` passes unchanged
-- [ ] The full CI set still passes: `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`
-- [ ] If a run exceeded 15 s, or item 3 found a defect, or other checks failed at seeds 401-2000: the question note or the new story exists and is named in the handoff note (otherwise the note says none occurred)
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+- [x] Reproduced: `cargo test --release --locked -p lanmixer-dsp --test clock_sim_startup -- --ignored --nocapture manual_startup_400_seeds` passes on the branch, and the handoff note quotes its "TH-6 lock (s)" line (expected 11.680, 48k −30ppm+0.3ppm/s C1024 B480 seed 352)
+- [x] `manual_lock_time_tail` exists in the `clock_sim_startup` target, runs seeds 1-2000 (160,000 runs), prints the per-cell median/p99/p99.9/max tables, the counts over 10, 12, 13.5 and 15 s, the 20 slowest runs and any non-TH-6 failures, and asserts every run locks within 15 s
+- [x] `cargo test --release --locked -p lanmixer-dsp --test clock_sim_startup -- --ignored --nocapture manual_lock_time_tail` was run; its worst lock time, worst cell, median and the four counts are in the handoff note with the commit hash and run time
+- [x] The cause probe prints, for the 10 slowest runs and seed 352, the last-false time of each §5.6.3 lock condition, the hold restarts with their causes and the pre-lock `target_ms` changes; the handoff note states which condition delays the lock in the slow runs
+- [x] SPEC Appendix B.1 has the "TH-6 lock time" row with those numbers and the cause; §5.6.3 median corrected if it is off by more than 0.2 s; TH-6 and all other thresholds unchanged
+- [x] No behaviour change in `crates/lanmixer-dsp/src` (`git diff dev -- crates/lanmixer-dsp/src` is empty or adds read-only accessors only); `report_is_deterministic` passes unchanged
+- [x] The full CI set still passes: `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`
+- [x] If a run exceeded 15 s, or item 3 found a defect, or other checks failed at seeds 401-2000: the question note or the new story exists and is named in the handoff note (otherwise the note says none occurred)
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [fable] 2026-12-07 06:51 UTC · decision
 Gate 1 (Fable): APPROVE with a rewritten scope, ready for a worker. No split.
@@ -134,3 +134,42 @@ Decisions:
 4. The tail test asserts TH-6 only. Other checks that fail at seeds 401-2000 are printed and filed, so an unrelated tail does not block this PR.
 5. `model:opus` kept: the cause probe needs the lock criterion and DLL statistics read correctly. No hardware; A alone is enough and C is not needed.
 6. Hold runs (reconnect, provisional 30 s lock), pre-lock stall runs and the render start sweep are out of scope; their lock times are already recorded and far from the bound, except the reconnect bound, which is its own provisional item.
+
+## [opus-worker] 2026-12-07 07:13 UTC · handoff
+Handoff (opus-worker): TH-6 lock-time tail measured; no run near 15 s; cause found; no defect.
+
+Files changed:
+* crates/lanmixer-dsp/src/clock.rs: two read-only `#[must_use]` accessors on `SlotClock`, `lock_statistic()` and `drift_estimate()` (the σ and d̂ of the last pre_block, which the loop update checks). Nothing else under src.
+* crates/lanmixer-dsp/tests/clock_sim/sim.rs: `Blk` gains `pi_hold_s`, `pi_t_mode_s`, `pi_e_avg_ms`, `lock_sigma`, `d_hat` (not in the digest). pipeline_sim/harness.rs fills the same fields.
+* crates/lanmixer-dsp/tests/clock_sim_startup/lock_tail.rs (new), main.rs (test `manual_lock_time_tail` + module doc), startup.rs (`probe_with`).
+* docs/SPEC.md: Appendix B.1 row "TH-6 lock time"; §5.6.3 "Acquisition wobble" median 5.7 s -> 4.2 s.
+
+1. Reproduced at 2036e45 (dev 8277d17 plus the Gate 1 and claim story commits; machine A, release, 75.4 s):
+   `|                  TH-6 lock (s) | 11.680 | 48k -30ppm+0.3ppm/s C1024 B480 seed 352 off 0.05 |`
+   32,000 runs, 0 failing, 0 underruns. Same as Gate 1.
+
+2./3. `manual_lock_time_tail` at commit 8ef354c (machine A, 32 threads, release, 419 s test time, 7 min 2 s wall, with another worker building on the machine):
+   160,000 runs; every run locks; median 4.224 s, p99 7.701 s, p99.9 8.792 s, worst 11.680 s (48k -30ppm+0.3ppm/s C1024 B480 seed 352, the 400-seed worst is also the 2000-seed worst).
+   Counts: > 10 s: 9; > 12 s: 0; > 13.5 s: 0; > 15 s: 0; no lock: 0. Failing checks other than TH-6: 0 in 0 runs (so nothing to file for seeds 401-2000).
+   Per-cell medians: C48/C128 3.1-3.7 s, C480 3.9-4.9 s, C1024 4.7-6.4 s; 8 of the 9 runs over 10 s are at C1024 (the ninth: ramp C480 B128 seed 1045, 11.104 s).
+   (After the run, main.rs was changed only to not probe seed 352 twice when it is among the 10 slowest; no measured value depends on it.)
+
+4. Cause (probe of the 10 slowest, seed 352 is #1):
+   * t_acq (0.5 s in acquisition) is last false at <= 0.498 s in every run: never binding.
+   * σ ≤ 2.5 ppm: last false at median 3.18 s over all 160,000 runs, at most 9.003 s; in the 10 slowest at 4.6-9.0 s, always > 1.5 s before the final hold starts. Not what delays them.
+   * |ē| ≤ 0.01 ms is the last condition false in all 10 (at lock − 0.5 s by construction), and it is false because of a late pre-lock target_frames rise: last target change between 7.85 and 9.95 s (last step 0.05-0.98 ms), lock 1.0-2.3 s after it. Each rise restarts the hold and the error average (§5.6.3); ē starts at the full step and needs that long to come back within 0.01 ms. Hold restarts before lock: 0-4 per run, 24 in all: 18 coincide with a target change, 4 are σ false (5.9-6.5 s), 2 are ē alone about 1.0 s after a rise (seed 175, where it is the last restart, and seed 1045). Seed 423 had no restart (its hold never grew before the final one): σ was out until 9.0 s and the rises at 8.77 s (+0.77 ms) and 8.83 s (+0.25 ms) kept ē out until 10.58 s.
+   * Seed 352: restarts at 7.47, 8.03, 8.95, 9.95 s, each a target change (+0.02, +0.06, +0.08, +0.48 ms); σ last false 7.44 s; lock 1.73 s after the last rise.
+   * Over all runs, the final hold-breaking episode started with a target change in 20,792 runs (7 of the 9 > 10 s), and in all 9 runs over 10 s the final episode contains a target change.
+   The target rises are new maxima of the burst estimate (window max of inter-arrival intervals at the exponential jitter budget), larger and later at C1024. That is noise, not a defect: every restart had a cause §5.6.3 gives. No new story filed.
+
+5. SPEC: B.1 row added; median corrected (measured 4.224 s vs "≈ 5.7 s"). TH-6 and all thresholds unchanged.
+
+6. `git diff dev -- crates/lanmixer-dsp/src` adds only the two accessors. `report_is_deterministic` passes (in cargo test --workspace).
+
+7. Full CI set `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`: 6 passed, 12.2 s; its output is identical to the Gate 1 reviewer's dev 8277d17 output (full.txt) apart from timing lines.
+
+8. No run over 15 s, no defect, no non-TH-6 failures at seeds 401-2000: no question note or new story needed.
+
+9. cargo fmt --all --check, cargo clippy --workspace --all-targets -D warnings, cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings), cargo test --workspace: all pass.
+
+Raw outputs (scratchpad, not committed): 1b66e7-repro.txt, 1b66e7-tail.txt, 1b66e7-full.txt.

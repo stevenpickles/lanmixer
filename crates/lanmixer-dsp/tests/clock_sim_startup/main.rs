@@ -112,8 +112,12 @@ fn manual_lock_time_tail() {
     let mut out = String::new();
     lock_tail::summary("Loss-free matrix, seeds 1-2000", &rows, 20, &mut out);
     let mut probe = lock_tail::slowest(&rows, 10);
-    // The 400-seed worst run (139eac; Gate 1 of 1b66e7).
-    probe.push((Drift::Ramp, 1024, 480, 352));
+    // The 400-seed worst run (139eac; Gate 1 of 1b66e7), unless already
+    // among them.
+    let worst400 = (Drift::Ramp, 1024, 480, 352);
+    if !probe.contains(&worst400) {
+        probe.push(worst400);
+    }
     lock_tail::cause_report(&probe, &mut out);
     println!("{out}");
     let late: Vec<String> = rows
