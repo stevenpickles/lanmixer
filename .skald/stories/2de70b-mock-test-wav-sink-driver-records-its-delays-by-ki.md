@@ -1,12 +1,12 @@
 ---
 title: "Mock test wav_sink_driver_records_its_delays_by_kind flakes when a host write before the injection is the worst"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T08:55:44Z"
-updated_at: "2026-12-07T09:40:48Z"
+updated_at: "2026-12-07T09:52:17Z"
 ---
 ## Requirements
 
@@ -27,13 +27,13 @@ Out of scope: the users of the same helpers in `crates/lanmixer/tests/skeleton.r
 
 ## Acceptance
 
-- [ ] Order in the test is: callback assertions on a reading taken before the injection; `injected_at`; reset; inject; the `output` assertions on a reading taken after block 60 (code read at Gate 2)
-- [ ] Temporary patch, not committed, numbers in the handoff: in `Device::fire` (`src/mock/engine.rs`), inside the timed output window of the wall-clock WAV path, sleep 300 ms on one block before block 30 (for example the 20th). Without the test change the test fails at the `output.at_ns > injected_at` assertion; with it the test passes, 20 of 20 runs of `cargo test -p lanmixer-audio --test mock wav_sink_driver_records_its_delays_by_kind`
-- [ ] The comparison of `sink.delays()` with `wav_sink_delays(&path)` is made with the driver stopped
-- [ ] Assertion strength kept: `callback.duration >= SLOW_CALLBACK` with its time before the injection, `output.duration >= STALL` with its time after `injected_at`, the reset check, the `None`/`false` after the drop, `frames >= 60 * 480`
-- [ ] The accepted reset/record race is stated in a comment in the test
-- [ ] No file under `crates/lanmixer-audio/src/` changed; `virtual_wav_sink_records_no_delays` unchanged
-- [ ] The unpatched test passes 50 of 50 consecutive local runs (command and count in the handoff)
+- [x] Order in the test is: callback assertions on a reading taken before the injection; `injected_at`; reset; inject; the `output` assertions on a reading taken after block 60 (code read at Gate 2)
+- [x] Temporary patch, not committed, numbers in the handoff: in `Device::fire` (`src/mock/engine.rs`), inside the timed output window of the wall-clock WAV path, sleep 300 ms on one block before block 30 (for example the 20th). Without the test change the test fails at the `output.at_ns > injected_at` assertion; with it the test passes, 20 of 20 runs of `cargo test -p lanmixer-audio --test mock wav_sink_driver_records_its_delays_by_kind`
+- [x] The comparison of `sink.delays()` with `wav_sink_delays(&path)` is made with the driver stopped
+- [x] Assertion strength kept: `callback.duration >= SLOW_CALLBACK` with its time before the injection, `output.duration >= STALL` with its time after `injected_at`, the reset check, the `None`/`false` after the drop, `frames >= 60 * 480`
+- [x] The accepted reset/record race is stated in a comment in the test
+- [x] No file under `crates/lanmixer-audio/src/` changed; `virtual_wav_sink_records_no_delays` unchanged
+- [x] The unpatched test passes 50 of 50 consecutive local runs (command and count in the handoff)
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass; CI green
 
 ## [fable] 2026-12-07 09:35 UTC · decision
@@ -47,3 +47,8 @@ D4. Added: the equality of the two readings is made with the driver stopped (a s
 D5. The reset/record race (a record racing the reset may survive) is accepted and stated in a comment; closing it needs a driver change (out of scope).
 D6. The acceptance proof names where the temporary 300 ms sleep goes (inside the timed output window in `Device::fire`, before block 30) and asks for the failing run without the fix as well as the passing runs with it.
 D7. The story file did not exist on `dev` (it was filed in commit 2462927 on feature/3bb75e/long-callback-stall-step); that commit is cherry-picked onto this branch. If 3bb75e merges to `dev` first, merging `dev` into this branch gives an add/add conflict on the story file: keep this branch's version.
+
+## [sonnet-worker] 2026-12-07 09:52 UTC · handoff
+Changed only crates/lanmixer-audio/tests/mock.rs (wav_sink_driver_records_its_delays_by_kind), per the Gate 1 rewrite: callback assertions on a reading taken after until(30) with t_read as the upper bound; then injected_at, reset, inject; until(60); sink.stop() before the two readings, which are compared with the driver stopped; output assertions (duration >= STALL, at_ns > injected_at) kept; reset/record race stated in a comment; end-of-test reset check, None/false after drop and frames >= 60*480 kept. No src/ change; virtual_wav_sink_records_no_delays unchanged.
+Proof (temporary patch in Device::fire, not committed, reverted): a 300 ms sleep on the 21st timed wall-clock block. Old test: fails at mock.rs:1314 (output 300.08ms at 500211800, after-injection assertion). New test: 20 of 20 passes. Unpatched new test: 50 of 50 passes (loop of `cargo test -p lanmixer-audio --test mock wav_sink_driver`, debug). No failure seen in the loops, so no rerun was needed.
+Checks: cargo fmt --all --check, clippy --workspace --all-targets --locked -D warnings, cargo test --workspace --locked (822 passed, 0 failed), cargo doc with -D warnings: all green locally. CI (acceptance 8) not yet run; left unticked.
