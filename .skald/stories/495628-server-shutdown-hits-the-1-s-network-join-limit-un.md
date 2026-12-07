@@ -5,7 +5,7 @@ rank: 640
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["d2a788"]
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T07:08:29Z"
+updated_at: "2026-12-07T07:50:39Z"
 ---
 ## Requirements
 
@@ -195,3 +195,6 @@ Gate 1 (Fable, 2026-12-07): APPROVE with the body rewritten and the title change
 9. Finishable on A alone, all agent-run; batch 1 is about 2 h and must not overlap any other timing or CPU-heavy run on A (a clock-sim batch was running at Gate 1). Tags `model:opus` (runtime, concurrency) and `lane:a-load`.
 
 No question for the human.
+
+## [agent] 2026-12-07 07:50 UTC
+Occurrence on CI, not under load (orchestrator, 2026-12-07): PR #117 (story 1b66e7, clock-sim test code only) run 47773947753, job `check (ubuntu-latest)`, `server_runtime` test `raw_socket_session_writes_the_tone_to_the_wav` failed at `common/mod.rs:316`: "shutdown took 2.519918435s (limit 1s ...); 0 monitor overshoots of 20ms or more during the call credited ...; 0 overshoots of 10ms or more, ... worst overshoot 151.847µs". The tone attempt's STALLS line was clean (monitor worst 1.2 ms, sender 0.8 ms, WAV driver wake 0.4 ms, write 0.3 ms). The last telemetry line printed before the panic shows the slot `state=stalled fill_ms=995.29 underrun=1` (the sender had stopped). So a 2.5 s shutdown happened on a hosted Ubuntu runner with no host stall seen by the 2 ms monitor: the slow phase is in the server, and it is not specific to Windows or to all-core load. The full failed-job log is saved in the session scratchpad as `ci-47773947753-failed.log`. The failed job was re-run.
