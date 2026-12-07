@@ -12,7 +12,7 @@
 //! | Cell | Writer | Words |
 //! | :--- | :--- | :--- |
 //! | [`IngestTelemetryCell`] | network ([`IngestTelemetryPublisher`]) | head (generation, bits 31-0), then the 7 [`IngestCounters`] in field order |
-//! | [`RenderTelemetryCell`] | render ([`RenderTelemetryPublisher`]) | head (generation 31-0, stream state 39-32, flags 47-40), 5 counters (`underrun`, `rebuffers`, `reacquires`, `pending_overflow`, `render_faults`), 5 `f64::to_bits` gauges (`fill_ms`, `target_ms`, `delta_ppm`, `setpoint_ms`, `burst_ms`) |
+//! | [`RenderTelemetryCell`] | render ([`RenderTelemetryPublisher`]) | head (generation 31-0, stream state 39-32, flags 47-40), 6 counters (`underrun`, `rebuffers`, `reacquires`, `pending_overflow`, `render_faults`, `restarts`), 5 `f64::to_bits` gauges (`fill_ms`, `target_ms`, `delta_ppm`, `setpoint_ms`, `burst_ms`) |
 //!
 //! The render head's state byte is 0 for none, else 1 + the [`StreamState`]
 //! variant index (Priming, Streaming, Concealing, Stalled, Idle). Flag bit 0
@@ -92,7 +92,7 @@ use crate::slot::SlotShared;
 /// Number of ingest counters in an [`IngestTelemetryCell`].
 const INGEST_COUNTERS: usize = 7;
 /// Number of render counters in a [`RenderTelemetryCell`].
-const RENDER_COUNTERS: usize = 5;
+const RENDER_COUNTERS: usize = 6;
 /// Number of `f64` gauges in a [`RenderTelemetryCell`].
 const RENDER_GAUGES: usize = 5;
 
@@ -202,7 +202,7 @@ impl<const N: usize> SeqCell<N> {
 pub struct IngestTelemetryCell(SeqCell<{ 1 + INGEST_COUNTERS }>);
 
 /// The render thread's per-slot telemetry cell: head word (generation,
-/// stream state, flags), five counters and five gauges. See the module
+/// stream state, flags), six counters and five gauges. See the module
 /// docs.
 #[derive(Debug, Default)]
 #[repr(align(128))]
@@ -308,7 +308,7 @@ fn encode_render(
     s: &RenderSample,
     c: &[u64; RENDER_COUNTERS],
 ) -> [u64; 1 + RENDER_COUNTERS + RENDER_GAUGES] {
-    let [a, b, d, e, f] = *c;
+    let [a, b, d, e, f, g] = *c;
     [
         pack_render_head(generation, gate_off, s),
         a,
@@ -316,6 +316,7 @@ fn encode_render(
         d,
         e,
         f,
+        g,
         s.fill_ms.unwrap_or(0.0).to_bits(),
         s.target_ms.to_bits(),
         s.delta_ppm.to_bits(),
@@ -331,6 +332,7 @@ fn render_raw(s: &RenderSample) -> [u64; RENDER_COUNTERS] {
         s.reacquires,
         s.pending_overflow,
         s.render_faults,
+        s.restarts,
     ]
 }
 
@@ -345,6 +347,7 @@ fn decode_render(
         reacquires,
         pending_overflow,
         render_faults,
+        restarts,
         fill,
         target,
         delta,
@@ -366,6 +369,7 @@ fn decode_render(
         reacquires,
         pending_overflow,
         render_faults,
+        restarts,
         state,
         fill_ms: (flags & FLAG_FILL_VALID != 0).then_some(f64::from_bits(fill)),
         target_ms: f64::from_bits(target),
@@ -457,6 +461,10 @@ pub struct RenderSample {
     pub underrun: u64,
     /// Re-buffers (§5.5.2); not counted as `underrun`.
     pub rebuffers: u64,
+    /// Same-generation `Reset`s that took effect in Streaming (§5.5.3): the
+    /// timeline ended under an audible stream. Not counted as `underrun` or
+    /// `rebuffers`.
+    pub restarts: u64,
     /// Returns of the clock loop from tracking to acquisition (§5.6.3); 0
     /// since c11f29 (the clock no longer re-acquires).
     pub reacquires: u64,

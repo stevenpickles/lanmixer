@@ -51,6 +51,7 @@ fn sample(k: u64) -> RenderSample {
         reacquires: k + 2,
         pending_overflow: k + 3,
         render_faults: k + 4,
+        restarts: k + 5,
         state: Some(StreamState::Streaming),
         fill_ms: Some(10.5),
         target_ms: 12.0,
@@ -69,6 +70,7 @@ fn with_counts(c: [u64; RENDER_COUNTERS]) -> RenderSample {
         reacquires,
         pending_overflow,
         render_faults,
+        restarts,
     ] = c;
     RenderSample {
         underrun,
@@ -76,6 +78,7 @@ fn with_counts(c: [u64; RENDER_COUNTERS]) -> RenderSample {
         reacquires,
         pending_overflow,
         render_faults,
+        restarts,
         ..sample(0)
     }
 }
@@ -126,6 +129,19 @@ fn render_head_round_trips_every_state_and_flag() {
             }
         }
     }
+}
+
+#[test]
+fn restarts_is_the_last_counter_word() {
+    // Word layout: head, underrun, rebuffers, reacquires, pending_overflow,
+    // render_faults, restarts, then the gauges.
+    let s = with_counts([1, 2, 3, 4, 5, 6]);
+    let w = encode_render(3, false, &s, &render_raw(&s));
+    assert_eq!(w[1..=RENDER_COUNTERS], [1, 2, 3, 4, 5, 6]);
+    assert_eq!(w[RENDER_COUNTERS + 1], s.fill_ms.expect("fill").to_bits());
+    let d = decode_render(&w, 3).expect("tag matches");
+    assert_eq!(d.restarts, 6);
+    assert_eq!(d, s);
 }
 
 #[test]
@@ -276,6 +292,7 @@ fn seqlock_two_threads_never_tear() {
                         reacquires: k,
                         pending_overflow: k,
                         render_faults: k,
+                        restarts: k,
                         state: Some(if k % 2 == 0 {
                             StreamState::Streaming
                         } else {
@@ -305,9 +322,10 @@ fn seqlock_two_threads_never_tear() {
                         s.rebuffers,
                         s.reacquires,
                         s.pending_overflow,
-                        s.render_faults
+                        s.render_faults,
+                        s.restarts
                     ),
-                    (k, k, k, k),
+                    (k, k, k, k, k),
                     "torn at {k}"
                 );
                 if k != 0 {
@@ -409,18 +427,18 @@ fn counters_are_per_session_across_two_generations() {
     ns.publish_telemetry(g1, &counters(0));
     ns.publish_telemetry(g1, &counters(10));
     let rs = r.get_mut(0).expect("slot");
-    rs.publish_telemetry(false, &with_counts([0; 5]));
-    rs.publish_telemetry(false, &with_counts([3, 1, 4, 1, 5]));
+    rs.publish_telemetry(false, &with_counts([0; 6]));
+    rs.publish_telemetry(false, &with_counts([3, 1, 4, 1, 5, 9]));
     let t = c.telemetry(0).expect("slot");
     assert_eq!(t.ingest, Some(counters(10)), "first session from zero");
-    assert_eq!(t.render, Some(with_counts([3, 1, 4, 1, 5])));
+    assert_eq!(t.render, Some(with_counts([3, 1, 4, 1, 5, 9])));
 
     // Session 2 reuses the slot; the sources keep counting cumulatively.
     release_and_free(&mut c, &mut r, 0, g1);
     // Off blocks while Free keep the old tag and the old counts.
     r.get_mut(0)
         .expect("slot")
-        .publish_telemetry(true, &with_counts([3, 1, 4, 1, 5]));
+        .publish_telemetry(true, &with_counts([3, 1, 4, 1, 5, 9]));
     let g2 = admit(&mut c, 2);
     assert_ne!(g1, g2);
     let t = c.telemetry(0).expect("slot");
@@ -431,21 +449,21 @@ fn counters_are_per_session_across_two_generations() {
     ns.publish_telemetry(g2, &counters(10));
     r.get_mut(0)
         .expect("slot")
-        .publish_telemetry(false, &with_counts([3, 1, 4, 1, 5]));
+        .publish_telemetry(false, &with_counts([3, 1, 4, 1, 5, 9]));
     let t = c.telemetry(0).expect("slot");
     assert_eq!(
         t.ingest,
         Some(IngestCounters::default()),
         "zero at the first publish"
     );
-    assert_eq!(t.render, Some(with_counts([0; 5])));
+    assert_eq!(t.render, Some(with_counts([0; 6])));
 
     n.get_mut(0)
         .expect("slot")
         .publish_telemetry(g2, &counters(12));
     r.get_mut(0)
         .expect("slot")
-        .publish_telemetry(false, &with_counts([4, 1, 4, 1, 9]));
+        .publish_telemetry(false, &with_counts([4, 1, 4, 1, 9, 11]));
     let t = c.telemetry(0).expect("slot");
     assert_eq!(
         t.ingest,
@@ -459,7 +477,7 @@ fn counters_are_per_session_across_two_generations() {
             event_overflow: 2,
         })
     );
-    assert_eq!(t.render, Some(with_counts([1, 0, 0, 0, 4])));
+    assert_eq!(t.render, Some(with_counts([1, 0, 0, 0, 4, 2])));
 }
 
 #[test]

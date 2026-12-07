@@ -94,7 +94,7 @@ fn write_render(out: &mut String, r: &RenderSample) {
     let _ = write!(
         out,
         " target_ms={:.2} setpoint_ms={:.2} burst_ms={:.2} target_capped={} delta_ppm={:.2} \
-         underrun={} rebuffers={} reacquires={} pending_overflow={} render_faults={}",
+         underrun={} rebuffers={} restarts={} reacquires={} pending_overflow={} render_faults={}",
         r.target_ms,
         r.setpoint_ms,
         r.burst_ms,
@@ -102,6 +102,7 @@ fn write_render(out: &mut String, r: &RenderSample) {
         r.delta_ppm,
         r.underrun,
         r.rebuffers,
+        r.restarts,
         r.reacquires,
         r.pending_overflow,
         r.render_faults
@@ -213,6 +214,7 @@ mod tests {
                 reacquires: 10,
                 pending_overflow: 11,
                 render_faults: 12,
+                restarts: 13,
                 state: Some(StreamState::Streaming),
                 fill_ms: Some(10.5),
                 target_ms: 12.0,
@@ -238,7 +240,7 @@ mod tests {
             line,
             "telemetry malformed=3 unknown_session=4 limiter_gr_db=1.50 clients=2 \
              | client=1 gen=2 slot=active state=streaming fill_ms=10.50 target_ms=12.00 \
-             setpoint_ms=11.50 burst_ms=23.50 target_capped=true delta_ppm=-3.25 underrun=8 rebuffers=9 reacquires=10 pending_overflow=11 \
+             setpoint_ms=11.50 burst_ms=23.50 target_capped=true delta_ppm=-3.25 underrun=8 rebuffers=9 restarts=13 reacquires=10 pending_overflow=11 \
              render_faults=12 wrong_epoch=1 lost=2 late=3 duplicate=4 timeline_reset=5 \
              overrun=6 event_overflow=7 peak_dbfs=-6.0/0.0 rms_dbfs=-12.0/-inf \
              | client=2 gen=5 slot=releasing render=n/a ingest=n/a"

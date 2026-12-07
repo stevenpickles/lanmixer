@@ -520,6 +520,9 @@ pub struct SlotTelemetry {
     pub underrun: u64,
     /// Re-buffers (§5.5.2).
     pub rebuffers: u64,
+    /// Same-generation `Reset`s that took effect in Streaming: timeline
+    /// ends under an audible stream (§5.12).
+    pub restarts: u64,
     /// Returns of the clock loop from tracking to acquisition (0 since
     /// c11f29: the clock no longer re-acquires).
     pub reacquires: u64,
@@ -553,6 +556,7 @@ impl From<SlotTelemetry> for RenderSample {
         Self {
             underrun: t.underrun,
             rebuffers: t.rebuffers,
+            restarts: t.restarts,
             reacquires: t.reacquires,
             pending_overflow: t.pending_overflow,
             render_faults: t.render_faults,
@@ -662,6 +666,7 @@ pub struct SlotRenderer {
     zeros_past_w: bool,
     underrun: u64,
     rebuffers: u64,
+    restarts: u64,
     render_faults: u64,
     /// The generation the renderer is bound to (`None`: parked).
     expect: Option<u32>,
@@ -714,6 +719,7 @@ impl SlotRenderer {
             zeros_past_w: false,
             underrun: 0,
             rebuffers: 0,
+            restarts: 0,
             render_faults: 0,
             expect: None,
             synced: false,
@@ -881,6 +887,7 @@ impl SlotRenderer {
         SlotTelemetry {
             underrun: self.underrun,
             rebuffers: self.rebuffers,
+            restarts: self.restarts,
             reacquires: self.clock.reacquires(),
             // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
             pending_overflow: self.plc.dropped_events().wrapping_add(self.gaps.dropped),
@@ -1185,6 +1192,7 @@ impl SlotRenderer {
         // Counters wrap (§5.12); a u64 cannot reach the wrap in practice.
         self.underrun = self.underrun.wrapping_add(u64::from(plan.underrun));
         self.rebuffers = self.rebuffers.wrapping_add(u64::from(plan.rebuffered));
+        self.restarts = self.restarts.wrapping_add(u64::from(plan.restarted));
         self.t = self.t.saturating_add(u64::from(b));
         // A release parks once its zero frame was rendered, or once the
         // block ended silent or left Streaming (nothing audible to fade).
