@@ -1300,16 +1300,35 @@ fn wav_sink_driver_records_its_delays_by_kind() {
         }
     };
     until(30);
+    // Block 10 has ended. Read the callback record now: the reset below
+    // clears every kind, and a slow callback after the injection must not
+    // move `at_ns` out of the range.
+    let early = sink.delays();
+    let t_read = monotonic_ns();
+    let start = t0 - 1;
+    eprintln!("{early:?}");
+    assert!(early.callback.duration >= SLOW_CALLBACK, "{early:?}");
+    assert!((start..t_read).contains(&early.callback.at_ns), "{early:?}");
+    // The record keeps only the worst `output`, and a host write of over
+    // 150 ms before the injection would hide the stall. Reset after the time
+    // stamp, so any `output` that survives was written after it, and the
+    // injected block's own `output` is at least `STALL`. One window stays: a
+    // `record` racing the reset "may keep its value", so a write longer than
+    // the stall that ended just before `injected_at` and is stored just
+    // after the reset still fails `at_ns > injected_at`. That needs a host
+    // write over 150 ms and a preemption of the driver thread between its
+    // clock read and its store at once; accepted, as fixing it needs a
+    // driver change.
     let injected_at = monotonic_ns();
+    assert!(reset_wav_sink_delays(&path));
     assert!(inject_wav_sink_stall(&path, STALL));
     until(60);
+    // Stop first: a running driver can record a new worst `wake` between
+    // two readings.
+    sink.stop().unwrap();
     let d = sink.delays();
     assert_eq!(wav_sink_delays(&path), Some(d));
-    sink.stop().unwrap();
-    let start = t0 - 1;
     eprintln!("{d:?}");
-    assert!(d.callback.duration >= SLOW_CALLBACK, "{d:?}");
-    assert!((start..injected_at).contains(&d.callback.at_ns), "{d:?}");
     assert!(d.output.duration >= STALL, "{d:?}");
     assert!(d.output.at_ns > injected_at, "{d:?}");
     assert!(reset_wav_sink_delays(&path));
