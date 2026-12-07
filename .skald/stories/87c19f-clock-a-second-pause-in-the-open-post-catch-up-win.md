@@ -1,11 +1,12 @@
 ---
 title: "Clock: a second pause in the open post-catch-up window closes it on a late point (PR #118 Gate 2)"
-status: "ready"
-rank: 670
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T08:23:36Z"
+updated_at: "2026-12-07T08:26:17Z"
 ---
 ## Requirements
 
