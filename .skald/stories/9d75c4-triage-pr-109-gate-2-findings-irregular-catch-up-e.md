@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T03:20:23Z"
-updated_at: "2026-12-07T07:12:18Z"
+updated_at: "2026-12-07T07:33:54Z"
 ---
 ## Requirements
 
@@ -118,3 +118,15 @@ Decisions:
 7. **Acceptance 2 (the cases fail before the fix)** is there so that the new cases are shown to reproduce the Gate 2 probe, not just to pass.
 8. **A slow case may end as "(a) only".** At 8000 µs the render side is behind for about 8 s; whether (b) to (e) hold then is about the ring and the PLC, not about the end test. The body says how to handle that without loosening a bound.
 9. **Stale text.** Old acceptance 4 ("3/3 on A") is partly met: 326842 ran the retry test 3 of 3 on A at 911a76e with the hotfix in. What is still owed is a test of the early-miss branch, now 3bb75e requirement 2.
+
+## [opus-worker] 2026-12-07 07:33 UTC · decision
+Rule chosen: the recommended one, unchanged. `Dll::offer_catch_up` keeps the `None` arm (the window opens at the first point `S/2` or more after its predecessor); when it opens, the best point collected so far (the opening point included) becomes `catch_up_ref`; while the window is open a point with `X − X_ref − r·(t − t_ref) ≥ r·CATCH_UP_RESTART_SPACINGS·S` (new `pub const` = 0.5) restarts the window at that point and becomes the reference (the restart test runs before the close test, so a point that is still draining never closes the window); the close is as before and clears the reference. `render_gap`, `rephase` and `reinit` (so `on_device_open`) clear it. One stored point, no loop, no allocation. No change to `RENDER_GAP_NS`, `WINDOW_SPACINGS`, `WINDOW_MAX_S`, a gain, the setpoint or the target and re-buffer rules.
+
+Why no other rule: the sims show no case the recommended rule misses inside its stated limit. All 160 irregular runs pass, the paired-callback and frames-lost unit tests end within one window, and the existing tables are byte-identical (acceptance 1), so there was nothing for an alternative to improve.
+
+Two test-side choices, recorded so Gate 2 can judge them:
+
+1. TH-11 ring occupancy in the irregular cases is taken from `th11_from` (1 s after the true end) exactly, not from the start of the whole second that holds it. The sim now records the arrival time of the last write that left the ring at capacity (`Trace::last_full_ns`); an irregular case fails if that is at or after `th11_from`, and otherwise reports the per-second peak of the seconds wholly after it. Reason: in the slow uniform cases (4900, 5000 and 8000 µs) the ring stays full until the catch-up ends (overruns last until 0.10 s after the true end, e.g. 4900 µs seed 1: true end 33.917 s, last overrun 34.020 s), and the per-second bins put that inside the bin of `th11_from` = 34.917 s. With the bin rule all 20 seeds of 4900 µs failed TH-11 occupancy (57600 = capacity) on ddaf13b's end test too, where that case's `Ŷ` is right (0.007 ms), so the failure is the measurement's granularity, not the end test. The bound and its instant are unchanged; the regular cases keep the bin rule, so their output does not change.
+2. The uniform 5000 µs row of the unit test uses `S/2` at the gap, rounded up to whole ns (5000 µs ± a few µs; the test asserts within 10 µs), at exactly 48 kHz. With the jittered blocks `S` ends up just above 10 ms, so a literal 5000 µs is below `S/2` and the old end test does not open the window early; in `clock_sim` the same knife edge shows as 7 of 20 seeds passing on ddaf13b. The row is meant as "uniform at `S/2`", the case no spacing test can see.
+
+No case moved to "(a) only": the 8000 µs case passes (b) to (e), TH-9 and TH-11 in 20 of 20 seeds (largest `|e_f|` from 5 s 0.163 ms, `|δ − d|` from 15 s ≤ 10.13 ppm, one underrun inside the catch-up in one seed), so no story was filed for it.

@@ -118,6 +118,15 @@ pub enum StallPattern {
     /// each stamped with its wake time; `Y` is continuous, so the device
     /// line does not move.
     CatchUp { spacing_ns: u64 },
+    /// The catch-up of [`Self::CatchUp`] with one pause (9d75c4): after
+    /// `after_blocks` overdue blocks the next one comes `pause_ns` after its
+    /// predecessor, then `spacing_ns` again. It draws from the RNG exactly as
+    /// `CatchUp` does.
+    CatchUpPause {
+        spacing_ns: u64,
+        pause_ns: u64,
+        after_blocks: u64,
+    },
     /// A WASAPI-style render loop: one block at the end of the stall, then
     /// the period from there. `Y` carries on from the same count, so the
     /// device line moves by the stalled frames.
@@ -442,6 +451,12 @@ pub struct Timing {
     stall_next: usize,
     /// That stall has begun (its first block was taken).
     stall_begun: bool,
+    /// Blocks taken since that stall began (9d75c4).
+    stall_taken: u64,
+    /// The true end of each catch-up (9d75c4): the index `j` of the first
+    /// block that fires at its own wake time instead of being held back by
+    /// the backlog.
+    pub catch_up_ends: Vec<u64>,
     /// How far the device line has moved (frames-lost pattern), s.
     shift_s: f64,
     /// `(at_s, shift_s)` from each frames-lost stall on, in time order.
@@ -496,6 +511,8 @@ impl Timing {
             stalls: cfg.render_stalls.clone(),
             stall_next: 0,
             stall_begun: false,
+            stall_taken: 0,
+            catch_up_ends: Vec::new(),
             shift_s: 0.0,
             shifts: Vec::new(),
         }
@@ -536,7 +553,43 @@ impl Timing {
                 } else {
                     self.stall_next += 1;
                     self.stall_begun = false;
-                    normal.max(self.last_wake)
+                    let t_w = normal.max(self.last_wake);
+                    self.catch_up_ends.push(j);
+                    t_w
+                };
+                self.last_wake = t_w;
+                Some(t_w)
+            }
+            StallPattern::CatchUpPause {
+                spacing_ns,
+                pause_ns,
+                after_blocks,
+            } => {
+                if t_dev > self.duration_s {
+                    return None;
+                }
+                let normal = to_ns(t_dev + self.ren_rng.exponential(self.ren_mean));
+                let due = if self.stall_begun {
+                    let gap = if self.stall_taken == after_blocks {
+                        pause_ns
+                    } else {
+                        spacing_ns
+                    };
+                    self.last_wake + gap
+                } else {
+                    to_ns(end)
+                };
+                self.stall_begun = true;
+                let t_w = if normal < due {
+                    self.stall_taken += 1;
+                    due
+                } else {
+                    self.stall_next += 1;
+                    self.stall_begun = false;
+                    self.stall_taken = 0;
+                    let t_w = normal.max(self.last_wake);
+                    self.catch_up_ends.push(j);
+                    t_w
                 };
                 self.last_wake = t_w;
                 Some(t_w)
@@ -699,6 +752,12 @@ pub struct Trace {
     pub last_burst: (u32, u32),
     /// `W_low`, input frames, at the run's rates.
     pub w_low: u64,
+    /// The true end of each catch-up: the index into `blocks` of its first
+    /// block not held back by the backlog ([`Timing::catch_up_ends`]).
+    pub catch_up_ends: Vec<u64>,
+    /// Arrival time of the last write that left the ring at capacity
+    /// (`SLOT_RING_FRAMES`), ns (9d75c4): TH-11 from an exact instant.
+    pub last_full_ns: Option<u64>,
 }
 
 /// Raises the per-second occupancy peak of the second holding `t_ns`.
@@ -783,6 +842,8 @@ pub fn run(cfg: &Config) -> Trace {
         holds: Vec::new(),
         last_burst: (0, 0),
         w_low: 0,
+        catch_up_ends: Vec::new(),
+        last_full_ns: None,
     };
 
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
@@ -871,6 +932,9 @@ pub fn run(cfg: &Config) -> Trace {
             }
             tr.max_occupancy = tr.max_occupancy.max(fc.available_frames());
             note_occupancy(&mut tr.occupancy_by_s, d.t_ns, fc.available_frames());
+            if fc.available_frames() >= SLOT_RING_FRAMES {
+                tr.last_full_ns = Some(d.t_ns);
+            }
             // Keep the ring drained up to the read index.
             let avail = fc.available_frames() as u64;
             let ring_start = stream.load_write_index() - avail;
@@ -1050,5 +1114,6 @@ pub fn run(cfg: &Config) -> Trace {
     tr.holds.clone_from(&timing.client.applied);
     tr.last_burst = clock.load_burst();
     tr.w_low = plc.w_low(b, H);
+    tr.catch_up_ends.clone_from(&timing.catch_up_ends);
     tr
 }

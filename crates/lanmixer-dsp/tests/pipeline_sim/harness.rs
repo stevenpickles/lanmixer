@@ -302,6 +302,8 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             holds: Vec::new(),
             last_burst: (0, 0),
             w_low: 0,
+            catch_up_ends: Vec::new(),
+            last_full_ns: None,
         },
         losses: Vec::new(),
         after_loss_ns: None,
