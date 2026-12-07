@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T08:55:44Z"
-updated_at: "2026-12-07T09:52:17Z"
+updated_at: "2026-12-07T09:55:11Z"
 ---
 ## Requirements
 
@@ -52,3 +52,6 @@ D7. The story file did not exist on `dev` (it was filed in commit 2462927 on fea
 Changed only crates/lanmixer-audio/tests/mock.rs (wav_sink_driver_records_its_delays_by_kind), per the Gate 1 rewrite: callback assertions on a reading taken after until(30) with t_read as the upper bound; then injected_at, reset, inject; until(60); sink.stop() before the two readings, which are compared with the driver stopped; output assertions (duration >= STALL, at_ns > injected_at) kept; reset/record race stated in a comment; end-of-test reset check, None/false after drop and frames >= 60*480 kept. No src/ change; virtual_wav_sink_records_no_delays unchanged.
 Proof (temporary patch in Device::fire, not committed, reverted): a 300 ms sleep on the 21st timed wall-clock block. Old test: fails at mock.rs:1314 (output 300.08ms at 500211800, after-injection assertion). New test: 20 of 20 passes. Unpatched new test: 50 of 50 passes (loop of `cargo test -p lanmixer-audio --test mock wav_sink_driver`, debug). No failure seen in the loops, so no rerun was needed.
 Checks: cargo fmt --all --check, clippy --workspace --all-targets --locked -D warnings, cargo test --workspace --locked (822 passed, 0 failed), cargo doc with -D warnings: all green locally. CI (acceptance 8) not yet run; left unticked.
+
+## [fable] 2026-12-07 09:55 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #127: APPROVE, no blocking findings. Diff is the one test and the story. Checked against `src/mock/engine.rs`: with the order callback read, `injected_at`, reset, inject, any surviving `output` was stored after the reset, and the injected block's `output` is at least `STALL`; `stop` joins the driver thread, so the compared readings are exact. Assertion strength kept. Runs on A (debug): unpatched new test 20/20; with a 300 ms sleep in `Device::fire` on the 21st timed block the new test passes 20/20 and the dev version fails at mock.rs:1314 (output 300.1 ms), reproducing the CI failure. The story file after the add/add conflict resolution is byte-identical to the branch version. Non-blocking: a second reset/record interleaving leaves a long duration with `at_ns` 0; same conditions and same outcome (the test fails), so the accepted-risk comment covers it.
