@@ -1,12 +1,12 @@
 ---
 title: "FormatUpdate: client capture re-init and rate change"
-status: "review"
-rank: 10
+status: "done"
+rank: 40
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-01T15:03:21Z"
-updated_at: "2026-12-07T00:03:41Z"
+updated_at: "2026-12-07T00:37:46Z"
 ---
 ## Requirements
 
@@ -148,3 +148,6 @@ Smoke (acceptance 20), release build, no device setting changed: server output_b
   client exited 0 after 923 ms, server exited 0 after 645 ms.
 
 Decisions: at startup a format that cannot be packetized (ClientError::Format) is retried like UnsupportedFormat (both are "unsupported format" per 4.C). The startup failure log uses the 06af49 rate-limit rule too. Not done (out of scope): real rate change / device away on hardware (c7b228), default-endpoint follow (95f520), a hung open still blocks stop up to the open's own timeout (documented).
+
+## [fable] 2026-12-07 00:37 UTC · decision
+Gate 2 (fresh Fable, PR #102, 2026-12-07): round 1 CHANGES REQUIRED, one blocking finding: the first skeleton CI step still grepped for 5 passed (the PR adds `client_rate_change_keeps_the_session`). After 8e80f2 (PR #100) merged, the orchestrator merged origin/dev and pushed 630c8fc (7 passed, 600 s worst case, step timeout 12 min, job 40 min, ci.yml and macos-nightly.yml). Round 2: APPROVE; CI all green on 630c8fc. Round 1 found no defect in the supervisor/session/sender races (one `format_update` per announced re-init, `seq` continuity through the sender's join value, hello generation taken after the last drain), the real-time rules are met (`sender_pump_does_not_allocate` covers epoch 7, a wrapping `seq` and `end_capture_lost`; `format_change_under_no_alloc` wraps decode, ingest and poll), the acceptance-1 split is acceptable, the startup retry of an unpacketizable format matches §4.C, and the protocol matches §4.B.4/§4.B.5 with no server behaviour change. Non-blocking findings 2-6 are in triage story (see below). Finding 7: the orchestrator's claim commit d3b831b has `Skald-Story` in a separate paragraph, so git does not parse it as a trailer (also 139facd for ac9c71 and efc59f0 for 9c2f1b); fixed in the orchestrator's commit template from 630c8fc on.
