@@ -1,12 +1,12 @@
 ---
 title: "Deps: pin-project-lite 0.2.18 is yanked (cargo-deny warning)"
-status: "review"
-rank: 10
+status: "done"
+rank: 180
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T09:19:51Z"
-updated_at: "2026-12-07T09:49:13Z"
+updated_at: "2026-12-07T10:05:05Z"
 ---
 ## Requirements
 
@@ -24,8 +24,8 @@ No SPEC change. Vulnerability advisories stay an error everywhere (unchanged).
 - [x] `git diff origin/dev -- Cargo.lock` shows only `pin-project-lite` (version and checksum), at a version crates.io does not list as yanked; `fuzz/Cargo.lock` unchanged and without `pin-project-lite`
 - [x] Local, outputs in the handoff: on the base commit `cargo deny check -D yanked` exits 1 naming `pin-project-lite`; on the branch `cargo deny check` prints no `yanked` warning and `cargo deny check -D yanked` exits 0
 - [x] `deny.toml` has `yanked = "warn"` with the comment; the `deny` job passes `-D yanked` except on a pull request into `dev` and a push to `dev`
-- [ ] On the PR into `dev`, the `deny` job log shows `cargo deny` run without `-D yanked`, and passes
-- [ ] After the push (the orchestrator pushes; one run): `gh workflow run release.yml --ref chore/668a1d/yanked-pin-project-lite -f version=0.2.1` and the `ci / deny` job log of that run shows `-D yanked` and passes; run URL in a note
+- [x] On the PR into `dev`, the `deny` job log shows `cargo deny` run without `-D yanked`, and passes
+- [x] After the push (the orchestrator pushes; one run): `gh workflow run release.yml --ref chore/668a1d/yanked-pin-project-lite -f version=0.2.1` and the `ci / deny` job log of that run shows `-D yanked` and passes; run URL in a note
 - [x] `CONTRIBUTING.md` states the rule and the release-branch command
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass; CI green
 
@@ -45,3 +45,9 @@ Handoff (sonnet-worker). Files: Cargo.lock (pin-project-lite 0.2.18 -> 0.2.19, v
 Local results: base commit `cargo deny check -D yanked` exit 1, "error[yanked]: detected yanked crate ... pin-project-lite 0.2.18 ... tracing 0.1.44 <- lanmixer"; branch `cargo deny check` "advisories ok, bans ok, licenses ok, sources ok" (no yanked warning) and `cargo deny check -D yanked` exit 0. fmt ok; clippy -D warnings ok; cargo test --workspace --locked: 180+18+2 passed, 0 failed; cargo doc -D warnings ok.
 
 Unticked (orchestrator): 4 - on the PR into dev, the `deny` job log must show `cargo deny` run without `-D yanked` and pass. 5 - after push, `gh workflow run release.yml --ref chore/668a1d/yanked-pin-project-lite -f version=0.2.1`; the `ci / deny` job log must show `-D yanked` in the cargo deny command line and pass; put the run URL in a note. Also confirm the `command-arguments` input name is accepted by cargo-deny-action v2.1.5 (it is not validated locally; a typo would show as an unexpected-input warning and no `-D yanked` in the log).
+
+## [fable] 2026-12-07 10:04 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #125 head e2fe4c6: APPROVE, no blocking findings.
+Item 4: PR run 47794058818, job `deny` success; container arguments end `"--all-features" "check" ""` (no `-D yanked`).
+Item 5: release dry run https://github.com/stevenpickles/lanmixer/actions/runs/47794054196 (workflow_dispatch), job `ci / deny` success with `command-arguments: -D yanked`; container arguments end `"check" "-D yanked"`; `release` skipped.
+Expression logic checked for every event reaching ci.yml (PR into dev and main, push to dev and main, tag push and dry run via release.yml, whose github context is the caller's); only the two rows above were observed in logs. Cargo.lock: only pin-project-lite (0.2.19 not yanked; 0.2.16-0.2.18 yanked); fuzz lockfile has none. Local cargo-deny 0.22.2: plain and `-D yanked` pass. Non-blocking: a dry run dispatched from dev is strict (intended, D2); no CI log shows `-D yanked` failing a yanked crate (rests on the worker's local base-commit result, exit 1 naming 0.2.18).
