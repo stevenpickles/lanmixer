@@ -1,11 +1,12 @@
 ---
 title: "Deps: pin-project-lite 0.2.18 is yanked (cargo-deny warning)"
-status: "ready"
-rank: 680
+status: "in_progress"
+rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "agent"
 created_at: "2026-12-07T09:19:51Z"
-updated_at: "2026-12-07T09:36:27Z"
+updated_at: "2026-12-07T09:41:02Z"
 ---
 ## Requirements
 
