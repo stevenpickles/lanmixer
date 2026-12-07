@@ -1,12 +1,12 @@
 ---
 title: "render_faults and PLC dropped counters saturate instead of wrapping"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-03T03:26:19Z"
-updated_at: "2026-12-07T06:52:15Z"
+updated_at: "2026-12-07T06:58:59Z"
 ---
 ## Requirements
 
@@ -59,13 +59,13 @@ Found while doing fcf759 (Correctness fixes from the 0.1.0 triage stories) item 
 
 ## Acceptance
 
-- [ ] The five sites listed in Requirements use `wrapping_add`; `git diff dev -- crates/lanmixer-dsp/src/render.rs crates/lanmixer-dsp/src/plc.rs` shows no other non-test change besides the comments
-- [ ] New test `render_faults_wrap_at_u64_max` in `render.rs`: with `render_faults` preset to `u64::MAX`, one ASRC fault (as forced in `forced_seek_backward_is_a_silent_counted_fault_then_a_reset`) gives `telemetry().render_faults == 0`; preset to `u64::MAX` again, one block longer than `max_block` gives 0 as well (both sites covered)
-- [ ] New test `gap_list_dropped_wraps_at_u64_max` in `render.rs`: a full `GapList` with `dropped = u64::MAX` and one more `push` gives `dropped == 0`
-- [ ] New test `pending_overflow_sum_wraps` in `render.rs`: with `gaps.dropped = u64::MAX` and one dropped PLC event (`plc.dropped_events() == 1`), `telemetry().pending_overflow == 0`
-- [ ] New test `dropped_events_wrap_at_u64_max` in `plc.rs`: with `dropped = u64::MAX` and a full pending buffer, one more `push_event` gives `dropped_events() == 0`
-- [ ] Each new test fails when its site is put back to `saturating_add` (checked once by hand; say so in the handoff note)
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; the no-alloc tests of `lanmixer-dsp` still pass
+- [x] The five sites listed in Requirements use `wrapping_add`; `git diff dev -- crates/lanmixer-dsp/src/render.rs crates/lanmixer-dsp/src/plc.rs` shows no other non-test change besides the comments
+- [x] New test `render_faults_wrap_at_u64_max` in `render.rs`: with `render_faults` preset to `u64::MAX`, one ASRC fault (as forced in `forced_seek_backward_is_a_silent_counted_fault_then_a_reset`) gives `telemetry().render_faults == 0`; preset to `u64::MAX` again, one block longer than `max_block` gives 0 as well (both sites covered)
+- [x] New test `gap_list_dropped_wraps_at_u64_max` in `render.rs`: a full `GapList` with `dropped = u64::MAX` and one more `push` gives `dropped == 0`
+- [x] New test `pending_overflow_sum_wraps` in `render.rs`: with `gaps.dropped = u64::MAX` and one dropped PLC event (`plc.dropped_events() == 1`), `telemetry().pending_overflow == 0`
+- [x] New test `dropped_events_wrap_at_u64_max` in `plc.rs`: with `dropped = u64::MAX` and a full pending buffer, one more `push_event` gives `dropped_events() == 0`
+- [x] Each new test fails when its site is put back to `saturating_add` (checked once by hand; say so in the handoff note)
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; the no-alloc tests of `lanmixer-dsp` still pass
 
 ## [fable] 2026-12-07 06:46 UTC · decision
 Gate 1 (Fable): APPROVE, ready for a worker. No split; one small PR.
@@ -77,3 +77,9 @@ Decisions:
 4. No SPEC change and no changelog: §5.12 already states the rule and nothing user-visible changes.
 5. Tag `model:sonnet`: mechanical change with a fixed list of sites and named tests. No hardware.
 6. RT: the sites are on the render thread; `wrapping_add` adds no allocation, lock or call.
+
+## [sonnet-worker] 2026-12-07 06:58 UTC · handoff
+Handoff. Changed: crates/lanmixer-dsp/src/render.rs (SlotRenderer::fault, ::oversized, GapList::push, pending_overflow sum now wrapping_add, each with the "Counters wrap (§5.12)" comment) and src/plc.rs (PlcCore::push_event dropped). No other non-test change; no SPEC change.
+Tests added: render_faults_wrap_at_u64_max (both sites), gap_list_dropped_wraps_at_u64_max, pending_overflow_sum_wraps (render.rs); dropped_events_wrap_at_u64_max (plc.rs).
+Mutation check done once by hand: with the sites put back to saturating_add all four new tests fail; restored, all pass.
+Results: cargo fmt --check, clippy -D warnings, cargo test --workspace (all suites ok, no-alloc tests included), cargo doc -D warnings all green on Windows. Nothing unmet.
