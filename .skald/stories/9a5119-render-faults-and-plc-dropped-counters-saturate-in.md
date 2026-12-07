@@ -1,12 +1,12 @@
 ---
 title: "render_faults and PLC dropped counters saturate instead of wrapping"
-status: "review"
-rank: 10
+status: "done"
+rank: 140
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-03T03:26:19Z"
-updated_at: "2026-12-07T06:58:59Z"
+updated_at: "2026-12-07T07:06:30Z"
 ---
 ## Requirements
 
@@ -83,3 +83,6 @@ Handoff. Changed: crates/lanmixer-dsp/src/render.rs (SlotRenderer::fault, ::over
 Tests added: render_faults_wrap_at_u64_max (both sites), gap_list_dropped_wraps_at_u64_max, pending_overflow_sum_wraps (render.rs); dropped_events_wrap_at_u64_max (plc.rs).
 Mutation check done once by hand: with the sites put back to saturating_add all four new tests fail; restored, all pass.
 Results: cargo fmt --check, clippy -D warnings, cargo test --workspace (all suites ok, no-alloc tests included), cargo doc -D warnings all green on Windows. Nothing unmet.
+
+## [fable] 2026-12-07 07:05 UTC · review
+Gate 2 (Fable, fresh reviewer), PR #116: APPROVE, no blocking findings. Diff touches exactly the five counter sites (render.rs GapList::push, pending_overflow sum, SlotRenderer::fault, SlotRenderer::oversized; plc.rs PlcCore::push_event); all position and deadline saturating_add uses are unchanged. The telemetry publisher uses wrapping_sub, so deltas stay exact across a wrap (deltas_wrap_with_a_baseline_near_u64_max). Each new test presets u64::MAX, proves its path ran and asserts 0, so a saturating site would fail it (checked by reading; the worker's handoff records the hand-run revert check). `cargo test -p lanmixer-dsp` passes locally (222 lib tests). Non-blocking: skeleton.rs about lines 980-982 takes test-side counter deltas with plain `-` instead of wrapping_sub (pre-existing, out of scope; added to f181a5). Merge waits for ci-ok.
