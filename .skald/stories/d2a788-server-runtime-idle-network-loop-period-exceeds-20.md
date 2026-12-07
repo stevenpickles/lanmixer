@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T05:04:17Z"
-updated_at: "2026-12-07T07:38:32Z"
+updated_at: "2026-12-07T07:45:44Z"
 ---
 ## Requirements
 
@@ -154,3 +154,6 @@ Gate 1 (Fable, 2026-12-07): APPROVE with the body rewritten. Checked against dev
 8. Finishable on A alone, all agent-run. Load batches must not overlap any other timing or CPU-heavy run on A (a clock-sim batch was running at Gate 1); tag `lane:a-load` shared with 495628. Tagged `model:opus` (evidence rules, like e00bda and 326842).
 
 No question for the human.
+
+## [opus-worker] 2026-12-07 07:45 UTC
+Code, unit test and SPEC text committed (A, B, C with slack 2 ms, E without the loaded range yet). MonitorWatch (renamed from ShutdownWatch) runs over the idle window; Overshoots gains sleeps and slept (mean_period); idle_period_limit in tests/common/mod.rs. Workspace tests green on idle-ish A (IDLE line: 192 passes, 5.21 ms each; monitor mean 2.08 ms; limit 20.00 ms). Waiting for the A timing slot before batches 1 to 4; SPEC range filled after.
