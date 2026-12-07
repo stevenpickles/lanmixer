@@ -848,3 +848,60 @@ fn final_segment_reset_counts_rebuffer_and_restart() {
     let t = rig.ren.telemetry();
     assert_eq!((t.underrun, t.rebuffers, t.restarts), (0, 1, 1));
 }
+
+/// Silences (runs of level 0) after the first Priming exit.
+fn silences(rig: &Rig) -> usize {
+    let p = find_cause(rig, 0, Cause::Primed);
+    let from = rig.blocks[p].start + 1;
+    let l = &rig.levels[from..];
+    (1..l.len()).filter(|&i| l[i] == 0 && l[i - 1] > 0).count()
+}
+
+#[test]
+fn late_burst_with_a_reset_below_the_debt_counts_one_underrun() {
+    // Gate 2 round 1, finding 1: datagrams held for 45 to 80 ms arrive as a
+    // late burst after the 50 ms rule fired. In Concealing, the Reset
+    // (`at ≤ R + debt`) arrives with enough audio to cover the debt; the
+    // resume ends at frame 0 and the Reset is applied with nothing
+    // rendered. One silence, counted once as the underrun.
+    let mut rig = Rig::new(Config::default());
+    rig.run_ms(1500);
+    rig.stall_ms(55);
+    rig.run_ms(700);
+    common(&rig);
+    assert_eq!(breaks(&rig), (1, 0, 0));
+    assert_eq!(silences(&rig), 1);
+    // It took that path: a resume from Concealing whose Reset was applied
+    // with 0 frames rendered.
+    let j = find(&rig, 0, |b| b.rep.rebind.is_some_and(|r| !r.new_session)).expect("the Reset");
+    let jb = rig.blocks[j].rep;
+    assert_eq!(jb.before, StreamState::Concealing);
+    assert!(jb.refill_history && jb.render_frames == 0, "{jb:?}");
+    // The sweep: holds across the range, at the default target and at 30
+    // and 40 ms. No hold counts a restart, and a single silence never
+    // carries a restart on top of its underrun. (The short holds re-buffer
+    // from Concealing: underrun and rebuffers in one silence, the existing
+    // re-buffer path of story 0ceaa0.)
+    for target in [None, Some(30.0), Some(40.0)] {
+        for ms in (30..=90).step_by(5) {
+            let mut rig = Rig::new(Config {
+                target_latency_ms: target,
+                ..Config::default()
+            });
+            rig.run_ms(1500);
+            rig.stall_ms(ms);
+            rig.run_ms(700);
+            rig.check_levels();
+            assert_eq!(rig.faults(), 0);
+            let (u, rb, rs) = breaks(&rig);
+            let n = silences(&rig);
+            eprintln!("target {target:?} hold {ms} ms: ({u}, {rb}, {rs}), {n} silences");
+            assert_eq!(rs, 0, "target {target:?} hold {ms} ms");
+            assert!(
+                u <= 1 && n <= 1,
+                "target {target:?} hold {ms} ms: {u} underruns, {n} silences"
+            );
+            assert_eq!(u as usize, n, "target {target:?} hold {ms} ms");
+        }
+    }
+}

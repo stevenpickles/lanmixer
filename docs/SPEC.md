@@ -1961,7 +1961,11 @@ their `at`, otherwise the low watermark would already have triggered
   * if in Streaming: play through to `at` with the fade-out ending at
     `at`, then rebind the format and go to Priming. This ends the
     timeline under an audible stream and counts `restarts` once (§5.12),
-    in the block in which the `Reset` takes effect;
+    in the block in which the `Reset` takes effect. Exception: a Streaming
+    entered from Concealing in that same block (check 1 of §5.5.2) whose
+    fade-out ends at its first frame (`at ≤ R + φ + debt`) played nothing,
+    and the `Reset` counts no `restarts`: the silence is the `underrun`
+    already counted;
   * if in Priming, Concealing, Stalled or Idle: discard frames before
     `at`, rebind the format, and go to Priming. No `restarts` count (a
     break that ended in Concealing or Stalled was counted as `underrun`).
@@ -2008,7 +2012,8 @@ their `at`, otherwise the low watermark would already have triggered
   audible is handled the same way: fade out from the current level over
   `F` frames, then discard and move to Priming (or Idle for an
   `EndOfStream`). There is no instant cut. A same-generation `Reset`
-  handled this way in Streaming counts `restarts` (§5.12).
+  handled this way in Streaming counts `restarts` (§5.12), unless the
+  Streaming was entered in the same block and rendered nothing (above).
 * **No Priming exit in a rebind block.** The Priming exit is not taken
   in the block that applies a `Reset` rebind (same or foreign
   generation). It is tested again from the next block. The Priming-exit
@@ -3492,16 +3497,30 @@ the render thread with the others in every block:
 A non-real-time thread logs a periodic summary (1 Hz), which prints every
 counter and gauge above under its name.
 
-* **Breaks.** The render thread counts every loss of an audible stream
-  inside a session exactly once, as one of three counts: `underrun` (the
+* **Breaks.** The render thread counts every unplanned loss of an
+  audible stream inside a session, as one of three counts: `underrun` (the
   stream left Streaming for Concealing), `rebuffers` (it left Streaming or
   Concealing for Priming on the re-buffer input) or `restarts` (a
-  same-generation `Reset` ended it in Streaming). These exits exclude each
-  other, so no break carries two of them; a `Reset` applied in Priming,
-  Concealing, Stalled or Idle, a foreign-generation `Reset` and every
-  `EndOfStream` count none of them (a break that drained the buffer first
-  was already counted as `underrun`). The final segment after a re-buffer
-  (§5.5.3) is two dips and counts `rebuffers` and then `restarts`.
+  same-generation `Reset` ended, in Streaming, a Streaming run that played
+  something: the block started in Streaming or rendered frames). A
+  `Reset` applied in Priming, Concealing, Stalled or Idle, a
+  foreign-generation `Reset` and every `EndOfStream` count none of them,
+  and neither does a `Reset` that ends a Streaming entered from
+  Concealing in the same block before any frame was rendered (a `Reset`
+  with `at ≤ R + φ + debt` that arrives with audio covering the debt):
+  that silence is the one `underrun` counted. Counts by silence:
+  * one silence, one count: the usual case for each of the three;
+  * one silence, two counts: an underrun followed by a re-buffer from
+    Concealing (`underrun`, then `rebuffers`);
+  * two dips, two counts: the final segment after a re-buffer (§5.5.3)
+    counts `rebuffers` and then `restarts`; a final segment resumed from
+    Concealing (check 1 of §5.5.2 with a same-generation `Reset` at
+    `at > R + φ + debt`) counts `underrun` and then `restarts`.
+
+  Designed exits that count none of them: an output device (re)open
+  (§5.6.2, the device discontinuity), an `EndOfStream` (the sender ended
+  the stream) and a release (§5.3.4, the session ends; a release fade can
+  still meet the low watermark and count `underrun` in the old session).
   `timeline_reset` is different in kind: an ingest count of a cause (a
   forced timeline start, §5.4 step 5). A forced start that reaches a slot
   in Streaming counts `timeline_reset` on the network thread and

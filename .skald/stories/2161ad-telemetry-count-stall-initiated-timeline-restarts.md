@@ -1,12 +1,12 @@
 ---
 title: "Telemetry: count stall-initiated timeline restarts (uncounted breaks)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-02T20:47:56Z"
-updated_at: "2026-12-07T14:53:38Z"
+updated_at: "2026-12-07T15:02:30Z"
 ---
 ## Requirements
 
@@ -124,3 +124,22 @@ Gate 2 round 1 (Fable, fresh reviewer), PR #131 at c6032ef: CHANGES REQUIRED.
 4. NON-BLOCKING: `server_runtime.rs` tone test prints "N underruns" for what is now underrun + rebuffers + restarts - 1; rename to "breaks".
 
 Fine: real-time safety (plain `u64` with `wrapping_add`, one `bool` in `BlockPlan`), cell layout (104 of 128 bytes, asserted), no Streaming exit uncounted, named tests assert what the items say, fmt/clippy clean, `cargo test -p lanmixer-dsp` green, scope. The stall injector matches the 0e1b25 pattern and the handoff table matches the 8 logs; it is a whole-process freeze so it cannot show finding 1. The `new_session` release-block underrun is real behaviour within the old session's fade-out; no story needed.
+
+## [opus-worker] 2026-12-07 15:02 UTC · handoff
+Handoff, Gate 2 round 1 fixes (opus-worker, 2026-12-07), on top of 11dde44.
+
+Finding 1 (blocking), fixed in plc.rs `finish_fade`: the `Pending::Front` branch sets `restarted` only for a same-generation Reset and only if `plan.before == Streaming || plan.render_frames > 0`. `apply_event` no longer sets it. A Streaming entered from Concealing in the same block whose Reset fade ends at frame 0 now counts no restart; that silence is the `underrun`. The state machine is unchanged. The TH-14 property invariant now reads `restarted == (before == Streaming || render_frames > 0) && rebind of the same generation` (was `|| refill_history`). The run also asserts that the seeded runs reach this case, through a new coverage count (7 cases over the 4 seeds).
+
+New tests:
+* plc.rs `resume_that_ends_at_frame_0_counts_no_restart`: Concealing, Reset at `at <= R + debt` together with 10000 frames; the block resumes (refill_history), renders 0 frames, applies the Reset; no restart, one underrun.
+* render_scenarios `late_burst_with_a_reset_below_the_debt_counts_one_underrun`: `stall_ms(55)` at the default target gives (1, 0, 0) with one silence, and the counting block is the resume-at-frame-0 path (before=Concealing, refill_history, render_frames 0). Sweep of holds 30 to 90 ms in 5 ms steps at the default target and at 30 and 40 ms (39 runs): restarts 0 in every run, one silence and one underrun each. The holds of 30 and 35 ms give (1, 1, 0) at all three targets: the existing re-buffer from Concealing, one silence with two counts.
+
+Finding 2: SPEC 5.12 "Breaks" is rewritten. It defines `restarts` with the played-something condition. It lists the counts by silence: one silence and one count; one silence and two counts (underrun, then a re-buffer from Concealing); two dips and two counts (the final segment after a re-buffer: rebuffers then restarts; a final segment resumed from Concealing: underrun then restarts). It names the designed exits that count nothing: device reopen, EndOfStream and release (a release fade can still count an underrun in the old session). SPEC 5.5.3 ("if in Streaming" and "Late events") states the exception.
+
+Finding 4: the tone test labels are "breaks" now: the STALLS line (`ToneCounts::breaks`, and its unit test), the gap-count and phase-step messages, the `tone:` line and two doc comments.
+
+Checks: fmt, clippy -D warnings, doc -D warnings and `cargo test --workspace` are green (41 test binaries, 0 failed). Mutants re-run, all 5 killed: the new one ("restarted set for a resume that ends at frame 0") is killed by the plc table test, the render_scenarios sweep and the TH-14 property test. The 4 earlier mutants were retargeted to the new code site and are still killed by the same named tests.
+
+Stall-injector batch: not re-run; the fix cannot change its counts. The fix only removes a restart that shares one silence with an underrun, so such a run would have shown more counted breaks than gaps. The 4 runs with a restart (1, 5, 6, 8) had exactly as many breaks as gaps (3/3, 3/3, 2/2, 4/4), so none of their restarts was that case. The only runs with breaks > gaps (3 and 7) have no restart; their extra count is a re-buffer. The quiet release runs had no breaks.
+
+Unmet: CI on the PR (item 8).
