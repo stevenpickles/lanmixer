@@ -5,11 +5,53 @@ rank: 720
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-07T14:23:40Z"
-updated_at: "2026-12-07T14:23:40Z"
+updated_at: "2026-12-07T14:54:23Z"
 ---
 ## Requirements
 
-From 0af2c8 Gate 2 (PR #130), non-blocking findings 2 and 4.
+Gate 1 (Fable, 2026-12-07) rewrote this section. From 0af2c8 Gate 2 (PR #130), non-blocking findings 2 and 4. Test code only: `crates/lanmixer-dsp/tests/pipeline_sim/` (`checks.rs`, `harness.rs`, `main.rs`, `tables.rs` if a column is added) and one SPEC paragraph. No change to `crates/lanmixer-dsp/src/`, and none to the shared `tests/clock_sim/` files (`report.rs`, `scenarios.rs`), which `pipeline_sim` includes by `#[path]`.
 
-1. `crates/lanmixer-dsp/tests/pipeline_sim/checks.rs` `zero_excess()`: the limit `DC·1e-6` (5e-7) prints as `<= 0.0000` in the failure table. Print it so it is readable (scientific notation, or assert the excess as a ratio to DC with a readable limit).
-2. Optional: commit the alignment check the 0af2c8 handoff ran by hand: a two-sided `|v − DC·level/F|` bound on clean, non-straddled DC frames with a partial level (measured ≤ 1.8e-7; a one-frame probe/gain shift gives about 5e-3). It would catch a one-frame shift between the level probe and the applied gain.
+### R1. Readable limits (`checks.rs`)
+
+The failure table (`report::failures_and_margins`, `f(c.limit, 4)`) and the panic message of `assert_passed` (`{:.4}`) print four decimals, so a limit below 5e-5 prints as `<= 0.0000`. Two checks have one:
+
+* `zero_excess()`: limit `DC·1e-6` (5e-7). Assert the same bound in parts per million of DC: measured `pt.th14.zero_excess / DC · 1e6`, limit `1.0`, and name the unit in the check's name (for example "TH-14 zeroed-window excess over level x 1.15 (ppm of DC)"). The bound is the same number as today.
+* "TH-14 level in gap windows" in `check_impair`: limit `1e-6` absolute. Same treatment: measured `gap_peak · 1e6`, limit `1.0`, unit in the name (for example "(1e-6 of full scale)"). `ImpairMetrics::gap_peak` and the tables that show it keep their present unit.
+
+Guard, so it does not come back: `assert_passed` in `main.rs` (it sees every check of every result in every set) also fails, with the check's name, if any check's limit is finite, nonzero and prints as zero at four decimals (`report::f(c.limit.abs(), 4) == "0.0000"`).
+
+### R2. Committed alignment check of the level probe (`harness.rs`, `checks.rs`)
+
+The level-scaled bound of 0af2c8 relies on `out[2k]` and `Mixer::last_levels()[k]` being the same frame. 0af2c8 showed it with an uncommitted probe (`|v − DC·level/F|` at most 1.8e-7 over 254 and 117,958 partial-level clean frames in the default random and burst runs; a one-frame shift gives about `DC/F` = 5.2e-3). Commit it:
+
+* `Th14` gains `align_err: f64` and `align_frames: u64`. In the `th14_on` loop of `harness.rs`, for every frame that is `rendered`, not `in_gap`, not `in_zero`, and has a partial level (`0 < level < F`): `align_err = max(align_err, |v − DC·level/F|)` and `align_frames += 1`. Two-sided, on the same `v`, `level` and `fl` the loop already has.
+* `checks.rs`: a check "TH-14 level-probe alignment (ppm of DC)": measured `align_err / DC · 1e6`, limit `(2·kernel_dc_dev(fs_in) + 1e-6) · 1e6` (the derived form of `th14_bound` without its `1/F` term: the kernel's DC deviation and rounding), `no_margin()`. Pushed where `zero_excess(pt)` is pushed: `check_impair` (Random, Burst) and `check_render_stall`.
+* Not vacuous: in `check_impair` (Random, Burst) also `Check::ge("alignment frames", align_frames, 1.0)`. In `check_render_stall` report the count (`reported(...)` or an info row); if every render-stall case of the default and release sets has at least one such frame, assert it there too, else say in the handoff which cases have none and why.
+* The limit is derived, not tuned. If a default or release-set run exceeds it, do not widen it: stop and record the run, the frame and the value in a `--kind blocker` note. For reference the limit must stay below a tenth of the one-frame-shift signature `DC/F` (it is about a thousand times below it at 48 kHz).
+* The loop gains two comparisons and an add per frame; no new pass over the output.
+
+### R3. SPEC
+
+`docs/SPEC.md` §7, the "TH-14 in `pipeline_sim`" item (near line 3936): add one sentence: in the loss and render-stall runs, clean frames at a partial level satisfy `|out − DC·level/F| ≤ DC·(2·dev + 1e-6)`, which pins the frame alignment of the level probe and the output (a one-frame shift gives about `DC/F`). No threshold table entry: TH-14 itself is unchanged.
+
+## Acceptance
+
+- [ ] R1: both checks assert in units that print (limit `1.0000`); the bounds are numerically the present ones (`DC·1e-6` and `1e-6`); the handoff quotes a failure-table row of each from a temporary, uncommitted mutant (for example the limit set to a negative value) showing a readable measured value and limit
+- [ ] R1 guard: `assert_passed` rejects a finite nonzero limit that prints as `0.0000`; unit test `a_limit_that_prints_as_zero_is_rejected` in `main.rs` (a `RunResult` with one passing `Check::le("x", 0.0, 1e-6)` makes `assert_passed` panic with the check's name), and the default set passes it
+- [ ] R2: `Th14::align_err` and `align_frames` recorded as specified; the alignment check and the frame count are in `check_impair` (Random, Burst) and `check_render_stall`
+- [ ] R2 mutant (temporary, not committed): reading the level one frame late (`levels.get(k + 1)`) in the alignment computation fails the alignment check in the default random and burst runs and, where frames exist, the render-stall run; the handoff gives measured and limit for each. The unmutated measured values per test (default and release set) and `align_frames` are in the handoff, each at most the limit
+- [ ] `cargo test --locked -p lanmixer-dsp --test pipeline_sim` passes; `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim -- --ignored --nocapture release_set` passes on A with run time within 10 % of `dev` (both times in the handoff); `cargo test --locked -p lanmixer-dsp --test clock_sim` still passes (shared files untouched: `git diff origin/dev --stat` lists no `tests/clock_sim/` or `src/` file)
+- [ ] SPEC §7 sentence added (R3)
+- [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass on A; CI green including the `pipeline-sim` job
+
+## [fable] 2026-12-07 14:54 UTC · decision
+Gate 1 (Fable): APPROVE with a rewritten body. Checked against SPEC §7 ("TH-14 in `pipeline_sim`"), TH-14, PLAN §5, and the code on `dev` after v0.2.0 (`tests/pipeline_sim/checks.rs` `zero_excess` and `check_impair`, `harness.rs` `th14_on` loop, `main.rs` `assert_passed`, `tests/clock_sim/report.rs` `check_row`).
+
+Decisions:
+
+1. **R1 rescales the check, it does not change the printer.** The four-decimal format is in `clock_sim/report.rs`, shared with `clock_sim`; changing it would alter every clock-sim table. The two small limits are asserted in ppm instead, so the bound is the same number and prints as `1.0000`.
+2. **The gap-window check is included.** "TH-14 level in gap windows" (limit `1e-6`) has the same unreadable limit in the same function; fixing one and leaving the other would not close the finding. A guard in `assert_passed` rejects any future limit that prints as `0.0000`.
+3. **The optional alignment check is taken (R2).** It is two fields and one check, it turns 0af2c8's hand-run evidence into a regression test, and without it a one-frame shift of the probe would weaken the level-scaled bound silently. The limit is derived (`DC·(2·dev + 1e-6)`, as `th14_bound` without `1/F`), not fitted to the measured 1.8e-7; if a run exceeds it the worker stops with a blocker note and does not widen it.
+4. SPEC §7 gets one sentence (the paragraph lists what `pipeline_sim` asserts). No threshold changes.
+5. Not split: one worker, one PR, `model:sonnet`. Finishable on A alone, agent-run; the release set takes about half a minute and needs no exclusive slot, but should not run during a loaded batch of the `lane:a-load` stories (its run-time comparison would be meaningless).
+6. No question for the human.
