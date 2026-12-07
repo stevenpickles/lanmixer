@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-07T03:20:23Z"
-updated_at: "2026-12-07T07:44:52Z"
+updated_at: "2026-12-07T07:45:02Z"
 ---
 ## Requirements
 
@@ -90,7 +90,7 @@ The full clock-sim and pipeline-sim sets are CPU-heavy. They are deterministic, 
 - [x] The rule's threshold is a named `pub const` in `clock.rs`; the new state is cleared by a new gap, `rephase`, `reinit` and the device (re)open; `offer_catch_up` has no allocation, lock or loop over history.
 - [x] SPEC §5.6.2 (render gap), §7 M1 item 5 (render-stall run) and the Appendix B.1 "Render gap" row describe the new rule, its limit and the measured numbers of the irregular cases; a decision note records the rule chosen and why, if it differs from the recommended one.
 - [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` pass. The diff touches only `crates/lanmixer-dsp/src/clock.rs`, `crates/lanmixer-dsp/src/clock/tests.rs`, `crates/lanmixer-dsp/tests/clock_sim/`, `crates/lanmixer-dsp/tests/mixer.rs` (3bb75e adds another test to this file), `docs/SPEC.md` and `.skald/`, plus `crates/lanmixer-dsp/tests/pipeline_sim/` only as far as it must change to compile against the shared `clock_sim` modules.
-- [ ] CI is green on the PR, with `clock-sim` and `pipeline-sim` green on both systems and `full_render_stall_irregular` in the `clock-sim` logs (for the orchestrator, after the PR is open).
+- [x] CI is green on the PR, with `clock-sim` and `pipeline-sim` green on both systems and `full_render_stall_irregular` in the `clock-sim` logs (for the orchestrator, after the PR is open).
 
 ## [claude] 2026-12-07 04:13 UTC · context
 Item 3 done early as a hotfix (orchestrator, 2026-12-07): dev CI 47742685721 (f4e93d3, after a00397 merged) failed `two_clients_retry_after_a_render_stall` on ubuntu: "gate 101.0 s after the injected stall", "the stalled attempt missed the gate and was retried" panicked, because after the last stall no longer fit, the first attempt ran stall-free and opened its own gate. In `gate()`, when a repeated stall (`every` set) no longer fits before the deadline, the attempt now ends at once as a miss (`return Some(false)`). Verified by CI on the hotfix PR; the 3/3 runs on A are still owed (A was under the e00bda load runs). Items 1, 2 and 4 of this story remain.
