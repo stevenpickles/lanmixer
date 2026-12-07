@@ -2,34 +2,107 @@
 title: "Clock: a second pause in the open post-catch-up window closes it on a late point (PR #118 Gate 2)"
 status: "ready"
 rank: 670
-tags: ["epic:m1-core", "model:opus", "release:0.2.1", "triage"]
+tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-07T07:44:28Z"
-updated_at: "2026-12-07T07:44:28Z"
+updated_at: "2026-12-07T08:23:36Z"
 ---
 ## Requirements
 
-Gate 2 of PR #118 (story 9d75c4), finding 1, with findings 3 and 4 and two nits. In `crates/lanmixer-dsp/src/clock.rs` (about lines 622-634), a pause at least one window long (`min(16·S, 0.1 s)`) but under `RENDER_GAP` (100 ms), arriving while the post-catch-up window is already open, closes the window on a late point: the point after the pause is not half a period less late than the reference, and it comes a window or more after the start. Not a regression (the a00397 rule fails it too); SPEC §5.6.2 now states it as a second limit.
+Gate 2 of PR #118 (story 9d75c4), finding 1, with findings 3 and 4 and two nits. Code: `crates/lanmixer-dsp/src/clock.rs` (`Dll::offer_catch_up`, lines 597-637 on `dev` at ad25531; `Dll::shift`, 458-466), `crates/lanmixer-dsp/src/clock/tests.rs`, `crates/lanmixer-dsp/tests/clock_sim/{sim,render_stall,report,main}.rs`, `docs/SPEC.md`. No public API change apart from the two new constants of item 1; `RENDER_GAP_NS`, `CATCH_UP_RESTART_SPACINGS`, the window length and the Live-phase path are unchanged.
+
+### The defect (checked against the code at Gate 1)
+
+While the window after a catch-up is open, the only test that keeps it open is "half a period less late than the reference" (`draining`), and the reference is frozen at the window's last start. A pause adds lateness: the point after a pause of `P` is about `P − S` more late than its predecessor. If that point comes a window (`min(16·S, 0.1 s)`) or more after the window's last start, it closes the window at once; if it comes earlier, the blocks after it must first win back `P − S` plus `S/2` against the stale reference before the window runs out. Either way the window closes on the best point so far, which is late by the backlog left, and `Ŷ` starts hundreds of ms behind the device line. Not a regression (the a00397 rule fails these too).
 
 Reviewer's probe (`RenderDll` alone, exact line, 2 s stall), `Ŷ − Y` 1 s after the true end:
-- 480-frame blocks, 9 ms uniform catch-up, one 70 ms pause after 100 blocks: −378 ms
-- 480, 6 ms uniform, one 96 ms pause after 100: −527 ms
-- 128, 300 µs, 5 ms pause after 200, 50 ms pause after 400: −391 ms
-- 128, 1500 µs uniform, one 50 ms pause after 300: −476 ms
-- 256, 300 µs, 5 ms pause after 100, 90 ms pause after 200: −362 ms
+- P1: 480-frame blocks, 9 ms uniform catch-up, one 70 ms pause after 100 blocks: −378 ms
+- P2: 480, 6 ms uniform, one 96 ms pause after 100: −527 ms
+- P3: 128, 300 µs, 5 ms pause after 200, 50 ms pause after 400: −391 ms
+- P4: 128, 1500 µs uniform, one 50 ms pause after 300: −476 ms
+- P5: 256, 300 µs, 5 ms pause after 100, 90 ms pause after 200: −362 ms
 Controls that pass: 128 at 300 µs with a single 50 ms pause; 480 at 1 ms with 6 and 30 ms pauses; 480 at 9 ms uniform.
 
-1. Fix: a point in an open window that follows its predecessor by the window length or more must not close the window (restart the window there, or an equivalent the sims support; decision note if different).
-2. Tests: unit rows for the five probe cases; irregular sim cases (a small render block with two pauses; 480 at 8000 µs with a 70 ms pause) in `full_render_stall_irregular`.
-3. `paired_callbacks_leave_the_catch_up`: also assert the window never restarts after it opens for the pair pattern (Gate 2 finding 3).
-4. `render_stall.rs` about lines 391-398: label the printed irregular-case TH-11 occupancy as the peak of whole seconds after the instant, or track it from the instant (finding 4).
-5. Nits: `Dll::shift` (about clock.rs:457-465) moves `best` but not `catch_up_ref`; shift it too or comment why it is unreachable. Consider moving the 9d75c4 figures out of the long B.1 "Render gap" row.
-6. SPEC §5.6.2 "Limit (second pause)" and the B.1 row: remove the limit (or restate it) with the measured numbers.
+**Correction to the first version of this story and to SPEC §5.6.2 "Limit (second pause)".** Both describe the case as "a pause at least one window long but under `RENDER_GAP`", and the first fix proposed was "a point that follows its predecessor by the window length or more must not close the window". That does not cover P1 and P2: at 480 frames the window is 0.1 s, which equals `RENDER_GAP`, so no pause is "a window long but under `RENDER_GAP`"; the 70 and 96 ms pauses close the window because the time since the window's last start plus the pause reaches 0.1 s (P1: the window restarts every fifth block, up to 45 ms before the pause), or because the 1 ms per block gained after the pause cannot win back 60 ms within the window. The rule below is on the pause itself, with a threshold below the window.
+
+### 1. Fix: a pause re-bases the reference (decision D1)
+
+In `offer_catch_up`, a point is a *pause point* when it follows its predecessor (`prev`, any point since the gap) by `pause_len` or more, with
+
+`pause_len = max(CATCH_UP_PAUSE_WINDOWS · min(16·S, 0.1 s), CATCH_UP_PAUSE_SPACINGS · S)`, `CATCH_UP_PAUSE_WINDOWS` = 0.5, `CATCH_UP_PAUSE_SPACINGS` = 2.5 (new `pub const`s beside `CATCH_UP_RESTART_SPACINGS`, *provisional*, documented).
+
+That is 21.3 ms at 128 frames, 42.7 ms at 256, 50 ms at 480 and 53.3 ms at 1024 (48 kHz). The 2.5·S floor is `RENDER_GAP` over the largest period §6.1 accepts (100 ms / 40 ms), so at long periods the rule is never more sensitive than the render gap itself.
+
+* **Window open:** the `draining` test runs first, unchanged. Otherwise a pause point restarts the window at that point and becomes the reference (it is offered to `keep_if_best` as every point is; the best point since the gap is kept). It never closes the window.
+* **Window not open:** a pause point opens the window as today (it follows its predecessor by `S/2` or more), but the reference is the pause point itself, not the best point so far. (Today the reference is the best point, which is from before the pause and `P − S` less late.)
+* Everything else is unchanged: a point that is not a pause point behaves exactly as on `dev`. O(1), no new stored state beyond what the branch needs (none is expected: `prev` and `S` are at hand). The function runs on the render thread: no allocation, lock or blocking (PLAN §6 item 11).
+
+Why a threshold and not "any point more late than the reference": a device that delivers its callbacks in pairs or bursts shows the same shape (an interval of `n·S`, then points `S` less late); re-basing on those would restart the window at every burst and the DLL would never have a point. With these constants, bursts of up to 4 callbacks at any period up to 20 ms do not reach `pause_len`.
+
+Termination (state it in the doc comment and in SPEC): a pause restart needs an interval of `pause_len` or more, and the window closes once `min(16·S, 0.1 s)` passes without a restart. The DLL stays without a point only while such pauses recur less than a window apart (a render side that is stopped a third of the time or more), the same class as repeated render gaps today.
+
+Gate 1 could not run code (machine A was in an exclusive timing slot), so the rule is derived by hand from the code and the probe figures. If the unit rows or the sims do not support these constants or this form, change them and record why in a `--kind decision` note; the acceptance bounds below hold either way.
+
+### 2. Tests
+
+Unit (`clock/tests.rs`; extend the generator: block size as a parameter, a second pause in `Comeback::CatchUpPause` or a list of pauses; the existing rows must produce the same blocks as before):
+* `second_pause_keeps_the_device_line`: rows P1 to P5 and the three controls, judged as `irregular_catch_up_keeps_the_device_line` judges its rows (from the true end: a point again within 0.25 s and none before it, `|Ŷ − Y|` ≤ `GAP_BOUND` from there to the end of the run, no loop step before the phase is set), with the same printed table.
+* Rows predicted at Gate 1 by arithmetic, not run; measure them before the fix and add them to the same test:
+  * P6: 128 frames, 1000 µs uniform, one 90 ms pause after 300 blocks. The catch-up is faster than `S/2`, so this pause *opens* the window with a reference from before the pause; winning back about 89 ms at 1.67 ms per block takes about 53 ms, more than the 42.7 ms window. Expected to fail on `dev`.
+  * P7: 480 frames, 9 ms uniform, one 70 ms pause after 102 blocks (a different alignment of P1 against the every-fifth-block restart), and after 100 blocks with an 8 ms catch-up.
+* `pause_on_period_costs_at_most_a_window`: a device back on its period (after a frames-lost gap and after a caught-up catch-up) that pauses once for 60 ms while the window is open, then fires the overdue blocks 100 µs apart: a point again within 0.25 s of the true end, `|Ŷ − Y|` ≤ `GAP_BOUND` from there.
+* `burst_callbacks_leave_the_catch_up`: as `paired_callbacks_leave_the_catch_up`, with bursts of 4 callbacks (three intervals of about 50 µs, then four periods) at 480 and at 128 frames: a point again within 0.25 s of the gap block, and the window, once open, never restarts.
+* `paired_callbacks_leave_the_catch_up` (Gate 2 finding 3): also assert that after the window opens, `catch_up_win` does not change until the window closes.
+* Residual limit, printed in the table and not asserted: a pause shorter than `pause_len` in a slow catch-up (480 at 9 ms with pauses of 20, 30 and 45 ms; 480 at 8 ms with 30 and 45 ms; 128 at 1500 µs with 10 and 20 ms). SPEC states what these show.
+
+Sim (`clock_sim`): extend `StallPattern::CatchUpPause` (or add a pattern) with an optional second pause, drawing from the RNG exactly as today so every existing case is bit-identical, and let an irregular case set the render block. Add to `render_stall::irregular_cases()`:
+* render 128, 2 s stall, 300 µs, a 5 ms pause after 200 overdue blocks and a 50 ms pause after 400 (P3);
+* render 480, 2 s stall, 8000 µs, one 70 ms pause after 100 overdue blocks.
+Both run seeds 1 to 20 in `full_render_stall_irregular` with bounds (a) to (e), TH-9 and TH-11 from the true end. The default set does not grow.
+
+### 3. Findings 3 and 4, nits
+
+* Finding 4, `render_stall.rs` about 391-398: the printed TH-11 occupancy of an irregular case is the peak of the whole seconds after the second that holds the instant (or capacity if a write at or after the instant left the ring full). Label it so in the report (decision D3: relabel, do not change what is measured). This changes the label text of the existing irregular rows in the log and nothing else.
+* Nit, `Dll::shift` (clock.rs 458-466): it moves `best` and not `catch_up_ref`. Only the arrival DLL is shifted (`ArrivalClock::on_pre`, clock.rs 1131) and only the render DLL is ever in `CatchUp`, so it is unreachable today; shift `catch_up_ref` too (two lines, O(1)) and say so in the doc comment, so the invariant does not rest on the call sites.
+* Nit, Appendix B.1: do not restructure the "Render gap" row in this PR. Replace its "A second limit ..." sentence and add this story's figures in at most three sentences.
+
+### 4. SPEC
+
+* §5.6.2 "Render gap": add the pause rule to the *Restart* bullet (definition of `pause_len`, both constants, the reference at a pause, the burst argument, the termination statement, the cost: a pause of `pause_len` or more on a caught-up device inside the window costs one more window). Replace *Limit (second pause)* with the residual limit as measured (pauses below `pause_len` in a slow catch-up, with the numbers of the printed rows), or remove it if none of those rows fails. Fix "within the two limits below" to match.
+* §7 M1 item 5, "Irregular catch-ups": the two new cases and the new count (10 cases × 20 seeds).
+* Appendix B.1 "Render gap" row: the rule, the constants as **PROVISIONAL**, the measured before/after numbers.
+* The module docs of `clock_sim/render_stall.rs` and `clock_sim/main.rs` that list the irregular cases.
+
+### Runs
+
+Machine A only, agent-run; no human step and no machine C. The full sim sets use every core for minutes: before `cargo test --release ... -- --ignored`, check that no timing run is active on A (`lane:a-load`; the orchestrator confirms the slot). Base logs come from `dev` at the branch point, built the same way.
 
 ## Acceptance
 
-- [ ] The five probe cases fail before the fix (numbers in the handoff) and pass after it, with `Ŷ` within the existing bounds 1 s after the true end
-- [ ] `full_render_stall_irregular` with the new cases passes all bounds; `full_render_stall` and the other clock_sim / pipeline_sim logs are identical to the base apart from the new cases
-- [ ] Items 3-5 done
-- [ ] SPEC §5.6.2 and B.1 updated
-- [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace` pass; CI green with the new cases in the clock-sim logs
+- [ ] Before the fix (temporary revert or a run on the base, numbers in the handoff): rows P1 to P5 of `second_pause_keeps_the_device_line` fail with `Ŷ − Y` 1 s after the true end between −300 and −600 ms; P6 and P7 measured and reported (fail or pass)
+- [ ] After the fix: `second_pause_keeps_the_device_line` passes for P1 to P7 and the three controls: a point again within 0.25 s after the true end and none before it, `|Ŷ − Y|` ≤ 0.25 ms from that block to the end of the run, no loop step before the phase is set
+- [ ] `pause_on_period_costs_at_most_a_window` and `burst_callbacks_leave_the_catch_up` (bursts of 4, 480 and 128 frames) pass; `paired_callbacks_leave_the_catch_up` asserts that the open window never restarts
+- [ ] Every existing test of `clock/tests.rs` passes unchanged (no bound or expected value edited), including `irregular_catch_up_keeps_the_device_line` with an identical printed table
+- [ ] `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture`: `full_render_stall_irregular` passes all bounds for 10 cases × 20 seeds; its log differs from the base only by the two new cases and the TH-11 occupancy label; every other `clock_sim` table and the `pipeline_sim` full-set log are identical to the base (diff in the handoff)
+- [ ] The residual-limit rows are printed, and SPEC §5.6.2 states the limit with those numbers (or removes it if no row fails)
+- [ ] `Dll::shift` moves `catch_up_ref`, with a unit assertion; the TH-11 occupancy label of the irregular cases says what is measured
+- [ ] SPEC §5.6.2, §7 M1 item 5 and the B.1 "Render gap" row are updated and agree with the constants in `clock.rs`; the stale "a window long but under `RENDER_GAP`" wording is gone
+- [ ] `offer_catch_up` stays O(1) with no allocation, lock or blocking; the no-alloc tests pass
+- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings`, `cargo test --workspace` pass on A; CI green with the new cases in the clock-sim logs
+
+## [fable] 2026-12-07 08:23 UTC · decision
+Gate 1 verdict: APPROVE with the fix rewritten (dev at ad25531, `clock.rs` `offer_catch_up` and SPEC §5.6.2 read; no code run, machine A was in an exclusive timing slot). One PR, no split. Opus is right (clock math).
+
+Findings against the first version of the story:
+* The proposed fix ("a point that follows its predecessor by the window length or more must not close the window") cannot fix probes P1 and P2. At 480 frames the window is 0.1 s = `RENDER_GAP`, so their 70 and 96 ms pauses are shorter than the window; they close it because the time since the window's last start plus the pause reaches 0.1 s, or because the catch-up cannot win back the pause against the frozen reference within the window. SPEC §5.6.2 "Limit (second pause)" has the same wrong description ("a pause at least one window long").
+* The same stale reference exists when a pause *opens* the window (the reference is the best point so far, from before the pause). Predicted failing row, by arithmetic only: 128 frames at 1000 µs with one 90 ms pause (P6). To be measured.
+
+Decisions:
+* D1: the rule is on the pause: an interval of `pause_len = max(0.5 · min(16·S, 0.1 s), 2.5·S)` or more makes the point the reference and (re)starts the window there; it never closes it. Half a window covers all five probes (70, 96, 50, 50, 90 ms against 50, 50, 21.3, 21.3, 42.7 ms). The 2.5·S floor keeps the rule no more sensitive than the render gap at long periods and above bursts of 4 callbacks at periods up to 20 ms. A lateness-based re-base without a threshold was rejected: paired or burst callbacks have the same shape and would restart the window for ever.
+* D2: termination is part of the requirement (doc comment, SPEC, `burst_callbacks_leave_the_catch_up`): no point only while pauses of `pause_len` recur less than a window apart.
+* D3: finding 4 is a relabel, not a change of the measurement. `Dll::shift` moves `catch_up_ref` too. B.1 is not restructured here.
+* D4: the constants and the form are Gate 1's derivation, not measured. The worker may change them on sim evidence with a decision note; the acceptance bounds stay.
+* D5: a residual limit is expected (a pause below `pause_len` in a catch-up that gains little per block, e.g. 480 at 9 ms with a 45 ms pause). It is measured, printed and stated in SPEC, not fixed here; if it is wide, file a story.
+* D6: tagged `lane:a-load`: the full sim sets load every core of A and must not run beside the timing batches of d2a788 and 495628. Unit work can start at once.
+
+No question for the human.
