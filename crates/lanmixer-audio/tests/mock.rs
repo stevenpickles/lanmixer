@@ -1421,7 +1421,7 @@ fn wav_sink_stop_record_splits_join_and_finalize() {
     assert!((before..=after).contains(&r.requested_ns), "{r:?}");
     assert!(r.join > Duration::ZERO, "{r}");
     assert!(r.driver_exit <= r.join, "{r}");
-    let parts = r.join + r.lock + r.flush + r.sync + r.close;
+    let parts = r.join + r.lock + r.flush + r.close;
     assert!(
         parts <= Duration::from_nanos(after - before),
         "{parts:?} of {:?}: {r}",

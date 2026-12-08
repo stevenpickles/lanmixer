@@ -102,8 +102,8 @@ pub struct LastBlock {
 /// `callback` and `write` say which part), the driver was between blocks
 /// and did not run (no block ended after the request, and `driver_exit` is
 /// long), or the driver ended on time and the join returned late (`join`
-/// minus `driver_exit`). The finalize is split into `flush`, `sync` and
-/// `close`.
+/// minus `driver_exit`). The finalize is split into `flush` and `close`
+/// (the file is not synced, story `be2d1b`).
 ///
 /// Written once, by the `stop` that joined the driver and finalized; a
 /// later `stop` (the drop) leaves it. On the virtual clock nothing is
@@ -127,8 +127,6 @@ pub struct StopDelays {
     /// The finalize's buffer flush and size patch writes; zero without a
     /// WAV output.
     pub flush: Duration,
-    /// The finalize's `File::sync_all`; zero without a WAV output.
-    pub sync: Duration,
     /// The finalize's close of the file; zero without a WAV output.
     pub close: Duration,
     /// The driver's [`DriverDelays`], read after the join.
@@ -187,8 +185,8 @@ impl fmt::Display for StopDelays {
         }
         write!(
             f,
-            "lock {:?}; flush {:?}; sync {:?}; close {:?}; driver worst",
-            self.lock, self.flush, self.sync, self.close
+            "lock {:?}; flush {:?}; close {:?}; driver worst",
+            self.lock, self.flush, self.close
         )?;
         for (name, d) in [
             ("wake", self.driver.wake),
@@ -934,7 +932,6 @@ impl Stream {
                 last_block: device.last_block(),
                 lock: Duration::from_nanos(finalize_ns.saturating_sub(joined_ns)),
                 flush: times.flush,
-                sync: times.sync,
                 close: times.close,
                 driver: device.delays(),
             };

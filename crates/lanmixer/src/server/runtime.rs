@@ -102,7 +102,7 @@
 //! [`StopDelays`], read by the configured path with
 //! [`wav_sink_stop_delays`] right after the device stop: the driver
 //! thread's join, its exit and last block, the device lock, and the
-//! finalize's flush, `sync_all` and close. The network thread's only
+//! finalize's flush and close. The network thread's only
 //! part is one atomic store right after [`net::run`] returns
 //! ([`NetStats::run_returned`]); it allocates, locks and logs nothing for
 //! it. The record ([`ShutdownTimings`]) is kept for
@@ -1358,7 +1358,6 @@ mod tests {
             last_block: None,
             lock: Duration::ZERO,
             flush: ms(1),
-            sync: ms(1),
             close: Duration::ZERO,
             driver: Default::default(),
         };
@@ -1368,16 +1367,11 @@ mod tests {
             text.contains(&format!("device stop 6ms ({detail}); render shutdown")),
             "{text}"
         );
-        for part in [
-            "driver join",
-            "last block",
-            "lock",
-            "flush",
-            "sync",
-            "close",
-        ] {
+        for part in ["driver join", "last block", "lock", "flush", "close"] {
             assert!(text.contains(part), "{part}: {text}");
         }
+        // Story be2d1b: the finalize has no sync step.
+        assert!(!text.contains("sync"), "{text}");
     }
 
     /// A started-and-idle playback stream whose `stop` can fail, like a

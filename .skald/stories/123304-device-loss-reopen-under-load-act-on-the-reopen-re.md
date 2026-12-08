@@ -5,7 +5,7 @@ rank: 750
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["3148b6", "be2d1b"]
 created_at: "2026-12-07T20:30:08Z"
-updated_at: "2026-12-07T20:30:08Z"
+updated_at: "2026-12-08T12:35:30Z"
 ---
 ## Requirements
 
@@ -27,3 +27,6 @@ In every branch the limits' values are not raised.
 - [ ] Gate 1 of this story names the branch from the batch's `REOPEN` records (cited by run and test) and replaces this list with that branch's testable items
 - [ ] If a code change: test code only unless branch 2; fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass; CI green on both OSes
 - [ ] Unit test of the rule that changed (for branch 1: a stop of 2.4 s followed by a normal reopen passes, and a reopen that is 5 s after the end of the stop fails)
+
+## [orchestrator] 2026-12-08 12:35 UTC · decision
+From be2d1b's Gate 2: in `device_loss_runs_service_passes_and_reopens_after_1_s`, `join after exit` was 100 to 400 ms in 223 of 300 batch runs, against under 50 ms in the sibling device-loss test. That is systematic to this test's path, not host noise, and this story should find its cause together with the test's `service passes >= 30` failures (regression runs 4, 50, 82 and 139 in `be2d1b-reg`). In regression runs 82, 130 and 184 the largest part of the loss stop is `driver exit` (312 to 505 ms), not `join after exit`. The be2d1b data from block 3 (runs 201 to 300) and from the regression batch was taken under heavier load than specified (1.6 to 1.9 times slower per run, cause not identified), so read the failure counts with that in mind.
