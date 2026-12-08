@@ -208,9 +208,13 @@ pushes to `dev` and `main`:
   gap. The gap limit is the cause (50 ms, or the worst monitor overshoot or
   sender pause if longer) plus 30 ms; for a restart kind it is the cause plus
   `(n − 1)·50 ms + n·(P + U + T + P + 2·W)` instead, with `P = W = 10 ms` and
-  `T` and `U` the larger `target_ms` and `burst_ms` of the two samples: each
-  restart primes to the applied target. Telemetry is 1 Hz, so a restart
-  anywhere in the bracket is credited to the gap. A chain or a single
+  `T` and `U` the larger `target_ms` and `burst_ms` of the two samples: a
+  restart in Streaming (the buffered audio plays to the `Reset`, then the
+  stream primes) and a re-buffer from Concealing each prime to the applied
+  target. Telemetry is 1 Hz, so a restart anywhere in the bracket is
+  credited to the gap. A drained stream that stalls on 50 ms of debt and
+  primes again counts only `underrun`, so it shows as `single` or `chain`
+  with `n = 0` and keeps the 30 ms (see d89766). A chain or a single
   underrun keeps the 30 ms: a chain of underruns before the first lock, under
   a sender that a host under all-core load starves into 17 ms bursts, fails
   the attempt (2 of 200 loaded runs in be2d1b's batch; the server's pre-lock

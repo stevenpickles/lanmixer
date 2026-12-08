@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-08T13:57:46Z"
+updated_at: "2026-12-08T14:05:39Z"
 ---
 ## Requirements
 
@@ -150,3 +150,6 @@ Gates on A, at commit 9b2e87a plus this story-file commit:
 Not done:
 * Acceptance 7 has its local part met; the CI part (both OSes and the `pipeline-sim` job) is left unticked.
 * Discovered work is noted rather than filed as a story: d89766 has a pointer note, because its single-underrun records may be the Stalled path.
+
+## [opus-worker] 2026-12-08 14:05 UTC · decision
+Gate 2 follow-up (opus-worker): my R4 decision note of 2026-12-08 supersedes the Requirements' description of the restart kind ("reached 50 ms of debt, went to Stalled, restarted its timeline and primed"; R1's term list from §5.5.2 check 4 and §5.4 step 4). That Stalled path counts underrun only (n = 0). The counted kind is a restart in Streaming (the buffered audio plays to the Reset's at, fades, primes to T; §5.3.4, §5.5.3) or a re-buffer from Concealing (§5.5.2). The formula is unchanged; the tone_gap_limit doc comment, GapKind docs and CONTRIBUTING now derive it from those two paths. d89766's 50 ms-of-debt line is marked superseded.

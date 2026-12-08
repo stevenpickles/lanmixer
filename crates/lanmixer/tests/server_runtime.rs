@@ -344,23 +344,37 @@ const LEVEL_WINDOW_MS: f64 = 10.0;
 /// limit = cause + (n − 1)·50 ms + n·priming(T, U)     n ≥ 1
 /// ```
 ///
-/// A restart (or re-buffer) primes to the applied target: `P`, the block
-/// in which the 50 ms debt check runs (SPEC §5.5.2 check 4); `U`, the wait
-/// for the next accepted datagram, which takes the restart request (§5.4
-/// step 4; the server's largest measured arrival interval); `T`, the fill
-/// to the applied target before Priming ends (§5.3.4, §5.6.4); `P`, the
-/// aligned start at the next block (§5.6.3); `2·W`, the two edge windows
-/// of the level measurement; 50 ms, the debt of each further restart in
-/// the same gap. The limit never falls below `cause + 30 ms`, so with no
-/// counted restart and no stall it is 80 ms and the target and burst have
-/// no effect.
+/// `n` counts the two paths that end in a Priming to the applied target
+/// while the break is not an underrun:
 ///
-/// The three kinds of over-limit gap in be2d1b's loaded batches: a
-/// restart (the priming term above); a chain of underruns before the first
-/// lock under a starved sender, which has no Priming and keeps the limit
-/// (it fails the attempt on a host under all-core load until dcf2fb
-/// changes the server's pre-lock rule); and a single underrun at the
-/// start, which keeps the limit too (d89766).
+/// * a **restart** in Streaming (`restarts`): the 50 ms inter-arrival
+///   timer ended the timeline while audio was still buffered, so the
+///   `Reset` reaches the stream in Streaming; the buffered audio plays to
+///   the `Reset`'s `at`, fades out, and the stream primes to `T` (SPEC
+///   §5.3.4, §5.5.3);
+/// * a **re-buffer** from Concealing (`rebuffers`, §5.5.2): after the first
+///   lock, with the target at least 1 ms above the setpoint, the stream
+///   leaves Concealing for Priming and fills to `T`.
+///
+/// The terms: `P`, the block that applies the `Reset` or the re-buffer;
+/// `U`, the wait for the next burst of the sender (the server's largest
+/// measured arrival interval, §5.6.4); `T`, the fill to the applied target
+/// before Priming ends (§5.3.4, §5.6.4); `P`, the aligned start at the
+/// next block (§5.6.3); `2·W`, the two edge windows of the level
+/// measurement; 50 ms, the inter-arrival timeout before each further
+/// restart in the same gap. The limit never falls below `cause + 30 ms`,
+/// so with no counted restart and no stall it is 80 ms and the target and
+/// burst have no effect.
+///
+/// A stream that drains, conceals past 50 ms of debt, stalls and primes
+/// again on the restart `Reset` (§5.5.2 check 4) counts only `underrun`:
+/// its gap shows as `single` or `chain` with `n = 0` and keeps
+/// `cause + 30 ms` (see d89766). The three kinds of over-limit gap in
+/// be2d1b's loaded batches: a restart (the priming term above); a chain of
+/// underruns before the first lock under a starved sender, which keeps the
+/// limit (it fails the attempt on a host under all-core load until dcf2fb
+/// changes the server's pre-lock rule); and a single underrun at the start,
+/// which keeps the limit too (d89766).
 ///
 /// Known limit: telemetry is 1 Hz, so a restart counted anywhere in the
 /// bracket (up to about 2 s wide under load) is credited to the gap.
@@ -375,8 +389,13 @@ fn tone_gap_limit(monitor: Duration, sender: Duration, path: &GapPath) -> Durati
         + path.burst_ms.max(0.0)
         + path.target_ms.max(0.0)
         + 2.0 * LEVEL_WINDOW_MS);
+    // An absurd n saturates instead of overflowing.
     let n = u32::try_from(path.n).unwrap_or(u32::MAX);
-    (cause + Duration::from_millis(50) * (n - 1) + priming * n).max(floor)
+    let further = Duration::from_millis(50).saturating_mul(n - 1);
+    cause
+        .saturating_add(further)
+        .saturating_add(priming.saturating_mul(n))
+        .max(floor)
 }
 
 /// Consecutive clean 1 Hz sample pairs that count as "steady".
@@ -975,8 +994,10 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
     // of 50 ms restarts the timeline: `underrun` if the ring drained first,
     // else `restarts`; [`stall_events`]). And it is
     // no longer than its cause: 50 ms, or the worst stall, plus 30 ms, or
-    // plus the priming to the target for each restart counted across the
-    // gap ([`tone_gap_limit`], story 7fd335).
+    // plus the priming to the target for each restart in Streaming or
+    // re-buffer counted across the gap; a stall after an underrun counts
+    // only the underrun and keeps the 30 ms ([`tone_gap_limit`], story
+    // 7fd335).
     let gaps: Vec<u32> = levels[first..end]
         .split(|l| *l > LOUD)
         .filter(|g| !g.is_empty())

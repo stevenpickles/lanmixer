@@ -592,13 +592,17 @@ pub struct GapSample {
 /// samples that bracket it (story 7fd335): see [`gap_path`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GapKind {
-    /// `restarts + rebuffers` rose by `n` (at least 1): the stream ended
-    /// its timeline or re-buffered and primed to the applied target.
+    /// `restarts + rebuffers` rose by `n` (at least 1): a `Reset` reached
+    /// the stream in Streaming, or it re-buffered from Concealing, and it
+    /// primed to the applied target.
     Restart(u64),
     /// No restart or re-buffer, `underrun` rose by 2 or more (the count):
-    /// a chain of underruns with too little tone between them.
+    /// a chain of underruns with too little tone between them. An underrun
+    /// that stalls and primes again counts no restart, so it is here too.
     Chain(u64),
-    /// No restart or re-buffer, `underrun` rose by 1.
+    /// No restart or re-buffer, `underrun` rose by 1. That includes a
+    /// drained stream that stalled on 50 ms of debt and primed again on the
+    /// restart `Reset` (SPEC §5.5.2 check 4; d89766).
     Single,
     /// No counter changed across the bracket.
     Uncounted,

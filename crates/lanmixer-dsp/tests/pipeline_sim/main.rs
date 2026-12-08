@@ -323,8 +323,8 @@ fn holds_no_output_gap() {
 }
 
 /// Story 7fd335: the silence of each hold case is within the tone test's
-/// priming bound for its own `n`, `T`, `U` and hold length, and the
-/// restart cases count a restart or re-buffer across it.
+/// priming bound for its own `n`, `T`, `U` and hold length, and gains
+/// exactly the case's `underrun`, `restarts` and `rebuffers`.
 #[test]
 fn restart_gap_is_within_the_priming_bound() {
     let ms = restart_gap::run_cases();
@@ -340,14 +340,15 @@ fn restart_gap_is_within_the_priming_bound() {
             m.silence_ms,
             m.bound_ms
         );
-        let restarts = m.after.restarts - m.before.restarts;
-        assert!(
-            m.n >= c.min_n && restarts >= c.min_restarts,
-            "{}: n {}, restarts {restarts}, expected at least {} and {}{out}",
-            m.name,
-            m.n,
-            c.min_n,
-            c.min_restarts
+        let gained = (
+            m.after.underrun - m.before.underrun,
+            m.after.restarts - m.before.restarts,
+            m.after.rebuffers - m.before.rebuffers,
+        );
+        assert_eq!(
+            gained, c.gained,
+            "{}: (underrun, restarts, rebuffers) gained{out}",
+            m.name
         );
     }
 }

@@ -64,10 +64,9 @@ pub struct Case {
     pub raise: bool,
     /// The judged holds: (offset from [`JUDGED_S`], s; length, ms).
     pub holds: &'static [(f64, f64)],
-    /// The least `n` (`restarts + rebuffers`) and `restarts` gained that
-    /// the case must show.
-    pub min_n: u64,
-    pub min_restarts: u64,
+    /// The counters the case gains, exactly (the run is deterministic):
+    /// `underrun`, `restarts`, `rebuffers`.
+    pub gained: (u64, u64, u64),
 }
 
 /// The cases of R4 (story 7fd335).
@@ -76,36 +75,31 @@ pub const CASES: [Case; 5] = [
         name: "(i) one hold > fill + 50 ms",
         raise: false,
         holds: &[(0.0, 100.0)],
-        min_n: 0,
-        min_restarts: 0,
+        gained: (1, 0, 0),
     },
     Case {
         name: "(ii) two holds < fill + 50 ms",
         raise: false,
         holds: &[(0.0, 45.0), (0.06, 45.0)],
-        min_n: 1,
-        min_restarts: 0,
+        gained: (1, 0, 1),
     },
     Case {
         name: "(iii) (i) after a raise",
         raise: true,
         holds: &[(0.0, 150.0)],
-        min_n: 0,
-        min_restarts: 0,
+        gained: (1, 0, 0),
     },
     Case {
         name: "(iv) one hold of 58 ms after a raise",
         raise: true,
         holds: &[(0.0, 58.0)],
-        min_n: 1,
-        min_restarts: 1,
+        gained: (0, 1, 0),
     },
     Case {
         name: "(v) two holds of 58 ms after a raise",
         raise: true,
         holds: &[(0.0, 58.0), (0.3, 58.0)],
-        min_n: 2,
-        min_restarts: 2,
+        gained: (0, 2, 0),
     },
 ];
 
