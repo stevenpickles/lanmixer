@@ -336,7 +336,8 @@ mod tests {
             eprintln!("no audio service: skipped");
             return;
         };
-        assert_eq!(signal.events(), 1);
+        // The first lookup (a real notification since may add one).
+        assert!(signal.events() >= 1, "{}", signal.events());
         let name = watch
             .thread
             .as_ref()

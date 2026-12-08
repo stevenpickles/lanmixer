@@ -126,6 +126,9 @@
 //! joins the network thread and its wake thread, then calls
 //! [`RenderHost::device_lost`] (whose error is the WAV finalize error,
 //! logged and returned) and [`RenderHost::shutdown`]. Render stops last.
+//! The device watch (if one runs) is stopped right after
+//! [`RenderHost::shutdown`]; its stop is inside [`ShutdownTimings::total`]
+//! and has no phase of its own.
 //!
 //! The host thread times each phase with `Instant` (story 495628): the
 //! control join, the network stop ([`net::NetStop`]: the wait for the
@@ -1383,7 +1386,7 @@ impl Server {
         drop(host.shutdown());
         let render_shutdown = t.elapsed();
         // After the device stop (module docs, "Shutdown").
-        drop(self.device_watch.take());
+        self.device_watch = None;
         let timings = ShutdownTimings {
             control_join,
             net,
@@ -2537,6 +2540,53 @@ mod tests {
         let (_, watch, state) = start_device_watch(OutputBackend::Wav);
         assert!(watch.is_none());
         assert_eq!(state, DeviceWatchState::Off);
+    }
+
+    /// The reopen-loop guard (`WatchCursor::followed`): an open of the
+    /// default that lands on another endpoint is not left again for the
+    /// same default; a new default is followed.
+    #[test]
+    fn a_reopen_that_misses_the_default_is_not_repeated() {
+        let signal = Arc::new(DeviceSignal::new());
+        signal.notify(Some("A".to_owned()));
+        // Startup A; the reopen for B opens X; the next one opens C.
+        let (factory, log) = scripted(vec![opens("A"), opens("X"), opens("C")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        std::thread::sleep(Duration::from_millis(50));
+        signal.notify(Some("B".to_owned()));
+        assert!(until(Duration::from_secs(1), || shared
+            .stats()
+            .device_opens
+            == 2));
+        // The after-open comparison sees B != X: no further attempt.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(begun(&log), 2, "X was left again for B");
+        assert_eq!(shared.stats().device_opens, 2);
+        // A new default is followed.
+        signal.notify(Some("C".to_owned()));
+        assert!(until(Duration::from_secs(1), || shared
+            .stats()
+            .device_opens
+            == 3));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(begun(&log), 3);
+        assert_eq!(
+            shared.stats().last_reopen_trigger,
+            Some(ReopenTrigger::Default)
+        );
+        finish(&stop, &done);
+    }
+
+    /// Off Windows the `wasapi` backend's watch reports `Unsupported`
+    /// (config validation refuses that backend there; this is the
+    /// backstop's `Err` branch).
+    #[cfg(not(windows))]
+    #[test]
+    fn the_device_watch_is_unsupported_off_windows() {
+        let (_, watch, state) = start_device_watch(OutputBackend::Wasapi);
+        assert!(watch.is_none());
+        assert_eq!(state, DeviceWatchState::Unsupported);
     }
 
     #[test]

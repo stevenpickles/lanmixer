@@ -173,8 +173,9 @@ mod tests {
         eprintln!("start: {:?} after {started:?}", watch.as_ref().map(|_| ()));
         assert!(started < Duration::from_millis(2100), "start {started:?}");
         if watch.is_ok() {
-            // The first lookup was reported before `start` returned.
-            assert_eq!(signal.events(), 1);
+            // The first lookup was reported before `start` returned (a
+            // real notification since may have added one).
+            assert!(signal.events() >= 1, "{}", signal.events());
         }
         let t = Instant::now();
         drop(watch);

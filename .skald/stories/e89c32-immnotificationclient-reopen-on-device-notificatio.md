@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T17:40:55Z"
+updated_at: "2026-12-08T17:50:41Z"
 ---
 ## Requirements
 
@@ -149,3 +149,6 @@ H2 run by the orchestrator on A, 2026-12-08 17:37 to 17:40 UTC. The opus-worker 
   * On Sonic Studio the slot did NOT reach a locked Streaming state within 15 s. The endpoint opened at a 128-frame period. The fill grew about 70 ms/s and `underrun` rose about 14/s (0 to 364) until the switch back. This is the device path on that endpoint, not the notification code; filed as e96666.
 * **Named arm** (`output_device = "Realtek"`): the same two switches. No reopen line and no device event. Streaming throughout, `underrun` 0 and `rebuffers` 0. Met.
 * **Item 19:** left unticked for Gate 2. The notification, follow and named parts are met; the "locked within 15 s" part fails on the Sonic Studio leg because of e96666.
+
+## [opus-worker] 2026-12-08 17:50 UTC
+Gate 2 fixes (opus-worker): runtime.rs drops the device watch with `self.device_watch = None` (clippy::drop_non_drop off Windows; same order); Shutdown docs say the watch stops after RenderHost::shutdown, inside total, no phase of its own; NOTIFY_REOPEN_GAP marked PROVISIONAL in SPEC §6.1 and B.1; new tests a_reopen_that_misses_the_default_is_not_repeated (default B, open lands on X: 2 attempts in total, none more in 300 ms; default C: followed, 3 opens, trigger default) and the_device_watch_is_unsupported_off_windows (cfg(not(windows))); the events() checks right after start are >= 1. On A: fmt, clippy -D warnings (Windows), cargo doc -D warnings clean; lanmixer-audio lib 60 passed, lanmixer lib 191 passed. Non-Windows clippy and the cfg(not(windows)) test not run locally (no Linux target): CI.
