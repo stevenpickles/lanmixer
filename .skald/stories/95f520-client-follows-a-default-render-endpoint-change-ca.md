@@ -1,11 +1,12 @@
 ---
 title: "Client follows a default render endpoint change (capture_device = default)"
-status: "ready"
-rank: 580
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e89c32", "fc1f21"]
+assignee: "opus-worker"
 created_at: "2026-12-06T23:36:38Z"
-updated_at: "2026-12-08T21:22:10Z"
+updated_at: "2026-12-08T21:23:58Z"
 ---
 ## Requirements
 
@@ -109,3 +110,7 @@ Decisions:
 
 ## [fable] 2026-12-08 21:22 UTC · question
 For the human (Gate 1, Fable): 95f520's hardware check H1 (R9) needs A's default playback device switched Realtek -> Sonic Studio Virtual Mixer -> Realtek, twice (two arms, about 3 minutes in all), by an agent with the scratch `IPolicyConfig` script used for e89c32's H2 (`hw-e89c32/defdev.ps1`), with Realtek restored in `finally` and read back. Same two named endpoints, same roles (0, 1, 2), no other setting touched. Does your approval for e89c32 ("Agent does it") cover this run too? If not, the alternative is that you switch the default in Sound settings twice while the client runs; the code PR does not wait on the answer, only the two H1 acceptance items do.
+
+## [human] 2026-12-08 21:23 UTC · decision
+Answers Q1 [fable] 2026-12-08 21:22 UTC · For the human (Gate 1, Fable): 95f520's hardware check H1 (R9) needs A's default playback device switched Realtek -> Sonic Studio Virtual Mixer -> Realtek, twice (two arms, about 3 minutes in all), by an agent with the scratch `IPolicyConfig` script used for e89c32's H2 (`hw-e89c32/defdev.ps1`), with Realtek restored in `finally` and read back. Same two named endpoints, same roles (0, 1, 2), no other setting touched. Does your approval for e89c32 ("Agent does it") cover this run too? If not, the alternative is that you switch the default in Sound settings twice while the client runs; the code PR does not wait on the answer, only the two H1 acceptance items do.
+Yes, same approval: the orchestrator switches A's default playback device Realtek -> Sonic Studio -> Realtek twice with the e89c32 script, restores Realtek for all roles in finally and reads it back. (The human's choice in the orchestrator session, 2026-12-08, recorded by the orchestrator.)
