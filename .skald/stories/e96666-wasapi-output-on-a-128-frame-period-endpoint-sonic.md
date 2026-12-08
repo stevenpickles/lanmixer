@@ -1,12 +1,12 @@
 ---
 title: "WASAPI output on a 128-frame-period endpoint (Sonic Studio Virtual Mixer): fill grows about 70 ms/s with about 14 underruns/s"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-08T17:40:55Z"
-updated_at: "2026-12-08T20:35:53Z"
+updated_at: "2026-12-08T20:52:26Z"
 ---
 ## Found by
 
@@ -83,21 +83,21 @@ Scope: the server's WASAPI playback open (`crates/lanmixer-audio/src/win_playbac
 
 Unit tests (CI, no hardware; names may differ, the cases may not):
 
-- [ ] `period_check_passes_at_the_nominal_rate`: fake devices at 128, 336 and 480 frames per nominal period, with ±1.5 ms wake jitter, are not fast.
-- [ ] `period_check_flags_128_frames_every_2_ms`: the measured Sonic Studio pattern (128 frames per 2 ms wake at 48 kHz) is fast, and the reported rate is 64,000 ± 700 frames/s.
-- [ ] `period_check_bound_is_ten_percent`: +9 % is not fast, +11 % is.
-- [ ] `period_check_ignores_the_first_wake_and_a_slow_device`: frames written at the first wake are not counted; a device with timeouts or a dry buffer (fewer frames than nominal) is not fast.
-- [ ] `open_falls_back_to_the_default_period_when_the_minimum_runs_fast` and `open_fails_when_the_default_period_runs_fast_too` drive the open order with fakes; the second checks the error text names both periods and rates. A stream initialized at the default period is not checked (asserted by a fake that counts checks).
-- [ ] The new `InitPath` variant's `Display` text is pinned by a test.
+- [x] `period_check_passes_at_the_nominal_rate`: fake devices at 128, 336 and 480 frames per nominal period, with ±1.5 ms wake jitter, are not fast.
+- [x] `period_check_flags_128_frames_every_2_ms`: the measured Sonic Studio pattern (128 frames per 2 ms wake at 48 kHz) is fast, and the reported rate is 64,000 ± 700 frames/s.
+- [x] `period_check_bound_is_ten_percent`: +9 % is not fast, +11 % is.
+- [x] `period_check_ignores_the_first_wake_and_a_slow_device`: frames written at the first wake are not counted; a device with timeouts or a dry buffer (fewer frames than nominal) is not fast.
+- [x] `open_falls_back_to_the_default_period_when_the_minimum_runs_fast` and `open_fails_when_the_default_period_runs_fast_too` drive the open order with fakes; the second checks the error text names both periods and rates. A stream initialized at the default period is not checked (asserted by a fake that counts checks).
+- [x] The new `InitPath` variant's `Display` text is pinned by a test.
 - [ ] `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --check` pass; CI green on all three OSes.
 
 Hardware on A (agent-run; names `Sonic Studio` directly, changes no default and no device setting; every server uses a scratch `state_dir`, confirmed by the `burst memory` log line; no build or test running meanwhile):
 
-- [ ] H1: `LANMIXER_HW_DAC="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_dac_by_name_renders_silence` passes (it fails on dev: mean interval 2.000 ms against 2.667 ms). The printed `OpenInfo` has `period_frames: 480`, the fallback field set and a measured rate of 64,000 ± 2,000 frames/s. `wasapi_hw_per_wake_path_does_not_allocate` passes with the same variable.
-- [ ] H2: server with `output_device = "Sonic Studio"` and one local mock client (997 Hz, −40 dBFS, +100 ppm), 60 s. The open line has `period_frames=480`; the `warn` of requirement 5 appears once. `underrun`, `rebuffers`, `reacquires` and `render_faults` are 0 at the end. From 15 s after the client connects every telemetry line has `state=streaming` and `|fill_ms − target_ms|` ≤ 1.0; from 30 s `delta_ppm` is within 100 ± 30 and `rms_dbfs` within −43.0 ± 0.5. (Dev baseline: 895 underruns in 62 s, fill 1.57 s, `delta_ppm` 2000, rms −59.7.)
-- [ ] H3: the time from process start to the `output device opened` line, or the open duration printed by a test, for Sonic Studio is below 1.0 s, and is recorded in the handoff.
-- [ ] H4 (regression): the same 30 s run with `output_device = "Realtek"`: open line `period_frames=480 ... init=IAudioClient3 at the minimum period (480)`, no `warn`, the H2 bounds hold, and the open is not slower than on dev (both times recorded; the check must not run).
-- [ ] SPEC §6.1, Appendix B.1 and the OI-2 row are updated as in requirement 8, with the H1 to H4 numbers where they are measurements.
+- [x] H1: `LANMIXER_HW_DAC="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_dac_by_name_renders_silence` passes (it fails on dev: mean interval 2.000 ms against 2.667 ms). The printed `OpenInfo` has `period_frames: 480`, the fallback field set and a measured rate of 64,000 ± 2,000 frames/s. `wasapi_hw_per_wake_path_does_not_allocate` passes with the same variable.
+- [x] H2: server with `output_device = "Sonic Studio"` and one local mock client (997 Hz, −40 dBFS, +100 ppm), 60 s. The open line has `period_frames=480`; the `warn` of requirement 5 appears once. `underrun`, `rebuffers`, `reacquires` and `render_faults` are 0 at the end. From 15 s after the client connects every telemetry line has `state=streaming` and `|fill_ms − target_ms|` ≤ 1.0; from 30 s `delta_ppm` is within 100 ± 30 and `rms_dbfs` within −43.0 ± 0.5. (Dev baseline: 895 underruns in 62 s, fill 1.57 s, `delta_ppm` 2000, rms −59.7.)
+- [x] H3: the time from process start to the `output device opened` line, or the open duration printed by a test, for Sonic Studio is below 1.0 s, and is recorded in the handoff.
+- [x] H4 (regression): the same 30 s run with `output_device = "Realtek"`: open line `period_frames=480 ... init=IAudioClient3 at the minimum period (480)`, no `warn`, the H2 bounds hold, and the open is not slower than on dev (both times recorded; the check must not run).
+- [x] SPEC §6.1, Appendix B.1 and the OI-2 row are updated as in requirement 8, with the H1 to H4 numbers where they are measurements.
 
 Not in this story: A's USB DAC (story `afeb67`, needs the human to connect it), the loopback keepalive and capture (story `36d3c4`), machine C (its endpoints are fixed at 480 frames, so the check never runs there).
 
@@ -120,3 +120,31 @@ Decisions:
 * D6. The "128-frame mock host" test the filed text suggested is dropped: a 128-frame period at the nominal rate is already covered (`clock_sim`, `pipeline_sim`, mixer tests at B = 128) and is not the fault. The new tests are the check itself with the fake `RenderDevice`.
 
 Runs made for this gate changed no device setting or default, used a scratch `state_dir` (log line `no burst memory state file; starting empty path=...scratchpad/hw-e96666/state`), and every process started was stopped.
+
+## [opus-worker] 2026-12-08 20:52 UTC · handoff
+Handoff (opus-worker). Code commit 6e5ffe6; SPEC numbers and this note in the next commit.
+
+Files changed:
+* `crates/lanmixer-audio/src/wasapi_core.rs`: `PERIOD_CHECK_WINDOW_NS` (200 ms) and `PERIOD_CHECK_FAST` (0.10), both provisional; `Consumption` with its verdict (`is_fast`, one-sided); `measure_consumption` over `RenderDevice` with an injected clock; the `PeriodOpener` trait and `open_checked` (chain, check, default, check, error); the new `InitPath::DefaultAfterFast`.
+* `crates/lanmixer-audio/src/win_common.rs`: `SharedStream::default_frames`; `init_default_period` is now pub(crate) and takes the path.
+* `crates/lanmixer-audio/src/win_playback.rs`: an `Opener` (the WASAPI `PeriodOpener`). Measure runs Start, the wakes, Stop, Reset and the prefill again. MMCSS and FTZ/DAZ now come before the open, so the check wakes as the loop will. `Device` now holds client, render and event references; the per-wake code is unchanged. New `OpenInfo::refused_period: Option<RefusedPeriod>`.
+* `crates/lanmixer-audio/src/lib.rs`: `AudioError::DeviceRate(String)`.
+* `crates/lanmixer/src/server/runtime.rs`: one `warn` after the open line when `refused_period` is set.
+* `docs/SPEC.md`: §6.1 (the check bullet and the Sonic Studio measured note), the Appendix B.1 rows and the OI-2 clause.
+
+Tests added (`wasapi_core::period_check_tests`, fake devices on a virtual clock):
+* the five named in acceptance items 1 to 5;
+* `a_stream_at_the_default_period_or_above_is_not_checked`;
+* `measurement_does_not_allocate`;
+* `default_after_fast_init_path_text`, which pins the Display text.
+
+Results:
+* `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -D warnings`, `cargo test --workspace --locked` and `cargo doc` with `-D warnings` all pass on A. CI has not run yet (item 7 is unticked).
+* H1 (`LANMIXER_HW_DAC="Sonic Studio"`, release): `wasapi_hw_dac_by_name_renders_silence` passes with `period_frames: 480`, buffer 1056, `refused_period` = 128 (minimum), 63,928 frames/s; 501 calls, mean interval 9.998 ms against 10.000 ms, stop 13.7 ms. `wasapi_hw_per_wake_path_does_not_allocate` passes (63,913 frames/s refused).
+* H2 (Sonic Studio, one mock client at 997 Hz, −40 dBFS, +100 ppm, 62 s): the open line has `period_frames=480` and `init=IAudioClient at the default period (480; minimum 128 refused: it consumed 63783 frames/s at 48000 Hz)`, with exactly one `warn`. At the end `underrun`, `rebuffers`, `reacquires`, `render_faults` and `overrun` are all 0. From 15 s after admission every line is streaming and max |fill − target| = 0.03 ms (48 lines). From 30 s `delta_ppm` is 91.7 to 108.9 and rms −43.00 dBFS (33 lines).
+* H3 (process start to the open line, server only, 3 runs): Sonic Studio 0.475 to 0.478 s.
+* H4 (Realtek, 32 s with the client): `period_frames=480 ... init=IAudioClient3 at the minimum period (480)`, no `warn`, all counters 0, max |fill − target| 0.02 ms, `delta_ppm` 93.7 to 94.8, rms −43.00. Open time 0.062 to 0.067 s against 0.065 to 0.077 s for the dev base 3378c52 (3 runs each), so not slower and not checked.
+* D4: the default-period check passed straight after the refused 128-frame stream closed in every open (six of six), so there is no blocker.
+* Hygiene: every server used state_dir `scratchpad/hw-e96666/w-state` (checked in each `burst memory` line). No device setting was changed, and the default is still Speakers (Realtek). Every process started was stopped.
+
+Unmet: item 7 waits for CI on the three OSes.

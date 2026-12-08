@@ -3896,7 +3896,12 @@ counter and gauge above under its name.
     at −1 ppm. The engine was back at 480 as soon as the 128-frame stream
     closed (unlike A's USB DAC above). Before the consumption check the
     server opened it at 128 frames and counted about 14 underruns per
-    second. With the check the open refuses 128 and uses 480.
+    second. With the check the open refuses 128 (measured 63,783 to
+    63,928 frames/s in six opens) and uses 480: in a 62 s run with one
+    mock client, no underrun, rebuffer, reacquire or render fault,
+    `|fill_ms − target_ms|` ≤ 0.03 ms from 15 s, `delta_ppm` 92 to 109
+    for a +100 ppm client. The open, from process start to the open line,
+    took 0.48 s on it (0.06 to 0.08 s on Realtek, which is not checked).
 
 ### 6.2 Windows client (C): WASAPI loopback
 
