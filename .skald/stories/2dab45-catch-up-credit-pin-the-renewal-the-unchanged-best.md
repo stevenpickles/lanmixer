@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T20:20:36Z"
-updated_at: "2026-12-08T12:48:50Z"
+updated_at: "2026-12-08T12:50:00Z"
 ---
 ## Background
 
@@ -96,3 +96,6 @@ Gate 2 (Fable, fresh reviewer) on PR #145, head f6bc93e: CHANGES REQUIRED on one
 4. NON-BLOCKING, fixed. The margin-row format string had a raw line break; it is now `\n`. The printed output is unchanged.
 
 Checked and sound: R4's arm is unreachable (every `catch_up_win = None` clears `catch_up_pause_best`; it is set `Some` only alongside an open window); the R1 generator change (the test asserts the best point moved at the credit block, which is what makes (b) visible); the R3 change (on the 128-frame row the refused 50 ms pause closes the window and clears the count, so the literal 1 is asserted before the block); every pre-existing `clock` row prints unchanged (79 to 81 tests); the margin rows match the logs and are not counted; the 3c5627 edit only adds the Gate 1 `blocked_by`. Logs: the orchestrator's scratchpad `g2-2dab45`.
+
+## [fable] 2026-12-08 12:50 UTC · review
+Gate 2 round 2 (same reviewer) on 4f1a015: APPROVE. Finding 1 fixed (SPEC figures match the probe logs: 0.1969 s to 0.5242 s, and 0.2697 s to 0.5939 s); findings 3 and 4 fixed; the draining-restart mutation named in the new doc comment was run and fails at "the credit stays spent until then". All 81 clock tests print identically to f6bc93e. One over-long doc line was re-wrapped by the orchestrator afterwards.

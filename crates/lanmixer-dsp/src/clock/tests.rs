@@ -1428,8 +1428,9 @@ fn pause_credit_state_is_cleared() {
 /// (assertion 2), and a gain-test re-base that does not renew the credit
 /// (assertion 3); a draining restart that renews it fails here too. 128
 /// frames, 300 µs, 70 ms after 200, 230 and 270 overdue blocks (each
-/// 70 ms pause costs about 30 overdue blocks at 300 µs, so the second comes just before the first is
-/// won back, when the best point has moved by less than half a period (the
+/// 70 ms pause costs about 30 overdue blocks at 300 µs, so the second
+/// comes just before the first is won back, when the best point has moved
+/// by less than half a period (the
 /// 50 ms, 210 form of the residual rows leaves it on the pause best point
 /// and cannot tell the mutation apart), and the third after both are won
 /// back).
