@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "7fd335"]
 assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-08T20:21:43Z"
+updated_at: "2026-12-08T20:27:48Z"
 ---
 ## Requirements
 
@@ -261,3 +261,32 @@ Handoff (opus-worker, Opus 5.5), 2026-12-08. All runs on A, release, `--test-thr
 | `pipeline_sim` default | 5 s |
 
 **Not done:** the CI ticks (items 10 and 13 wait for CI); the optional R9 device-loss run was skipped.
+
+## [fable] 2026-12-08 20:27 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #151, head 647a14e: APPROVE, conditional on CI. No blocking findings.
+
+**Tests the reviewer ran:** `cargo test -p lanmixer-dsp --release` passes 250 unit tests, the `clock_sim` default set (25), the `pipeline_sim` default set (10) and `render_continuity` (17).
+
+**Checked and sound:**
+- The rule matches R2 and is exclusive with the post-lock requests. It is RT-safe: one `Option<f64>` and one bool.
+- `fill_last` is cleared at Start of Streaming, a new generation, a device open and an `fs_in` change.
+- A stale value is harmless.
+- Concealing is entered only by the low watermark, so `rebuffers ≤ underrun` holds by construction.
+- The 709261 spacing is not consumed by a pre-lock re-buffer, and there is no re-buffer loop.
+- **H3 allowance reference:** "same seed without holds" is correct.
+- **The H3 residual assert:** it discriminates by cause.
+- **SPEC §5.6.4:** states the residual honestly.
+- **The two changed tests** (`concealing_requests_a_rebuffer_while_the_setpoint_lags_by_1_ms` and `th14_dc_across_scenarios`): neither is weakened.
+- **The `with_prelock_refill` seam:** acceptable.
+- **R6:** confirmed in the simulation.
+- **Regression:** confirmed from the logs. The base run fails exactly `full_prelock_hold` and `full_prelock_render_stall`.
+
+**Non-blocking findings:**
+- Finding 5 was fixed by the orchestrator: SPEC §7 M1 item 5 now says seed 2's 15.57 s first lock is over TH-6, and why.
+- Findings 1 to 4, 6 and 7 are filed as a triage story:
+  1. The H3 residual check has no size bound.
+  2. Make `with_prelock_refill` `#[doc(hidden)]` and name it in B.1.
+  3. The handoff's "not the Stalled one" holds for the simulation only. For the loaded runs it is an inference; the d89766 note is correctly scoped.
+  4. `CONTRIBUTING.md:218-223` and `server_runtime.rs:378-381` state a loaded-run outcome as fact. a71b96's batch should confirm it.
+  6. The `fill_last` clear on an `fs_in` change has no unit assertion.
+  7. Re-wrap the long added SPEC lines.
