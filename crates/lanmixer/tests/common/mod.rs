@@ -926,7 +926,7 @@ impl ReopenRecord {
             return None;
         };
         let stop = requested + s.join + s.lock + s.flush + s.close;
-        Some(reopened.checked_sub(stop).ok_or(stop - reopened))
+        Some(reopened.checked_sub(stop).ok_or_else(|| stop - reopened))
     }
 
     /// The mean host tick while the device was away (story 123304): the

@@ -1,12 +1,12 @@
 ---
 title: "Device-loss session test: reopen time from the poller, and a sample record that names why the slot is Concealing after the reopen"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["3148b6", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:08Z"
-updated_at: "2026-12-08T13:14:25Z"
+updated_at: "2026-12-08T13:51:00Z"
 ---
 ## Requirements
 
@@ -48,11 +48,11 @@ R5. **Not in this story** (each has its owner, see the decision note): the loade
 
 ## Acceptance
 
-- [ ] R1: the session test reads the reopen stamp from `ReopenWatch`; unit test `a_sample_after_the_reopen_stamp_counts` covers: a Streaming sample stamped after the reopen is accepted; one stamped at or before it is refused; no stamp yet refuses every sample; regression run 173's figures (reopen 1.033 s; samples 0.998 s Priming, 2.000 s Streaming) end at the 2.000 s sample
-- [ ] R2: `reopen_line_names_the_test_and_the_steps` checks the new parts verbatim (per-sample fill, target, burst, trim and three counters; sender pauses; monitor overshoots; mean host tick) and their `none` forms; `CONTRIBUTING.md` describes them
-- [ ] R3: `manual_device_loss_with_a_bursty_sender` exists, is `#[ignore]`, and its table from an idle A (3 cases, 5 repetitions, CPU before the run) is in the handoff with one sentence on what it shows
-- [ ] R4: `git diff origin/dev --stat` shows no file under `crates/*/src` and none of `docs/SPEC.md`; the limits' values are unchanged (5 s; 900 ms and 2500 ms; 30 passes)
-- [ ] `cargo test -p lanmixer --test server_runtime -- device_loss a_session_survives reopen_line a_sample_after` passes on A, and each device-loss test prints its `REOPEN` line with `LANMIXER_TEST_SHUTDOWN_RECORDS=1`
+- [x] R1: the session test reads the reopen stamp from `ReopenWatch`; unit test `a_sample_after_the_reopen_stamp_counts` covers: a Streaming sample stamped after the reopen is accepted; one stamped at or before it is refused; no stamp yet refuses every sample; regression run 173's figures (reopen 1.033 s; samples 0.998 s Priming, 2.000 s Streaming) end at the 2.000 s sample
+- [x] R2: `reopen_line_names_the_test_and_the_steps` checks the new parts verbatim (per-sample fill, target, burst, trim and three counters; sender pauses; monitor overshoots; mean host tick) and their `none` forms; `CONTRIBUTING.md` describes them
+- [x] R3: `manual_device_loss_with_a_bursty_sender` exists, is `#[ignore]`, and its table from an idle A (3 cases, 5 repetitions, CPU before the run) is in the handoff with one sentence on what it shows
+- [x] R4: `git diff origin/dev --stat` shows no file under `crates/*/src` and none of `docs/SPEC.md`; the limits' values are unchanged (5 s; 900 ms and 2500 ms; 30 passes)
+- [x] `cargo test -p lanmixer --test server_runtime -- device_loss a_session_survives reopen_line a_sample_after` passes on A, and each device-loss test prints its `REOPEN` line with `LANMIXER_TEST_SHUTDOWN_RECORDS=1`
 - [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## [orchestrator] 2026-12-08 12:35 UTC · decision
@@ -70,3 +70,50 @@ Gate 1 (Fable, 2026-12-08): APPROVE as rescoped. Branch 2 with a part of 3, name
    * `service passes >= 30` (regression runs 4, 50, 82, 139: 27, 26, 28, 24 passes): **498115**. It is the 10 ms tick of the normal-priority host loop on loaded A. The count separates the two batches: 97 to 100 passes in 299 of 300 batch runs of the reopen test (block 3 included), but a median of 47 and a minimum of 24 in the regression batch from its first run on (the session test there: median 97, 10th percentile 34). So the regression batch's heavier load is of another kind than block 3's, and the four failures belong to it. Noted on 498115; the assert is not changed.
    * The pre-lock rule itself: **dcf2fb** (no change here).
 6. Caveat kept: five of the six branch-2 records and all three branch-3 records are from the regression batch, which ran heavier than specified. Batch run 70 is the one branch-2 failure under the specified load (1 in 300).
+
+## [opus-worker] 2026-12-08 13:50 UTC · handoff
+Handoff (opus-worker, 2026-12-08). Test code and CONTRIBUTING.md only; no file under `crates/*/src`, no `docs/SPEC.md` (`git diff origin/dev...HEAD --stat`: CONTRIBUTING.md, tests/common/mod.rs, tests/server_runtime.rs, story files).
+
+Files and changes:
+- `crates/lanmixer/tests/common/mod.rs`: `ReopenWatch` stores `monotonic_ns()` in an `AtomicU64` at its first read of `device_opens == 2` (0 before), read with `reopen_ns()`; pure `after_reopen(at_ns, reopen_ns)` (stamp set and `at_ns` after it). `ReopenRecord.samples` is now `Vec<ReopenSample>` (time, state, render part); new `sender` and `monitor` fields (`Pauses`: count >= 10 ms, count >= 20 ms, worst; `worst under 10ms` when the window lists none); `mean_tick()` = time after the end of the stop / service passes at the reopen (`none` without both, with no pass, or a reopen read before the stop's end). `reopen_line` adds `mean host tick` (both tests), `sender pauses` and `monitor` (session test), and per sample fill, target, burst, trim, underrun, rebuffers, restarts (`none` where absent).
+- `crates/lanmixer/tests/server_runtime.rs`: the session test's sequence is one helper, `device_loss_session` (sender with an optional hold, `MonitorWatch` started before the `ReopenWatch` and the request, sender pauses windowed from the request). `a_session_survives_device_loss_and_reopen` uses it; its checks and LIMIT are unchanged. New `a_sample_after_the_reopen_stamp_counts` (R1, incl. regression run 173's figures ending at the 2.000 s sample) and `manual_device_loss_with_a_bursty_sender` (`#[ignore]`, R3). `reopen_line_names_the_test_and_the_steps` checks the new parts and their `none` forms verbatim.
+- `CONTRIBUTING.md`: the `REOPEN` paragraph describes the new parts, the reopen stamp rule and the manual test.
+
+Unchanged (R4): LIMIT 5 s; 900 ms..2500 ms; `service_passes >= 30`; `REOPEN_POLL` 5 ms; `REOPEN_GRACE` 100 ms; the 4/5 print rule.
+
+Results on A (exclusive slot, 2026-12-08):
+- `LANMIXER_TEST_SHUTDOWN_RECORDS=1 cargo test -p lanmixer --test server_runtime -- device_loss a_session_survives reopen_line a_sample_after`: 4 passed, 1 ignored (the manual test). Both `REOPEN` lines printed. Reopen test: reopened 1.021 s, 99 passes, mean host tick 10.2 ms. Session test: Streaming again after 2.000 s (the 2.000 s sample, reopen at 1.014 s; the old rule would have refused it).
+- fmt --check, clippy --workspace --all-targets -D warnings, doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings): clean. `cargo test --workspace --locked`: 41 result lines, 871 passed, 0 failed, 35 ignored.
+- A bug found and fixed before these runs: `ok_or(stop - reopened)` evaluated eagerly and panicked on overflow; now `ok_or_else`.
+
+R3 on idle A (no batch, no other build; CPU before the run, 5 x 1 s `\Processor(_Total)\% Processor Time`: 21.8, 6.9, 9.3, 9.8, 10.9 %, mean 11.7 %; 2026-12-08T08:48 local). `cargo test -p lanmixer --test server_runtime -- --ignored --nocapture --exact manual_device_loss_with_a_bursty_sender`: passed, 91.5 s. Underrun and restarts are "before the loss -> last sample".
+
+```
+case                run  back after loss  not Streaming >= 2 s  underrun  restarts  max |delta_ppm|
+no hold               1          2.002 s                     0      0->0      0->0              146
+no hold               2          2.000 s                     0      0->0      0->0             2000
+no hold               3          2.002 s                     0      0->0      0->0               39
+no hold               4          2.004 s                     0      0->0      0->0              263
+no hold               5          2.000 s                     0      0->0      0->0              170
+15 ms every 17 ms     1          2.005 s                     0      0->0      0->0              126
+15 ms every 17 ms     2          1.998 s                     0      0->0      0->0               46
+15 ms every 17 ms     3          2.000 s                     0      0->0      0->0               71
+15 ms every 17 ms     4          2.001 s                     0      0->0      0->0              221
+15 ms every 17 ms     5          1.998 s                     0      0->0      0->0              403
+40 ms every 100 ms    1          1.998 s                     0      9->9      0->0              152
+40 ms every 100 ms    2          1.997 s                     0      9->9      0->0               56
+40 ms every 100 ms    3          2.003 s                     0      9->9      0->0              163
+40 ms every 100 ms    4          1.995 s                     0     9->10      0->0              218
+40 ms every 100 ms    5          1.991 s                     0      9->9      0->0              198
+```
+
+What it shows: on an idle A a bursty sender alone does not give Concealing after a reopen. All 15 runs were Streaming at the first sample after the reopen (1.99 to 2.005 s after the loss; reopen 1.009 to 1.022 s, 99 to 100 passes, mean host tick 10.1 to 10.2 ms), with no sample not Streaming at 2 s or later. Sender pauses 0 >= 10 ms, monitor worst 0.9 to 3.0 ms in every run.
+
+Details from the REOPEN lines (`C:\Users\Steven\AppData\Local\Temp\claude\9101e44ae487e235\59252222-3920-4241-ab8c-01b44b5ad8f5\scratchpad\bursty-123304.log`, can be cleared):
+- Before the loss the target had already risen to fit the holds: 41.5 to 41.9 ms (15/17) and 66.7 to 67.2 ms (40/100), against 22.5 ms with no hold. After the reopen the slot primed to that target: in the 40/100 case fill 23.0 to 23.3 ms at the ~1 s Priming sample, then 66.8 to 67.3 ms at 2 s.
+- The 40/100 case's 9 underruns happened before the loss, while the target was learning the bursts. Run 4's 10th came between the pre-loss sample and the ~1 s Priming sample, not after the reopen.
+- No-hold run 2's 2000 ppm is the 2.000 s sample after the target moved from 22.5 to 24.0 ms (fill 22.8 ms), still Streaming; 84.8 ppm at 3 s.
+
+So the loaded records' Concealing after the reopen needs more than designed holds on a trained target. a71b96's loaded batch, with this record, should show which: the starved sender's pauses, the target at the reopen, or the pre-lock rule (dcf2fb).
+
+Unmet: acceptance 6's CI part (not ticked, per instructions; nothing pushed).
