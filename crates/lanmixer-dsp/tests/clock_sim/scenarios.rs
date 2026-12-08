@@ -303,6 +303,9 @@ pub struct Stats {
     pub overruns: u32,
     pub rebuffers: u32,
     pub reacquires: u64,
+    /// Largest `|e_f|` over the blocks after the first lock in which the
+    /// loop updated, ms (story 709261); `None` without such a block.
+    pub ef_lock_max: Option<f64>,
 }
 
 /// Per-block classification for the "after lock" thresholds (§5.11).
@@ -500,6 +503,10 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
         }
         if b.rebuffered {
             s.rebuffers += 1;
+        }
+        if b.locked_once && b.pi_updated {
+            let e = b.e_f_ms.abs();
+            s.ef_lock_max = Some(s.ef_lock_max.map_or(e, |m: f64| m.max(e)));
         }
         if c.th8 {
             let d = (b.delta - tr.blocks[i - 1].delta).abs() * 1e6 / tb;

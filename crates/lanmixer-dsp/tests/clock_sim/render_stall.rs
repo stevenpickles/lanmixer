@@ -9,7 +9,10 @@
 //! comes at the end of the stall and the period follows from there, so the
 //! device line moves by the stalled frames. The render-gap rule of SPEC
 //! §5.6.2 must keep `Ŷ` on the device line; the run is judged like a loss
-//! (§5.11): TH-15 from the first Streaming block after the catch-up.
+//! (§5.11): TH-15 from the first Streaming block after the catch-up. A
+//! frames-lost stall within the ring leaves a backlog of about its length,
+//! which the fill bound of §5.6.3 (story 709261) re-primes away once; one
+//! that overruns the ring restarts the timeline and must not re-prime.
 //!
 //! The *irregular* cases (story 9d75c4) are catch-ups that are slow or
 //! pause (`StallPattern::CatchUpPause`), at 48 kHz +100 ppm, 480/480, and
@@ -223,18 +226,34 @@ pub fn catch_up_cases() -> Vec<Case> {
     out
 }
 
-/// The frames-lost cases: 0.5 and 2 s, 48 kHz +100 ppm, 480/480.
+fn frames_lost(drift: Drift, render: u32, len_s: f64) -> Case {
+    Case {
+        drift,
+        render,
+        len_s,
+        pattern: StallPattern::FramesLost,
+        irregular: false,
+    }
+}
+
+/// The 0.3 s frames-lost stall, 48 kHz +100 ppm, 480/480: the default-set
+/// case and the `pipeline_sim` case of the fill bound (story 709261).
+pub fn frames_lost_reference() -> Case {
+    frames_lost(Drift::Plus100, 480, 0.3)
+}
+
+/// The frames-lost cases: 0.15, 0.3, 0.5, 1 and 2 s, 48 kHz +100 ppm,
+/// 480/480; and the 0.3 s case for 44.1 kHz and for render blocks 128 and
+/// 1024 (story 709261).
 pub fn frames_lost_cases() -> Vec<Case> {
-    [0.5, 2.0]
+    let mut out: Vec<Case> = [0.15, 0.3, 0.5, 1.0, 2.0]
         .iter()
-        .map(|&len_s| Case {
-            drift: Drift::Plus100,
-            render: 480,
-            len_s,
-            pattern: StallPattern::FramesLost,
-            irregular: false,
-        })
-        .collect()
+        .map(|&len_s| frames_lost(Drift::Plus100, 480, len_s))
+        .collect();
+    out.push(frames_lost(Drift::In44k1, 480, 0.3));
+    out.push(frames_lost(Drift::Plus100, 128, 0.3));
+    out.push(frames_lost(Drift::Plus100, 1024, 0.3));
+    out
 }
 
 /// The config of `case` for `seed` (its name seeds the RNG).
@@ -351,8 +370,16 @@ fn clamp_of(b: &crate::sim::Blk) -> f64 {
     if b.tracking { TRK_CLAMP } else { ACQ_CLAMP }
 }
 
+/// Bound (f), a frames-lost stall within the ring (story 709261): the one
+/// fill-bound re-prime is applied at most this long after the catch-up
+/// ends, s.
+pub const REPRIME_BY_S: f64 = 1.5;
+
 /// Checks one render-stall run. A catch-up case asserts (a) to (e), TH-9
-/// and TH-11; a frames-lost case asserts (a) only and reports the rest.
+/// and TH-11. A frames-lost case within the ring (story 709261) asserts
+/// the same with exactly one re-buffer (the fill-bound re-prime, (f)) and
+/// no underrun; one that overruns the ring asserts (a) and no re-buffer,
+/// and reports the rest.
 #[allow(clippy::too_many_lines)]
 pub fn check(case: &Case, tr: &Trace) -> RunResult {
     let cls = classify(tr, None);
@@ -485,10 +512,17 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         .count() as f64
         * tr.cfg.tb_s();
     let deficit = m.streaming.and_then(|i| true_fill_err_ms(tr, i));
+    let true_5s = (0..tr.blocks.len())
+        .find(|&i| tr.blocks[i].t_ns >= t_end + ns(EF_FROM_S))
+        .and_then(|i| true_fill_err_ms(tr, i));
     let true_end = (0..tr.blocks.len())
         .rev()
         .find_map(|i| true_fill_err_ms(tr, i));
     let ef_s = t_stream.and_then(|t0| ef_back(tr, t0));
+    // The first re-buffer after the gap (a fill-bound re-prime, 709261).
+    let rebuf_s = (m.gap..tr.blocks.len())
+        .find(|&i| tr.blocks[i].rebuffered)
+        .map(|i| secs(tr.blocks[i].t_ns) - secs(t_end));
     // The restarts after the gap: Primed blocks (the aligned exit).
     let primed: Vec<usize> = (m.gap..tr.blocks.len())
         .filter(|&i| tr.blocks[i].cause == Some(lanmixer_dsp::plc::Cause::Primed))
@@ -501,7 +535,10 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         )
     });
 
-    if case.catch_up() {
+    // A frames-lost stall within the ring leaves a backlog of about its
+    // length: the fill bound re-primes once (709261).
+    let fill_bound = !case.catch_up() && !overran;
+    if case.catch_up() || fill_bound {
         c.push(Check::eq(
             "(b) e_f out of 0.5 ms or not Streaming",
             ef_bad as f64,
@@ -514,7 +551,12 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
             trim_after,
             16.0,
         ));
-        c.push(Check::eq("(d) rebuffers", f64::from(s.rebuffers), 0.0));
+        let rebuffers = if fill_bound { 1.0 } else { 0.0 };
+        c.push(Check::eq(
+            "(d) rebuffers",
+            f64::from(s.rebuffers),
+            rebuffers,
+        ));
         c.push(Check::eq("(d) reacquires", s.reacquires as f64, 0.0));
         c.push(Check::eq(
             "(e) late Concealing entries",
@@ -529,6 +571,16 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
             (SLOT_RING_FRAMES - 1) as f64,
         ));
         c.push(Check::yes("finite state", tr.finite));
+    }
+    if fill_bound {
+        c.push(Check::le(
+            "(f) re-prime after catch-up end (s)",
+            rebuf_s.unwrap_or(f64::INFINITY),
+            REPRIME_BY_S,
+        ));
+        c.push(Check::eq("(f) underruns", f64::from(s.underruns), 0.0));
+    } else if !case.catch_up() {
+        c.push(Check::eq("(d) rebuffers", f64::from(s.rebuffers), 0.0));
     }
     // The TH-11 window follows the observed overrun; it must be the stall's
     // length that decides it (Gate 2 of a00397).
@@ -563,6 +615,7 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         "true fill err at it (ms)",
         fmt_opt(restart.and_then(|r| r.1), 2),
     ));
+    info.push(("true fill err +5 s (ms)", fmt_opt(true_5s, 3)));
     info.push(("true fill err at end (ms)", fmt_opt(true_end, 3)));
     info.push(("e_f back within 0.5 ms (s)", fmt_opt(ef_s, 2)));
     info.push(("max |e_f| from +5 s (ms)", format!("{ef_max:.4}")));
@@ -570,6 +623,7 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
     info.push(("at clamp (s)", format!("{at_clamp_s:.2}")));
     info.push(("|delta-d| from +15 s (ppm)", format!("{trim_after:.2}")));
     info.push(("late Concealing", late_conceal.len().to_string()));
+    info.push(("re-buffer after end (s)", fmt_opt(rebuf_s, 3)));
     info.push((
         "UR/rebuf/reacq",
         format!("{}/{}/{}", s.underruns, s.rebuffers, s.reacquires),
