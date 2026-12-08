@@ -186,3 +186,6 @@ Gate 2 (Fable, fresh reviewer) on PR #152, head 824fa5d: APPROVE, conditional on
 
 ## [orchestrator] 2026-12-08 21:06 UTC · decision
 CI green on Ubuntu and Windows for a6eb9b3 (PR #152): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok. macOS is nightly only, as before. The H1 hardware test was not re-run after 3a7416d (two ResetEvent calls at open time only) because machine A was busy with 3c5627's sims; the orchestrator re-runs H1 on Sonic Studio when A is free and files a story if it fails.
+
+## [orchestrator] 2026-12-08 21:13 UTC · hardware-report
+H1 re-run by the orchestrator after 3a7416d (e96666 head b40be86, 2026-12-08), LANMIXER_HW_DAC="Sonic Studio": wasapi_hw_dac_by_name_renders_silence passed; period_frames 480, init "IAudioClient at the default period (480; minimum 128 refused: it consumed 63855 frames/s at 48000 Hz)", 500 calls, mean interval 10.002 ms against 10.000 ms. No device setting changed; the test writes silence to the named endpoint only.

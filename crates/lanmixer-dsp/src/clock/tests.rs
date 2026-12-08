@@ -727,10 +727,19 @@ fn gap_during_a_restarted_window_starts_over() {
 /// rows (exact 48 kHz line, 2 s stall, from the true end); returns the
 /// printed table and the rows that fail.
 fn judge_irregular(rows: &[(&'static str, u64, Comeback)]) -> (String, Vec<&'static str>) {
+    judge_irregular_stall(rows, 2000)
+}
+
+/// [`judge_irregular`] after a stall of `stall_ms` ms (3c5627: a catch-up
+/// near the period needs a short stall to end within the run).
+fn judge_irregular_stall(
+    rows: &[(&'static str, u64, Comeback)],
+    stall_ms: u64,
+) -> (String, Vec<&'static str>) {
     let mut table = String::new();
     let mut failed = Vec::new();
     for &(what, block, comeback) in rows {
-        let (blocks, gap) = gap_blocks_with(48_000.0, block, 2000 * MS, comeback);
+        let (blocks, gap) = gap_blocks_with(48_000.0, block, stall_ms * MS, comeback);
         let end = true_end(&blocks, gap);
         let o = outcome(&blocks, gap, end);
         table.push_str(&format!(
@@ -769,11 +778,12 @@ fn pauses(spacing_us: u64, p: &[(u64, u64)]) -> Comeback {
 /// [`irregular_catch_up_keeps_the_device_line`]; also two pauses of
 /// `pause_len` or more where the second comes after the first is won back.
 /// Since 7e8817 also a second pause of `pause_len` or more before the first
-/// is won back (the pause re-base on credit). The residual rows (a pause
-/// shorter than `pause_len` in a slow catch-up, story 3c5627; three pauses
-/// before the first is won back; a second pause on the block where the
-/// first is won back exactly) are printed, not asserted (SPEC §5.6.2, the
-/// *Limit* bullets).
+/// is won back (the pause re-base on credit). Since 3c5627 also a pause
+/// shorter than `pause_len` in a slow catch-up (the drop re-base). The
+/// residual rows (three pauses before the first is won back; a second
+/// pause on the block where the first is won back exactly, with the next
+/// block closer than `S/2`; and the 3c5627 gaps G1 to G3) are printed, not
+/// asserted (SPEC §5.6.2, the *Limit* bullets).
 #[test]
 fn second_pause_keeps_the_device_line() {
     let rows = [
@@ -930,43 +940,97 @@ fn second_pause_keeps_the_device_line() {
             480,
             pauses(8000, &[(100, 70), (120, 70)]),
         ),
-    ];
-    let residual = [
+        // A pause shorter than `pause_len` in a slow catch-up (3c5627): the
+        // point after the pause is a drop point, and the next block, about
+        // a spacing later, re-bases the window (the drop re-base). Before
+        // 3c5627 these closed the window on a late point (`Ŷ − Y` at +1 s
+        // −399.9, −402.0, −403.0, −734.3, −746.4 and −1058.1 ms; the 10 ms
+        // row passed). Then the pause one to four blocks later, two short
+        // pauses, a short and a long pause in both orders, and the second
+        // pause on the block where the first is won back exactly (a refused
+        // pause point is a drop point too).
         (
-            "residual 480, 9000 us, 20 ms after 100",
+            "short 480, 9000 us, 20 ms after 100",
             480,
             pauses(9000, &[(100, 20)]),
         ),
         (
-            "residual 480, 9000 us, 30 ms after 100",
+            "short 480, 9000 us, 30 ms after 100",
             480,
             pauses(9000, &[(100, 30)]),
         ),
         (
-            "residual 480, 9000 us, 45 ms after 100",
+            "short 480, 9000 us, 45 ms after 100",
             480,
             pauses(9000, &[(100, 45)]),
         ),
         (
-            "residual 480, 8000 us, 30 ms after 100",
+            "short 480, 8000 us, 30 ms after 100",
             480,
             pauses(8000, &[(100, 30)]),
         ),
         (
-            "residual 480, 8000 us, 45 ms after 100",
+            "short 480, 8000 us, 45 ms after 100",
             480,
             pauses(8000, &[(100, 45)]),
         ),
         (
-            "residual 128, 1500 us, 10 ms after 300",
+            "short 128, 1500 us, 10 ms after 300",
             128,
             pauses(1500, &[(300, 10)]),
         ),
         (
-            "residual 128, 1500 us, 20 ms after 300",
+            "short 128, 1500 us, 20 ms after 300",
             128,
             pauses(1500, &[(300, 20)]),
         ),
+        (
+            "short 480, 9000 us, 30 ms after 101",
+            480,
+            pauses(9000, &[(101, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 102",
+            480,
+            pauses(9000, &[(102, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 103",
+            480,
+            pauses(9000, &[(103, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 104",
+            480,
+            pauses(9000, &[(104, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 100 and 110",
+            480,
+            pauses(9000, &[(100, 30), (110, 30)]),
+        ),
+        (
+            "short 128, 1500 us, 20 ms after 300 and 310",
+            128,
+            pauses(1500, &[(300, 20), (310, 20)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 100, 70 ms after 110",
+            480,
+            pauses(9000, &[(100, 30), (110, 70)]),
+        ),
+        (
+            "short 480, 9000 us, 70 ms after 100, 30 ms after 110",
+            480,
+            pauses(9000, &[(100, 70), (110, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 70 ms after 100 and 161",
+            480,
+            pauses(9000, &[(100, 70), (161, 70)]),
+        ),
+    ];
+    let residual = [
         // Three pauses of `pause_len` or more before the first is won back
         // (7e8817): the credit is spent at the second, the third is
         // refused the re-base (no gain yet) and is not draining.
@@ -982,21 +1046,54 @@ fn second_pause_keeps_the_device_line() {
         ),
         // A second pause whose predecessor is on the best point of the
         // first re-base, the block where the backlog of the first pause is
-        // won back exactly (7e8817): the same points as a uniform burst.
+        // won back exactly (7e8817), and the next block closer than `S/2`
+        // (no drop re-base): the same points as a uniform burst.
         (
             "residual 128, 300 us, 50 ms after 200 and 221",
             128,
             pauses(300, &[(200, 50), (221, 50)]),
         ),
+        // G3 (3c5627): a third short pause before the best point has gained
+        // half a period on the best point at the first (the credit is
+        // spent at the second).
         (
-            "residual 480, 9000 us, 70 ms after 100 and 161",
+            "residual G3 480, 9000 us, 20 ms after 100, 102 and 104",
             480,
-            pauses(9000, &[(100, 70), (161, 70)]),
+            pauses(9000, &[(100, 20), (102, 20), (104, 20)]),
+        ),
+    ];
+    // G1 and G2 (3c5627), after a 400 ms stall so that a catch-up near the
+    // period ends within the run. G1: a pause below
+    // `CATCH_UP_DROP_SPACINGS·S` in a catch-up slower than about 0.91·S per
+    // block is no drop point. G2: near the *Limit* speed the window is due
+    // at the drop point itself and closes there.
+    let residual_short = [
+        (
+            "residual G1 480, 9300 us, 14 ms after 30 (400 ms stall)",
+            480,
+            pauses(9300, &[(30, 14)]),
+        ),
+        (
+            "residual G1 480, 9100 us, 14 ms after 30 (400 ms stall)",
+            480,
+            pauses(9100, &[(30, 14)]),
+        ),
+        (
+            "residual G2 480, 9400 us, 45 ms after 26 (400 ms stall)",
+            480,
+            pauses(9400, &[(26, 45)]),
+        ),
+        (
+            "residual G2 480, 9300 us, 45 ms after 24 (400 ms stall)",
+            480,
+            pauses(9300, &[(24, 45)]),
         ),
     ];
     let (table, failed) = judge_irregular(&rows);
-    let (res_table, res_failed) = judge_irregular(&residual);
-    println!("{table}{res_table}residual rows outside the bounds: {res_failed:?}");
+    let (res_table, mut res_failed) = judge_irregular(&residual);
+    let (short_table, short_failed) = judge_irregular_stall(&residual_short, 400);
+    res_failed.extend(short_failed);
+    println!("{table}{res_table}{short_table}residual rows outside the bounds: {res_failed:?}");
     assert!(failed.is_empty(), "failed: {failed:?}\n{table}");
 }
 
@@ -1007,7 +1104,10 @@ fn second_pause_keeps_the_device_line() {
 /// the first re-base, as on a uniform burst device). With the predecessor
 /// test of Gate 1 (half a period behind the best point) 1 to 11 positions
 /// failed per row, about one period of backlog around that block; before
-/// 7e8817 every position up to it failed.
+/// 7e8817 every position up to it failed. Since 3c5627 the 480 frame rows
+/// at 8000 and 9000 µs fail nowhere (they failed at 131 and 161): the
+/// refused pause point is a drop point and the next block, a spacing
+/// later, re-bases on credit.
 #[test]
 fn second_pause_fails_only_where_the_first_is_won_back() {
     let cfgs: [(u64, u64, u64, u64, u64); 6] = [
@@ -1216,7 +1316,12 @@ fn burst_callbacks_leave_the_catch_up() {
 /// only: two patterns of the Gate 2 probes at 5 ms start jitter, printed
 /// there as margin rows, are at 0.5939 s (`[16, 13, 8]` at 256 frames,
 /// 0.2697 s before 7e8817) and 0.6335 s (`[21, 7, 16, 17]` at 128 frames,
-/// the same before). A later re-base path (3c5627) must re-check them.
+/// the same before). Story 3c5627 (the drop re-base) re-checked them:
+/// unchanged, 0.5939 s and 0.6335 s. It moved five of the 40 rows, a burst
+/// followed by single callbacks (a drop point, then a callback a spacing
+/// later): `[8, 1, 1, 1]` at 128 frames 0.0560, 0.0560 and 0.0562 s to
+/// 0.1147, 0.1148 and 0.1156 s (0, 300 and 3000 µs), `[6, 1, 1]` at 480
+/// frames 0.2200 and 0.2200 s to 0.3000 and 0.3002 s (0 and 300 µs).
 const MIXED_BURST_AGAIN_S: f64 = 0.6;
 
 /// A device that delivers its callbacks in bursts whose sizes cycle
@@ -1276,7 +1381,9 @@ fn mixed_burst_run(sizes: &[u64], block: u64, jitter: u64) -> Option<f64> {
 /// `[16, 13, 8]` at 256 frames and `[21, 7, 16, 17]` at 128 frames, both at
 /// 5 ms start jitter, measured 0.5939 s and 0.6335 s (the second is over
 /// [`MIXED_BURST_AGAIN_S`] and was the same before 7e8817). Story 3c5627
-/// must re-check them.
+/// re-checked them (unchanged); its drop re-base moved the five rows named
+/// at [`MIXED_BURST_AGAIN_S`] (`[8, 1, 1, 1]` at 128 frames, `[6, 1, 1]` at
+/// 480 frames with 0 and 300 µs), all still within the bound.
 #[test]
 fn mixed_bursts_leave_the_catch_up() {
     let patterns: [(&[u64], u64); 14] = [
@@ -1418,6 +1525,190 @@ fn pause_credit_state_is_cleared() {
     }
     assert!(d.has_point(), "the window closes");
     assert_eq!((d.dll.catch_up_prev, d.dll.catch_up_credit_used), (None, 0));
+}
+
+/// The drop flag (3c5627) is cleared at a render gap, a re-phase, a
+/// re-initialisation and a device (re)open, as the other catch-up state is.
+#[test]
+fn drop_flag_is_cleared() {
+    let (blocks, gap) = gap_blocks_with(48_000.0, 480, 2000 * MS, pauses(9000, &[(100, 20)]));
+    let mut d = RenderDll::new(48_000);
+    let mut at = None;
+    for (i, b) in blocks.iter().enumerate() {
+        d.on_block(b.t, b.y);
+        if d.dll.catch_up_drop {
+            at = Some(i);
+            break;
+        }
+    }
+    let i = at.expect("a drop point");
+    assert!(i > gap);
+    assert_eq!(d.dll.phase(), DllPhase::CatchUp);
+
+    let mut g = d.clone();
+    g.on_block(blocks[i].t + 300 * MS, blocks[i].y + 480);
+    assert_eq!(g.dll.phase(), DllPhase::CatchUp);
+    assert!(!g.dll.catch_up_drop, "a new gap clears the flag");
+    let mut r = d.clone();
+    r.dll.rephase();
+    assert!(!r.dll.catch_up_drop, "a re-phase clears the flag");
+    let mut r = d.clone();
+    r.dll.reinit(48_000.0);
+    assert!(!r.dll.catch_up_drop, "a re-initialisation clears the flag");
+    let mut r = d.clone();
+    r.on_device_open(48_000);
+    assert!(!r.dll.catch_up_drop, "a device open clears the flag");
+}
+
+/// The drop re-base (3c5627) shares the pause credit (the lesson of 2dab45:
+/// behaviour rows do not pin the credit). 480 frames, 9000 µs, 20 ms pauses
+/// (below `pause_len`, `CATCH_UP_DROP_SPACINGS·S` or more) after 100, 102
+/// and 104 overdue blocks: at the block after each pause point, the first
+/// re-bases by the gain test (the reference is its point, the pause best
+/// point is the best point, no credit used), the second on credit (the
+/// reference is its point, one credit used, the pause best point
+/// unchanged), the third is refused (the reference is not its point, still
+/// one credit used). A second row (pauses after 100, 114 and 128) pins the
+/// renewal: the third re-bases by the gain test because the re-base on
+/// credit left the pause best point where it was. The flag is false after a
+/// back-to-back successor (a
+/// burst of 4 callbacks at 480 frames after a frames-lost gap: its first
+/// callback is a drop point) and after the window closes.
+#[test]
+fn drop_re_base_shares_the_pause_credit() {
+    let (blocks, gap) = gap_blocks_with(
+        48_000.0,
+        480,
+        2000 * MS,
+        pauses(9000, &[(100, 20), (102, 20), (104, 20)]),
+    );
+    let mut d = RenderDll::new(48_000);
+    let mut seen = 0;
+    let mut pb_first = None;
+    let mut closed = false;
+    for i in 0..blocks.len() {
+        let b = blocks[i];
+        let pb_before = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        d.on_block(b.t, b.y);
+        if i <= gap + 1 {
+            continue;
+        }
+        if d.dll.phase() != DllPhase::CatchUp {
+            assert!(!d.dll.catch_up_drop, "the close clears the flag");
+            closed = true;
+            break;
+        }
+        // The block after a pause point (an interval of 15 ms or more).
+        if blocks[i - 1].t - blocks[i - 2].t < 15 * MS {
+            continue;
+        }
+        let rf = d.dll.catch_up_ref.map(|p| p.t);
+        let pb = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        let used = d.dll.catch_up_credit_used;
+        seen += 1;
+        match seen {
+            1 => {
+                assert_eq!(rf, Some(b.t), "first: a re-base");
+                assert_eq!(
+                    pb,
+                    d.dll.best.map(|p| (p.t, p.x)),
+                    "first: by the gain test"
+                );
+                assert_eq!(used, 0, "first: no credit");
+                pb_first = pb;
+            }
+            2 => {
+                assert_eq!(rf, Some(b.t), "second: a re-base");
+                assert_eq!(used, 1, "second: on credit");
+                assert_eq!(pb, pb_before, "second: the pause best point is unchanged");
+                assert_eq!(pb, pb_first, "second: still the first one's");
+            }
+            3 => {
+                assert_ne!(rf, Some(b.t), "third: no re-base");
+                assert_eq!(used, 1, "third: no second credit");
+                assert_eq!(pb, pb_first, "third: the pause best point is unchanged");
+            }
+            _ => {}
+        }
+    }
+    assert!(seen >= 3, "three pause points seen: {seen}");
+    assert!(closed, "the window closes");
+
+    // Renewal: pauses after 100, 114 and 128. The second comes when the
+    // best point has gained less than half a period on the first's pause
+    // best point (on credit, which leaves that point where it is); the third
+    // when it has gained more, so it re-bases by the gain test and renews
+    // the credit. A re-base on credit that also moved the pause best point
+    // would refuse the third (seen as `(false, 1, false)`).
+    let (blocks, gap) = gap_blocks_with(
+        48_000.0,
+        480,
+        2000 * MS,
+        pauses(9000, &[(100, 20), (114, 20), (128, 20)]),
+    );
+    let mut d = RenderDll::new(48_000);
+    let mut events = Vec::new();
+    for (i, &b) in blocks.iter().enumerate() {
+        let pb_before = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        d.on_block(b.t, b.y);
+        if i <= gap + 1 {
+            continue;
+        }
+        if d.dll.phase() != DllPhase::CatchUp {
+            break;
+        }
+        if blocks[i - 1].t - blocks[i - 2].t >= 15 * MS {
+            events.push((
+                d.dll.catch_up_ref.map(|p| p.t) == Some(b.t),
+                d.dll.catch_up_credit_used,
+                d.dll.catch_up_pause_best.map(|p| (p.t, p.x)) != pb_before,
+            ));
+        }
+    }
+    assert_eq!(
+        events,
+        [(true, 0, true), (true, 1, false), (true, 0, true)],
+        "(re-base, credits used, pause best point moved) after each pause point"
+    );
+
+    // Bursts of 4 callbacks (50 µs apart) at 480 frames after a 500 ms
+    // frames-lost gap: the first callback of a burst is a drop point once
+    // the window is open; its back-to-back successor clears the flag.
+    let period = 480.0 / 48_000.0;
+    let mut d = RenderDll::new(48_000);
+    let (mut start, mut gapped, mut j) = (0.0f64, false, 0u64);
+    let (mut drops, mut cleared, mut seen_gap) = (0, 0, false);
+    'run: loop {
+        if !gapped && start * 1e9 >= GAP_AT as f64 {
+            start += 0.5;
+            gapped = true;
+        }
+        for k in 0..4u64 {
+            let t = (start * 1e9) as u64 + k * 50 * US;
+            if t >= GAP_RUN || (d.dll.phase() == DllPhase::Live && seen_gap) {
+                break 'run;
+            }
+            let was = d.dll.catch_up_drop;
+            let win = d.dll.catch_up_win;
+            d.on_block(t, j * 480);
+            seen_gap |= d.dll.phase() == DllPhase::CatchUp;
+            if d.dll.catch_up_drop {
+                assert_eq!(k, 0, "only the first callback of a burst is a drop point");
+                drops += 1;
+            }
+            if was && k == 1 {
+                assert!(!d.dll.catch_up_drop, "a back-to-back successor clears it");
+                assert_eq!(d.dll.catch_up_win, win, "and does not restart the window");
+                cleared += 1;
+            }
+            j += 1;
+        }
+        start += 4.0 * period;
+    }
+    assert!(
+        drops > 0 && cleared == drops,
+        "drops {drops}, cleared {cleared}"
+    );
 }
 
 /// Credit renewal (7e8817, 2dab45): the pause credit is spent by a second

@@ -21,9 +21,12 @@
 //! 70 ms pause; and (story 7e8817) two with a second such pause before the
 //! first is won back: render 128 at 300 µs with 50 ms pauses after 200 and
 //! 210 overdue blocks, render 480 at 8000 µs with 70 ms pauses after 100
-//! and 120. Seed 1 of the 2 s stall at 1000 µs with a 6 ms pause runs in
-//! the default run (`render_stall_2s_irregular_catch_up`), seeds 1 to 20 of
-//! all twelve cases in `full_render_stall_irregular`. Their checks measure
+//! and 120; and (story 3c5627) two with a pause shorter than `pause_len`
+//! in a slow catch-up (the drop re-base): render 480 at 8000 µs with a
+//! 30 ms pause after 100 overdue blocks, render 128 at 1500 µs with a
+//! 20 ms pause after 300. Seed 1 of the 2 s stall at 1000 µs with a 6 ms
+//! pause runs in the default run (`render_stall_2s_irregular_catch_up`),
+//! seeds 1 to 20 of all fourteen cases in `full_render_stall_irregular`. Their checks measure
 //! "the catch-up ends" from the true end the sim records (the first block
 //! not held back by the backlog), not from the first interval of half a
 //! period.
@@ -183,7 +186,12 @@ pub fn irregular_reference() -> Case {
 /// render 480 at 8000 µs with one 70 ms pause after 100; and two cases with
 /// a second such pause before the first is won back (7e8817): render 128
 /// at 300 µs with 50 ms pauses after 200 and 210 overdue blocks, render 480
-/// at 8000 µs with 70 ms pauses after 100 and 120.
+/// at 8000 µs with 70 ms pauses after 100 and 120; and two cases with a
+/// pause shorter than `pause_len` in a slow catch-up (3c5627, the drop
+/// re-base): render 480 at 8000 µs with a 30 ms pause after 100 overdue
+/// blocks (at 9000 µs the catch-up ends near 50 s, too late for bound (c)),
+/// and render 128 at 1500 µs with a 20 ms pause after 300 (the next block
+/// comes 0.56·S after the drop point, the thin side of the `S/2` bound).
 pub fn irregular_cases() -> Vec<Case> {
     vec![
         irregular(2.0, 1000, Some(6)),
@@ -198,6 +206,8 @@ pub fn irregular_cases() -> Vec<Case> {
         paused(480, 8000, &[(100, 70)]),
         paused(128, 300, &[(200, 50), (210, 50)]),
         paused(480, 8000, &[(100, 70), (120, 70)]),
+        paused(480, 8000, &[(100, 30)]),
+        paused(128, 1500, &[(300, 20)]),
     ]
 }
 
