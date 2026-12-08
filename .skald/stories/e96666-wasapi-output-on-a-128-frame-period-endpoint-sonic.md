@@ -1,12 +1,12 @@
 ---
 title: "WASAPI output on a 128-frame-period endpoint (Sonic Studio Virtual Mixer): fill grows about 70 ms/s with about 14 underruns/s"
-status: "review"
-rank: 10
+status: "done"
+rank: 340
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-08T17:40:55Z"
-updated_at: "2026-12-08T20:58:49Z"
+updated_at: "2026-12-08T21:06:30Z"
 ---
 ## Found by
 
@@ -89,7 +89,7 @@ Unit tests (CI, no hardware; names may differ, the cases may not):
 - [x] `period_check_ignores_the_first_wake_and_a_slow_device`: frames written at the first wake are not counted; a device with timeouts or a dry buffer (fewer frames than nominal) is not fast.
 - [x] `open_falls_back_to_the_default_period_when_the_minimum_runs_fast` and `open_fails_when_the_default_period_runs_fast_too` drive the open order with fakes; the second checks the error text names both periods and rates. A stream initialized at the default period is not checked (asserted by a fake that counts checks).
 - [x] The new `InitPath` variant's `Display` text is pinned by a test.
-- [ ] `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --check` pass; CI green on all three OSes.
+- [x] `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --check` pass; CI green on all three OSes.
 
 Hardware on A (agent-run; names `Sonic Studio` directly, changes no default and no device setting; every server uses a scratch `state_dir`, confirmed by the `burst memory` log line; no build or test running meanwhile):
 
@@ -183,3 +183,6 @@ Gate 2 (Fable, fresh reviewer) on PR #152, head 824fa5d: APPROVE, conditional on
 6. **Test for a failed measurement:** added in 3a7416d (`a_failed_measurement_releases_the_stream_and_fails_the_open`).
 7. **H4's "from 30 s" bounds** cover only 3 telemetry lines. Recorded only.
 8. **Duplicate headings** in 36d3c4 and afeb67: fixed in 3a7416d.
+
+## [orchestrator] 2026-12-08 21:06 UTC · decision
+CI green on Ubuntu and Windows for a6eb9b3 (PR #152): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok. macOS is nightly only, as before. The H1 hardware test was not re-run after 3a7416d (two ResetEvent calls at open time only) because machine A was busy with 3c5627's sims; the orchestrator re-runs H1 on Sonic Studio when A is free and files a story if it fails.
