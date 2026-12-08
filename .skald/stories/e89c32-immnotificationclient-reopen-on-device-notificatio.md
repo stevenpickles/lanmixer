@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T17:28:38Z"
+updated_at: "2026-12-08T17:40:55Z"
 ---
 ## Requirements
 
@@ -134,3 +134,18 @@ For Gate 2 (deviations from the story text):
 ## [human] 2026-12-08 17:28 UTC · decision
 Answers Q1 [fable] 2026-12-08 14:07 UTC · For the human (Gate 1, Fable, 2026-12-08), needed before hardware step H2, not before the code: H2 switches the default playback device of A from "Speakers (Realtek(R) Audio)" to "Speakers (Sonic Studio Virtual Mixer)" and back, twice (about 2 minutes in total), while a quiet test tone plays. Anything else playing on A moves with the default for that time. Who does it? (a) An agent, with a scratch PowerShell script that calls the per-user IPolicyConfig interface (undocumented, no elevation; it sets the default for all three roles and restores the original afterwards, checked with `--list-devices`); or (b) you, with two clicks in the taskbar Sound flyout each time, when an agent tells you. If neither is wanted this week, H2 moves to cae983 and the PR merges on H1 and the unit tests alone.
 Agent does it: an agent switches A's default playback device between Speakers (Realtek(R) Audio) and Speakers (Sonic Studio Virtual Mixer) with a scratch IPolicyConfig script and restores the original. (The human's choice in the orchestrator session, 2026-12-08, recorded by the orchestrator.)
+
+## [orchestrator] 2026-12-08 17:40 UTC · hardware-report
+H2 run by the orchestrator on A, 2026-12-08 17:37 to 17:40 UTC. The opus-worker declined H2 on a relayed answer, so the orchestrator ran it under the human's own Q1 answer (option a, given directly to the orchestrator). Binary from e89c32 at 8c06628 (log: commit beee391, story-only changes after it). Mock tone at -40 dBFS. The scratch script `defdev.ps1` (IPolicyConfig SetDefaultEndpoint for roles 0, 1 and 2) and the runner `h2.ps1` are in the orchestrator's scratchpad `hw-e89c32/`, not in the repo.
+
+* **Original default:** Speakers (Realtek(R) Audio), `{0.0.0.00000000}.{7aa2c978-ca3c-471a-8b14-4c737c13c8e2}`, for console, multimedia and communications.
+* **Restored:** Realtek for all three roles, set in `finally` and read back at the end. No other setting was touched. No lanmixer process is left.
+* **First attempt:** hung at session start before any switch (pipe inheritance in the runner). It was stopped, the default read back unchanged, and the runner fixed.
+* **Default arm** (`output_device = "default"`):
+  * Switch to Sonic Studio at 17:37:36.50 (the script start, including PowerShell start-up). `default output device changed; reopening` at 37.232, and `output device reopened device=Speakers (Sonic Studio Virtual Mixer) trigger=default away_ms=21` at 37.254, 0.76 s after the script start.
+  * Back to Realtek at 17:38:02.28. Reopened on Realtek with `trigger=default away_ms=32` at 02.820, 0.55 s after.
+  * The same session throughout (gen 1, no reconnect).
+  * After the return to Realtek: Streaming 0.7 s after the reopen, `|fill - target|` within 0.1 ms, `delta_ppm` back near +95. Met.
+  * On Sonic Studio the slot did NOT reach a locked Streaming state within 15 s. The endpoint opened at a 128-frame period. The fill grew about 70 ms/s and `underrun` rose about 14/s (0 to 364) until the switch back. This is the device path on that endpoint, not the notification code; filed as e96666.
+* **Named arm** (`output_device = "Realtek"`): the same two switches. No reopen line and no device event. Streaming throughout, `underrun` 0 and `rebuffers` 0. Met.
+* **Item 19:** left unticked for Gate 2. The notification, follow and named parts are met; the "locked within 15 s" part fails on the Sonic Studio leg because of e96666.
