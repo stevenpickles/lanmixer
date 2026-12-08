@@ -1,11 +1,12 @@
 ---
 title: "Clock: a short pause in a slow catch-up closes the post-catch-up window on a late point"
-status: "ready"
-rank: 730
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["2dab45", "709261", "7e8817", "dcf2fb"]
+assignee: "opus-worker"
 created_at: "2026-12-07T16:20:38Z"
-updated_at: "2026-12-08T14:21:43Z"
+updated_at: "2026-12-08T20:53:48Z"
 ---
 ## Requirements
 
