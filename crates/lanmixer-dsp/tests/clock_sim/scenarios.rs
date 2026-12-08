@@ -112,6 +112,7 @@ pub fn matrix_config(d: Drift, capture: u32, render: u32, seed: u64) -> Config {
         burst_seed_ns: 0,
         max_target_ms: None,
         render_stalls: Vec::new(),
+        prelock_refill: true,
     }
 }
 
@@ -171,6 +172,7 @@ pub fn event_config(e: EventRun, seed: u64) -> Config {
         burst_seed_ns: 0,
         max_target_ms: None,
         render_stalls: Vec::new(),
+        prelock_refill: true,
     }
 }
 
@@ -306,6 +308,15 @@ pub struct Stats {
     /// Largest `|e_f|` over the blocks after the first lock in which the
     /// loop updated, ms (story 709261); `None` without such a block.
     pub ef_lock_max: Option<f64>,
+    /// One value per stretch of blocks that start in Concealing before the
+    /// first lock (a pre-lock Concealing entry): the largest `target_ms −
+    /// fill_last` over its blocks, ms, where `fill_last` is the fill of the
+    /// last block with a loop update since the last Primed block (the
+    /// pre-lock refill's reference, story dcf2fb); NaN when there was no
+    /// such update.
+    pub prelock_deficits_ms: Vec<f64>,
+    /// Time with `δ` at the acquisition clamp (acquisition blocks), s.
+    pub acq_clamp_s: f64,
 }
 
 /// Per-block classification for the "after lock" thresholds (§5.11).
@@ -469,8 +480,28 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
         rule: Vec::with_capacity(tr.blocks.len()),
         steady_from: None,
     };
+    // Pre-lock Concealing entries (story dcf2fb): the fill of the last
+    // loop update since the last Primed block, ms, and the open entry's
+    // largest deficit.
+    let mut fill_last: Option<f64> = None;
+    let mut entry: Option<f64> = None;
     for (i, b) in tr.blocks.iter().enumerate() {
         let c = cls[i];
+        if b.before == StreamState::Concealing && !b.locked_once {
+            let d = fill_last.map_or(f64::NAN, |f| b.target_ms - f);
+            entry = Some(entry.map_or(d, |e| e.max(d)));
+        } else if let Some(e) = entry.take() {
+            s.prelock_deficits_ms.push(e);
+        }
+        if b.cause == Some(Cause::Primed) {
+            fill_last = None;
+        }
+        if b.pi_updated {
+            fill_last = b.fill_err_ms.map(|e| e + b.setpoint_ms);
+        }
+        if !b.tracking && b.delta.abs() >= ACQ_CLAMP * 0.999_999 {
+            s.acq_clamp_s += tb;
+        }
         if c.refill {
             since_refill = Some(0);
         }
@@ -564,6 +595,7 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
             s.overruns_warm += 1;
         }
     }
+    s.prelock_deficits_ms.extend(entry);
     s.reacquires = tr.blocks.last().map_or(0, |b| b.reacquires);
     (s, map)
 }

@@ -2800,7 +2800,10 @@ fn one_long_interval_in_streaming_raises_the_target_without_reacquire() {
 
 #[test]
 fn concealing_requests_a_rebuffer_while_the_setpoint_lags_by_1_ms() {
-    // Never before the first lock.
+    // Not by this rule before the first lock: there the setpoint is the
+    // target. A rise of the target in Concealing is the pre-lock refill's
+    // (dcf2fb): 1 ms is not enough for it, the 10.5 ms of `raise_burst`
+    // is.
     let mut g = Rig::new();
     g.prime();
     g.stream(5);
@@ -2810,9 +2813,14 @@ fn concealing_requests_a_rebuffer_while_the_setpoint_lags_by_1_ms() {
         false,
         false,
     );
+    g.shared.publish_burst(11_000_000, 10_000_000);
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.clock.target_frames() >= 1235 + 48);
+    assert_eq!(g.gap(), 0.0, "the setpoint follows the target");
+    assert!(!g.pre().rebuffer, "no re-buffer for a 1 ms rise");
     g.raise_burst();
     g.block(StreamState::Concealing, None, false, false);
-    assert!(!g.pre().rebuffer, "no re-buffer before the first lock");
+    assert!(g.pre().rebuffer, "the pre-lock refill");
 
     // After lock: the target rises in Concealing, the setpoint (frozen)
     // is far below: a re-buffer request.
@@ -3684,4 +3692,213 @@ fn fill_bound_requests_are_spaced() {
         (FILL_REPRIME_SPACING_S..=11.0).contains(&t),
         "third at {t} s"
     );
+}
+
+// ---- Pre-lock refill (dcf2fb) ------------------------------------------------
+
+/// A primed, not yet locked rig whose loop has updated (with a non-zero
+/// trim from a 3-frame error), and whose last Streaming block saw the fill
+/// `deficit` frames below the target. Returns the trim that block left.
+fn prelock_short(deficit: f64) -> (Rig, f64) {
+    let mut g = Rig::new();
+    g.off = 3.0;
+    g.prime();
+    g.stream(20);
+    g.off = -deficit;
+    g.stream(1);
+    assert!(!g.clock.locked_once());
+    let trim = g.clock.delta();
+    assert!(trim != 0.0);
+    (g, trim)
+}
+
+/// The fill of the last loop update is the fill the request compares with.
+fn fill_last_deficit(g: &Rig) -> f64 {
+    g.clock.target_frames() as f64 - g.clock.fill_last.expect("a loop update")
+}
+
+#[test]
+fn prelock_refill_requests_in_concealing_below_the_target() {
+    // 5 ms is the threshold itself (with a 1e-6 frame margin for the
+    // render DLL's rounding of the fill).
+    for d in [5.0, 20.0, 40.0] {
+        let (mut g, trim) = prelock_short(ms48(d) + 1e-6);
+        close(fill_last_deficit(&g), ms48(d), 1e-5);
+        // The underrun block starts in Streaming: no request.
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        assert!(!g.pre().rebuffer, "{d} ms: Streaming");
+        // The first block that starts in Concealing requests; the PLC
+        // applies it there (Concealing → Priming, R kept).
+        g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+        assert!(g.pre().rebuffer, "{d} ms: first Concealing block");
+        // Frozen since the Streaming block: the trim is the last one.
+        assert_eq!(g.clock.delta(), trim);
+        // Priming: no request. The aligned exit puts the fill on the
+        // target: the same-session re-prime before a lock (§5.6.3).
+        g.off = 0.0;
+        g.block(StreamState::Priming, None, false, false);
+        assert!(!g.pre().rebuffer, "{d} ms: Priming");
+        g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+        assert!(!g.pre().rebuffer, "{d} ms: Primed block");
+        assert_eq!(
+            g.clock.setpoint_frames(),
+            g.clock.target_frames() as f64,
+            "{d} ms"
+        );
+        assert_eq!(g.clock.mode(), Mode::Acquisition, "{d} ms");
+        assert!(!g.clock.locked_once());
+        // δ = I = the last trim; the Primed block's update has zero error.
+        close(g.clock.delta(), trim, 1e-9);
+        close(g.clock.pi().integrator(), trim, 1e-9);
+        // The old fill is gone: the reference is now the Primed block's
+        // own fill, on the target.
+        close(fill_last_deficit(&g), 0.0, 1e-6);
+        // A later underrun at the same target does not request again.
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        g.block(StreamState::Concealing, None, false, false);
+        assert!(!g.pre().rebuffer, "{d} ms: second underrun at the target");
+    }
+}
+
+#[test]
+fn prelock_refill_leaves_small_deficits_and_other_states() {
+    // Below the threshold: the loop makes it up.
+    for d in [0.0, 2.0, 4.9] {
+        let (mut g, _) = prelock_short(ms48(d));
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        for k in 0..20 {
+            g.block(StreamState::Concealing, None, false, false);
+            assert!(!g.pre().rebuffer, "{d} ms, block {k}");
+        }
+    }
+    // 40 ms below the target, but the block does not start in Concealing.
+    for state in [
+        StreamState::Streaming,
+        StreamState::Priming,
+        StreamState::Stalled,
+        StreamState::Idle,
+    ] {
+        let (mut g, _) = prelock_short(ms48(40.0));
+        g.state = state;
+        g.block(state, None, false, false);
+        assert!(!g.pre().rebuffer, "{state:?}");
+    }
+    // No loop update since the last Start of Streaming: a re-prime whose
+    // Primed block is frozen (a final segment pending) clears the 40 ms
+    // reference, and the underrun after it does not request.
+    let (mut g, _) = prelock_short(ms48(40.0));
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.block(StreamState::Priming, None, false, false);
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, true);
+    assert_eq!(g.clock.fill_last, None);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        true,
+    );
+    g.raise_burst();
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.clock.target_frames() as f64 >= 1235.0 + ms48(10.0));
+    assert!(!g.pre().rebuffer, "no update since the Start of Streaming");
+    // The fill 40 ms above the target: no request.
+    let (mut g, _) = prelock_short(-ms48(40.0));
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer, "fill above the target");
+}
+
+#[test]
+fn prelock_refill_ends_at_the_first_lock() {
+    let locked = || {
+        let mut g = Rig::new();
+        g.drift = 60e-6;
+        g.lock();
+        g.stream(5);
+        g
+    };
+    // Locked, the last update 40 ms below the setpoint (= the target):
+    // neither c11f29 D4 (the setpoint is on the target) nor the fill bound
+    // (one block) requests, and the pre-lock refill no longer does.
+    let mut g = locked();
+    g.off = -ms48(40.0);
+    g.stream(1);
+    close(fill_last_deficit(&g), ms48(40.0), 1e-5);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer, "after the first lock");
+    // D4 still requests on a rise of the target in Concealing.
+    g.raise_burst();
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.pre().rebuffer, "c11f29 D4");
+
+    // An output device reopen, or a new generation, arms the pre-lock
+    // rule again: the next session's first underrun 40 ms below the
+    // target requests.
+    let rearmed = |g: &mut Rig, what: &str| {
+        g.prime();
+        g.stream(5);
+        assert!(!g.clock.locked_once(), "{what}");
+        g.off = -ms48(40.0);
+        g.stream(1);
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        g.block(StreamState::Concealing, None, false, false);
+        assert!(g.pre().rebuffer, "{what}");
+    };
+    let mut g = locked();
+    g.clock.on_device_open(48_000);
+    g.render.on_device_open(48_000);
+    assert_eq!(g.clock.fill_last, None, "device reopen");
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    rearmed(&mut g, "device reopen");
+    let mut g = locked();
+    g.state = StreamState::Priming;
+    g.generation = Some(2);
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.clock.fill_last, None, "new generation");
+    rearmed(&mut g, "new generation");
+}
+
+#[test]
+fn prelock_refill_can_be_turned_off() {
+    let (mut g, _) = prelock_short(ms48(40.0));
+    g.clock = g.clock.clone().with_prelock_refill(false);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer);
 }
