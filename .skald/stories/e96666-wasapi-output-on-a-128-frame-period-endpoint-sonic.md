@@ -5,7 +5,7 @@ rank: 770
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-08T17:40:55Z"
-updated_at: "2026-12-08T17:40:55Z"
+updated_at: "2026-12-08T21:13:05Z"
 ---
 ## Found by
 
@@ -32,3 +32,6 @@ The jitter buffer fills while the render path counts underruns. So the render si
 * Check whether other devices with small minimum periods are affected; machine C is next weekend.
 
 * Baseline (from e89c32's Gate 2): run dev with `output_device` naming Sonic Studio directly, so the fault is confirmed as the 128-frame path and not specific to reopening from a 480-frame device. Use a scratch `state_dir`.
+
+## [orchestrator] 2026-12-08 21:13 UTC · hardware-report
+H1 re-run by the orchestrator after 3a7416d (e96666 head b40be86, 2026-12-08), LANMIXER_HW_DAC="Sonic Studio": wasapi_hw_dac_by_name_renders_silence passed; period_frames 480, init "IAudioClient at the default period (480; minimum 128 refused: it consumed 63855 frames/s at 48000 Hz)", 500 calls, mean interval 10.002 ms against 10.000 ms. No device setting changed; the test writes silence to the named endpoint only.
