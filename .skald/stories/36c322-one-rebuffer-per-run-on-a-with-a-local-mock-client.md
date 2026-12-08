@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "lane:a-load", "model:opus", "release:0.2.
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T21:11:00Z"
-updated_at: "2026-12-08T19:38:53Z"
+updated_at: "2026-12-08T20:06:27Z"
 ---
 ## Requirements
 
@@ -230,3 +230,20 @@ Unmet / for others:
 - Deviations, both from the orchestrator: tone at -40 dBFS (story said -60); `state_dir` a fresh empty scratch dir per run instead of `"none"` (same unseeded start). No run touched `%LOCALAPPDATA%\lanmixer`.
 - Seen on A, not mine and not touched: a spinning `bash` (pid 30544, `until grep -q "" /dev/null; do :; done`, since 07:36 local, from a Claude shell snapshot in this session's tasks dir) using about 0.16 core all day. It never exits; someone should stop it.
 - Caveat on the attribution: the High priority class raises every client thread, not only the mock driver; with the sender already at MMCSS the driver is the remaining candidate, and the R1 runs (only the driver elevated, client otherwise normal) remove the holds, which confirms it.
+
+## [fable] 2026-12-08 20:06 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #150, head b370a4d: APPROVE, conditional on CI. No blocking findings.
+
+- **Evidence:** reproduced. `ana.py` re-run over all 14 server logs matches the M1 table.
+- **Outcome (c):** met as Gate 1 wrote it. Every client showed `sender_priority=ok`, so the late thread is the mock driver.
+- **Run hygiene:** `lost`, `late`, `send_errors` and `dropped_frames` were 0. No WARN or ERROR. Each run had its own scratch `state_dir`. The busy-loop records confirm the load and the High pid.
+- **Code:** it reuses `elevate_current_thread()` on the driver thread, outside the loop. No new `unsafe` and no new Windows API surface. A failure gives an empty guard. Other mock streams keep `false`. The only setter is the client's `capture_mode = "mock"`, which SPEC §3.6 now describes.
+- **Checks run by the reviewer:** the new test passes and clippy is clean.
+
+Non-blocking findings (1, 2 and 4 are filed as a triage story):
+1. `mock_capture_elevate_flag_keeps_delivery` cannot detect a lost elevation; it still passes with `set_elevate` deleted. Add a test-only read of the driver's `Priority` outcome.
+2. The driver's elevation outcome is discarded (`engine.rs:884`). Report it on the client's `session started` line, for example `capture_priority=`, as the sender and network threads already do.
+3. The record does not show which binary ran e1 to e3. The build time against the run time is adequate support. Future rigs should log the exe path and hash.
+4. SPEC §5.1 (lines 1176-1179) and the `thread_priority.rs` module doc still list two `thread_priority` users and say a failure is logged.
+5. Tests that run the client with `capture_mode = "mock"` (skeleton, config_cli) now run the driver elevated on Windows. This is inherent to R1 and can only reduce lateness. Recorded only.
+6. The measured holds all come at load onset. That the 2026-12-06 holds had the same cause is an inference. Recorded only.
