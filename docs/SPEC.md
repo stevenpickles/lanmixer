@@ -526,7 +526,10 @@ hardware:
 * **Client `capture_mode = "mock"`** generates a sine wave
   (`client.mock.*`) in blocks of `block_frames`. Blocks are paced by the
   wall clock scaled by `(1 + drift_ppm·10⁻⁶)`. Each block goes through the
-  normal capture ring → sender path.
+  normal capture ring → sender path. The client's mock capture driver
+  thread runs at the same elevated priority as a real capture thread
+  (§5.1; a failure to elevate is not fatal), so a mock client stands in
+  for a real one on a busy host (story `36c322`).
 * **Server `output_backend = "wav"`** uses the `[server.wav]` render sink.
   It pulls `block_frames` frames every `block_frames / sample_rate`
   seconds of wall clock and writes 2-channel 32-bit float WAV to

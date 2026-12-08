@@ -21,7 +21,10 @@
 //! * [`Pacing::WallClock`]: each started stream runs its own driver thread
 //!   that sleeps until each block's deadline. Timestamps are actual wake
 //!   times from [`crate::monotonic_ns`]. This is what the runtime's
-//!   `capture_mode = "mock"` and `output_backend = "wav"` use.
+//!   `capture_mode = "mock"` and `output_backend = "wav"` use. A capture
+//!   with [`MockCaptureParams::elevate`] runs its driver thread at the
+//!   elevated priority of a real capture thread
+//!   ([`crate::thread_priority`]); the client's mock capture sets it.
 //!
 //! # Timing model
 //!
@@ -224,6 +227,11 @@ pub struct MockCaptureParams {
     /// Seed for the sine's start phase, the variable block lengths and the
     /// jitter sequence.
     pub seed: u64,
+    /// With [`Pacing::WallClock`]: the driver thread runs at the elevated
+    /// priority of a real capture thread (SPEC §5.1, story 36c322), so a
+    /// mock client stands in for a real one on a busy host. A failure to
+    /// elevate is not fatal. [`Pacing::Virtual`] ignores it. Default `false`.
+    pub elevate: bool,
 }
 
 impl Default for MockCaptureParams {
@@ -238,6 +246,7 @@ impl Default for MockCaptureParams {
             block_sizes: BlockSizes::Fixed,
             jitter_ns: 0,
             seed: 0,
+            elevate: false,
         }
     }
 }
@@ -434,8 +443,10 @@ impl MockCapture {
             params.drift_ppm,
             params.jitter_ns,
         ));
+        let mut stream = Stream::new(pacing.clock(), timing, Kind::Capture(sine), rng);
+        stream.set_elevate(params.elevate);
         Ok(Self {
-            stream: Stream::new(pacing.clock(), timing, Kind::Capture(sine), rng),
+            stream,
             format: StreamFormat {
                 sample_rate: params.sample_rate,
                 channels: params.channels,
