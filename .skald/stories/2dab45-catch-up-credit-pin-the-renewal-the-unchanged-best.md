@@ -1,12 +1,12 @@
 ---
 title: "Catch-up credit: pin the renewal, the unchanged best point and the limit of 1 in unit tests (7e8817 Gate 2)"
-status: "review"
-rank: 10
+status: "done"
+rank: 290
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T20:20:36Z"
-updated_at: "2026-12-08T12:50:00Z"
+updated_at: "2026-12-08T12:57:27Z"
 ---
 ## Background
 
@@ -51,7 +51,7 @@ Tests and comments only, plus the removal of one unreachable arm. No change of b
 - [x] R5: the two margin rows are printed with their measured values, the doc comments carry the note, and SPEC §5.6.2 is corrected or the handoff says why not
 - [x] `cargo test -p lanmixer-dsp --lib clock -- --nocapture` before and after: every row that existed before prints the same values (diff of the two logs shows additions only: the two margin rows and the new tests)
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` and `cargo test --workspace --locked` pass on A, run after be2d1b's batch has ended
-- [ ] CI green on Ubuntu and Windows
+- [x] CI green on Ubuntu and Windows
 
 ## [fable] 2026-12-07 22:06 UTC · decision
 Gate 1 verdict: APPROVE, no split (`dev` at a220101: `clock.rs` `offer_catch_up` and its state, `clock/tests.rs` from `second_pause_keeps_the_device_line` to `pause_credit_state_is_cleared`, SPEC §5.6.2 *Credit* and the *Limit* bullets, 7e8817's notes and the Gate 2 probe logs in `g2-7e8817/` read; nothing built or run, machine A is in be2d1b's exclusive batch). Sonnet stays; no `lane:` tag (unit tests of `lanmixer-dsp` only).
@@ -99,3 +99,6 @@ Checked and sound: R4's arm is unreachable (every `catch_up_win = None` clears `
 
 ## [fable] 2026-12-08 12:50 UTC · review
 Gate 2 round 2 (same reviewer) on 4f1a015: APPROVE. Finding 1 fixed (SPEC figures match the probe logs: 0.1969 s to 0.5242 s, and 0.2697 s to 0.5939 s); findings 3 and 4 fixed; the draining-restart mutation named in the new doc comment was run and fails at "the credit stays spent until then". All 81 clock tests print identically to f6bc93e. One over-long doc line was re-wrapped by the orchestrator afterwards.
+
+## [orchestrator] 2026-12-08 12:57 UTC · decision
+CI green on Ubuntu and Windows for 1d39c4b (PR #145): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok.
