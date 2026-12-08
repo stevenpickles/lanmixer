@@ -909,7 +909,7 @@ impl ReopenRecord {
         else {
             return None;
         };
-        let stop = requested + s.join + s.lock + s.flush + s.sync + s.close;
+        let stop = requested + s.join + s.lock + s.flush + s.close;
         Some(match reopened.checked_sub(stop) {
             Some(d) => format!("{d:?}"),
             None => format!("-{:?}", stop - reopened),
