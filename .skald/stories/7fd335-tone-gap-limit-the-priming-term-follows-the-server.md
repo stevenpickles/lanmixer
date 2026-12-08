@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-08T14:05:39Z"
+updated_at: "2026-12-08T14:08:01Z"
 ---
 ## Requirements
 
@@ -153,3 +153,24 @@ Not done:
 
 ## [opus-worker] 2026-12-08 14:05 UTC · decision
 Gate 2 follow-up (opus-worker): my R4 decision note of 2026-12-08 supersedes the Requirements' description of the restart kind ("reached 50 ms of debt, went to Stalled, restarted its timeline and primed"; R1's term list from §5.5.2 check 4 and §5.4 step 4). That Stalled path counts underrun only (n = 0). The counted kind is a restart in Streaming (the buffered audio plays to the Reset's at, fades, primes to T; §5.3.4, §5.5.3) or a re-buffer from Concealing (§5.5.2). The formula is unchanged; the tone_gap_limit doc comment, GapKind docs and CONTRIBUTING now derive it from those two paths. d89766's 50 ms-of-debt line is marked superseded.
+
+## [fable] 2026-12-08 14:08 UTC · review
+Gate 2 round 1 (Fable, fresh reviewer) on PR #148, head a40e0cd: CHANGES REQUIRED, one doc fix. Code, formula and vectors are correct.
+
+Checked:
+- **Formula:** matches Gate 1 R1 exactly. With n = 0 the function returns `cause + 30 ms` before T or U are read, so nothing is loosened.
+- **`gap_path` edges:** correct.
+- **The 22 vectors:** match the raw records field by field, from a re-run of Gate 1's `t3.py`; output is in the orchestrator's scratchpad `g2-7fd335/raw.txt`.
+- **R4 deviation:** the worker is right and Gate 1's description of the restart kind was wrong. Per SPEC §5.3.4, §5.5.3 and §5.12 and `plc.rs:1063-1077`, `restarts` counts only a Reset that takes effect in Streaming.
+- **d89766 pointer note:** accurate.
+- **Local runs:** `server_runtime` passes 37 of 37, and the default `pipeline_sim` set passes 9.
+
+Findings:
+1. BLOCKING, fixed by the worker in 67802c7. The `tone_gap_limit` doc derived the priming term from the Stalled path, which counts as n = 0. It now derives it from a restart in Streaming and a re-buffer from Concealing, and says a drained stall-and-Priming path shows as `single` or `chain` with n = 0. The `GapKind` docs and CONTRIBUTING say the same.
+2. NON-BLOCKING, filed as a follow-up story. The sim test proves only a loose bound: every case also passes the old limit, and dropping T, U or the n term fails nothing, because each hold's backlog arrives in one burst. `bound_ms` is a second copy of the formula. The evidence for the term is the recorded vectors plus the derivation.
+3. NON-BLOCKING, fixed in 67802c7. The counter asserts are now exact for every case.
+4. NON-BLOCKING, done.
+   - A worker note on this story supersedes the Requirements' restart-kind text.
+   - d89766's 50 ms line is marked superseded.
+   - The dcf2fb pointer was passed to dcf2fb's running Gate 1.
+5. NON-BLOCKING, fixed in 67802c7: `saturating_mul` and `saturating_add`.
