@@ -169,7 +169,41 @@ fn check_row(r: &RunResult, c: &Check) -> Vec<String> {
     ]
 }
 
-/// Every failing check, then the five thinnest passing margins.
+/// The largest `|e_f|` after the first lock (blocks with a loop update),
+/// per scenario label in the order of first appearance, with the run that
+/// holds it (story 709261).
+pub fn ef_after_lock(results: &[&RunResult], out: &mut String) {
+    let _ = writeln!(out, "\n## Largest |e_f| after the first lock\n");
+    let mut labels: Vec<&str> = Vec::new();
+    for r in results {
+        if !labels.contains(&r.label.as_str()) {
+            labels.push(&r.label);
+        }
+    }
+    let mut t = Table::new(&["scenario", "runs", "max |e_f| ms", "C", "B", "seed"]);
+    for l in labels {
+        let rs: Vec<&&RunResult> = results.iter().filter(|r| r.label == l).collect();
+        let worst = rs
+            .iter()
+            .filter_map(|r| r.stats.ef_lock_max.map(|e| (e, r)))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let mut row = vec![l.to_string(), rs.len().to_string()];
+        match worst {
+            Some((e, r)) => row.extend([
+                f(e, 4),
+                r.capture.to_string(),
+                r.render.to_string(),
+                r.seed.to_string(),
+            ]),
+            None => row.extend(["none".into(), "-".into(), "-".into(), "-".into()]),
+        }
+        t.row(row);
+    }
+    t.render(out);
+}
+
+/// Every failing check, then the five thinnest passing margins, then the
+/// largest `|e_f|` after the first lock ([`ef_after_lock`]).
 pub fn failures_and_margins(results: &[&RunResult], out: &mut String) {
     let _ = writeln!(out, "\n## Failures\n");
     let mut t = Table::new(&["scenario", "C", "B", "seed", "TH", "measured", "limit"]);
@@ -217,6 +251,7 @@ pub fn failures_and_margins(results: &[&RunResult], out: &mut String) {
         t.row(row);
     }
     t.render(out);
+    ef_after_lock(results, out);
 }
 
 /// One event run kind: a row per seed with its report values.

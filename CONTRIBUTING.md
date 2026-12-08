@@ -189,8 +189,8 @@ pushes to `dev` and `main`:
   For a gap it then gives the render samples that bracket it on the telemetry
   clock: the last at least the mapping error before the gap and the first at
   least that after it (`none` if there is none), each with its time from the
-  gap's start or end, its stream state, `target_ms`, `burst_ms`, `fill_ms` and
-  the three counters. A sample marked `after the tone` is the one read after
+  gap's start or end, its stream state, `target_ms`, `burst_ms`, `fill_ms`,
+  `delta_ppm`, `setpoint_ms` and the three counters. A sample marked `after the tone` is the one read after
   the tone ended: its state and fill are those of the ended stream and its
   counters include the tone's end. The whole-log target range is not the
   target the stream primed to at the gap; the after-sample's `fill_ms` bounds
@@ -199,20 +199,55 @@ pushes to `dev` and `main`:
   last block's start in the sink's stop record. The printed mapping error (the
   driver's worst wake plus its longest callback and write, plus one 10 ms
   level window) approximately bounds it: several overrunning blocks in a row,
-  or the driver's unrecorded lock wait, can exceed it (story 5286d5). The two
+  or the driver's unrecorded lock wait, can exceed it (story 5286d5). The line
+  ends with the gap's kind, named from the counter changes across the bracket
+  (from 0 without a sample before it), and the `n`, `T` and `U` the limit used
+  (story 7fd335): `restart (n)` when `restarts + rebuffers` rose by `n`,
+  `chain` when only `underrun` rose, by 2 or more, `single` when it rose by 1,
+  `uncounted` when nothing changed and `unknown` without a sample after the
+  gap. The gap limit is the cause (50 ms, or the worst monitor overshoot or
+  sender pause if longer) plus 30 ms; for a restart kind it is the cause plus
+  `(n − 1)·50 ms + n·(P + U + T + P + 2·W)` instead, with `P = W = 10 ms` and
+  `T` and `U` the larger `target_ms` and `burst_ms` of the two samples: a
+  restart in Streaming (the buffered audio plays to the `Reset`, then the
+  stream primes) and a re-buffer from Concealing each prime to the applied
+  target. Telemetry is 1 Hz, so a restart anywhere in the bracket is
+  credited to the gap. A drained stream that stalls on 50 ms of debt and
+  primes again counts only `underrun`, so it shows as `single` or `chain`
+  with `n = 0` and keeps the 30 ms (see d89766). A chain or a single
+  underrun keeps the 30 ms: a chain of underruns before the first lock, under
+  a sender that a host under all-core load starves into 17 ms bursts, fails
+  the attempt (2 of 200 loaded runs in be2d1b's batch; the server's pre-lock
+  rule is story dcf2fb), and a single 90 ms gap at the tone's start is story
+  d89766. The two
   device-loss tests of `server_runtime` each build one `REOPEN` line (story
   3148b6): the time to Streaming again (session test) or to the reopen, then,
   from the `report_device_lost()` call, the first read of the closed device,
   the lost WAV sink's stop record (as the `SHUTDOWN RECORD` line prints it)
   with its request time on the server's clock and when it was seen, the reopen
   with the service passes then and its time after the end of the stop (request
-  plus steps), the poller's worst gap between reads (how late its times can
-  be), and (session test) each telemetry sample with the slot's render state.
+  plus steps), the mean host tick while the device was away (that time over
+  the service passes; `none` without both or with no pass), the poller's
+  worst gap between reads (how late its times can be), and, in the session
+  test (story 123304): the tone sender's pauses from the request to the end
+  and the 2 ms monitor's overshoots over the same window (the monitor starts
+  just before the request), each as the count of 10 ms or more, the count of
+  20 ms or more and the worst (`worst under 10ms` when the window has no
+  listed pause), then each telemetry sample with the slot's render state and,
+  from its render part, `fill_ms`, `target_ms`, `burst_ms`, the trim
+  (`delta_ppm`), `underrun`, `rebuffers` and `restarts` (`none` where
+  absent). The session test counts a sample as produced after the reopen
+  when its `at_ns` is after the reopen watch's stamp: `monotonic_ns()` at the
+  poller's first read of the reopen, late by at most its worst gap.
   It is in the message of every limit of the two tests, and is written
   uncaptured when the time is 4/5 of its limit or more (4 s of 5 s, 2 s of 2.5
   s), with a `::warning title=reopen slow::` line under GitHub Actions, and in
   every run with `LANMIXER_TEST_SHUTDOWN_RECORDS` set, the switch that also
-  prints a `SHUTDOWN RECORD` line for every shutdown.
+  prints a `SHUTDOWN RECORD` line for every shutdown. The manual
+  `manual_device_loss_with_a_bursty_sender` (`#[ignore]`, run alone on an idle
+  host) runs the session test's sequence with three sender holds (none, 15 ms
+  every 17 ms, 40 ms every 100 ms), five times each, and prints each `REOPEN`
+  line and a `BURSTY` table.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
   crate is a warning on a pull request into `dev` and on a push to `dev`
   (`yanked = "warn"` in `deny.toml`), so a crate yanked upstream does not turn

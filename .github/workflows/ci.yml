@@ -98,9 +98,9 @@ jobs:
 
   # End-to-end pipeline simulation (story 2bacdb): the clock_sim timing
   # through the real ingest and Mixer, with loss and NaN/Inf injection,
-  # 20 seeds over six cells, plus the loop-driven TH-1/TH-2 tone runs and
-  # the a00397 render stall, in release. The debug default subset runs in
-  # `check`.
+  # 20 seeds over six cells, plus the loop-driven TH-1/TH-2 tone runs, the
+  # a00397 render stall and the 709261 frames-lost stall, in release. The
+  # debug default subset runs in `check`.
   pipeline-sim:
     name: pipeline-sim (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -120,8 +120,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # The six release-set tests by exact name; the step fails unless all
-      # six ran and passed (a rename cannot silently match nothing).
+      # The seven release-set tests by exact name; the step fails unless all
+      # seven ran and passed (a rename cannot silently match nothing).
       - name: Pipeline simulation (release set)
         shell: bash
         run: |
@@ -129,8 +129,9 @@ jobs:
             --ignored --nocapture --exact \
             release_set_control release_set_random_loss release_set_burst_loss \
             release_set_injection release_set_tones release_set_render_stall \
+            release_set_render_stall_frames_lost \
             2>&1 | tee pipeline-sim.log
-          grep -q "test result: ok. 6 passed" pipeline-sim.log
+          grep -q "test result: ok. 7 passed" pipeline-sim.log
 
   # End-to-end acceptance (story 9e8f77): real server and clients on
   # localhost, mock captures, WAV sink, in release. The tests that are not
