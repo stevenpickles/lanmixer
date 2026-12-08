@@ -1,11 +1,12 @@
 ---
 title: "Catch-up credit: pin the renewal, the unchanged best point and the limit of 1 in unit tests (7e8817 Gate 2)"
-status: "ready"
-rank: 760
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-07T20:20:36Z"
-updated_at: "2026-12-07T22:06:16Z"
+updated_at: "2026-12-08T12:30:59Z"
 ---
 ## Background
 
