@@ -21,12 +21,12 @@ use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::rng::SplitMix64;
-use super::wav::WavWriter;
+use super::wav::{FinalizeTimes, WavWriter};
 use crate::{AudioError, BlockInfo, CaptureCallback, PlaybackCallback, monotonic_ns};
 
 /// Longest single sleep of the wall-clock driver; bounds `stop` latency.
@@ -76,6 +76,135 @@ pub struct DriverDelays {
     pub output: WorstDelay,
 }
 
+/// The last block a wall-clock playback driver fired before it ended
+/// (story `11a734`), from the clock reads the driver makes for its
+/// [`DriverDelays`] anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastBlock {
+    /// [`monotonic_ns`] at the block's start: its timestamp.
+    pub start_ns: u64,
+    /// How long its render callback ran.
+    pub callback: Duration,
+    /// How long its output write (or tap) took, an injected stall included.
+    pub write: Duration,
+    /// [`monotonic_ns`] at its end (after the write).
+    pub end_ns: u64,
+}
+
+/// What one `stop` of a wall-clock stream spent, step by step (story
+/// `11a734`): the driver thread's join, then the device lock, then, for a
+/// WAV sink, the file's finalize. All times are [`monotonic_ns`] or
+/// durations of it, read on the stopping thread, except `driver_exit` and
+/// `last_block`, which the driver thread stored.
+///
+/// It tells apart why a join took long: the driver was inside a block when
+/// the stop was asked (`last_block` ended after `requested_ns`; its
+/// `callback` and `write` say which part), the driver was between blocks
+/// and did not run (no block ended after the request, and `driver_exit` is
+/// long), or the driver ended on time and the join returned late (`join`
+/// minus `driver_exit`). The finalize is split into `flush`, `sync` and
+/// `close`.
+///
+/// Written once, by the `stop` that joined the driver and finalized; a
+/// later `stop` (the drop) leaves it. On the virtual clock nothing is
+/// recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopDelays {
+    /// [`monotonic_ns`] at the stop request, just before the driver was
+    /// told to stop.
+    pub requested_ns: u64,
+    /// From the request to the return of the driver thread's join (zero
+    /// time spent waiting if the stream never started a driver).
+    pub join: Duration,
+    /// From the request to the driver thread's last statement; zero if the
+    /// driver ended before the request or never ran.
+    pub driver_exit: Duration,
+    /// The last block the driver fired; `None` if it fired none.
+    pub last_block: Option<LastBlock>,
+    /// From the join's return to the start of the finalize: the device
+    /// lock, the phase swap and the drop of the callback.
+    pub lock: Duration,
+    /// The finalize's buffer flush and size patch writes; zero without a
+    /// WAV output.
+    pub flush: Duration,
+    /// The finalize's `File::sync_all`; zero without a WAV output.
+    pub sync: Duration,
+    /// The finalize's close of the file; zero without a WAV output.
+    pub close: Duration,
+    /// The driver's [`DriverDelays`], read after the join.
+    pub driver: DriverDelays,
+}
+
+/// `at_ns` relative to `origin_ns`, signed.
+struct Relative {
+    at_ns: u64,
+    origin_ns: u64,
+}
+
+impl fmt::Display for Relative {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.at_ns >= self.origin_ns {
+            write!(
+                f,
+                "+{:?}",
+                Duration::from_nanos(self.at_ns - self.origin_ns)
+            )
+        } else {
+            write!(
+                f,
+                "-{:?}",
+                Duration::from_nanos(self.origin_ns - self.at_ns)
+            )
+        }
+    }
+}
+
+impl fmt::Display for StopDelays {
+    /// One line naming every part; times of day are relative to the
+    /// request.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rel = |at_ns| Relative {
+            at_ns,
+            origin_ns: self.requested_ns,
+        };
+        write!(
+            f,
+            "driver join {:?} (driver exit {:?}, join after exit {:?}); ",
+            self.join,
+            self.driver_exit,
+            self.join.saturating_sub(self.driver_exit)
+        )?;
+        match self.last_block {
+            Some(b) => write!(
+                f,
+                "last block start {}, callback {:?}, write {:?}, end {}; ",
+                rel(b.start_ns),
+                b.callback,
+                b.write,
+                rel(b.end_ns)
+            )?,
+            None => write!(f, "last block none; ")?,
+        }
+        write!(
+            f,
+            "lock {:?}; flush {:?}; sync {:?}; close {:?}; driver worst",
+            self.lock, self.flush, self.sync, self.close
+        )?;
+        for (name, d) in [
+            ("wake", self.driver.wake),
+            ("callback", self.driver.callback),
+            ("output", self.driver.output),
+        ] {
+            if d.duration.is_zero() {
+                write!(f, " {name} 0s")?;
+            } else {
+                write!(f, " {name} {:?} ending {}", d.duration, rel(d.at_ns))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One [`WorstDelay`] as atomics: written by the driver thread only.
 #[derive(Default)]
 struct WorstCell {
@@ -119,6 +248,13 @@ struct DelayCells {
     output: WorstCell,
     /// Stall, in ns, to add to the next playback block's output write.
     inject_ns: AtomicU64,
+    /// The last playback block's start, callback end and end (story
+    /// `11a734`); `block_end_ns` 0: no block fired. Driver thread only.
+    block_start_ns: AtomicU64,
+    block_called_ns: AtomicU64,
+    block_end_ns: AtomicU64,
+    /// [`monotonic_ns`] at the driver thread's normal return; 0 before.
+    exit_ns: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -476,6 +612,9 @@ pub(super) struct Device {
     stop_requested: AtomicBool,
     /// Written by the wall-clock driver thread only.
     delays: DelayCells,
+    /// The stop record (wall clock only), shared with the WAV sink registry
+    /// so that it outlives the device.
+    stop_record: Arc<OnceLock<StopDelays>>,
 }
 
 impl Device {
@@ -486,6 +625,34 @@ impl Device {
             callback: self.delays.callback.get(),
             output: self.delays.output.get(),
         }
+    }
+
+    /// The record of this device's stop (wall clock only), once stopped.
+    pub(super) fn stop_delays(&self) -> Option<StopDelays> {
+        self.stop_record.get().copied()
+    }
+
+    /// The cell holding the stop record, to keep it past the device.
+    pub(super) fn stop_record(&self) -> Arc<OnceLock<StopDelays>> {
+        Arc::clone(&self.stop_record)
+    }
+
+    /// The last playback block the driver fired. Read after the driver
+    /// thread's join, which orders the driver's relaxed stores before it.
+    fn last_block(&self) -> Option<LastBlock> {
+        let d = &self.delays;
+        let end_ns = d.block_end_ns.load(Ordering::Relaxed);
+        if end_ns == 0 {
+            return None;
+        }
+        let start_ns = d.block_start_ns.load(Ordering::Relaxed);
+        let called_ns = d.block_called_ns.load(Ordering::Relaxed);
+        Some(LastBlock {
+            start_ns,
+            callback: Duration::from_nanos(called_ns.saturating_sub(start_ns)),
+            write: Duration::from_nanos(end_ns.saturating_sub(called_ns)),
+            end_ns,
+        })
     }
 
     /// Clears the delay record, so that it covers only what follows (for
@@ -505,6 +672,19 @@ impl Device {
     pub(super) fn inject_output_stall(&self, stall: Duration) {
         let ns = u64::try_from(stall.as_nanos()).unwrap_or(u64::MAX);
         self.delays.inject_ns.store(ns, Ordering::Release);
+    }
+
+    /// Latches a write error in the WAV writer, if any, so the stop's
+    /// finalize fails (story 2c1a06). Test only.
+    #[cfg(test)]
+    pub(super) fn latch_wav_error(&self) -> bool {
+        match &mut lock(&self.state).kind {
+            Kind::Playback(Output::Wav(w)) => {
+                w.latch_error(std::io::Error::other("injected finalize error"));
+                true
+            }
+            _ => false,
+        }
     }
 
     fn next_due(&self) -> Option<u64> {
@@ -579,6 +759,11 @@ impl Device {
                     d.callback
                         .record(called.saturating_sub(timestamp_ns), called);
                     d.output.record(written.saturating_sub(called), written);
+                    // The last block, for the stop record (story 11a734):
+                    // stores of the three reads above, no new clock read.
+                    d.block_start_ns.store(timestamp_ns, Ordering::Relaxed);
+                    d.block_called_ns.store(called, Ordering::Relaxed);
+                    d.block_end_ns.store(written, Ordering::Relaxed);
                 }
             }
             // Unreachable: the public types pair each callback with its
@@ -630,6 +815,7 @@ impl Stream {
                 }),
                 stop_requested: AtomicBool::new(false),
                 delays: DelayCells::default(),
+                stop_record: Arc::new(OnceLock::new()),
             })
         };
         match clock {
@@ -695,18 +881,28 @@ impl Stream {
 
     pub(super) fn stop(&mut self) -> Result<(), AudioError> {
         self.assert_not_in_own_callback("stop");
+        // The stop record's clock reads (story 11a734) are on this thread
+        // and only on the wall clock; they change no wait and no order.
+        let wall = matches!(self.driver, Driver::Wall(_));
+        let mut requested_ns = 0;
+        let mut joined_ns = 0;
         if let Driver::Wall(thread) = &mut self.driver {
+            requested_ns = monotonic_ns();
             self.device.stop_requested.store(true, Ordering::Release);
             if let Some(handle) = thread.take() {
                 // The driver thread aborts the process on a callback panic,
                 // so a join error cannot carry one; ignore it.
                 let _ = handle.join();
             }
+            joined_ns = monotonic_ns();
         }
         // For the virtual driver, taking the lock waits for an in-flight
         // callback on the stepping thread.
         let mut state = lock(&self.device.state);
         let old_phase = mem::replace(&mut state.phase, Phase::Stopped);
+        // Only the stop that ends the stream records; a second one (the
+        // drop) leaves the record.
+        let first = !matches!(old_phase, Phase::Stopped);
         let wav = match &mut state.kind {
             Kind::Playback(output) => match mem::replace(output, Output::Discard) {
                 Output::Wav(w) => Some(w),
@@ -720,10 +916,31 @@ impl Stream {
         drop(state);
         // Drop the callback outside the lock.
         drop(old_phase);
-        match wav {
-            Some(w) => w.finalize().map_err(AudioError::Io),
-            None => Ok(()),
+        let finalize_ns = if wall { monotonic_ns() } else { 0 };
+        let (result, times) = match wav {
+            Some(w) => {
+                let (result, times) = w.finalize_timed();
+                (result.map_err(AudioError::Io), times)
+            }
+            None => (Ok(()), FinalizeTimes::default()),
+        };
+        if wall && first {
+            let device = &self.device;
+            let exit_ns = device.delays.exit_ns.load(Ordering::Acquire);
+            let record = StopDelays {
+                requested_ns,
+                join: Duration::from_nanos(joined_ns.saturating_sub(requested_ns)),
+                driver_exit: Duration::from_nanos(exit_ns.saturating_sub(requested_ns)),
+                last_block: device.last_block(),
+                lock: Duration::from_nanos(finalize_ns.saturating_sub(joined_ns)),
+                flush: times.flush,
+                sync: times.sync,
+                close: times.close,
+                driver: device.delays(),
+            };
+            let _ = device.stop_record.set(record);
         }
+        result
     }
 
     /// The device, for the delay record and fault injection.
@@ -796,4 +1013,10 @@ fn wall_thread(device: &Arc<Device>) {
         // panic hook has already printed the message.
         std::process::abort();
     }
+    // The last statement on a normal return: the driver's exit time for
+    // the stop record (story 11a734), its one clock read outside a block.
+    device
+        .delays
+        .exit_ns
+        .store(monotonic_ns(), Ordering::Release);
 }

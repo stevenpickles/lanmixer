@@ -63,7 +63,9 @@
 //! render callback returns, on the same thread, never inside it. The
 //! wall-clock driver reads [`crate::monotonic_ns`] around each sleep, render
 //! callback and output write to keep its [`DriverDelays`] (three clock reads
-//! and a few relaxed atomics per block; story `8e80f2`).
+//! and a few relaxed atomics per block; story `8e80f2`), and stores the last
+//! block's three times and, when it ends, one more clock read for the
+//! [`StopDelays`] of its `stop` (story `11a734`).
 //!
 //! Calling `start`, `stop` or [`MockPlayback::set_output_tap`] on a stream
 //! from inside that stream's own callback or output tap panics with a
@@ -81,10 +83,10 @@ mod rng;
 mod wav;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-pub use engine::{DriverDelays, VirtualClock, WorstDelay};
+pub use engine::{DriverDelays, LastBlock, StopDelays, VirtualClock, WorstDelay};
 pub use rng::SplitMix64;
 
 use engine::{Callback, Device, Kind, Output, Sine, Stream, Timing};
@@ -584,6 +586,16 @@ impl AudioPlayback for MockPlayback {
 /// [`inject_wav_sink_stall`] blocks the driver thread once after a file
 /// write, as a blocked write would. Neither changes the audio or the block
 /// timing of a run that does not inject.
+///
+/// `stop` on the wall clock also records how long each of its steps took
+/// ([`StopDelays`], story `11a734`): the driver thread's join, the time
+/// the driver ended and the last block it fired, the device lock, and the
+/// finalize's flush, `sync_all` and close. [`stop_delays`](Self::stop_delays)
+/// reads it, and [`wav_sink_stop_delays`] reads it by path, also after the
+/// sink was dropped (a server drops the stream when it stops it). The
+/// record costs the driver thread three relaxed stores per block, of clock
+/// values it reads anyway, and one clock read when it ends; it changes no
+/// audio, block timing, wait or order of `stop`.
 pub struct WavSink {
     stream: Stream,
     format: StreamFormat,
@@ -591,13 +603,52 @@ pub struct WavSink {
     id: String,
 }
 
-/// The wall-clock WAV sinks by path, for [`wav_sink_delays`] and
-/// [`inject_wav_sink_stall`]. Entries of dropped sinks are pruned when a
-/// sink registers.
-static WAV_SINKS: Mutex<Vec<(PathBuf, Weak<Device>)>> = Mutex::new(Vec::new());
+/// How many stop records of dropped wall-clock WAV sinks
+/// [`wav_sink_stop_delays`] keeps, at distinct paths; the oldest goes
+/// first. A new sink at a path replaces the record kept for that path.
+pub const WAV_SINK_STOP_RECORDS: usize = 64;
 
-fn wav_sinks() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Weak<Device>)>> {
+/// One wall-clock WAV sink in the registry.
+struct SinkEntry {
+    path: PathBuf,
+    device: Weak<Device>,
+    /// The device's stop record, kept after the device is dropped.
+    stop: Arc<OnceLock<StopDelays>>,
+}
+
+/// The wall-clock WAV sinks by path, in the order they were opened, for
+/// [`wav_sink_delays`], [`inject_wav_sink_stall`] and
+/// [`wav_sink_stop_delays`]. When a sink registers, the entries of dropped
+/// sinks at its path are removed, and so are the oldest entries of dropped
+/// sinks beyond [`WAV_SINK_STOP_RECORDS`].
+static WAV_SINKS: Mutex<Vec<SinkEntry>> = Mutex::new(Vec::new());
+
+fn wav_sinks() -> std::sync::MutexGuard<'static, Vec<SinkEntry>> {
     WAV_SINKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Adds a wall-clock sink at `path` to the registry (see [`WAV_SINKS`]).
+fn register_wav_sink(path: &Path, device: &Arc<Device>) {
+    let mut sinks = wav_sinks();
+    sinks.retain(|e| e.path != path || e.device.strong_count() > 0);
+    let dropped = sinks
+        .iter()
+        .filter(|e| e.device.strong_count() == 0)
+        .count();
+    let mut excess = dropped.saturating_sub(WAV_SINK_STOP_RECORDS);
+    sinks.retain(|e| {
+        if excess > 0 && e.device.strong_count() == 0 {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    sinks.push(SinkEntry {
+        path: path.to_path_buf(),
+        device: Arc::downgrade(device),
+        stop: device.stop_record(),
+    });
 }
 
 /// The live wall-clock WAV sink most recently opened at `path`.
@@ -605,8 +656,22 @@ fn wav_sink_at(path: &Path) -> Option<Arc<Device>> {
     wav_sinks()
         .iter()
         .rev()
-        .filter(|(p, _)| p == path)
-        .find_map(|(_, d)| d.upgrade())
+        .filter(|e| e.path == path)
+        .find_map(|e| e.device.upgrade())
+}
+
+/// The [`StopDelays`] of the wall-clock [`WavSink`] most recently opened at
+/// `path` in this process, once its `stop` (or drop) has finished; `None`
+/// if it has not stopped, if no wall-clock sink was opened there, or if
+/// the record was dropped (more than [`WAV_SINK_STOP_RECORDS`] dropped
+/// sinks at other paths were opened since). The record outlives the sink.
+#[must_use]
+pub fn wav_sink_stop_delays(path: &Path) -> Option<StopDelays> {
+    wav_sinks()
+        .iter()
+        .rev()
+        .find(|e| e.path == path)
+        .and_then(|e| e.stop.get().copied())
 }
 
 /// The [`DriverDelays`] of the live wall-clock [`WavSink`] most recently
@@ -671,9 +736,7 @@ impl WavSink {
             SplitMix64::new(0),
         );
         if pacing.clock().is_none() {
-            let mut sinks = wav_sinks();
-            sinks.retain(|(_, d)| d.strong_count() > 0);
-            sinks.push((params.path.clone(), Arc::downgrade(stream.device())));
+            register_wav_sink(&params.path, stream.device());
         }
         Ok(Self {
             stream,
@@ -687,6 +750,13 @@ impl WavSink {
     #[must_use]
     pub fn delays(&self) -> DriverDelays {
         self.stream.device().delays()
+    }
+
+    /// The record of this sink's `stop` ([`StopDelays`]); `None` before the
+    /// stop and on the virtual clock.
+    #[must_use]
+    pub fn stop_delays(&self) -> Option<StopDelays> {
+        self.stream.device().stop_delays()
     }
 }
 
@@ -715,5 +785,60 @@ impl AudioPlayback for WavSink {
     }
     fn stop(&mut self) -> Result<(), AudioError> {
         self.stream.stop()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monotonic_ns;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Story 2c1a06: a finalize error still leaves the stop record, equal
+    /// to the one read by path, requested between clock reads around the
+    /// stop and with its driver join and last block.
+    #[test]
+    fn finalize_error_still_leaves_the_stop_record() {
+        let path = std::env::temp_dir().join(format!(
+            "lanmixer-audio-finalize-error-{}.wav",
+            std::process::id()
+        ));
+        let mut sink = WavSink::open(
+            WavSinkParams {
+                path: path.clone(),
+                sample_rate: 48_000,
+                block_frames: 480,
+            },
+            &Pacing::WallClock,
+        )
+        .unwrap();
+        let blocks = Arc::new(AtomicU64::new(0));
+        let b = Arc::clone(&blocks);
+        sink.start(Box::new(move |out, _| {
+            out.fill(0.25);
+            b.fetch_add(1, Ordering::Relaxed);
+        }))
+        .unwrap();
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while blocks.load(Ordering::Relaxed) < 3 {
+            assert!(std::time::Instant::now() < give_up, "no blocks fired");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(sink.stream.device().latch_wav_error(), "a wav writer");
+        assert_eq!(sink.stop_delays(), None, "not stopped yet");
+        let before = monotonic_ns();
+        let result = sink.stop();
+        let after = monotonic_ns();
+        assert!(
+            matches!(&result, Err(AudioError::Io(e)) if e.to_string() == "injected finalize error"),
+            "{result:?}"
+        );
+        let r = sink.stop_delays().expect("a record despite the error");
+        assert_eq!(wav_sink_stop_delays(&path), Some(r));
+        assert!(r.requested_ns >= before && r.requested_ns <= after, "{r}");
+        assert!(r.join > Duration::ZERO, "{r}");
+        assert!(r.last_block.is_some(), "{r}");
+        drop(sink);
+        let _ = std::fs::remove_file(path);
     }
 }

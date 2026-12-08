@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use lanmixer_audio::mock::{
     BlockSizes, DriverDelays, MockCapture, MockCaptureParams, MockPlayback, MockPlaybackParams,
-    Pacing, VirtualClock, WavSink, WavSinkParams, inject_wav_sink_stall, reset_wav_sink_delays,
-    wav_sink_delays,
+    Pacing, StopDelays, VirtualClock, WAV_SINK_STOP_RECORDS, WavSink, WavSinkParams,
+    inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays, wav_sink_stop_delays,
 };
 use lanmixer_audio::{
     AudioCapture, AudioError, AudioPlayback, BlockInfo, DeviceInfo, StreamFormat, monotonic_ns,
@@ -1300,16 +1300,35 @@ fn wav_sink_driver_records_its_delays_by_kind() {
         }
     };
     until(30);
+    // Block 10 has ended. Read the callback record now: the reset below
+    // clears every kind, and a slow callback after the injection must not
+    // move `at_ns` out of the range.
+    let early = sink.delays();
+    let t_read = monotonic_ns();
+    let start = t0 - 1;
+    eprintln!("{early:?}");
+    assert!(early.callback.duration >= SLOW_CALLBACK, "{early:?}");
+    assert!((start..t_read).contains(&early.callback.at_ns), "{early:?}");
+    // The record keeps only the worst `output`, and a host write of over
+    // 150 ms before the injection would hide the stall. Reset after the time
+    // stamp, so any `output` that survives was written after it, and the
+    // injected block's own `output` is at least `STALL`. One window stays: a
+    // `record` racing the reset "may keep its value", so a write longer than
+    // the stall that ended just before `injected_at` and is stored just
+    // after the reset still fails `at_ns > injected_at`. That needs a host
+    // write over 150 ms and a preemption of the driver thread between its
+    // clock read and its store at once; accepted, as fixing it needs a
+    // driver change.
     let injected_at = monotonic_ns();
+    assert!(reset_wav_sink_delays(&path));
     assert!(inject_wav_sink_stall(&path, STALL));
     until(60);
+    // Stop first: a running driver can record a new worst `wake` between
+    // two readings.
+    sink.stop().unwrap();
     let d = sink.delays();
     assert_eq!(wav_sink_delays(&path), Some(d));
-    sink.stop().unwrap();
-    let start = t0 - 1;
     eprintln!("{d:?}");
-    assert!(d.callback.duration >= SLOW_CALLBACK, "{d:?}");
-    assert!((start..injected_at).contains(&d.callback.at_ns), "{d:?}");
     assert!(d.output.duration >= STALL, "{d:?}");
     assert!(d.output.at_ns > injected_at, "{d:?}");
     assert!(reset_wav_sink_delays(&path));
@@ -1348,4 +1367,244 @@ fn virtual_wav_sink_records_no_delays() {
     assert_eq!(sink.delays(), DriverDelays::default());
     sink.stop().unwrap();
     let _ = std::fs::remove_file(path);
+}
+
+// ---- Stop record (story 11a734) ----------------------------------------------
+
+/// Serializes the tests that read a dropped sink's stop record by path
+/// against the one that opens more sinks than the registry keeps records
+/// of, which would push those records out.
+static STOP_RECORDS: Mutex<()> = Mutex::new(());
+
+fn wall_sink(path: &std::path::Path) -> WavSink {
+    WavSink::open(
+        WavSinkParams {
+            path: path.to_path_buf(),
+            sample_rate: 48_000,
+            block_frames: 480,
+        },
+        &Pacing::WallClock,
+    )
+    .unwrap()
+}
+
+/// Polls `blocks` every millisecond until it reaches `n`.
+fn wait_blocks(blocks: &AtomicU64, n: u64) {
+    wait_until("blocks", || blocks.load(Ordering::Relaxed) >= n);
+}
+
+/// The stop record splits the driver join from the finalize, is read the
+/// same way from the sink and by path, outlives the sink, and is replaced
+/// by a new sink at the same path. The virtual clock records nothing.
+#[test]
+fn wav_sink_stop_record_splits_join_and_finalize() {
+    let _serial = STOP_RECORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let path = temp_path("stop-record");
+    let mut sink = wall_sink(&path);
+    assert_eq!(sink.stop_delays(), None);
+    assert_eq!(wav_sink_stop_delays(&path), None);
+    let blocks = Arc::new(AtomicU64::new(0));
+    let b = Arc::clone(&blocks);
+    sink.start(Box::new(move |out, _| {
+        out.fill(0.25);
+        b.fetch_add(1, Ordering::Relaxed);
+    }))
+    .unwrap();
+    wait_blocks(&blocks, 5);
+    assert_eq!(sink.stop_delays(), None, "none before the stop");
+    let before = monotonic_ns();
+    sink.stop().unwrap();
+    let after = monotonic_ns();
+    let r = sink.stop_delays().expect("a record after the stop");
+    eprintln!("stop in {:?}: {r}", Duration::from_nanos(after - before));
+    assert_eq!(wav_sink_stop_delays(&path), Some(r));
+    assert!((before..=after).contains(&r.requested_ns), "{r:?}");
+    assert!(r.join > Duration::ZERO, "{r}");
+    assert!(r.driver_exit <= r.join, "{r}");
+    let parts = r.join + r.lock + r.flush + r.sync + r.close;
+    assert!(
+        parts <= Duration::from_nanos(after - before),
+        "{parts:?} of {:?}: {r}",
+        Duration::from_nanos(after - before)
+    );
+    let last = r.last_block.expect("the driver fired blocks");
+    assert!(last.start_ns <= last.end_ns, "{r}");
+    assert!(
+        last.end_ns <= r.requested_ns + r.join.as_nanos() as u64,
+        "{r}"
+    );
+    assert_eq!(
+        r.driver,
+        sink.delays(),
+        "the driver's record, read after the join"
+    );
+    // A second stop (the drop) leaves the record, and it outlives the sink.
+    sink.stop().unwrap();
+    assert_eq!(sink.stop_delays(), Some(r));
+    drop(sink);
+    assert_eq!(wav_sink_stop_delays(&path), Some(r), "kept after the drop");
+
+    // A new sink at the same path replaces it.
+    let mut second = wall_sink(&path);
+    assert_eq!(wav_sink_stop_delays(&path), None, "replaced at the open");
+    second.stop().unwrap();
+    let r2 = second.stop_delays().expect("a record");
+    assert_ne!(r2, r);
+    assert_eq!(r2.last_block, None, "never started: no block");
+    assert_eq!(wav_sink_stop_delays(&path), Some(r2));
+    drop(second);
+    let _ = std::fs::remove_file(&path);
+
+    // The virtual clock records nothing.
+    let vpath = temp_path("stop-record-virtual");
+    let clock = VirtualClock::new();
+    let mut sink = WavSink::open(
+        WavSinkParams {
+            path: vpath.clone(),
+            sample_rate: 48_000,
+            block_frames: 480,
+        },
+        &Pacing::Virtual(clock.clone()),
+    )
+    .unwrap();
+    sink.start(Box::new(|out, _| out.fill(0.0))).unwrap();
+    clock.run_for(SECOND / 10);
+    sink.stop().unwrap();
+    assert_eq!(sink.stop_delays(), None);
+    drop(sink);
+    assert_eq!(wav_sink_stop_delays(&vpath), None);
+    let _ = std::fs::remove_file(vpath);
+}
+
+/// A render callback that is still running when the stop is asked shows in
+/// the record as a last block that ended after the request, with its
+/// callback covering the wait; the join waited for it, not the finalize.
+/// Lower bounds only.
+#[test]
+fn wav_sink_stop_record_names_a_long_callback() {
+    const HOLD: Duration = Duration::from_millis(300);
+    let path = temp_path("stop-long-callback");
+    let mut sink = wall_sink(&path);
+    let blocks = Arc::new(AtomicU64::new(0));
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let (b, e, rel) = (
+        Arc::clone(&blocks),
+        Arc::clone(&entered),
+        Arc::clone(&release),
+    );
+    sink.start(Box::new(move |out, _| {
+        out.fill(0.25);
+        if b.fetch_add(1, Ordering::Relaxed) == 5 {
+            e.store(true, Ordering::Release);
+            while !rel.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }))
+    .unwrap();
+    wait_until("the held callback", || entered.load(Ordering::Acquire));
+    let stop_called = monotonic_ns();
+    let released_at = Arc::new(AtomicU64::new(0));
+    let (rel, at) = (Arc::clone(&release), Arc::clone(&released_at));
+    let helper = std::thread::spawn(move || {
+        let due = stop_called + HOLD.as_nanos() as u64;
+        while monotonic_ns() < due {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        at.store(monotonic_ns(), Ordering::Release);
+        rel.store(true, Ordering::Release);
+    });
+    sink.stop().unwrap();
+    helper.join().unwrap();
+    let released = released_at.load(Ordering::Acquire);
+    let r = sink.stop_delays().expect("a record");
+    eprintln!("{r}");
+    let ns = |d: Duration| d.as_nanos() as u64;
+    if released >= r.requested_ns {
+        let last = r.last_block.expect("the held block");
+        assert!(last.end_ns > r.requested_ns, "{r}");
+        assert!(last.end_ns >= released, "{r}");
+        assert!(
+            last.callback >= Duration::from_nanos(released - last.start_ns),
+            "{r}"
+        );
+        assert!(r.requested_ns + ns(r.driver_exit) >= released, "{r}");
+        assert!(r.requested_ns + ns(r.join) >= released, "{r}");
+    } else {
+        eprintln!("the stop came after the release (host stall): block asserts skipped");
+    }
+    drop(sink);
+    let _ = std::fs::remove_file(path);
+}
+
+/// A file write that blocks (an injected stall on the block the stop
+/// lands in) shows in the record as the last block's write.
+#[test]
+fn wav_sink_stop_record_names_a_long_write() {
+    const STALL: Duration = Duration::from_millis(300);
+    let path = temp_path("stop-long-write");
+    let mut sink = wall_sink(&path);
+    let blocks = Arc::new(AtomicU64::new(0));
+    // The timestamp of the stalled block.
+    let stalled_start = Arc::new(AtomicU64::new(0));
+    let (b, st, p) = (
+        Arc::clone(&blocks),
+        Arc::clone(&stalled_start),
+        path.clone(),
+    );
+    sink.start(Box::new(move |out, info| {
+        out.fill(0.25);
+        if b.load(Ordering::Relaxed) == 5 {
+            // Injected from this block's own callback, so this block's
+            // write is the one that stalls.
+            assert!(inject_wav_sink_stall(&p, STALL));
+            st.store(info.timestamp_ns, Ordering::Release);
+        }
+        b.fetch_add(1, Ordering::Release);
+    }))
+    .unwrap();
+    wait_blocks(&blocks, 6);
+    sink.stop().unwrap();
+    let r = sink.stop_delays().expect("a record");
+    eprintln!("{r}");
+    assert!(r.driver.output.duration >= STALL, "{r}");
+    let last = r.last_block.expect("blocks fired");
+    if last.end_ns > r.requested_ns {
+        assert!(
+            r.requested_ns + r.driver_exit.as_nanos() as u64 >= last.end_ns,
+            "{r}"
+        );
+        // The stop landed in the stalled block unless the test thread was
+        // held up past the stall and a later block was running.
+        if last.start_ns == stalled_start.load(Ordering::Acquire) {
+            assert!(last.write >= STALL, "{r}");
+        }
+    }
+    drop(sink);
+    let _ = std::fs::remove_file(path);
+}
+
+/// The registry keeps at most `WAV_SINK_STOP_RECORDS` records of dropped
+/// sinks: the oldest goes first.
+#[test]
+fn wav_sink_stop_records_are_bounded() {
+    let _serial = STOP_RECORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let paths: Vec<PathBuf> = (0..WAV_SINK_STOP_RECORDS + 2)
+        .map(|i| temp_path(&format!("stop-retained-{i}")))
+        .collect();
+    let mut records: Vec<StopDelays> = Vec::new();
+    for path in &paths {
+        let mut sink = wall_sink(path);
+        sink.stop().unwrap();
+        records.push(sink.stop_delays().expect("a record"));
+    }
+    assert_eq!(wav_sink_stop_delays(&paths[0]), None, "the oldest is gone");
+    let n = paths.len();
+    for i in [n - 2, n - 1] {
+        assert_eq!(wav_sink_stop_delays(&paths[i]), Some(records[i]), "{i}");
+    }
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
 }

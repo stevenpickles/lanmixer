@@ -61,6 +61,8 @@ pub struct ControlResult {
     pub d_delta_ppm: f64,
     /// Block times and burst words equal those of `clock_sim`.
     pub timing_equal: bool,
+    /// Largest per-frame step of the applied level.
+    pub level_step: u32,
 }
 
 pub fn check_control(d: Drift, pt: &PipeTrace) -> ControlResult {
@@ -82,10 +84,12 @@ pub fn check_control(d: Drift, pt: &PipeTrace) -> ControlResult {
         .push(Check::yes("harness: timing = clock_sim", timing_equal));
     run.checks
         .push(Check::eq("render_faults", pt.render_faults as f64, 0.0));
+    run.checks.push(level_step(pt));
     ControlResult {
         run,
         d_delta_ppm,
         timing_equal,
+        level_step: pt.level_step_max,
     }
 }
 
@@ -104,6 +108,15 @@ pub struct ImpairMetrics {
     pub straddled_peak: f64,
     pub gap_peak: f64,
     pub zero_peak: f64,
+    /// `Th14::zero_ratio`.
+    pub zero_ratio: f64,
+    /// The level-probe alignment error and its limit, ppm of DC
+    /// (`alignment_ppm`), and the frames it covers.
+    pub align_ppm: f64,
+    pub align_limit_ppm: f64,
+    pub align_frames: u64,
+    /// Largest per-frame step of the applied level.
+    pub level_step: u32,
     pub underruns: u64,
     /// Underruns in the first 10 s (the §5.11 warm-up, before any
     /// impairment starts).
@@ -150,6 +163,46 @@ pub fn th14_bound(fade_len: u32, fs_in: u32) -> f64 {
     f64::from(DC) * (1.0 / f64::from(fade_len) + 1e-6 + 2.0 * harness::kernel_dc_dev(fs_in))
 }
 
+/// TH-14 on the applied concealment level (SPEC 5.11): it never moves by
+/// more than 1 of `F` per frame, over the whole run and across block
+/// boundaries. It does not depend on the signal, so every run asserts it,
+/// next to `render_faults == 0`.
+fn level_step(pt: &PipeTrace) -> Check {
+    Check::le("TH-14 level step", f64::from(pt.level_step_max), 1.0).no_margin()
+}
+
+/// The level-scaled bound where a window touches zeroed history (an ASRC
+/// reset, `zero_from`): `|v| <= DC·(level/F)·(1 + OVERSHOOT)` per frame,
+/// with a DC-scaled `1e-6` for rounding.
+/// Asserted in ppm of DC so the limit (`1.0`, i.e. `DC·1e-6`) prints at
+/// the report's four decimals.
+fn zero_excess(pt: &PipeTrace) -> Check {
+    Check::le(
+        "TH-14 zeroed-window excess over level x 1.15 (ppm of DC)",
+        pt.th14.zero_excess / f64::from(DC) * 1e6,
+        1.0,
+    )
+    .no_margin()
+}
+
+/// The level probe and the output are the same frame: clean frames at a
+/// partial level satisfy `|out − DC·level/F| <= DC·(2·dev + 1e-6)` (the
+/// derived bound of `th14_bound` without its `1/F` term). A one-frame
+/// shift gives about `DC/F`.
+fn level_alignment(pt: &PipeTrace, fs_in: u32) -> Check {
+    let (measured, limit) = alignment_ppm(pt, fs_in);
+    Check::le("TH-14 level-probe alignment (ppm of DC)", measured, limit).no_margin()
+}
+
+/// The alignment error and its limit, in ppm of DC: the one source of the
+/// asserted pair and the reported pair.
+fn alignment_ppm(pt: &PipeTrace, fs_in: u32) -> (f64, f64) {
+    (
+        pt.th14.align_err / f64::from(DC) * 1e6,
+        (2.0 * harness::kernel_dc_dev(fs_in) + 1e-6) * 1e6,
+    )
+}
+
 /// Largest step-response overshoot allowed where a window straddles
 /// zeroed history (as `render_continuity::th14_dc`, below 15 %).
 pub const OVERSHOOT: f64 = 0.15;
@@ -170,6 +223,7 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
     c.push(Check::yes("TH-13 finite", pt.out_finite));
     c.push(Check::le("TH-13 |out|/ceiling", peak, 1.0).no_margin());
     c.push(Check::eq("render_faults", pt.render_faults as f64, 0.0));
+    c.push(level_step(pt));
     let mut m = ImpairMetrics {
         th9_ratio: s.th9_ratio,
         peak_over_ceiling: peak,
@@ -177,6 +231,9 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
         straddled_peak: pt.th14.straddled_peak,
         gap_peak: pt.th14.gap_peak,
         zero_peak: pt.th14.zero_peak,
+        zero_ratio: pt.th14.zero_ratio,
+        align_frames: pt.th14.align_frames,
+        level_step: pt.level_step_max,
         underruns: pt.underrun,
         underruns_warm_up: tr
             .blocks
@@ -200,6 +257,7 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
             m.th14_step = pt.th14.max_step;
             m.th14_bound = th14_bound(pt.th14.fade_len, cfg.fs_in);
             m.th14_ramp = f64::from(DC) / f64::from(pt.th14.fade_len);
+            (m.align_ppm, m.align_limit_ppm) = alignment_ppm(pt, cfg.fs_in);
             // Fades run at exactly 1/F per frame, so the step meets the
             // limit by design: no margin is listed.
             c.push(Check::le("TH-14 DC step", m.th14_step, m.th14_bound).no_margin());
@@ -207,12 +265,25 @@ pub fn check_impair(kind: Impair, d: Drift, pt: &PipeTrace) -> ImpairResult {
             // them directly: every frame whose window reads lost
             // (zero-filled) input is silent (the gap envelope is at 0), and
             // a window over other zeroed input (below an ASRC reset, past
-            // `zero_from`) overshoots the DC level by under 15 %.
-            c.push(Check::le("TH-14 level in gap windows", m.gap_peak, 1e-6).no_margin());
-            c.push(Check::le(
+            // `zero_from`) overshoots its own applied level by under 15 %.
+            c.push(
+                Check::le(
+                    "TH-14 level in gap windows (1e-6 of full scale)",
+                    m.gap_peak * 1e6,
+                    1.0,
+                )
+                .no_margin(),
+            );
+            c.push(zero_excess(pt));
+            c.push(level_alignment(pt, cfg.fs_in));
+            c.push(Check::ge(
+                "alignment frames",
+                pt.th14.align_frames as f64,
+                1.0,
+            ));
+            c.push(reported(
                 "TH-14 zeroed-window peak / DC",
                 m.zero_peak / f64::from(DC),
-                1.0 + OVERSHOOT,
             ));
             c.push(Check::ge("injected losses", m.losses as f64, 1.0));
             // Every Concealing entry is attributable to an injected loss:
@@ -352,12 +423,19 @@ pub fn check_render_stall(case: &crate::render_stall::Case, pt: &PipeTrace) -> R
     c.push(Check::yes("TH-13 finite", pt.out_finite));
     c.push(Check::le("TH-13 |out|/ceiling", peak, 1.0).no_margin());
     c.push(Check::le("TH-14 DC step", pt.th14.max_step, bound).no_margin());
-    c.push(Check::le(
+    c.push(zero_excess(pt));
+    c.push(level_alignment(pt, pt.tr.cfg.fs_in));
+    c.push(Check::ge(
+        "alignment frames",
+        pt.th14.align_frames as f64,
+        1.0,
+    ));
+    c.push(reported(
         "TH-14 zeroed-window peak / DC",
         pt.th14.zero_peak / f64::from(DC),
-        1.0 + OVERSHOOT,
     ));
     c.push(Check::eq("render_faults", pt.render_faults as f64, 0.0));
+    c.push(level_step(pt));
     run.info.push(("TH-13 |out|/ceiling", format!("{peak:.4}")));
     run.info.push((
         "TH-14 step / bound",
@@ -367,6 +445,19 @@ pub fn check_render_stall(case: &crate::render_stall::Case, pt: &PipeTrace) -> R
         "TH-14 zeroed peak / DC",
         format!("{:.4}", pt.th14.zero_peak / f64::from(DC)),
     ));
+    run.info.push((
+        "TH-14 zeroed |v|/(DC level/F), level >= 10",
+        format!("{:.4}", pt.th14.zero_ratio),
+    ));
+    let (align, align_limit) = alignment_ppm(pt, pt.tr.cfg.fs_in);
+    run.info.push((
+        "TH-14 alignment / limit (ppm of DC)",
+        format!("{align:.4} / {align_limit:.4}"),
+    ));
+    run.info
+        .push(("alignment frames", pt.th14.align_frames.to_string()));
+    run.info
+        .push(("TH-14 max level step", pt.level_step_max.to_string()));
     run.info
         .push(("timeline_reset", pt.counters.timeline_reset.to_string()));
     run.info
@@ -391,6 +482,8 @@ pub struct ToneResult {
     pub rho_equal: bool,
     /// Peak-to-peak `δ` over the analysis window, ppm.
     pub delta_pp_ppm: f64,
+    /// Largest per-frame step of the applied level.
+    pub level_step: u32,
 }
 
 pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
@@ -458,6 +551,7 @@ pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
         ),
         Check::eq("rebuffers", rebuffers as f64, 0.0),
         Check::eq("render_faults", pt.render_faults as f64, 0.0),
+        level_step(pt),
         Check::yes("harness: timing and rho = clock_sim", rho_equal),
     ];
     let (s, _) = scenarios::stats(tr, &scenarios::classify(tr, None), None);
@@ -471,6 +565,7 @@ pub fn check_tones(d: Drift, pt: &PipeTrace) -> ToneResult {
         gr_window,
         rho_equal,
         delta_pp_ppm,
+        level_step: pt.level_step_max,
     }
 }
 
@@ -590,7 +685,7 @@ pub fn check_no_gap(pt: &PipeTrace) -> RunResult {
         Check::le("gaps before 35 s", early_gaps.len() as f64, 1.0).no_margin(),
         Check::le("gap before 35 s (ms)", longest_early, 100.0).prov(),
         Check::eq("render_faults", pt.render_faults as f64, 0.0),
-        Check::le("TH-14 level step", f64::from(pt.level_step_max), 1.0).no_margin(),
+        level_step(pt),
         Check::eq("reacquires", pt.reacquires as f64, 0.0),
         Check::yes("finite output", pt.out_finite),
     ];

@@ -29,6 +29,9 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::time::Duration;
+
+use crate::monotonic_ns;
 
 /// Header length in bytes; sample data starts here.
 pub(crate) const HEADER_LEN: u64 = 58;
@@ -108,15 +111,32 @@ impl WavWriter {
         self.data_bytes += bytes;
     }
 
+    /// Latches a write error, as a failed block write would: the finalize
+    /// then returns it (story 2c1a06).
+    #[cfg(test)]
+    pub(crate) fn latch_error(&mut self, e: io::Error) {
+        self.error = Some(e);
+    }
+
     /// Flushes, writes the final RIFF, `fact` and `data` sizes, and syncs.
+    /// [`finalize_timed`](Self::finalize_timed) without the times.
+    #[cfg(test)]
+    pub(crate) fn finalize(self) -> io::Result<()> {
+        self.finalize_timed().0
+    }
+
+    /// Flushes, writes the final RIFF, `fact` and `data` sizes, syncs and
+    /// closes the file, and returns how long each step took (story
+    /// `11a734`).
     ///
     /// The sizes are always patched, best effort, even after a write error,
     /// so the file stays as readable as possible: they cover the complete
     /// frames that are both counted and actually on disk. The error
     /// returned is, in order of priority: the first latched write error, a
-    /// flush error, an error while patching, or the 4 GiB truncation (the
-    /// file is then valid but incomplete).
-    pub(crate) fn finalize(self) -> io::Result<()> {
+    /// flush error, an error while patching or syncing, or the 4 GiB
+    /// truncation (the file is then valid but incomplete). The times are
+    /// returned with an error too.
+    pub(crate) fn finalize_timed(self) -> (io::Result<()>, FinalizeTimes) {
         let Self {
             out,
             channels,
@@ -124,6 +144,7 @@ impl WavWriter {
             error,
             truncated,
         } = self;
+        let start = monotonic_ns();
         // On a flush failure, keep the file and discard the unwritten buffer
         // (a later drop must not write it at the wrong position).
         let (mut file, flushed) = match out.into_inner() {
@@ -134,22 +155,43 @@ impl WavWriter {
             }
         };
         let patched = patch_sizes(&mut file, channels, data_bytes);
-        if let Some(e) = error {
-            return Err(e);
-        }
-        flushed?;
-        patched?;
-        if truncated {
-            return Err(io::Error::other(
+        let patched_ns = monotonic_ns();
+        // Synced only if the patch succeeded, as before the split.
+        let patched = patched.and_then(|()| file.sync_all());
+        let synced_ns = monotonic_ns();
+        drop(file);
+        let closed_ns = monotonic_ns();
+        let times = FinalizeTimes {
+            flush: Duration::from_nanos(patched_ns.saturating_sub(start)),
+            sync: Duration::from_nanos(synced_ns.saturating_sub(patched_ns)),
+            close: Duration::from_nanos(closed_ns.saturating_sub(synced_ns)),
+        };
+        let result = match (error, flushed, patched) {
+            (Some(e), _, _) | (None, Err(e), _) | (None, Ok(()), Err(e)) => Err(e),
+            (None, Ok(()), Ok(())) if truncated => Err(io::Error::other(
                 "WAV data reached the 4 GiB limit; later blocks were dropped",
-            ));
-        }
-        Ok(())
+            )),
+            (None, Ok(()), Ok(())) => Ok(()),
+        };
+        (result, times)
     }
 }
 
+/// How long each step of [`WavWriter::finalize_timed`] took.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FinalizeTimes {
+    /// The buffer flush and the size patch writes (and the trim of a
+    /// partial block).
+    pub(crate) flush: Duration,
+    /// `File::sync_all`.
+    pub(crate) sync: Duration,
+    /// The close of the file.
+    pub(crate) close: Duration,
+}
+
 /// Writes the RIFF, `fact` and `data` sizes for the complete frames that
-/// are both counted (`data_bytes`) and present in the file, then syncs.
+/// are both counted (`data_bytes`) and present in the file. The caller
+/// syncs.
 fn patch_sizes(file: &mut File, channels: u16, data_bytes: u64) -> io::Result<()> {
     let frame_bytes = u64::from(channels) * 4;
     let on_disk = file.metadata()?.len().saturating_sub(HEADER_LEN);
@@ -170,7 +212,7 @@ fn patch_sizes(file: &mut File, channels: u16, data_bytes: u64) -> io::Result<()
         // <= u32::MAX.
         file.write_all(&(value as u32).to_le_bytes())?;
     }
-    file.sync_all()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -178,6 +220,7 @@ mod tests {
     use super::{HEADER_LEN, WavWriter};
     use std::fs::File;
     use std::io::{self, BufWriter, Write};
+    use std::time::Duration;
 
     fn u32_at(b: &[u8], i: usize) -> u32 {
         u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
@@ -225,6 +268,38 @@ mod tests {
         let data = 100 * 2 * 4;
         assert_eq!(b.len() as u64, HEADER_LEN + data, "tail truncated");
         assert_eq!(u64::from(u32_at(&b, 54)), data);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Story 11a734: the timed finalize reports its three steps and writes
+    /// the bytes the format requires: the header as `create` wrote it with
+    /// the three sizes patched, then the samples.
+    #[test]
+    fn timed_finalize_reports_its_steps_and_writes_the_same_file() {
+        let dir = std::env::temp_dir().join("lanmixer-audio-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("timed-{}.wav", std::process::id()));
+        let mut w = WavWriter::create(&path, 48_000, 2).unwrap();
+        // `create` flushed the header with zero sizes.
+        let mut expected = std::fs::read(&path).unwrap();
+        assert_eq!(expected.len() as u64, HEADER_LEN);
+        let samples: Vec<f32> = (0..2 * 300).map(|i| i as f32 / 1000.0).collect();
+        w.write_block(&samples[..2 * 100]);
+        w.write_block(&samples[2 * 100..]);
+        let (result, times) = w.finalize_timed();
+        result.unwrap();
+        let data = 300 * 2 * 4;
+        expected[4..8].copy_from_slice(&((HEADER_LEN - 8) as u32 + data).to_le_bytes());
+        expected[46..50].copy_from_slice(&300u32.to_le_bytes());
+        expected[54..58].copy_from_slice(&data.to_le_bytes());
+        for s in &samples {
+            expected.extend_from_slice(&s.to_le_bytes());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+        // Each step is a system call or more.
+        assert!(times.flush > Duration::ZERO, "{times:?}");
+        assert!(times.sync > Duration::ZERO, "{times:?}");
+        assert!(times.close > Duration::ZERO, "{times:?}");
         let _ = std::fs::remove_file(path);
     }
 

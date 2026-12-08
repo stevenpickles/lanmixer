@@ -160,14 +160,65 @@ pushes to `dev` and `main`:
   and passed). In the recover test one 2 s stall of the WAV driver must not
   cost the gate: the stalled attempt opens it within 60 s of the stall
   (story a00397). In the retry test the first attempt is stalled every 10 s
-  on purpose and must be retried (story 8e80f2). Run them on an otherwise
-  idle machine. A `RETRY` line or a `skeleton retry` warning outside the
+  on purpose and must be retried (story 8e80f2): one `RETRY` line is
+  expected there. A second `RETRY` line in the retry test means that a host
+  stall cost its unstalled attempt, which then gets one more unstalled
+  attempt (story ad72f1); a miss of that third attempt fails. An attempt
+  whose setpoint ramp can no longer end before the gate deadline ends as a
+  miss at once (a `gate: slot N target ... the attempt ends as a miss`
+  line), except the retry test's stalled attempt, which always runs on to
+  its last stall, and except within 5 s after the end of an injected stall,
+  while the WAV driver may still be blocked; each miss records how often
+  each gate reason broke a run of clean pairs and each target change. Run
+  them on an otherwise idle machine. A `RETRY` line or a `skeleton retry` warning outside the
   retry test means that a host stall cost the first attempt of a
   two-client test; it names the stall (the 2 ms monitor, or the WAV driver
   thread's sleep or file write) and when it happened. The recover test
   retries only on the 2 ms monitor, since its injected stall fills the
-  driver record.
-* `deny`: `cargo deny check` against `deny.toml` (ubuntu only).
+  driver record. In `server_runtime`, an `OVERRUN inject_1500` line is
+  expected in every run (the test stalls the WAV driver on purpose); an
+  `OVERRUN tone` or `OVERRUN tone_retry` line means that a host stall
+  overran the slot ring and cost an attempt of the tone test (story
+  afbe54). Each tone attempt (`tone`, `tone_retry`, `inject_300`,
+  `inject_1500`) prints a `STALLS` line: the monitor's overshoots, the
+  sender's pauses, the WAV driver's worst wake and write, the stall events,
+  gaps and breaks, then the longest gap, where it starts after the first loud
+  window and the gap limit, the range of `target_ms` and the largest
+  `burst_ms` over the attempt's telemetry, and the final `underrun`,
+  `rebuffers` and `restarts` (which include the underrun at the tone's end).
+  For a gap it then gives the render samples that bracket it on the telemetry
+  clock: the last at least the mapping error before the gap and the first at
+  least that after it (`none` if there is none), each with its time from the
+  gap's start or end, its stream state, `target_ms`, `burst_ms`, `fill_ms` and
+  the three counters. A sample marked `after the tone` is the one read after
+  the tone ended: its state and fill are those of the ended stream and its
+  counters include the tone's end. The whole-log target range is not the
+  target the stream primed to at the gap; the after-sample's `fill_ms` bounds
+  that, and the counter change shows which path the gap took. The gap's time
+  comes from the WAV: window i is the driver's block i, mapped back from the
+  last block's start in the sink's stop record. The printed mapping error (the
+  driver's worst wake plus its longest callback and write, plus one 10 ms
+  level window) approximately bounds it: several overrunning blocks in a row,
+  or the driver's unrecorded lock wait, can exceed it (story 5286d5). The two
+  device-loss tests of `server_runtime` each build one `REOPEN` line (story
+  3148b6): the time to Streaming again (session test) or to the reopen, then,
+  from the `report_device_lost()` call, the first read of the closed device,
+  the lost WAV sink's stop record (as the `SHUTDOWN RECORD` line prints it)
+  with its request time on the server's clock and when it was seen, the reopen
+  with the service passes then and its time after the end of the stop (request
+  plus steps), the poller's worst gap between reads (how late its times can
+  be), and (session test) each telemetry sample with the slot's render state.
+  It is in the message of every limit of the two tests, and is written
+  uncaptured when the time is 4/5 of its limit or more (4 s of 5 s, 2 s of 2.5
+  s), with a `::warning title=reopen slow::` line under GitHub Actions, and in
+  every run with `LANMIXER_TEST_SHUTDOWN_RECORDS` set, the switch that also
+  prints a `SHUTDOWN RECORD` line for every shutdown.
+* `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
+  crate is a warning on a pull request into `dev` and on a push to `dev`
+  (`yanked = "warn"` in `deny.toml`), so a crate yanked upstream does not turn
+  every open PR red. It is an error (`-D yanked`) on a pull request into
+  `main`, a push to `main`, and every run called from `release.yml` (a tag
+  push or a dry run). Vulnerability advisories are an error everywhere.
 * `ci-ok`: succeeds only if `check`, `clock-sim`, `pipeline-sim`, `skeleton`
   and `deny` all succeeded.
   **`ci-ok` is the single required check** for merging.
@@ -257,6 +308,9 @@ uses no secrets other than `GITHUB_TOKEN`.
 1. Cut `release/vX.Y.Z` from `dev`.
 2. Bump the crate versions to `X.Y.Z` (the `lanmixer` package version must
    equal the tag) and commit the updated `Cargo.lock` with the bump.
+   Run `cargo deny check -D yanked` on the release branch before the release
+   PR, and fix a yanked crate there with `cargo update -p <crate>`: the
+   release PR and the tag run fail on a yanked crate.
 3. Run `skald release X.Y.Z`. It writes the `## X.Y.Z` section of
    `CHANGELOG.md`, which becomes the GitHub Release body.
 4. Open a PR from `release/vX.Y.Z` to `main` (Gate 3, PLAN.md section 3);

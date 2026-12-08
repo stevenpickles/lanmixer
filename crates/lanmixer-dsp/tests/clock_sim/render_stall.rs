@@ -12,14 +12,20 @@
 //! (§5.11): TH-15 from the first Streaming block after the catch-up.
 //!
 //! The *irregular* cases (story 9d75c4) are catch-ups that are slow or
-//! pause once (`StallPattern::CatchUpPause`), at 48 kHz +100 ppm, 480/480:
-//! seed 1 of the 2 s stall at 1000 µs with a 6 ms pause in the default run
-//! (`render_stall_2s_irregular_catch_up`), seeds 1 to 20 of every case in
-//! `full_render_stall_irregular`. Their checks measure "the catch-up ends"
-//! from the true end the sim records (the first block not held back by the
-//! backlog), not from the first interval of half a period.
+//! pause (`StallPattern::CatchUpPause`), at 48 kHz +100 ppm, 480/480, and
+//! (story 87c19f) two catch-ups with a pause of `pause_len` or more: render
+//! 128 at 300 µs with pauses of 5 and 50 ms, render 480 at 8000 µs with a
+//! 70 ms pause; and (story 7e8817) two with a second such pause before the
+//! first is won back: render 128 at 300 µs with 50 ms pauses after 200 and
+//! 210 overdue blocks, render 480 at 8000 µs with 70 ms pauses after 100
+//! and 120. Seed 1 of the 2 s stall at 1000 µs with a 6 ms pause runs in
+//! the default run (`render_stall_2s_irregular_catch_up`), seeds 1 to 20 of
+//! all twelve cases in `full_render_stall_irregular`. Their checks measure
+//! "the catch-up ends" from the true end the sim records (the first block
+//! not held back by the backlog), not from the first interval of half a
+//! period.
 
-use lanmixer_dsp::clock::{ACQ_CLAMP, TRK_CLAMP};
+use lanmixer_dsp::clock::{ACQ_CLAMP, RENDER_GAP_NS, TRK_CLAMP};
 use lanmixer_dsp::plc::StreamState;
 use lanmixer_dsp::ringbuf::SLOT_RING_FRAMES;
 
@@ -72,11 +78,18 @@ impl Case {
                 spacing_ns,
                 pause_ns,
                 after_blocks,
-            } => format!(
-                "catch-up {}us, {}ms pause after {after_blocks}",
-                spacing_ns / 1000,
-                pause_ns / 1_000_000
-            ),
+                second,
+            } => {
+                let mut p = format!(
+                    "catch-up {}us, {}ms pause after {after_blocks}",
+                    spacing_ns / 1000,
+                    pause_ns / 1_000_000
+                );
+                if let Some((a, ns)) = second {
+                    p.push_str(&format!(", {}ms pause after {a}", ns / 1_000_000));
+                }
+                p
+            }
             StallPattern::FramesLost => "frames lost".into(),
         };
         format!(
@@ -119,6 +132,7 @@ fn irregular(len_s: f64, spacing_us: u64, pause_ms: Option<u64>) -> Case {
             pause_ns: p * 1_000_000,
             // 480 frames at 48 kHz: 10 ms blocks.
             after_blocks: (len_s * 100.0 / 2.0).round() as u64,
+            second: None,
         },
     };
     Case {
@@ -126,6 +140,26 @@ fn irregular(len_s: f64, spacing_us: u64, pause_ms: Option<u64>) -> Case {
         render: 480,
         len_s,
         pattern,
+        irregular: true,
+    }
+}
+
+/// An irregular case with pauses (87c19f), 48 kHz +100 ppm, capture 480,
+/// render `render`, a 2 s stall: overdue blocks `spacing_us` apart, a
+/// pause of `ms` ms after `after` overdue blocks for each `(after, ms)` of
+/// `pauses` (one or two).
+fn paused(render: u32, spacing_us: u64, pauses: &[(u64, u64)]) -> Case {
+    let (after_blocks, ms) = pauses[0];
+    Case {
+        drift: Drift::Plus100,
+        render,
+        len_s: 2.0,
+        pattern: StallPattern::CatchUpPause {
+            spacing_ns: spacing_us * 1000,
+            pause_ns: ms * 1_000_000,
+            after_blocks,
+            second: pauses.get(1).map(|&(a, ms)| (a, ms * 1_000_000)),
+        },
         irregular: true,
     }
 }
@@ -140,7 +174,13 @@ pub fn irregular_reference() -> Case {
 /// and 2000 µs with a 6 ms pause, 3 s at 1000 µs with a 6 ms pause, 2 s
 /// uniform at 5000 µs), the controls (2 s uniform at 4900 µs; 2 s at
 /// 300 µs with a 6 ms pause), a 30 ms pause at 1000 µs and a slow uniform
-/// catch-up at 8000 µs.
+/// catch-up at 8000 µs; and two cases with a pause of `pause_len` or more
+/// (87c19f): render 128 at 300 µs with a 5 ms pause after 200 overdue
+/// blocks and a 50 ms pause after 400 (Gate 2 probe P3 of PR #118), and
+/// render 480 at 8000 µs with one 70 ms pause after 100; and two cases with
+/// a second such pause before the first is won back (7e8817): render 128
+/// at 300 µs with 50 ms pauses after 200 and 210 overdue blocks, render 480
+/// at 8000 µs with 70 ms pauses after 100 and 120.
 pub fn irregular_cases() -> Vec<Case> {
     vec![
         irregular(2.0, 1000, Some(6)),
@@ -151,6 +191,10 @@ pub fn irregular_cases() -> Vec<Case> {
         irregular(2.0, 300, Some(6)),
         irregular(2.0, 1000, Some(30)),
         irregular(2.0, 8000, None),
+        paused(128, 300, &[(200, 5), (400, 50)]),
+        paused(480, 8000, &[(100, 70)]),
+        paused(128, 300, &[(200, 50), (210, 50)]),
+        paused(480, 8000, &[(100, 70), (120, 70)]),
     ]
 }
 
@@ -217,7 +261,9 @@ fn ns(s: f64) -> u64 {
 /// Where the stall shows in a run's blocks.
 #[derive(Debug, Clone, Copy)]
 pub struct Marks {
-    /// The first block after the stall (the render gap).
+    /// The first block after the stall (the render gap): the first block at
+    /// or after the stall's start that follows its predecessor by
+    /// `RENDER_GAP` or more.
     pub gap: usize,
     /// The end of the catch-up: the first block after `gap` that follows
     /// its predecessor by half a render period or more (SPEC §5.6.2); for
@@ -231,7 +277,12 @@ pub struct Marks {
 
 pub fn marks(tr: &Trace, irregular: bool) -> Option<Marks> {
     let at = ns(STALL_AT_S);
-    let gap = tr.blocks.iter().position(|b| b.t_ns >= at)?;
+    // The gap block follows its predecessor by `RENDER_GAP` or more: with
+    // the sim's exponential wake jitter the block due just before the stall
+    // can itself wake at or after `at` (7e8817).
+    let gap = (1..tr.blocks.len()).find(|&i| {
+        tr.blocks[i].t_ns >= at && tr.blocks[i].t_ns - tr.blocks[i - 1].t_ns >= RENDER_GAP_NS
+    })?;
     let half = ns(tr.cfg.tb_s() / 2.0);
     let catch_up_end = if irregular {
         let end = usize::try_from(*tr.catch_up_ends.first()?).ok()?;
@@ -384,11 +435,19 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         / fs_in
         * 1000.0;
     let occ_from = (th11_from / 1_000_000_000) as usize;
+    // 87c19f (Gate 2 finding 4 of PR #118): an irregular case measures the
+    // peak of the whole seconds after the one that holds the instant.
+    let occ_label = if case.irregular {
+        "TH-11 occupancy (whole s after the instant, or full)"
+    } else {
+        "TH-11 occupancy"
+    };
     let occ = if case.irregular {
-        // From the instant itself (9d75c4): a slow catch-up keeps the ring
-        // full until it ends, which can be in the same whole second as
-        // `th11_from`. The seconds wholly after it, and capacity if a write
-        // at or after it left the ring full.
+        // Not the second that holds the instant (9d75c4): a slow catch-up
+        // keeps the ring full until it ends, which can be in the same whole
+        // second as `th11_from`. The peak of the whole seconds after that
+        // one, and capacity if a write at or after the instant left the
+        // ring full (`occ_label`).
         let after = tr
             .occupancy_by_s
             .iter()
@@ -465,7 +524,7 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         common_checks(&s, &mut c);
         c.push(Check::ge("TH-11 raw - rho*B (ms)", th11, 0.0));
         c.push(Check::le(
-            "TH-11 occupancy",
+            occ_label,
             occ as f64,
             (SLOT_RING_FRAMES - 1) as f64,
         ));
@@ -517,7 +576,7 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
     ));
     info.push(("overran", overran.to_string()));
     info.push(("TH-11 min (ms)", format!("{th11:.3}")));
-    info.push(("TH-11 occupancy", occ.to_string()));
+    info.push((occ_label, occ.to_string()));
     info.push(("TH-11 min run (ms)", format!("{th11_all:.3}")));
     info.push(("occupancy run", s.max_occupancy.to_string()));
     let mut r = result(&tr.cfg, case.name(), s, c);

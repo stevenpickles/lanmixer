@@ -9,11 +9,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
-use lanmixer::server::runtime::ServerHandle;
-use lanmixer_audio::mock::{DriverDelays, WorstDelay};
+use lanmixer::server::runtime::{ServerHandle, ShutdownTimings};
+use lanmixer_audio::mock::{DriverDelays, StopDelays, WorstDelay, wav_sink_stop_delays};
+use lanmixer_dsp::ingest::IngestCounters;
+use lanmixer_dsp::telemetry::RenderSample;
 
 pub const FS: u32 = 48_000;
 
@@ -47,7 +49,8 @@ pub fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<
 /// it: an overshoot of this much or more is a discrete stall, not the
 /// per-sleep delay of a loaded host (10 to 15 ms on an all-core-loaded
 /// Windows host, story 326842). It is the monitor's kind of evidence for
-/// the one retry of a missed gate (the rule of 9e8f77; [`host_stall`]), the
+/// the one retry of a miss (the rule of 9e8f77, and of afbe54 for an ingest
+/// overrun; [`host_stall`]), the
 /// only overshoots that the shutdown allowance credits ([`shutdown_limit`]),
 /// and the size of the stall events that the tone test's gap count allows
 /// for ([`stall_events`]). The tone sender and the WAV driver have their own
@@ -238,6 +241,11 @@ pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(1);
 /// fails on every host.
 pub const SHUTDOWN_ALLOWANCE_CAP: Duration = Duration::from_millis(500);
 
+/// A passing shutdown at least this long writes one `SHUTDOWN SLOW` line
+/// with its phase record ([`check_shutdown`], story 495628): a near miss
+/// of [`SHUTDOWN_BOUND`], listed so the slow phase is seen before it fails.
+pub const SHUTDOWN_SLOW: Duration = Duration::from_millis(500);
+
 /// The part before `returned` (on the record's clock) of each of the 2 ms
 /// monitor's overshoots of [`STALL`] or more: the credit of the shutdown
 /// allowance. An entry `(at, over)` ended at `at` after a sleep that began
@@ -301,10 +309,26 @@ impl MonitorWatch {
     }
 }
 
+/// Names the test in output lines: the thread name followed by the caller's
+/// `file:line` in parentheses, or the `file:line` alone when the thread has
+/// no name or is named "main" (libtest with `--test-threads=1`). The
+/// location is the call site, so it names the test (or its helper) on any
+/// thread when the helpers in between are `#[track_caller]`.
+#[track_caller]
+pub fn test_label() -> String {
+    let at = std::panic::Location::caller();
+    let at = format!("{}:{}", at.file(), at.line());
+    match std::thread::current().name() {
+        Some(name) if name != "main" => format!("{name} ({at})"),
+        _ => at,
+    }
+}
+
 /// The decision of [`check_shutdown`]: `Ok(None)` under [`SHUTDOWN_BOUND`],
 /// `Ok(Some(line))` when the allowance of [`shutdown_limit`] was used (the
 /// line to print), `Err(message)` over the limit. A record without a start
 /// has no clock to put `returned` on, so it is an error whatever `took` is.
+#[track_caller]
 pub fn shutdown_verdict(
     took: Duration,
     returned: Instant,
@@ -329,7 +353,7 @@ pub fn shutdown_verdict(
         if took < SHUTDOWN_BOUND {
             return Ok(None);
         }
-        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        let test = test_label();
         return Ok(Some(format!(
             "{test}: shutdown took {took:?} (limit {limit:?}); {credit}"
         )));
@@ -345,6 +369,29 @@ pub fn shutdown_verdict(
     ))
 }
 
+/// The phase record of a shutdown as one text: the server's phases
+/// ([`ShutdownTimings`]) and the time of the call outside them (the host
+/// loop seeing the stop, the host thread's exit and join).
+pub fn phases_text(took: Duration, record: Option<&ShutdownTimings>) -> String {
+    match record {
+        Some(r) => format!(
+            "phases: {r}; outside the record {:?}",
+            took.saturating_sub(r.total)
+        ),
+        None => "phases: no record (the host never reached its shutdown sequence)".to_owned(),
+    }
+}
+
+/// The environment variable that makes [`check_shutdown`] print every
+/// shutdown's record (story 11a734). Tests only; unset, nothing changes.
+pub const SHUTDOWN_RECORDS_VAR: &str = "LANMIXER_TEST_SHUTDOWN_RECORDS";
+
+/// The `SHUTDOWN RECORD` line of one shutdown: the test, the time of the
+/// call and its phases ([`phases_text`]).
+pub fn shutdown_record_line(test: &str, took: Duration, phases: &str) -> String {
+    format!("SHUTDOWN RECORD {test}: shutdown took {took:?}; {phases}")
+}
+
 /// Checks that a shutdown that took `took` and returned at `returned` kept
 /// the bound of [`shutdown_limit`] for what the monitor saw `during` the
 /// call ([`shutdown_verdict`]).
@@ -358,32 +405,71 @@ pub fn shutdown_verdict(
 /// GitHub Actions) with the allowance it used; the failure message also
 /// gives the overshoots of [`BREAKING_STALL`] or more, so a failure under a
 /// per-sleep delay is recognisable. A record without a start fails.
-pub fn check_shutdown(took: Duration, returned: Instant, during: &Overshoots) {
-    match shutdown_verdict(took, returned, during) {
+///
+/// The server's phase record (`record`, story 495628, [`phases_text`]) is
+/// in the failure message and the allowance line, and a passing shutdown
+/// of [`SHUTDOWN_SLOW`] or more writes one uncaptured `SHUTDOWN SLOW
+/// <test>:` line (and a `::warning`) with the time, the phases and the
+/// monitor's worst overshoot. The record feeds no limit. For the `wav`
+/// backend the phases include the device stop's detail (story 11a734).
+///
+/// With [`SHUTDOWN_RECORDS_VAR`] set, every shutdown also writes one
+/// uncaptured [`shutdown_record_line`] (story 11a734), after the call
+/// returned, for batches that want the distribution of every phase.
+#[track_caller]
+pub fn check_shutdown(
+    took: Duration,
+    returned: Instant,
+    during: &Overshoots,
+    record: Option<&ShutdownTimings>,
+) {
+    let phases = phases_text(took, record);
+    if std::env::var_os(SHUTDOWN_RECORDS_VAR).is_some() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            shutdown_record_line(&test_label(), took, &phases)
+        );
+    }
+    let verdict = shutdown_verdict(took, returned, during);
+    let warn = |kind: &str, title: &str, line: &str| {
+        // Not captured by libtest, so it shows in a passing run.
+        let _ = writeln!(std::io::stderr(), "{kind} {line}");
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            let _ = writeln!(std::io::stderr(), "::warning title={title}::{line}");
+        }
+    };
+    if verdict.is_ok() && took >= SHUTDOWN_SLOW {
+        let test = test_label();
+        let line = format!(
+            "{test}: shutdown took {took:?}; {phases}; worst monitor overshoot {:?}",
+            during.worst
+        );
+        warn("SHUTDOWN SLOW", "shutdown slow", &line);
+    }
+    match verdict {
         Ok(None) => {}
         Ok(Some(line)) => {
-            // Not captured by libtest, so it shows in a passing run.
-            let _ = writeln!(std::io::stderr(), "SHUTDOWN ALLOWANCE {line}");
-            if std::env::var_os("GITHUB_ACTIONS").is_some() {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "::warning title=shutdown allowance::{line}"
-                );
-            }
+            warn(
+                "SHUTDOWN ALLOWANCE",
+                "shutdown allowance",
+                &format!("{line}; {phases}"),
+            );
         }
-        Err(message) => panic!("{message}"),
+        Err(message) => panic!("{message}; {phases}"),
     }
 }
 
 /// Stops the server and checks the bound of [`check_shutdown`].
+#[track_caller]
 pub fn stop_server(h: ServerHandle) {
     let watch = MonitorWatch::start();
     let t = Instant::now();
-    let stopped = h.shutdown();
+    let (stopped, record) = h.shutdown_with_timings();
     let returned = Instant::now();
     let during = watch.stop();
     stopped.expect("clean shutdown");
-    check_shutdown(returned - t, returned, &during);
+    check_shutdown(returned - t, returned, &during, record.as_ref());
 }
 
 /// Sets the flag when dropped.
@@ -469,8 +555,87 @@ pub struct ToneCounts {
     pub events: usize,
     /// Gaps found in the WAV.
     pub gaps: usize,
-    /// Underruns and rebuffers counted by the server.
-    pub underruns: usize,
+    /// Breaks counted by the server in the tone (`underrun`, `rebuffers`
+    /// and `restarts`, without the tone's end).
+    pub breaks: usize,
+    /// The longest gap and its start from the first loud window, in ms
+    /// (story 5286d5).
+    pub longest: (u32, u32),
+    /// The gap limit in force (`tone_gap_limit`).
+    pub limit: Duration,
+    /// `target_ms` (min, max) and the largest `burst_ms` of the slot's
+    /// render part over the attempt's telemetry log, if it had one.
+    pub target: Option<(f64, f64, f64)>,
+    /// The final `underrun`, `rebuffers` and `restarts`, from the sample
+    /// read after the tone: they include the underrun at the tone's end.
+    pub counters: (u64, u64, u64),
+    /// The render parts that bracket the longest gap on the telemetry clock
+    /// (`at_ns`): the last sample at least `error` before the gap and the
+    /// first at least `error` after it (`None` where there is none), and
+    /// the approximate error of the mapping from WAV time to that clock.
+    /// `None` without a gap or a stop record.
+    pub bracket: Option<(Option<GapSample>, Option<GapSample>, Duration)>,
+}
+
+/// One render sample of [`ToneCounts::bracket`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapSample {
+    /// The slot's render part.
+    pub render: RenderSample,
+    /// Its time from the gap's start (the sample before) or end (after), s.
+    pub offset_s: f64,
+    /// The sample read after the tone: its counters include the tone's end.
+    pub post_tone: bool,
+}
+
+impl ToneCounts {
+    /// The gap, target and counter figures, for the `STALLS` line and the
+    /// gap assertion's message.
+    pub fn gap_text(&self) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let (len, at) = self.longest;
+        let at = if len == 0 {
+            String::new()
+        } else {
+            format!(" at {at} ms")
+        };
+        let target = self
+            .target
+            .map_or("no render samples".to_owned(), |(lo, hi, b)| {
+                format!("target {lo:.1}..{hi:.1} ms, burst {b:.1} ms")
+            });
+        let (u, rb, rs) = self.counters;
+        let sample = |s: Option<GapSample>| {
+            s.map_or("none".to_owned(), |g| {
+                let r = g.render;
+                let state = r.state.map_or("gate off".to_owned(), |s| format!("{s:?}"));
+                let post = if g.post_tone { ", after the tone" } else { "" };
+                let fill = r
+                    .fill_ms
+                    .map_or("none".to_owned(), |f| format!("{f:.1} ms"));
+                format!(
+                    "[{:+.1} s{post}, {state}, target {:.1} ms, burst {:.1} ms, fill {fill}, \
+                     underrun {}, rebuffers {}, restarts {}]",
+                    g.offset_s, r.target_ms, r.burst_ms, r.underrun, r.rebuffers, r.restarts
+                )
+            })
+        };
+        let bracket = match (len, self.bracket) {
+            (0, _) => String::new(),
+            (_, None) => "; no bracket (no stop record)".to_owned(),
+            (_, Some((before, after, error))) => format!(
+                "; before the gap {}, after it {} (mapping error {:.1} ms)",
+                sample(before),
+                sample(after),
+                ms(error)
+            ),
+        };
+        format!(
+            "longest gap {len} ms{at} (limit {:.1} ms); {target}; underrun {u}, rebuffers {rb}, \
+             restarts {rs}{bracket}",
+            ms(self.limit)
+        )
+    }
 }
 
 /// One line per attempt for the log of a passing run: "STALLS `name`:" and
@@ -488,8 +653,11 @@ pub fn stalls_line(
 ) -> String {
     let counts = counts.map_or(String::new(), |c| {
         format!(
-            "; {} stall events, {} gaps, {} underruns",
-            c.events, c.gaps, c.underruns
+            "; {} stall events, {} gaps, {} breaks; {}",
+            c.events,
+            c.gaps,
+            c.breaks,
+            c.gap_text()
         )
     });
     let sender = sender.map_or(String::new(), |s| format!("; sender {}", s.summary()));
@@ -523,7 +691,7 @@ pub fn print_stalls(
 }
 
 /// The bounds of the retry evidence ([`host_stall_or_sender`]), for the
-/// message of a missed gate without it.
+/// message of a miss (a missed gate or an ingest overrun) without it.
 pub fn evidence_bounds(sender: bool) -> String {
     let sender = if sender {
         format!(", a tone sender pause of {SENDER_STALL:?}")
@@ -595,4 +763,285 @@ pub fn host_stall_or_sender(
     .flatten()
     .collect();
     (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// What the tone test's sample read after the tone makes of the slot's
+/// ingest counters ([`ingest_verdict`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IngestVerdict {
+    /// Every counter is 0: loopback lost and reordered nothing.
+    Clean,
+    /// One or more streaks of datagrams the server dropped for space, and
+    /// nothing else, with a measured host stall: the attempt is a miss.
+    StallOverrun,
+    /// Anything else; the message names the counters and the part of the
+    /// rule that failed.
+    Fail(String),
+}
+
+/// The rule for the ingest counters after the tone (story afbe54).
+///
+/// * [`IngestVerdict::Clean`]: all counters 0.
+/// * [`IngestVerdict::StallOverrun`]: `overrun > 0`, `lost == overrun`,
+///   `timeline_reset <= overrun`, `wrong_epoch`, `late`, `duplicate` and
+///   `event_overflow` 0, and `evidence` present. The evidence is what a
+///   missed gate accepts ([`host_stall_or_sender`], unchanged bounds); the
+///   render callback never is.
+/// * [`IngestVerdict::Fail`]: everything else, including that pattern
+///   without evidence (the message then carries [`evidence_bounds`]).
+///
+/// Why: a datagram is dropped for `overrun` (SPEC §5.5.2 step 6) only once
+/// the render side is about the slot ring's capacity (57,600 frames, 1.2 s
+/// at 48 kHz, SPEC §5.3.1) less the fill behind the sender. The next
+/// accepted datagram shows the streak as a gap in `seq`: it adds the streak
+/// to `lost` and starts a timeline (steps 5 and 6). So one streak gives
+/// `lost == overrun` and one `timeline_reset`. The failure of story afbe54
+/// had exactly that (lost 249, overrun 249, timeline_reset 1, the other
+/// four 0) in a 1.7 s host-wide episode that the test's own threads
+/// measured (sender: 44 pauses of 20 ms or more, 1354 ms in all; monitor:
+/// 16 overshoots, 674 ms, worst 242 ms). The evidence is far weaker than
+/// the lag an overrun needs (20 ms against about 1.1 s); that is accepted
+/// because it only buys the tone test's single retry, which must then pass
+/// every check, as for a missed gate.
+///
+/// `lost == overrun` keeps "loopback loses and reorders nothing" in the
+/// stalled case: every datagram counted lost is one the server dropped for
+/// space. A streak still running when the tone ends has not yet been added
+/// to `lost` (`lost < overrun`) and fails: the conservative side. A loss
+/// without an overrun, a late, duplicate or wrong-epoch datagram, or an
+/// event overflow fails even with a stall.
+pub fn ingest_verdict(c: &IngestCounters, evidence: Option<&str>) -> IngestVerdict {
+    if *c == IngestCounters::default() {
+        return IngestVerdict::Clean;
+    }
+    let others = [
+        ("wrong_epoch", c.wrong_epoch),
+        ("late", c.late),
+        ("duplicate", c.duplicate),
+        ("event_overflow", c.event_overflow),
+    ];
+    let nonzero: Vec<String> = others
+        .iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect();
+    let broken = if c.overrun == 0 {
+        Some("overrun 0: not an overrun streak".to_owned())
+    } else if !nonzero.is_empty() {
+        Some(format!("{} not 0", nonzero.join(", ")))
+    } else if c.lost != c.overrun {
+        Some(format!("lost {} != overrun {}", c.lost, c.overrun))
+    } else if c.timeline_reset > c.overrun {
+        Some(format!(
+            "timeline_reset {} > overrun {}",
+            c.timeline_reset, c.overrun
+        ))
+    } else if evidence.is_none() {
+        Some(format!(
+            "an overrun with no host stall ({})",
+            evidence_bounds(true)
+        ))
+    } else {
+        None
+    };
+    match broken {
+        None => IngestVerdict::StallOverrun,
+        Some(why) => IngestVerdict::Fail(format!(
+            "ingest counters {c:?}: {why} (expected all 0, or an overrun streak with \
+             lost == overrun, timeline_reset <= overrun, the other four 0 and a host stall)"
+        )),
+    }
+}
+
+// ------------------------------------------------------------ device-loss reopen
+
+/// The poll period of [`ReopenWatch`]: 10 ms or less, so the lost sink's
+/// stop record is read before the reopen (at least `REOPEN_PERIOD` later)
+/// replaces it.
+const REOPEN_POLL: Duration = Duration::from_millis(5);
+
+/// How long the [`ReopenWatch`] goes on looking for a part it has not seen
+/// once it is told to stop (a failing run is late by at most this).
+const REOPEN_GRACE: Duration = Duration::from_millis(100);
+
+/// What one device loss and reopen did, as durations from the
+/// `report_device_lost()` call (story 3148b6, [`ReopenWatch`]).
+#[derive(Debug, Clone, Default)]
+pub struct ReopenRecord {
+    /// The first read of `device_rate() == None`.
+    pub closed: Option<Duration>,
+    /// The lost sink's stop record and when it was first seen.
+    pub stop: Option<(StopDelays, Duration)>,
+    /// The stop record's request (`requested_ns`) after the
+    /// `report_device_lost()` call's `monotonic_ns()`: the server's own
+    /// clock, not the poller's.
+    pub requested: Option<Duration>,
+    /// The first read of `stats().device_opens == 2`, and `service_passes`
+    /// then.
+    pub reopened: Option<(Duration, u64)>,
+    /// Session test only: each telemetry sample after the request, when the
+    /// test read it and the slot's render state.
+    pub samples: Option<Vec<(Duration, String)>>,
+    /// The poller's longest time between the starts of two passes (it
+    /// asks for [`REOPEN_POLL`]): how late any of its times can be.
+    pub worst_gap: Duration,
+}
+
+impl ReopenRecord {
+    /// The parts not recorded, by name; empty when the record is complete.
+    pub fn missing(&self) -> Vec<&'static str> {
+        [
+            (self.closed.is_none(), "closed"),
+            (self.stop.is_none(), "stop"),
+            (self.reopened.is_none(), "reopened"),
+        ]
+        .into_iter()
+        .filter_map(|(gone, name)| gone.then_some(name))
+        .collect()
+    }
+
+    /// `reopened` less the end of the lost sink's stop (its request plus
+    /// its steps): the reopen period plus the new file's open, late by at
+    /// most the poller's gap. Signed text.
+    fn after_stop(&self) -> Option<String> {
+        let (Some(requested), Some((s, _)), Some((reopened, _))) =
+            (self.requested, self.stop, self.reopened)
+        else {
+            return None;
+        };
+        let stop = requested + s.join + s.lock + s.flush + s.sync + s.close;
+        Some(match reopened.checked_sub(stop) {
+            Some(d) => format!("{d:?}"),
+            None => format!("-{:?}", stop - reopened),
+        })
+    }
+}
+
+/// The `REOPEN` line of one device-loss test: `outcome` ("Streaming again
+/// after 3s", "reopened after 1s") and every part of the record, or `none`.
+pub fn reopen_line(test: &str, outcome: &str, r: &ReopenRecord) -> String {
+    let opt = |d: Option<Duration>| d.map_or("none".to_owned(), |d| format!("{d:?}"));
+    let stop = r.stop.map_or("none".to_owned(), |(s, seen)| {
+        format!("({s}) requested {} seen {seen:?}", opt(r.requested))
+    });
+    let reopened = r.reopened.map_or("none".to_owned(), |(at, passes)| {
+        format!("{at:?}, service passes {passes}")
+    });
+    let after = r.after_stop().unwrap_or_else(|| "unknown".to_owned());
+    let samples = r.samples.as_ref().map_or(String::new(), |v| {
+        let list: Vec<String> = v.iter().map(|(at, st)| format!("{at:?} {st}")).collect();
+        let list = if list.is_empty() {
+            "none".to_owned()
+        } else {
+            list.join(", ")
+        };
+        format!("; samples {list}")
+    });
+    format!(
+        "REOPEN {test}: {outcome}; closed {}; stop {stop}; reopened {reopened} (after the \
+         stop {after}); poller worst gap {:?}{samples}",
+        opt(r.closed),
+        r.worst_gap
+    )
+}
+
+/// Writes `line` uncaptured (and a `::warning` under GitHub Actions) when
+/// `took` is 4/5 of `limit` or more, and for every run with
+/// [`SHUTDOWN_RECORDS_VAR`] set.
+pub fn print_reopen(line: &str, took: Duration, limit: Duration) {
+    let near = took >= limit * 4 / 5;
+    if near || std::env::var_os(SHUTDOWN_RECORDS_VAR).is_some() {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+    if near && std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let _ = writeln!(std::io::stderr(), "::warning title=reopen slow::{line}");
+    }
+}
+
+/// Watches one device loss from a thread that polls every
+/// [`REOPEN_POLL`] (story 3148b6): the close, the lost WAV sink's stop
+/// record (read by path before the reopen replaces it) and the reopen. It
+/// holds no lock of the server between reads. Start it before
+/// `report_device_lost()`; dropping it stops the thread.
+pub struct ReopenWatch<'s> {
+    stop: Arc<AtomicBool>,
+    thread: Option<ScopedJoinHandle<'s, Seen>>,
+}
+
+/// What the [`ReopenWatch`] thread saw: when it first read the close, the
+/// stop record and the reopen; the stop record; `service_passes` at the
+/// reopen; the longest time between the starts of two passes.
+type Seen = ([Option<Instant>; 3], Option<StopDelays>, u64, Duration);
+
+impl<'s> ReopenWatch<'s> {
+    pub fn start<'e>(s: &'s Scope<'s, 'e>, h: &'e ServerHandle, wav: &'e Path) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let thread = s.spawn(move || {
+            let (mut at, mut record, mut passes, mut gap): Seen =
+                ([None; 3], None, 0, Duration::ZERO);
+            let (mut stopping, mut last): (Option<Instant>, Option<Instant>) = (None, None);
+            loop {
+                let now = Instant::now();
+                if let Some(l) = last.replace(now) {
+                    gap = gap.max(now - l);
+                }
+                if at[0].is_none() && h.device_rate().is_none() {
+                    at[0] = Some(now);
+                }
+                if at[1].is_none()
+                    && let Some(d) = wav_sink_stop_delays(wav)
+                {
+                    at[1] = Some(now);
+                    record = Some(d);
+                }
+                if at[2].is_none() {
+                    let st = h.stats();
+                    if st.device_opens == 2 {
+                        at[2] = Some(now);
+                        passes = st.service_passes;
+                    }
+                }
+                let done = at.iter().all(Option::is_some)
+                    || (flag.load(Ordering::Acquire)
+                        && now - *stopping.get_or_insert(now) >= REOPEN_GRACE);
+                if done {
+                    return (at, record, passes, gap);
+                }
+                std::thread::sleep(REOPEN_POLL);
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops the watch and returns the record, as durations from `t`; `t_ns`
+    /// is `monotonic_ns()` at the same request, for the stop's own request
+    /// time.
+    pub fn finish(mut self, t: Instant, t_ns: u64) -> ReopenRecord {
+        self.stop.store(true, Ordering::Release);
+        let (at, stop, passes, worst_gap) = self
+            .thread
+            .take()
+            .expect("running")
+            .join()
+            .expect("the reopen watch");
+        let rel = |i: usize| at[i].map(|x| x.saturating_duration_since(t));
+        ReopenRecord {
+            closed: rel(0),
+            stop: stop.zip(rel(1)),
+            requested: stop.map(|s| Duration::from_nanos(s.requested_ns.saturating_sub(t_ns))),
+            reopened: rel(2).map(|d| (d, passes)),
+            samples: None,
+            worst_gap,
+        }
+    }
+}
+
+impl Drop for ReopenWatch<'_> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
 }

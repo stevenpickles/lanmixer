@@ -87,6 +87,29 @@
 //! joins the network thread and its wake thread, then calls
 //! [`RenderHost::device_lost`] (whose error is the WAV finalize error,
 //! logged and returned) and [`RenderHost::shutdown`]. Render stops last.
+//!
+//! The host thread times each phase with `Instant` (story 495628): the
+//! control join, the network stop ([`net::NetStop`]: the wait for the
+//! network thread, whether it was joined or left behind, whether
+//! [`net::run`] had returned when the wait ended, the loop passes at the
+//! stop request and at the end of the wait, and the wakes sent and the wake
+//! send failures in that time), the wake thread join, the device stop
+//! ([`RenderHost::device_lost`]), the render host shutdown, and the total
+//! from the moment the host loop saw the stop. For the `wav` output backend,
+//! when this shutdown stopped an open device (not one already away), the
+//! device stop's own record follows (story 11a734,
+//! [`ShutdownTimings::device_stop_detail`]): the WAV sink's
+//! [`StopDelays`], read by the configured path with
+//! [`wav_sink_stop_delays`] right after the device stop: the driver
+//! thread's join, its exit and last block, the device lock, and the
+//! finalize's flush, `sync_all` and close. The network thread's only
+//! part is one atomic store right after [`net::run`] returns
+//! ([`NetStats::run_returned`]); it allocates, locks and logs nothing for
+//! it. The record ([`ShutdownTimings`]) is kept for
+//! [`ServerHandle::shutdown_with_timings`], and its times are fields of
+//! the `server stopped` line (`info`). It changes no wait: the bounds are
+//! still [`net::JOIN_LIMIT`] and the control thread's
+//! [`control::SHUTDOWN_WAIT`].
 
 pub mod control;
 pub mod net;
@@ -99,7 +122,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use lanmixer_audio::mock::{Pacing, WavSink, WavSinkParams};
+use lanmixer_audio::mock::{Pacing, StopDelays, WavSink, WavSinkParams, wav_sink_stop_delays};
 use lanmixer_audio::thread_priority::{self, Priority};
 use lanmixer_audio::{AudioError, AudioPlayback, monotonic_ns};
 use lanmixer_dsp::slot::SlotTable;
@@ -107,7 +130,7 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tracing::{error, info, warn};
 
 use self::control::{Control, RuntimeEnv};
-use self::net::{NetIngest, NetStats, Waker};
+use self::net::{NetIngest, NetStats, NetStop, Waker};
 use super::burst_memory::BurstMemory;
 use super::burst_state::{self, LoadOutcome, Saver};
 use super::mixer_state::MixerState;
@@ -289,6 +312,9 @@ struct Shared {
     audio_addr: SocketAddrV4,
     /// What loading the burst memory's state file found.
     burst_load: LoadOutcome,
+    /// The shutdown phase record, set once by the host at the end of
+    /// [`Server::run`].
+    shutdown: OnceLock<ShutdownTimings>,
 }
 
 impl Shared {
@@ -302,6 +328,99 @@ impl Shared {
             device_opens: self.device_opens.load(Ordering::Relaxed),
             wake_check_failed: self.wake_check_failed.load(Ordering::Relaxed),
             net_priority: self.net_priority.get().copied(),
+        }
+    }
+}
+
+/// The phase record of one shutdown (module docs, "Shutdown"), measured on
+/// the host thread. The phases run one after the other, so their sum is at
+/// most [`ShutdownTimings::total`]; the rest is the bookkeeping between
+/// them (the abandoned reopen, the counters' warnings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShutdownTimings {
+    /// The join of the control thread (its stop sequence: `goodbye`, the
+    /// slot releases polled for up to [`control::SHUTDOWN_WAIT`], the burst
+    /// memory's save).
+    pub control_join: Duration,
+    /// The network stop and the wake thread join ([`net::stop_threads`]).
+    pub net: NetStop,
+    /// [`RenderHost::device_lost`]: the stream's stop (for the WAV sink,
+    /// the driver thread's join and the file's finalize).
+    pub device_stop: Duration,
+    /// The WAV sink's record of that stop, split into the driver join and
+    /// the finalize's steps (story 11a734); `Some` for the `wav` output
+    /// backend when this shutdown stopped an open device, `None` otherwise
+    /// (another backend, or the device was away). Read after [`Self::device_stop`] ended.
+    pub device_stop_detail: Option<StopDelays>,
+    /// [`RenderHost::shutdown`] and the drop of the `Mixer`.
+    pub render_shutdown: Duration,
+    /// From the host loop seeing the stop to the end of the render host
+    /// shutdown.
+    pub total: Duration,
+}
+
+impl ShutdownTimings {
+    /// The sum of the timed phases (at most [`Self::total`]).
+    #[must_use]
+    pub fn phases_sum(&self) -> Duration {
+        self.control_join
+            + self.net.waited
+            + self.net.wake_join
+            + self.device_stop
+            + self.render_shutdown
+    }
+}
+
+impl fmt::Display for ShutdownTimings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let n = &self.net;
+        write!(
+            f,
+            "control join {:?}; network stop {:?} ({}, net::run {}, passes {} -> {}, \
+             wakes sent {}, wake send failures {}); wake join {:?}; device stop {:?}{}; \
+             render shutdown {:?}; total {:?}",
+            self.control_join,
+            n.waited,
+            if n.joined { "joined" } else { "left behind" },
+            if n.returned {
+                "returned"
+            } else {
+                "not returned"
+            },
+            n.passes_before,
+            n.passes_after,
+            n.wakes_sent,
+            n.send_failures,
+            n.wake_join,
+            self.device_stop,
+            DetailText(self.device_stop_detail.as_ref()),
+            self.render_shutdown,
+            self.total
+        )
+    }
+}
+
+/// The device stop's detail as printed after `device stop {..}`: nothing
+/// for `None`.
+struct DetailText<'a>(Option<&'a StopDelays>);
+
+impl fmt::Display for DetailText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(d) => write!(f, " ({d})"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The device stop's detail as a log field: `none` for `None`.
+struct DetailOrNone<'a>(Option<&'a StopDelays>);
+
+impl fmt::Display for DetailOrNone<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(d) => d.fmt(f),
+            None => f.write_str("none"),
         }
     }
 }
@@ -348,6 +467,9 @@ pub struct Server {
     host: Option<RenderHost>,
     factory: DeviceFactory,
     device_key: &'static str,
+    /// The WAV sink's path for the `wav` output backend, for the device
+    /// stop's record.
+    wav_path: Option<PathBuf>,
     control: Option<JoinHandle<()>>,
     net: Option<JoinHandle<()>>,
     wake_timer: Option<JoinHandle<()>>,
@@ -676,6 +798,7 @@ impl Server {
             control_addr,
             audio_addr,
             burst_load,
+            shutdown: OnceLock::new(),
         });
 
         let hints = Arc::new(CaptureHints::new());
@@ -695,6 +818,10 @@ impl Server {
             host: Some(host),
             factory,
             device_key,
+            wav_path: match (cfg.output_backend, &cfg.wav) {
+                (OutputBackend::Wav, Some(wav)) => Some(PathBuf::from(&wav.path)),
+                _ => None,
+            },
             control: None,
             net: None,
             wake_timer: None,
@@ -711,6 +838,8 @@ impl Server {
             let _ = priority_tx.send(outcome);
             drop(priority_tx);
             net::run(&udp, &mut ingest, wake_source, &s.net_stop, &s.net);
+            // The shutdown record's "returned" (module docs, "Shutdown").
+            s.net.run_returned.store(true, Ordering::Release);
         })?);
         let net_priority = match priority_rx.recv_timeout(PRIORITY_REPORT_WAIT) {
             Ok(p) => {
@@ -734,7 +863,7 @@ impl Server {
         match spawn("lanmixer-control", move || control.run(&s.stop.0)) {
             Ok(h) => server.control = Some(h),
             Err(e) => {
-                server.join_workers();
+                let _ = server.join_workers();
                 return Err(e);
             }
         }
@@ -867,9 +996,10 @@ impl Server {
             }
             std::thread::sleep(HOST_TICK);
         }
+        let stopping = Instant::now();
         // Abandoned without waiting (module docs, "Output device").
         drop(pending);
-        self.join_workers();
+        let (control_join, net) = self.join_workers();
         let stats = self.shared.stats();
         if stats.recv_io_pending > 0 {
             warn!(
@@ -884,15 +1014,52 @@ impl Server {
             );
         }
         self.shared.fs_out.store(0, Ordering::Release);
+        // The record exists only if this stop closed an open device; while
+        // the device is away `device_lost` is a no-op and the registry holds
+        // an earlier stop's record (story 2c1a06).
+        let was_open = host.is_open();
+        let t = Instant::now();
         let result = host.device_lost().map_err(|source| RunError {
             key: self.device_key,
             source,
         });
+        let device_stop = t.elapsed();
+        let device_stop_detail = if was_open {
+            self.wav_path.as_deref().and_then(wav_sink_stop_delays)
+        } else {
+            None
+        };
         if let Err(e) = &result {
             error!("{e}");
         }
+        let t = Instant::now();
         drop(host.shutdown());
-        info!("server stopped");
+        let render_shutdown = t.elapsed();
+        let timings = ShutdownTimings {
+            control_join,
+            net,
+            device_stop,
+            device_stop_detail,
+            render_shutdown,
+            total: stopping.elapsed(),
+        };
+        let _ = self.shared.shutdown.set(timings);
+        info!(
+            control_join = ?timings.control_join,
+            net_stop = ?net.waited,
+            net_joined = net.joined,
+            net_run_returned = net.returned,
+            net_passes_before = net.passes_before,
+            net_passes_after = net.passes_after,
+            net_wakes_sent = net.wakes_sent,
+            net_wake_send_failures = net.send_failures,
+            wake_join = ?net.wake_join,
+            device_stop = ?timings.device_stop,
+            device_stop_detail = %DetailOrNone(timings.device_stop_detail.as_ref()),
+            render_shutdown = ?timings.render_shutdown,
+            total = ?timings.total,
+            "server stopped"
+        );
         result
     }
 
@@ -953,28 +1120,37 @@ impl Server {
     /// Stops and joins the control thread (its stop sequence runs while the
     /// render thread still renders), then the network thread, then its wake
     /// thread. A network thread that no wake reaches is left behind after
-    /// [`net::JOIN_LIMIT`], so the device is still stopped.
-    fn join_workers(&mut self) {
+    /// [`net::JOIN_LIMIT`], so the device is still stopped. Returns the
+    /// control join's time and the network stop's record.
+    fn join_workers(&mut self) -> (Duration, NetStop) {
         self.shared.stop.stop();
+        let t = Instant::now();
         if let Some(h) = self.control.take() {
             let _ = h.join();
         }
-        let joined = net::stop_threads(
+        let control_join = t.elapsed();
+        let net = net::stop_threads(
             self.net.take(),
             self.wake_timer.take(),
             &self.shared.net_stop,
             &self.shared.wake_done,
             &self.shared.waker,
+            &self.shared.net,
         );
-        if !joined {
-            warn!("the network thread did not stop (no wake reached it); left behind");
+        if !net.joined {
+            warn!(
+                net_run_returned = net.returned,
+                limit = ?net::JOIN_LIMIT,
+                "the network thread did not stop within the join limit; left behind"
+            );
         }
+        (control_join, net)
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.join_workers();
+        let _ = self.join_workers();
     }
 }
 
@@ -1044,6 +1220,14 @@ impl ServerHandle {
     /// [`RunError`] when the device's stop (the WAV finalize) failed.
     pub fn shutdown(mut self) -> Result<(), RunError> {
         self.stop_and_join()
+    }
+
+    /// [`ServerHandle::shutdown`], and the shutdown's phase record (module
+    /// docs, "Shutdown"). The record is `None` only if the host loop never
+    /// reached its shutdown sequence.
+    pub fn shutdown_with_timings(mut self) -> (Result<(), RunError>, Option<ShutdownTimings>) {
+        let result = self.stop_and_join();
+        (result, self.shared.shutdown.get().copied())
     }
 
     fn stop_and_join(&mut self) -> Result<(), RunError> {
@@ -1137,6 +1321,64 @@ mod tests {
     use crate::config::{Network, Role, WavConfig};
     use lanmixer_audio::{DeviceInfo, PlaybackCallback, StreamFormat};
     use std::collections::BTreeMap;
+
+    /// Story 11a734: without a device stop detail the record prints as
+    /// before the detail existed; with one, the detail follows the device
+    /// stop.
+    #[test]
+    fn shutdown_timings_display_with_and_without_detail() {
+        let ms = Duration::from_millis;
+        let mut t = ShutdownTimings {
+            control_join: ms(1),
+            net: NetStop {
+                waited: ms(2),
+                joined: true,
+                returned: true,
+                passes_before: 3,
+                passes_after: 4,
+                wakes_sent: 1,
+                send_failures: 0,
+                wake_join: ms(5),
+            },
+            device_stop: ms(6),
+            device_stop_detail: None,
+            render_shutdown: ms(7),
+            total: ms(30),
+        };
+        assert_eq!(
+            t.to_string(),
+            "control join 1ms; network stop 2ms (joined, net::run returned, passes 3 -> 4, \
+             wakes sent 1, wake send failures 0); wake join 5ms; device stop 6ms; \
+             render shutdown 7ms; total 30ms"
+        );
+        let detail = StopDelays {
+            requested_ns: 1_000_000,
+            join: ms(4),
+            driver_exit: ms(3),
+            last_block: None,
+            lock: Duration::ZERO,
+            flush: ms(1),
+            sync: ms(1),
+            close: Duration::ZERO,
+            driver: Default::default(),
+        };
+        t.device_stop_detail = Some(detail);
+        let text = t.to_string();
+        assert!(
+            text.contains(&format!("device stop 6ms ({detail}); render shutdown")),
+            "{text}"
+        );
+        for part in [
+            "driver join",
+            "last block",
+            "lock",
+            "flush",
+            "sync",
+            "close",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
 
     /// A started-and-idle playback stream whose `stop` can fail, like a
     /// WAV sink whose finalize fails.
@@ -1609,13 +1851,30 @@ mod tests {
             });
             let result = server.run();
             let took = stopper.join().expect("stopper").elapsed();
-            let _ = tx.send((result.is_ok(), took, shared.stats()));
+            let record = shared.shutdown.get().copied();
+            let _ = tx.send((result.is_ok(), took, shared.stats(), record));
         });
-        let (ok, took, stats) = rx
+        let (ok, took, stats, record) = rx
             .recv_timeout(Duration::from_secs(10))
             .expect("shutdown hangs");
         eprintln!("shutdown without wakes took {took:?}");
         assert!(ok);
+        // The phase record (story 495628) names the wait that took the time.
+        let record = record.expect("a shutdown record");
+        eprintln!("record: {record}");
+        let net = record.net;
+        assert!(net.waited >= net::JOIN_LIMIT, "{record}");
+        assert!(!net.joined, "left behind: {record}");
+        assert!(!net.returned, "net::run did not return: {record}");
+        assert_eq!(
+            (net.passes_before, net.passes_after),
+            (1, 1),
+            "no receive returned: {record}"
+        );
+        assert_eq!(net.wakes_sent, 0, "{record}");
+        assert!(net.send_failures > 0, "{record}");
+        assert!(record.phases_sum() <= record.total, "{record}");
+        assert!(record.total <= took, "{record}");
         assert!(
             took >= net::JOIN_LIMIT && took < Duration::from_secs(3),
             "shutdown took {took:?}"

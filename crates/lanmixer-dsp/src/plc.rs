@@ -26,7 +26,7 @@
 //!    output `silent_frames` of silence, then `discard_after` (skip up to
 //!    that index if `R` is below it, `φ = 0`),
 //! 5. calls `StreamShared::request_restart` for `restart_request` and
-//!    counts `underrun` / `rebuffered`. The clock loop's start and freeze
+//!    counts `underrun` / `rebuffered` / `restarted`. The clock loop's start and freeze
 //!    rules key on `cause` and `after` (in `SlotClock::post_block`); a
 //!    target change has no loop effect after the first lock (c11f29), and
 //!    [`PlcCore::rebuffer_fade_latched`] is a probe for the PLC's own tests.
@@ -383,6 +383,19 @@ pub struct BlockPlan {
     pub underrun: bool,
     /// Returned to Priming on the re-buffer input (telemetry `rebuffers`).
     pub rebuffered: bool,
+    /// A same-generation `Reset` took effect while the state was Streaming
+    /// and that Streaming run played something (telemetry `restarts`,
+    /// §5.12): the timeline ended under an audible stream. Set in the block
+    /// whose fade-out applies the `Reset`, if the block started in
+    /// Streaming or rendered frames, including a `Reset` with `at ≤ R` and
+    /// the end of a final segment after a re-buffer. Never for a `Reset`
+    /// applied in Priming, Concealing, Stalled or Idle, for one that ends a
+    /// Streaming entered in the same block before any frame was rendered
+    /// (a resume from Concealing with `at ≤ R + debt`: the silence is the
+    /// `underrun` already counted), a foreign-generation `Reset` or an
+    /// `EndOfStream`. `underrun`, `rebuffered` and `restarted` count the
+    /// three exits from an audible stream and exclude each other per break.
+    pub restarted: bool,
     /// Entered Stalled: store this generation in `restart_request`.
     pub restart_request: Option<u32>,
     /// A `Reset` was applied (the last one, if several). There is no
@@ -728,6 +741,7 @@ impl PlcCore {
             discard_after: None,
             underrun: false,
             rebuffered: false,
+            restarted: false,
             restart_request: None,
             rebind: None,
             rho: self.rho(inp.rho),
@@ -863,7 +877,8 @@ impl PlcCore {
         (at > r).then_some(at)
     }
 
-    /// Applies an `EndOfStream` or `Reset` in a silent state (§5.5.3).
+    /// Applies an `EndOfStream` or `Reset` (§5.5.3): in a silent state, or
+    /// at the end of a Front fade-out while still in Streaming.
     fn apply_event(&mut self, ev: IngestEvent, plan: &mut BlockPlan) {
         self.rebuffered_priming = false;
         match ev {
@@ -1046,6 +1061,20 @@ impl PlcCore {
             }
             Some(Pending::Front) => {
                 if let Some(ev) = self.pop_front() {
+                    // A same-generation Reset ends the timeline under an
+                    // audible stream (`restarts`, §5.12) only if this
+                    // Streaming run played something: it started before
+                    // this block, or this block rendered. A Streaming
+                    // entered in this block (from Concealing) that ends at
+                    // frame 0 played nothing: that silence is the one
+                    // `underrun` already counted.
+                    let audible = plan.before == StreamState::Streaming || plan.render_frames > 0;
+                    if audible
+                        && matches!(ev, IngestEvent::Reset { generation, .. }
+                            if self.is_bound(generation))
+                    {
+                        plan.restarted = true;
+                    }
                     self.apply_event(ev, plan);
                     plan.discard_after = Some(self.floor);
                 } else {
@@ -1727,6 +1756,193 @@ mod tests {
         assert_eq!(p.cause, Some(Cause::EndOfStream));
         assert!(p.rebind.is_some());
         assert_eq!(rig.r, at + 1);
+    }
+
+    // ---- Timeline restarts (2161ad) ---------------------------------------------
+
+    /// Blocks with `restarted` set.
+    fn restarted(rig: &Rig) -> Vec<&BlockPlan> {
+        rig.plans.iter().filter(|p| p.restarted).collect()
+    }
+
+    #[test]
+    fn same_generation_reset_in_streaming_sets_restarted_in_one_block() {
+        // B < F (the fade spans blocks), B > F, and a late Reset (at ≤ R)
+        // that fades over the current level.
+        for (b, late) in [(48, false), (480, false), (48, true), (480, true)] {
+            let mut rig = Rig::streaming(b, 3000);
+            let n0 = rig.plans.len();
+            let at = if late { rig.r - 10 } else { rig.w };
+            rig.push(reset(at, 1, 48_000));
+            let mut p = rig.step();
+            while p.after == StreamState::Streaming {
+                assert!(!p.restarted, "b {b}: {p:?}");
+                p = rig.step();
+            }
+            assert_eq!(
+                (p.after, p.cause),
+                (StreamState::Priming, Some(Cause::Reset))
+            );
+            assert!(p.restarted, "b {b} late {late}: {p:?}");
+            assert!(!p.underrun && !p.rebuffered);
+            assert_eq!(restarted(&rig).len(), 1, "b {b} late {late}");
+            // Prime again and stream: nothing more is counted.
+            rig.target = 1000;
+            for _ in 0..20 {
+                assert!(!rig.stream_block().restarted);
+            }
+            assert_eq!(rig.plans[n0..].iter().filter(|p| p.restarted).count(), 1);
+        }
+    }
+
+    #[test]
+    fn restarted_only_for_a_same_generation_reset_in_streaming() {
+        for s in ALL {
+            for generation in [1, 2] {
+                let mut rig = in_state(s);
+                if s == StreamState::Concealing {
+                    // Debt past the fill: the Reset is applied in
+                    // Concealing, not resumed as a final segment (that
+                    // case is `resumed_final_segment_reset_counts_underrun_and_restart`).
+                    rig.step();
+                    rig.step();
+                }
+                let n0 = rig.plans.len();
+                rig.push(reset(rig.w + 5, generation, 48_000));
+                rig.write(5);
+                while rig.step().after == StreamState::Streaming {}
+                let n = rig.plans[n0..].iter().filter(|p| p.restarted).count();
+                let want = usize::from(s == StreamState::Streaming && generation == 1);
+                assert_eq!(n, want, "{s:?} gen {generation}");
+            }
+            // An EndOfStream never counts.
+            let mut rig = in_state(s);
+            let n0 = rig.plans.len();
+            rig.push(eos(rig.w));
+            while rig.step().after == StreamState::Streaming {}
+            assert!(rig.plans[n0..].iter().all(|p| !p.restarted), "EOS {s:?}");
+        }
+        // Setting up Priming, Concealing and Stalled counted no restart.
+        for s in ALL {
+            let rig = in_state(s);
+            let want = usize::from(s == StreamState::Priming);
+            assert_eq!(restarted(&rig).len(), want, "setup of {s:?}");
+        }
+    }
+
+    #[test]
+    fn reset_during_a_latched_watermark_fade_counts_the_underrun_only() {
+        // A low-watermark fade keeps its timing, so the Reset that arrives
+        // during it is applied after the fade ended in Concealing: the
+        // break is the underrun, and the Reset adds no restart.
+        let mut rig = Rig::streaming(48, 3000);
+        while rig.core.fading_to.is_none() {
+            assert_eq!(rig.step().after, StreamState::Streaming);
+        }
+        assert_eq!(rig.core.fading_to, Some(Pending::Conceal));
+        rig.push(reset(rig.r, 1, 48_000));
+        let mut p = rig.step();
+        while p.after == StreamState::Streaming {
+            p = rig.step();
+        }
+        assert!(p.underrun);
+        while p.rebind.is_none() {
+            p = rig.step();
+        }
+        assert_eq!(
+            (p.before, p.cause),
+            (StreamState::Concealing, Some(Cause::Reset))
+        );
+        assert!(restarted(&rig).is_empty());
+        assert_eq!(rig.plans.iter().filter(|p| p.underrun).count(), 1);
+    }
+
+    #[test]
+    fn resume_that_ends_at_frame_0_counts_no_restart() {
+        // Gate 2 round 1, finding 1: in Concealing, a same-generation Reset
+        // with `at ≤ R + debt` arrives with enough new audio to cover the
+        // debt. Check 1 resumes, the Reset's fade ends at frame 0, and the
+        // Reset is applied with 0 frames rendered: one silence, already
+        // counted as the underrun.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        rig.step();
+        let pos = rig.r as f64 + rig.phi + rig.core.debt();
+        let at = rig.w;
+        assert!((at as f64) <= pos, "the Reset is not a final segment");
+        rig.push(reset(at, 1, 48_000));
+        rig.write(10_000);
+        let p = rig.step();
+        assert_eq!(p.before, StreamState::Concealing);
+        assert!(p.refill_history, "check 1 resumed: {p:?}");
+        assert_eq!(p.render_frames, 0);
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        assert!(p.rebind.is_some_and(|rb| !rb.new_session));
+        assert!(!p.restarted, "{p:?}");
+        assert!(restarted(&rig).is_empty());
+        assert_eq!(rig.plans.iter().filter(|p| p.underrun).count(), 1);
+    }
+
+    #[test]
+    fn final_segment_reset_after_rebuffer_counts_rebuffer_and_restart() {
+        // A segment that plays over several blocks, and one short enough to
+        // end in its entry block.
+        for (b, len) in [(48, 2000), (480, 2000), (480, 150)] {
+            let mut rig = Rig::rebuffered(b);
+            let at = rig.r + len;
+            assert!(rig.w >= at);
+            rig.push(reset(at, 1, 48_000));
+            let p = rig.step();
+            let last = if p.after == StreamState::Streaming {
+                assert_final_segment_entry(&p, at);
+                assert!(!p.restarted);
+                rig.play_out().0
+            } else {
+                // Ended in its entry block (with the rebind).
+                assert_eq!(p.before, StreamState::Priming);
+                assert!(p.refill_history && p.render_frames > 0, "{p:?}");
+                assert_eq!((p.zero_from, p.discard_to), (Some(at), None));
+                p
+            };
+            assert_eq!(
+                (last.after, last.cause),
+                (StreamState::Priming, Some(Cause::Reset)),
+                "b {b} len {len}"
+            );
+            assert!(last.restarted, "b {b} len {len}");
+            assert_eq!(restarted(&rig).len(), 1);
+            assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 1);
+            assert!(rig.plans.iter().all(|p| !p.underrun));
+        }
+    }
+
+    #[test]
+    fn resumed_final_segment_reset_counts_underrun_and_restart() {
+        // Concealing, then a same-generation Reset past R + debt: check 1
+        // resumes, the segment plays out, and the Reset ends it in
+        // Streaming. Two dips, two counts.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        let debt = rig.core.debt();
+        let avail = rig.w - rig.r;
+        rig.write((debt.ceil() as u64 + 300).saturating_sub(avail));
+        let at = rig.w;
+        rig.push(reset(at, 1, 48_000));
+        let p = rig.step();
+        assert_eq!(p.before, StreamState::Concealing);
+        assert!(p.refill_history);
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Priming, Some(Cause::Reset))
+        );
+        assert!(p.restarted);
+        assert_eq!(rig.plans.iter().filter(|p| p.underrun).count(), 1);
+        assert_eq!(restarted(&rig).len(), 1);
     }
 
     // ---- Re-buffer -------------------------------------------------------------
@@ -2788,6 +3004,8 @@ mod tests {
         causes: [u64; 8],
         device_opens: u64,
         restarts: u64,
+        timeline_restarts: u64,
+        silent_resume_resets: u64,
         rebinds: u64,
         new_sessions: u64,
         multi_block_fades: u64,
@@ -3080,6 +3298,29 @@ mod tests {
             if plan.after == StreamState::Concealing && plan.before == StreamState::Streaming {
                 assert!(plan.underrun);
             }
+            // 2161ad: `restarted` is exactly a same-generation Reset applied
+            // in a Streaming run that played something (the block started
+            // in Streaming, or rendered frames), and never shares a block
+            // with the other two break counts.
+            let streamed = plan.before == StreamState::Streaming || plan.render_frames > 0;
+            assert_eq!(
+                plan.restarted,
+                streamed && plan.rebind.is_some_and(|rb| !rb.new_session),
+                "{plan:?}"
+            );
+            if plan.rebind.is_some_and(|rb| !rb.new_session)
+                && plan.refill_history
+                && plan.render_frames == 0
+                && plan.before != StreamState::Streaming
+            {
+                cov.silent_resume_resets += 1;
+            }
+            if plan.restarted {
+                assert_eq!(plan.cause, Some(Cause::Reset), "{plan:?}");
+                assert_eq!(plan.after, StreamState::Priming, "{plan:?}");
+                assert!(!plan.underrun && !plan.rebuffered, "{plan:?}");
+                cov.timeline_restarts += 1;
+            }
             if final_pending && plan.before == StreamState::Streaming {
                 assert!(!plan.underrun, "no Concealing during a final segment");
             }
@@ -3274,6 +3515,8 @@ mod tests {
                 *t += n;
             }
             total.restarts += c.restarts;
+            total.timeline_restarts += c.timeline_restarts;
+            total.silent_resume_resets += c.silent_resume_resets;
             total.rebinds += c.rebinds;
             total.new_sessions += c.new_sessions;
             total.multi_block_fades += c.multi_block_fades;
@@ -3283,6 +3526,9 @@ mod tests {
         assert!(total.states.iter().all(|&n| n > 0), "{total:?}");
         assert!(total.causes.iter().all(|&n| n > 0), "{total:?}");
         assert!(total.restarts > 0 && total.new_sessions > 0, "{total:?}");
+        assert!(total.timeline_restarts > 0, "{total:?}");
+        // The resume-then-Reset-at-frame-0 case (2161ad Gate 2) occurs.
+        assert!(total.silent_resume_resets > 0, "{total:?}");
         assert!(total.multi_block_fades > 0, "{total:?}");
         assert!(total.device_opens > 0, "{total:?}");
         // Optional extra seed: LANMIXER_PLC_SEED=<u64>.

@@ -237,6 +237,11 @@ pub struct NetStats {
     /// Receives that failed with Windows error 997 (module docs): each may
     /// have lost a datagram. 0 in normal operation.
     pub io_pending: AtomicU64,
+    /// Set by the network thread right after [`run`] returned, before its
+    /// priority guard and its state (socket, ingest) are dropped: one store,
+    /// its only work outside the loop. "The loop returned" and "the thread
+    /// finished" are different moments ([`NetStop::returned`]).
+    pub run_returned: AtomicBool,
 }
 
 /// Wakes the network thread's blocking receive with a datagram from a
@@ -247,6 +252,7 @@ pub struct Waker {
     socket: UdpSocket,
     to: SocketAddrV4,
     source: SocketAddrV4,
+    sent: AtomicU64,
     send_failures: AtomicU64,
 }
 
@@ -278,6 +284,7 @@ impl Waker {
             socket,
             to,
             source,
+            sent: AtomicU64::new(0),
             send_failures: AtomicU64::new(0),
         })
     }
@@ -294,12 +301,24 @@ impl Waker {
         self.send_failures.load(Ordering::Relaxed)
     }
 
+    /// Wakes sent (the send returned success), by the wake thread and by
+    /// [`request_stop`]; with [`Waker::send_failures`], every [`Waker::wake`]
+    /// is counted once. One counter for the shutdown record
+    /// ([`NetStop::wakes_sent`]) and the wake-thread instrument (story
+    /// 498115).
+    #[must_use]
+    pub fn wakes_sent(&self) -> u64 {
+        self.sent.load(Ordering::Relaxed)
+    }
+
     /// Sends one wake. A failure is only counted: the next one replaces it,
     /// and a full receive buffer means data is already waking the loop.
     pub fn wake(&self) {
-        if self.socket.send_to(&WAKE, self.to).is_err() {
-            self.send_failures.fetch_add(1, Ordering::Relaxed);
-        }
+        let counter = match self.socket.send_to(&WAKE, self.to) {
+            Ok(_) => &self.sent,
+            Err(_) => &self.send_failures,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A waker whose every send fails in the OS: a broadcast address needs
@@ -328,12 +347,58 @@ pub fn request_stop(stop: &AtomicBool, waker: &Waker) {
     waker.wake();
 }
 
+/// What [`stop_threads`] saw: the network-stop and wake-join phases of the
+/// shutdown record (the parent module's `ShutdownTimings`). Measured on
+/// the stopping thread; the network thread's only part is
+/// [`NetStats::run_returned`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetStop {
+    /// From the stop request to the join of the network thread, or to
+    /// giving up on it after [`JOIN_LIMIT`].
+    pub waited: Duration,
+    /// The network thread was joined; `false`: left behind.
+    pub joined: bool,
+    /// [`run`] had returned when the wait ended
+    /// ([`NetStats::run_returned`]). `true` with `joined` `false` means the
+    /// loop ended but the thread's exit (priority revert, socket close,
+    /// drop of its state) did not finish in time.
+    pub returned: bool,
+    /// [`NetStats::passes`] at the stop request. A pass is counted when it
+    /// enters its receive, so the receive that the stop wake ends shows in
+    /// `returned`, not here; a rise means other receives returned.
+    pub passes_before: u64,
+    /// [`NetStats::passes`] when the wait ended.
+    pub passes_after: u64,
+    /// Wakes sent during the wait, the stop wake included
+    /// ([`Waker::wakes_sent`]).
+    pub wakes_sent: u64,
+    /// Wake sends that failed during the wait ([`Waker::send_failures`]).
+    pub send_failures: u64,
+    /// The join of the wake thread, after the wait.
+    pub wake_join: Duration,
+}
+
+impl NetStop {
+    /// No network thread to stop (it was never started).
+    const NONE: Self = Self {
+        waited: Duration::ZERO,
+        joined: true,
+        returned: true,
+        passes_before: 0,
+        passes_after: 0,
+        wakes_sent: 0,
+        send_failures: 0,
+        wake_join: Duration::ZERO,
+    };
+}
+
 /// Stops and joins the network thread, then its wake thread, in that order:
 /// the timer keeps waking until the network thread has exited, so a lost
 /// stop wake does not matter. Waits at most [`JOIN_LIMIT`] for the network
-/// thread; `false` means it is still in its receive (no wake reached it)
-/// and was left behind. It ends at the next datagram, and keeps its socket
-/// until then.
+/// thread; [`NetStop::joined`] `false` means it was left behind (no wake
+/// reached its receive, or its exit was slow: [`NetStop::returned`]). It
+/// ends at the next datagram, and keeps its socket until then. `stats` is
+/// the thread's [`NetStats`], read for the record only.
 #[must_use]
 pub fn stop_threads(
     net: Option<JoinHandle<()>>,
@@ -341,24 +406,39 @@ pub fn stop_threads(
     stop: &AtomicBool,
     done: &AtomicBool,
     waker: &Waker,
-) -> bool {
-    let mut joined = true;
+    stats: &NetStats,
+) -> NetStop {
+    let mut record = NetStop::NONE;
     if let Some(h) = net {
-        request_stop(stop, waker);
+        let passes_before = stats.passes.load(Ordering::Relaxed);
+        let (sent, failed) = (waker.wakes_sent(), waker.send_failures());
         let t = Instant::now();
+        request_stop(stop, waker);
         while !h.is_finished() && t.elapsed() < JOIN_LIMIT {
             std::thread::sleep(Duration::from_millis(1));
         }
-        joined = h.is_finished();
+        let joined = h.is_finished();
         if joined {
             let _ = h.join();
         }
+        record = NetStop {
+            waited: t.elapsed(),
+            joined,
+            returned: stats.run_returned.load(Ordering::Acquire),
+            passes_before,
+            passes_after: stats.passes.load(Ordering::Relaxed),
+            wakes_sent: waker.wakes_sent().wrapping_sub(sent),
+            send_failures: waker.send_failures().wrapping_sub(failed),
+            wake_join: Duration::ZERO,
+        };
     }
     done.store(true, Ordering::Release);
     if let Some(h) = timer {
+        let t = Instant::now();
         let _ = h.join();
+        record.wake_join = t.elapsed();
     }
-    joined
+    record
 }
 
 /// `datagram` from `src` is a wake from the [`Waker`] at `wake_source`.
@@ -738,12 +818,31 @@ mod tests {
                 }
             }
         });
-        let (w, d) = (Arc::clone(&waker), Arc::clone(&done));
-        let timer = std::thread::spawn(move || run_wake_timer(&w, &d));
-        assert!(
-            stop_threads(Some(net), Some(timer), &stop, &done, &waker),
-            "the timer stopped first"
-        );
+        // The timer starts only once the stop flag is set, which
+        // `request_stop` does after `stop_threads` has read the counter:
+        // every wake it sends is sent inside the wait, and none is queued
+        // before it, so each of the ten receives is of a wake sent then.
+        let (w, d, st) = (Arc::clone(&waker), Arc::clone(&done), Arc::clone(&stop));
+        let timer = std::thread::spawn(move || {
+            while !st.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            run_wake_timer(&w, &d)
+        });
+        let stats = NetStats::default();
+        let record = stop_threads(Some(net), Some(timer), &stop, &done, &waker, &stats);
+        assert!(record.joined, "the timer stopped first");
+        // The record is read when the network thread has exited, before the
+        // timer is joined, and `Waker::wake` counts after its send: the
+        // last wake's count may land after the read, so the record holds at
+        // least nine. Both threads are joined now, so the waker's own
+        // count is exact: ten receives after the stop are ten wakes sent
+        // inside the wait (the stop wake and at least nine of the timer).
+        assert!(record.wakes_sent >= 9, "{record:?}");
+        assert!(waker.wakes_sent() >= 10, "{record:?}");
+        assert_eq!(record.send_failures, 0);
+        // This thread is not `run`.
+        assert!(!record.returned);
     }
 
     /// Only the waker's exact source with the exact payload is a wake:
