@@ -17,9 +17,11 @@
 //!   −21 ppm in the default run; seeds 1 to 20 in the full set
 //!   (`full_holds`).
 //! * Render-stall runs (story a00397, `render_stall.rs`): seed 1 of the
-//!   2 s stall with overdue blocks 100 µs apart in the default run; seeds 1
-//!   to 20 of every catch-up and frames-lost case in the full set
-//!   (`full_render_stall`).
+//!   2 s stall with overdue blocks 100 µs apart and (story 709261) seed 1
+//!   of the 0.3 s frames-lost stall in the default run; seeds 1 to 20 of
+//!   every catch-up and frames-lost case in the full set
+//!   (`full_render_stall`), the frames-lost stalls of 0.15 to 1 s asserted
+//!   with one fill-bound re-prime, the 2 s one with none.
 //! * Irregular render-stall runs (story 9d75c4, `render_stall.rs`): seed 1
 //!   of the 2 s stall with overdue blocks 1000 µs apart and one 6 ms pause
 //!   in the default run (`render_stall_2s_irregular_catch_up`); seeds 1 to
@@ -166,8 +168,11 @@ fn render_stall_2s_catch_up_100us() {
     assert_passed(&refs);
 }
 
-/// a00397: every catch-up case (bounds (a) to (e), TH-9, TH-11) and both
-/// frames-lost cases (bound (a); the rest is printed), seeds 1 to 20.
+/// a00397: every catch-up case (bounds (a) to (e), TH-9, TH-11) and the
+/// frames-lost cases, seeds 1 to 20: within the ring (0.15, 0.3, 0.5 and
+/// 1 s; 0.3 s at 44.1 kHz and render 128 and 1024) the same bounds with
+/// exactly one re-buffer, the fill-bound re-prime (709261, bound (f)); the
+/// 2 s stall bound (a) and no re-buffer, the rest printed.
 #[test]
 #[ignore = "full set: run in release by the clock-sim CI job"]
 fn full_render_stall() {
@@ -186,6 +191,20 @@ fn full_render_stall() {
     }
     report::render_stall_summary(&all, &mut out);
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// 709261: seed 1 of the 0.3 s frames-lost render stall: one fill-bound
+/// re-prime, then the bounds of a catch-up.
+#[test]
+fn render_stall_300ms_frames_lost() {
+    let case = render_stall::frames_lost_reference();
+    let rs = render_stall_runs(&case, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    report::event_table(&case.name(), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");
     assert_passed(&refs);
@@ -592,6 +611,7 @@ fn long_outage_probe() {
     }
     report::outage_summary(&all, &mut out);
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::ef_after_lock(&refs, &mut out);
     println!("{out}");
     assert_passed(&refs);
 }
