@@ -1,12 +1,12 @@
 ---
 title: "Client follows a default render endpoint change (capture_device = default)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e89c32", "fc1f21"]
 assignee: "opus-worker"
 created_at: "2026-12-06T23:36:38Z"
-updated_at: "2026-12-08T21:41:19Z"
+updated_at: "2026-12-08T21:46:17Z"
 ---
 ## Requirements
 
@@ -83,9 +83,9 @@ Unit tests in `crates/lanmixer/src/client/tests.rs`, on the existing scripted op
 - [x] `capture_callback_does_not_allocate` passes unchanged; `git diff origin/dev --stat` shows no change to `client/capture.rs`, `client/sender.rs` or `crates/lanmixer-audio/src/win_*.rs` beyond the doc comment of R8
 - [x] SPEC §6.2 has the two bullets and no "not implemented yet (story `95f520`)"; Appendix B.1's gap row names the client; the module docs of R8 are updated; the story has a `## Changelog` section
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` and `cargo test --workspace --locked` pass on A; CI green
-- [ ] H1 arm a (hw:win-a, agent-run, after Q1 is answered): at both switches the three client lines appear within 1.0 s of the switch script's start, the server logs one `format_update` per switch for the same client and generation, `connect_attempts` stays 1; after the return to Realtek the slot is Streaming within 5 s and `underrun` does not rise in the last 15 s
-- [ ] H1 arm b (named `capture_device`): the two switches cause no capture open and no `format_update`
-- [ ] H1 hygiene: the default was Realtek for roles 0, 1 and 2 before, and is read back as Realtek for all three after; scratch `state_dir`; no `lanmixer` process left; the report (hw-report-template) is a note here, and the Sonic Studio leg's figures are a note on 36d3c4
+- [x] H1 arm a (hw:win-a, agent-run, after Q1 is answered): at both switches the three client lines appear within 1.0 s of the switch script's start, the server logs one `format_update` per switch for the same client and generation, `connect_attempts` stays 1; after the return to Realtek the slot is Streaming within 5 s and `underrun` does not rise in the last 15 s
+- [x] H1 arm b (named `capture_device`): the two switches cause no capture open and no `format_update`
+- [x] H1 hygiene: the default was Realtek for roles 0, 1 and 2 before, and is read back as Realtek for all three after; scratch `state_dir`; no `lanmixer` process left; the report (hw-report-template) is a note here, and the Sonic Studio leg's figures are a note on 36d3c4
 
 ## Changelog
 
@@ -135,3 +135,48 @@ Tests added (client/tests.rs; `Script` gained `Step::OpenOn(id)` and `Step::Slow
 Results on A: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo test --workspace --locked`: all pass (lanmixer lib 202 passed). Release build done. Item 13 left unticked (CI not run).
 
 H1 kit (scratchpad `hw-95f520`, not in the repo): server.toml (WAV backend to out.wav, scratch state_dir `hw-95f520\state`, 127.0.0.1:55121/55120), client-a.toml (`capture_device = "default"`), client-b.toml (`"Realtek"`), both loopback, 1 ms packets; start-session.ps1, stop-session.ps1 (client first, then server), h1.ps1 (refuses if a lanmixer runs; reads the original default and stops unless Realtek for roles 0,1,2; per arm start, 25 s, Sonic Studio, 25 s, Realtek, 25 s, stop; restore Realtek in finally and read back; `-NoSwitch` smoke), analyze.py. A `-NoSwitch` smoke of both arms ran (no device setting touched): server burst-memory line in the scratch state_dir, client `device_watch="ok"` with follow_default true/false, Realtek capture default=true, one session per arm, clean exits, no leftover process. Unexplained in the smoke: arm b's Realtek loopback faulted twice with AUDCLNT_E_DEVICE_INVALIDATED at 21:39:47.417Z and 47.899Z (re-opened in 56 and 30 ms, trigger=poll, server got format_update epochs 1 and 2, underrun 0 -> 1), with no switch made by anything I ran; arm a's 75 s had none. If it recurs during H1 arm b, the fault lines (trigger=poll, a fault WARN before them) tell it apart from a follow.
+
+## [opus-worker] 2026-12-08 21:45 UTC
+H1 hardware report (R9). Run by the orchestrator under the human's Q1 answer (2026-12-08 21:23 UTC: the e89c32 approval covers this run), with the worker's runner `hw-95f520/h1.ps1` (scratchpad, not in the repo; switches by `hw-e89c32/defdev.ps1`, IPolicyConfig::SetDefaultEndpoint for roles 0,1,2, nothing else touched). Logs verified by the worker with `hw-95f520/analyze.py`.
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro build 26300
+Audio device:           client loopback on Speakers (Realtek(R) Audio) {..7aa2c978..} and Speakers (Sonic Studio Virtual Mixer) {..2bcfd70c..}; server on the WAV backend (no device)
+Audio format:           48 kHz, 2 ch, f32; capture block 480 frames on Realtek, 128 on Sonic Studio (keepalive at its minimum period); 1 ms packets
+lanmixer commit:        d41cada (release build of feature/95f520/client-follows-a-default)
+Commands run:           pwsh -NoProfile -File hw-95f520\h1.ps1 ; python -I hw-95f520\analyze.py hw-95f520 h1
+Duration:               2 arms x 78 s (start, 25 s, switch to Sonic Studio, 25 s, switch to Realtek, 25 s, stop)
+
+Telemetry (client 0, both arms)
+  Underruns:            0 in both arms, whole run
+  Overruns:             0
+  Buffer fill:          Realtek: 44.5 ms (arm a), 56.9 ms (arm b), steady; arm a's Sonic Studio leg: -1334 .. +912 ms (not judged, see notes)
+  Target and holds:     not judged here
+  Re-buffers/re-acq.:   0 / 0
+  Restarts:             not judged here
+  Trim (ppm):           Realtek 2 .. 9; Sonic Studio leg (arm a) -23 .. +32
+  Added latency:        not measured (not in scope)
+
+Verdict:                PASS (items 14, 15, 16)
+```
+
+Defaults: original Realtek for roles 0, 1, 2 (21:42:03.580Z); restored in finally and read back as Realtek for all three (21:44:46.489Z). Scratch state_dir: both servers loaded `scratchpad\hw-95f520\state\burst-memory.toml`. Client and server exited 0 in both arms; no lanmixer process left.
+
+Arm a (`capture_device = "default"`, `device_watch="ok" follow_default=true`):
+* Switch to Sonic Studio at 21:42:31.791Z (script returned +0.691 s): `default capture device changed; reopening` +0.700 s (device=Realtek, new_default={..2bcfd70c..}); `capture opened` device=Sonic Studio default=true +0.720 s; `capture reopened` capture_block_frames=128 away_ms=20 trigger="default" +0.720 s; server `format_update accepted conn=0 client_id=0 epoch=1` +0.724 s.
+* Switch to Realtek at 21:42:57.492Z (returned +0.700 s): the three lines at +0.704, +0.730, +0.730 s (away_ms=25, capture_block_frames=480, trigger="default"); server `format_update accepted conn=0 epoch=2` +0.736 s.
+* One admission (conn 0, generation 1), no goodbye before the stop; client `session started` x1, no connect failure or reconnect (connect_attempts 1); session end: capture_faults=0 capture_reopens=2 format_updates=2.
+* After the return to Realtek: Streaming at +1.28 s (fill back to 44.5 ms); last 15 s underrun 0 -> 0, all Streaming.
+* The delay is dominated by the switch script itself (it returns 0.69-0.70 s after its start); the client followed within 10-40 ms of the script's return.
+
+Arm b (`capture_device = "Realtek"`, follow_default=false): no `capture opened` after the first, no `format_update`, capture_faults=0, Streaming throughout, underrun 0. The spurious DEVICE_INVALIDATED seen in the worker's no-switch smoke (arm b, 21:39:47Z) did not recur.
+
+Sonic Studio leg of arm a (reported, not judged; figures also noted on 36d3c4): capture_block_frames=128 (keepalive 128 / buffer 280, IAudioClient3); estimated capture rate about 63,800 frames/s (+33 % over 48 kHz) from the datagram count; server fill climbed to 912 ms in 5 s, then swung -1334 .. +912 ms; lost 0 -> 4858 in 25 s; late 0; underrun 0; delta_ppm -23 .. +32.
+
+## [opus-worker] 2026-12-08 21:45 UTC · handoff
+Handoff (opus-worker): code, docs and H1 done; to review. Only item 13's CI part is open (CI not run yet; fmt, clippy, doc and test --workspace --locked pass on A).
+
+H1 (orchestrator-run under Q1, worker-verified logs; report note above): arm a followed both switches (three client lines +0.700 to +0.730 s after the switch script's start, which itself returns at +0.69 to +0.70 s; format_update epochs 1 and 2 on conn 0; one admission, no goodbye, connect_attempts 1; Streaming +1.28 s after the return, underrun 0 -> 0 in the last 15 s). Arm b: no open, no format_update. Defaults Realtek before and after for roles 0, 1, 2; scratch state_dir; no process left. Sonic Studio leg figures (about 63,800 frames/s at 128-frame blocks, lost 4858 in 25 s) are a note on 36d3c4.
+
+For the reviewer: (1) the follow guard mirrors the server's rule as the story text states it (cleared only when an open lands on the default), not the server's extra clear after a non-default reopen; (2) test 5's "lands on A" case asserts 1 or 2 format_updates because fc1f21's session may coalesce two re-inits within one tick, and checks the capture counters; (3) `NOTIFY_REOPEN_GAP` and `ReopenTrigger` moved to `reopen_log.rs`, re-exported by `server::runtime`. Earlier handoff note has the file list and unit-test timings.

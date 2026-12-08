@@ -5,7 +5,7 @@ rank: 780
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e96666"]
 created_at: "2026-12-08T20:34:23Z"
-updated_at: "2026-12-08T20:34:23Z"
+updated_at: "2026-12-08T21:45:55Z"
 ---
 ## Found by
 
@@ -26,3 +26,12 @@ The loopback capture's silent keepalive (`crates/lanmixer-audio/src/win_capture.
 - [ ] The two measurements of requirement 1 are in a hardware-report note, with the open lines.
 - [ ] Either: SPEC §6.2 records that loopback on this endpoint runs at the nominal rate, and no code changes.
 - [ ] Or: with the fix, the 60 s client run shows `lost`, `late`, `overrun` and `underrun` 0 on the server from 15 s on, `delta_ppm` within ±30 of the capture clock's offset, and the keepalive open line names the fallback; the `wasapi_hw_loopback_*` tests pass with `LANMIXER_HW_DAC="Sonic Studio"`; unit tests cover the keepalive's use of the check with the fake device; CI green.
+
+## [opus-worker] 2026-12-08 21:45 UTC
+Measured during 95f520 H1 (hw:win-a, 2026-12-08, commit d41cada, release; orchestrator-run under the human's Q1 answer on 95f520). A loopback client with `capture_device = "default"` followed the default to Speakers (Sonic Studio Virtual Mixer) and captured it for 25.7 s (21:42:32.511Z to 21:42:58.196Z); server on the WAV backend at 48 kHz, 1 ms packets, nothing playing (keepalive silence only).
+
+* Open line: capture_block_frames=128, buffer_frames=4800, keepalive_period_frames=128, keepalive_buffer_frames=280, keepalive_init=IAudioClient3 (the keepalive at the endpoint's minimum period).
+* Captured rate, estimated: the client sent 90,917 datagrams in its 78.17 s session; the 52.47 s on Realtek at 1,000 datagrams/s (arm b measured 999.8/s) leave about 38,450 datagrams in the 25.7 s leg, 1,496/s; a 128-frame block splits into 3 datagrams at 1 ms (48+48+32), so about 63,800 frames/s, +33 % over 48 kHz. This matches e96666's render-side 64,000 frames/s at 128 frames: the loopback delivers what the over-consuming render engine consumes.
+* Server slot (one row per second): fill rose 44.5 -> 98.8 -> 150 -> 422 -> 686 -> 912 ms in the first 5 s, then swung between -1334 and +912 ms for the rest of the leg; lost 0 -> 79 -> 847 -> ... -> 4858 at the end; late 0; underrun 0; delta_ppm -23 .. +32 (the loop cannot absorb +33 %).
+* Back on Realtek (480 frames) the slot was Streaming at 44.5 ms within 1.3 s, no underrun in the last 15 s.
+Logs: session scratchpad `hw-95f520/h1a-client.log`, `h1a-server.log`.
