@@ -1,11 +1,12 @@
 ---
 title: "Tone gap limit: a counted restart adds the priming to the server's target; name the gap's kind from the counters"
-status: "ready"
-rank: 750
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
+assignee: "opus-worker"
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-08T13:12:54Z"
+updated_at: "2026-12-08T13:14:49Z"
 ---
 ## Requirements
 
