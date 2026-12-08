@@ -544,10 +544,14 @@ hardware:
   running stream; a host stall there is in no kind). Its stop also
   records, for tests and the server's shutdown log, how long each step
   took: the driver thread's join (with the time the driver ended and the
-  last block it fired), the device lock, and the finalize's flush,
-  `sync_all` and close (story `11a734`,
+  last block it fired), the device lock, and the finalize's flush and
+  close (story `11a734`,
   `lanmixer_audio::mock::wav_sink_stop_delays`). This changes no audio,
-  timing or wait.
+  timing or wait. The sink finalizes the sizes and closes the file
+  without syncing it to stable storage (story `be2d1b`); durability
+  across a power loss or an OS crash is not required of a test and
+  diagnostic backend, and a reader on the same machine sees the final
+  sizes once the stop returns.
 * In unit tests, the same mock types run on the virtual clock from
   `lanmixer-audio::mock` instead of the wall clock.
 

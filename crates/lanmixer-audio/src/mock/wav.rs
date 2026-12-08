@@ -118,22 +118,26 @@ impl WavWriter {
         self.error = Some(e);
     }
 
-    /// Flushes, writes the final RIFF, `fact` and `data` sizes, and syncs.
+    /// Flushes and writes the final RIFF, `fact` and `data` sizes.
     /// [`finalize_timed`](Self::finalize_timed) without the times.
     #[cfg(test)]
     pub(crate) fn finalize(self) -> io::Result<()> {
         self.finalize_timed().0
     }
 
-    /// Flushes, writes the final RIFF, `fact` and `data` sizes, syncs and
-    /// closes the file, and returns how long each step took (story
-    /// `11a734`).
+    /// Flushes, writes the final RIFF, `fact` and `data` sizes and closes
+    /// the file, and returns how long each step took (story `11a734`).
+    ///
+    /// The file is not synced to stable storage (story `be2d1b`: under
+    /// host I/O load that sync took up to 1.9 s): a test and diagnostic
+    /// sink needs no durability across a power loss or an OS crash, and a
+    /// reader on the same machine sees the final sizes once this returns.
     ///
     /// The sizes are always patched, best effort, even after a write error,
     /// so the file stays as readable as possible: they cover the complete
     /// frames that are both counted and actually on disk. The error
     /// returned is, in order of priority: the first latched write error, a
-    /// flush error, an error while patching or syncing, or the 4 GiB
+    /// flush error, an error while patching, or the 4 GiB
     /// truncation (the file is then valid but incomplete). The times are
     /// returned with an error too.
     pub(crate) fn finalize_timed(self) -> (io::Result<()>, FinalizeTimes) {
@@ -156,15 +160,11 @@ impl WavWriter {
         };
         let patched = patch_sizes(&mut file, channels, data_bytes);
         let patched_ns = monotonic_ns();
-        // Synced only if the patch succeeded, as before the split.
-        let patched = patched.and_then(|()| file.sync_all());
-        let synced_ns = monotonic_ns();
         drop(file);
         let closed_ns = monotonic_ns();
         let times = FinalizeTimes {
             flush: Duration::from_nanos(patched_ns.saturating_sub(start)),
-            sync: Duration::from_nanos(synced_ns.saturating_sub(patched_ns)),
-            close: Duration::from_nanos(closed_ns.saturating_sub(synced_ns)),
+            close: Duration::from_nanos(closed_ns.saturating_sub(patched_ns)),
         };
         let result = match (error, flushed, patched) {
             (Some(e), _, _) | (None, Err(e), _) | (None, Ok(()), Err(e)) => Err(e),
@@ -183,15 +183,12 @@ pub(crate) struct FinalizeTimes {
     /// The buffer flush and the size patch writes (and the trim of a
     /// partial block).
     pub(crate) flush: Duration,
-    /// `File::sync_all`.
-    pub(crate) sync: Duration,
     /// The close of the file.
     pub(crate) close: Duration,
 }
 
 /// Writes the RIFF, `fact` and `data` sizes for the complete frames that
-/// are both counted (`data_bytes`) and present in the file. The caller
-/// syncs.
+/// are both counted (`data_bytes`) and present in the file.
 fn patch_sizes(file: &mut File, channels: u16, data_bytes: u64) -> io::Result<()> {
     let frame_bytes = u64::from(channels) * 4;
     let on_disk = file.metadata()?.len().saturating_sub(HEADER_LEN);
@@ -298,7 +295,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), expected);
         // Each step is a system call or more.
         assert!(times.flush > Duration::ZERO, "{times:?}");
-        assert!(times.sync > Duration::ZERO, "{times:?}");
         assert!(times.close > Duration::ZERO, "{times:?}");
         let _ = std::fs::remove_file(path);
     }

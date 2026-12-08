@@ -554,19 +554,14 @@ fn a_clean_shutdown_has_a_phase_record() {
     let d = r.device_stop_detail.expect("the wav backend's stop record");
     // Story 2c1a06: the record is this shutdown's own.
     assert!(d.requested_ns >= before_ns, "an earlier stop's record: {r}");
-    let parts = d.join + d.lock + d.flush + d.sync + d.close;
+    let parts = d.join + d.lock + d.flush + d.close;
     assert!(parts <= r.device_stop, "{parts:?} of the device stop: {r}");
     let text = r.to_string();
-    for part in [
-        "driver join",
-        "last block",
-        "lock",
-        "flush",
-        "sync",
-        "close",
-    ] {
+    for part in ["driver join", "last block", "lock", "flush", "close"] {
         assert!(text.contains(part), "{part}: {text}");
     }
+    // Story be2d1b: the finalize has no sync step.
+    assert!(!text.contains("; sync "), "{text}");
     common::check_shutdown(took, returned, &during, Some(&r));
     // The device stop finalized the WAV.
     let _ = read_wav(&wav);
@@ -1459,7 +1454,6 @@ fn reopen_line_names_the_test_and_the_steps() {
         last_block: None,
         lock: ms(1),
         flush: ms(2),
-        sync: ms(3),
         close: ms(4),
         driver: Default::default(),
     };
@@ -1479,7 +1473,7 @@ fn reopen_line_names_the_test_and_the_steps() {
         line,
         format!(
             "REOPEN t (f.rs:1): Streaming again after 1.9s; closed 10ms; stop ({stop}) requested 8ms \
-             seen 60ms; reopened 1.1s, service passes 98 (after the stop 1.042s); poller worst \
+             seen 60ms; reopened 1.1s, service passes 98 (after the stop 1.045s); poller worst \
              gap 7ms; samples 900ms no render part, 1.9s Streaming"
         )
     );

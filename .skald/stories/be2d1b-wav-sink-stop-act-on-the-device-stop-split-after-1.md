@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734", "3148b6", "5286d5"]
 assignee: "opus-worker"
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-08T04:35:09Z"
+updated_at: "2026-12-08T06:54:01Z"
 ---
 ## Requirements
 
@@ -87,3 +87,19 @@ Gate 1 (Fable), second pass: APPROVE with this plan. Decisions:
 
 ## [orchestrator] 2026-12-08 04:35 UTC · decision
 Human answer (2026-12-07): keep be2d1b (and so its follow-ups) in release 0.2.1. The batch was interrupted at 200 of its runs by a session interrupt (not a failure); it resumes from run 201 at the same dev head a220101.
+
+## [opus-worker] 2026-12-08 06:54 UTC · decision
+Branch selected: **S (`sync`)**, plus the W note on 498115 for the loss-stop records. Both shutdown device stops of 500 ms or more (one in the batch, one in CI) have `sync` as the largest part by far; no other step of a shutdown stop came near 500 ms.
+
+R1 (CI, since 27a1268): 45 workflow runs created from 2026-12-07 18:58 UTC to 2026-12-08 05:02 UTC (every completed run on `dev` and PRs in that window, including cancelled ones; 89 `server_runtime` runs: 45 Ubuntu, 44 Windows). One device stop of 500 ms or more:
+* run 47927443080 (PR #140, head 8073544), `check (ubuntu-latest)`, test `no_state_file_without_an_explicit_state_dir`, passed with a `SHUTDOWN SLOW` line: `shutdown took 575.285279ms; phases: control join 3.166µs; network stop 1.073874ms (...); wake join 3.028853ms; device stop 562.368491ms (driver join 1.651732ms (driver exit 1.621206ms, join after exit 30.526µs); last block start -518.338µs, callback 40.376µs, write 36.728µs, end -441.234µs; lock 5.651µs; flush 25.288µs; sync 560.654432ms; close 11.752µs; driver worst wake 136.698µs ending -106.994194ms callback 2.144152ms ending -798.370194ms output 94.196µs ending -10.129554ms); render shutdown 9.587µs; total 566.494131ms; outside the record 8.791148ms; worst monitor overshoot 1.961163ms`. Largest part: `sync` (560.7 of 562.4 ms). CI runs every test (injection on).
+* Also cited (not a device stop): 359f19's Windows CI run 47924069755 attempt 1 (`check (windows-latest)`, `wav_sink_driver_records_its_delays_by_kind`) had a 460.4 ms block file write by the WAV driver before any injection: the same kind of host file-I/O episode, on Windows.
+
+R2/R3 batch on A: 300 runs (blocks of 100), arms alternating, stopped by the first rule (300 runs done, one episode recorded). One episode:
+* run 147 (arm all: injection tests on), test `an_injected_render_stall_overruns_the_ring_and_is_a_miss` (the 1.5 s injection test itself; it failed on the shutdown bound, 2.144 s): `SHUTDOWN RECORD an_injected_render_stall_overruns_the_ring_and_is_a_miss (crates\lanmixer\tests\server_runtime.rs:913): shutdown took 2.1444959s; phases: control join 202.8808ms; network stop 12.6832ms (...); wake join 15.7459ms; device stop 1.9083939s (driver join 16.0267ms (driver exit 6.3273ms, join after exit 9.6994ms); last block start -9.7129ms, callback 49.6µs, write 54.9µs, end -9.6084ms; lock 8µs; flush 189.5µs; sync 1.8918019s; close 301.8µs; driver worst wake 16.1464ms ending -883.7044ms callback 16.0412ms ending -4.5179684s output 1.5041967s ending -2.8069606s); render shutdown 476µs; ...`. Largest part: `sync` (1891.8 of 1908.4 ms). The driver's last block ended before the request (callback 49.6 µs, write 54.9 µs). Every other device stop in that run was 30.2 ms or less (unlike afbe54's run 31, where eight sinks were slow at once). The disk counters (typeperf at 1 s) show nothing in that run's window (00:03:29 to 00:04:18 UTC): Avg. Disk sec/Write at most 2.9 ms, queue length 0, MsMpEng at most 77 %. So the wait was not seen as disk latency; the sync of the file that had just taken the 1.5 s stall and its catch-up writes (`output 1.504 s` is the injected stall) waited about 1.9 s.
+
+Injection link: the one batch episode is in the injection arm and on the injected sink; the CI episode is a non-injection test's own sink (CI runs every test, though). Fewer than three episodes, so no question note. The effect is the same in both: a `sync_all` of 0.5 to 1.9 s.
+
+Loss stops (the device-loss path's stop, from the `REOPEN` lines; not a shutdown): 10 of 600 were 500 ms or more, all in `device_loss_runs_service_passes_and_reopens_after_1_s`, largest part `join after exit` in 9 and `driver exit` in 1 (run 285), with `sync` at most 39 ms: W (host scheduling of the joining thread; no failure, all reopened within the 2.5 s limit). Listed in the handoff and as a note on 498115; no change for them here.
+
+Action (R5 S): `File::sync_all` removed from `WavWriter::finalize_timed`; the `sync` step removed from `FinalizeTimes`, `StopDelays` and its `Display`, the server's shutdown record docs, the REOPEN record's stop sum, the tests that list the steps (they now also check that no `sync` step is printed) and SPEC §3.6 (with the sentence). `CONTRIBUTING.md` named no `sync` step, so it is unchanged. `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP` and `JOIN_LIMIT` unchanged; no RT-thread code changed (the finalize runs on the stopping thread).

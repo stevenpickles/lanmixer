@@ -590,7 +590,7 @@ impl AudioPlayback for MockPlayback {
 /// `stop` on the wall clock also records how long each of its steps took
 /// ([`StopDelays`], story `11a734`): the driver thread's join, the time
 /// the driver ended and the last block it fired, the device lock, and the
-/// finalize's flush, `sync_all` and close. [`stop_delays`](Self::stop_delays)
+/// finalize's flush and close. [`stop_delays`](Self::stop_delays)
 /// reads it, and [`wav_sink_stop_delays`] reads it by path, also after the
 /// sink was dropped (a server drops the stream when it stops it). The
 /// record costs the driver thread three relaxed stores per block, of clock
