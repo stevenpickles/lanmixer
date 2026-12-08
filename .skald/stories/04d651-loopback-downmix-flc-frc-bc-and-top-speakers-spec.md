@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-07T01:02:22Z"
+updated_at: "2026-12-08T04:34:46Z"
 ---
 ## Requirements
 
@@ -79,3 +79,6 @@ Unmet: none. Q1 (coefficients and headroom) still open for the human; coefficien
 
 ## [fable] 2026-12-07 01:02 UTC · decision
 Gate 2 (fresh Fable, PR #104 head 0b1ae7c, 2026-12-07): APPROVE, no blocking findings. Checked: the ten new speaker bits against ksmedia.h; `Downmix::new` still walks mask bits in ascending order, only match arms added; every test mask decoded by hand (0x70F, 0x13F, 0xFF, 0x2D63F, 0x12803, 0x4000B, full-scale 7.1.4 = 4.5355); the five existing tests untouched; Q4 row and "Ruled (Q4)" mark unchanged, new terms marked Provisional in §4.C, B.1 and the code; SPEC sums 3.1213, 4.5355, 7.2426 correct; the ±4.0 statement matches `SAMPLE_LIMIT` and `sanitize` in `lanmixer-dsp/src/ingest.rs`; nothing on the capture-thread path changed. CI green; local fmt, clippy, doc and workspace tests pass. Non-blocking, no change needed: the branch was behind dev by PR #103 (trial merge clean; merge watcher updates it and CI reruns), and no test puts an impulse on FC or the ruled channels within the new masks (a mis-indexed table is still caught by `downmix_7_1` and the full-scale test). Q1 (coefficients) stays open for the human; the values ship marked provisional.
+
+## [orchestrator] 2026-12-08 04:34 UTC · decision
+Human answer to Q1 (2026-12-07): accept as is. The provisional coefficients stand (FLC, FRC and the four side heights at 0.7071 to their own side; BC, TC, TFC, TBC at 0.5 to both; LFE dropped; no normalization), including that an all-channel near-full-scale 7.1.4 source can reach the ±4.0 ingest clamp. The "provisional" marking in SPEC 4.C and B.1 can be dropped by a later doc change.

@@ -21,7 +21,9 @@ Windows only:
 0.2.0 is verified on two Windows 11 machines over wired Ethernet. Linux runs
 in CI; macOS runs in a nightly CI job only, which does not pass yet. Download
 `lanmixer-v0.2.0-x86_64-pc-windows-msvc.zip` from the GitHub release (check it
-against `SHA256SUMS`; it is not signed), or build from source. Known issues
+against `SHA256SUMS`; the exe is not code-signed; releases after 0.2.0 also
+carry a build-provenance attestation, see "Verify a download" in
+[CONTRIBUTING.md](CONTRIBUTING.md)), or build from source. Known issues
 are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ### Quick start (Windows)
