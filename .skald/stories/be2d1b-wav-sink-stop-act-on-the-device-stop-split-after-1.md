@@ -1,12 +1,12 @@
 ---
 title: "WAV sink stop: shared loaded batch at dev until the 1 s device stop recurs, then the fix its record selects"
-status: "review"
-rank: 10
+status: "done"
+rank: 290
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734", "3148b6", "5286d5"]
 assignee: "opus-worker"
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-08T12:35:30Z"
+updated_at: "2026-12-08T12:44:03Z"
 ---
 ## Requirements
 
@@ -52,7 +52,7 @@ R7. **Hand the batch to the other stories.** Keep the logs in the session scratc
 - [x] Branch S only: no `sync_all` in `crates/lanmixer-audio/src/mock/` (`grep`), the WAV unit tests still read the finalized sizes back from the file, SPEC §3.6 has the sentence, the 250-run regression batch has no device stop of 500 ms or more and its `flush` and `close` p99 and max are reported beside 11a734's
 - [ ] Branches F, C and W: the follow-up story or the note on 498115 exists and cites the records; no file under `crates/` changed
 - [ ] Branch N: the closing note has both distributions; no file under `crates/` changed
-- [ ] If code changed: fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
+- [x] If code changed: fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## [opus-worker] 2026-12-07 18:37 UTC · handoff
 Handoff for be2d1b (and Gate 2 of 11a734).
@@ -237,3 +237,6 @@ Non-blocking findings and what was done with them:
 6. Host file I/O outside the stop: batch run 207 (a 2423 ms block write in the tone test's own sink), the 460 ms CI write (359f19) and the 180 ms regression flush. Run 207 is noted on 7fd335.
 7. Shutdown-bound failures with no device-stop cause (batch run 300, `net_thread_priority_is_reported`, 1.0009 s, with control join 495 ms and network stop 260 ms; regression `oversized_datagrams_do_not_throttle_the_loop`, 1.052 s): filed as a triage story.
 8. Block 3 and the regression batch ran 1.6 to 1.9 times slower per run, and the sampler skipped bash, cargo, rustc and the test binary. The data handed to 123304 and 7fd335 from those blocks is under heavier-than-specified load. This does not affect S.
+
+## [orchestrator] 2026-12-08 12:43 UTC · decision
+CI green on Ubuntu and Windows for fa9d0f2 (PR #143): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok. Item 7 stays unticked as written (S took a crates/ change; its W half is met by the note on 498115) and item 8 does not apply (branch N).
