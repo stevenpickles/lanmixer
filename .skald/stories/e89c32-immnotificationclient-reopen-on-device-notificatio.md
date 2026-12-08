@@ -1,12 +1,12 @@
 ---
 title: "IMMNotificationClient: reopen on device notifications and follow the default endpoint"
-status: "review"
-rank: 10
+status: "done"
+rank: 320
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T20:02:37Z"
+updated_at: "2026-12-08T20:11:04Z"
 ---
 ## Requirements
 
@@ -63,7 +63,7 @@ Tests (CI, all OSes unless marked; the runtime tests use a stub factory and a `D
 - [x] `a_failed_device_watch_keeps_the_1_s_poll`: with a watch that failed to start, the server binds, `device_watch=failed` is recorded in `RuntimeStats`, and `device_loss_runs_service_passes_and_reopens_after_1_s` behaviour holds
 - [x] `a_session_follows_a_default_change` (`crates/lanmixer/tests/server_runtime.rs`): a streaming raw-socket client, the signal reports another default; within 5 s the same session (same `client_id` and generation, no `goodbye`) is Streaming again and `device_opens` is 2
 - [x] Still passing unchanged: `device_loss_runs_service_passes_and_reopens_after_1_s`, `a_stream_fault_closes_and_reopens_the_device`, `a_pending_reopen_does_not_pause_the_service_loop`, `reopen_attempts_do_not_overlap`, `a_stop_during_a_pending_reopen_shuts_down_promptly`, `a_session_survives_device_loss_and_reopen`
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` (with `-D warnings`) pass on A; CI is green on the PR (Windows and Linux), `cargo deny check` unchanged (no new crate in `Cargo.lock`)
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` (with `-D warnings`) pass on A; CI is green on the PR (Windows and Linux), `cargo deny check` unchanged (no new crate in `Cargo.lock`)
 
 SPEC and docs:
 - [x] SPEC §6.1, §5.3.4, §5.1, §2 and Appendix B.1 updated as R4; `grep -n "e89c32" docs/SPEC.md` finds no "not implemented yet"
@@ -172,3 +172,6 @@ Item 19 (H2): reworded and ticked per the reviewer's proposal. The 15 s lock cla
 
 ## [orchestrator] 2026-12-08 20:02 UTC · decision
 Correction to the orchestrator's H2 hardware report: "No other setting was touched" is wrong. H1, the dev baseline, the aborted first H2 attempt and both H2 arms ran with no scratch `state_dir`, so the server read and wrote the user's `%LOCALAPPDATA%\lanmixer\burst-memory.toml` (created 13:28 UTC by 709261's hardware step; last written 17:35:59 UTC). It held only two test-client entries ("a-mock" and "tone-997"). The human was told and chose to delete the folder, which the orchestrator did. Hardware runs from now on set a scratch `state_dir`.
+
+## [fable] 2026-12-08 20:10 UTC · review
+Gate 2 round 2 (same reviewer) on 6ba35ae: APPROVE. All round 1 findings fixed or accepted; the guard and Unsupported tests test what was asked and passed on A and on Linux CI. CI green on 6ba35ae on Ubuntu and Windows (check, clock-sim, pipeline-sim, skeleton, deny, ci-ok); item 15 ticked.
