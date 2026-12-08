@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734", "3148b6", "5286d5"]
 assignee: "opus-worker"
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-07T21:59:28Z"
+updated_at: "2026-12-08T04:35:09Z"
 ---
 ## Requirements
 
@@ -84,3 +84,6 @@ Gate 1 (Fable), second pass: APPROVE with this plan. Decisions:
 6. 3148b6 and 5286d5 share this batch and run none of their own. Each was rescoped to the record it needs and now blocks this story; their verdicts are follow-up stories (123304 and 7fd335, filed on their branches) blocked by this one. 5286d5 is not a file-I/O episode (worst write 16.1 ms), but the batch gives its distribution for nothing once the line prints the gap.
 7. The host side log (`typeperf` disk latency, queue and Defender CPU; Defender status) is read-only. Changing the machine to test a host cause (a Defender exclusion for the worktree, for example) is not in this story; if the record points at the host, that is the question to put to the human then.
 8. CI logs since PR #132 are searched first: an Ubuntu record that names `sync` selects branch S as well as an A record does (the two CI failures were on Ubuntu, where `fsync` under I/O load is a known slow call; that is a prior, not evidence).
+
+## [orchestrator] 2026-12-08 04:35 UTC · decision
+Human answer (2026-12-07): keep be2d1b (and so its follow-ups) in release 0.2.1. The batch was interrupted at 200 of its runs by a session interrupt (not a failure); it resumes from run 201 at the same dev head a220101.
