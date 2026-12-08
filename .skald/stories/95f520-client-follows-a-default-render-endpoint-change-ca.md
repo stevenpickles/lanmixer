@@ -1,12 +1,12 @@
 ---
 title: "Client follows a default render endpoint change (capture_device = default)"
-status: "review"
-rank: 10
+status: "done"
+rank: 360
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e89c32", "fc1f21"]
 assignee: "opus-worker"
 created_at: "2026-12-06T23:36:38Z"
-updated_at: "2026-12-08T21:51:36Z"
+updated_at: "2026-12-08T22:00:17Z"
 ---
 ## Requirements
 
@@ -82,7 +82,7 @@ Unit tests in `crates/lanmixer/src/client/tests.rs`, on the existing scripted op
 - [x] `capture_reopened_names_its_trigger`: the trigger is `default`, `notification` or `poll` in the three cases above (asserted on the value the log line is built from)
 - [x] `capture_callback_does_not_allocate` passes unchanged; `git diff origin/dev --stat` shows no change to `client/capture.rs`, `client/sender.rs` or `crates/lanmixer-audio/src/win_*.rs` beyond the doc comment of R8
 - [x] SPEC §6.2 has the two bullets and no "not implemented yet (story `95f520`)"; Appendix B.1's gap row names the client; the module docs of R8 are updated; the story has a `## Changelog` section
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` and `cargo test --workspace --locked` pass on A; CI green
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` and `cargo test --workspace --locked` pass on A; CI green
 - [x] H1 arm a (hw:win-a, agent-run, after Q1 is answered): at both switches the three client lines appear within 1.0 s of the switch script's start, the server logs one `format_update` per switch for the same client and generation, `connect_attempts` stays 1; after the return to Realtek the slot is Streaming within 5 s and `underrun` does not rise in the last 15 s
 - [x] H1 arm b (named `capture_device`): the two switches cause no capture open and no `format_update`
 - [x] H1 hygiene: the default was Realtek for roles 0, 1 and 2 before, and is read back as Realtek for all three after; scratch `state_dir`; no `lanmixer` process left; the report (hw-report-template) is a note here, and the Sonic Studio leg's figures are a note on 36d3c4
@@ -208,3 +208,6 @@ Gate 2 (Fable, fresh reviewer) on PR #154, head 5b615c0: APPROVE, conditional on
 5. The `session ended` line does not print `capture_default_follows`. Triage story.
 6. The 36d3c4 figure of 63,800 frames/s assumes 3 datagrams per 128-frame block; with plain 48-frame datagrams it would be about 71,800. Noted on 36d3c4; that story should measure it directly.
 7. Item 13 waits for CI. The hardware ran on d41cada, and the head since adds only story commits, a dev merge and the orchestrator's string and doc fixes.
+
+## [orchestrator] 2026-12-08 21:59 UTC · decision
+CI green on Ubuntu and Windows for dfb5f70 (PR #154): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok.
