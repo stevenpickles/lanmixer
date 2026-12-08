@@ -57,11 +57,11 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots,
-    ReopenRecord, ReopenWatch, SENDER_STALL, STALL, SetOnDrop, ToneCounts, WIN, driver_text,
-    evidence_bounds, host_stall_or_sender, ingest_verdict, levels, monitor_stalls, print_reopen,
-    print_stalls, read_wav, reopen_line, rms, scratch, stall_events, stop_server, test_label,
-    wait_for,
+    BREAKING_STALL, FS, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots, Pauses,
+    ReopenRecord, ReopenSample, ReopenWatch, SENDER_STALL, STALL, SetOnDrop, ToneCounts, WIN,
+    after_reopen, driver_text, evidence_bounds, host_stall_or_sender, ingest_verdict, levels,
+    monitor_stalls, print_reopen, print_stalls, read_wav, reopen_line, rms, scratch, stall_events,
+    stop_server, test_label, wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -1443,7 +1443,9 @@ fn shutdown_record_line_text() {
 }
 
 /// Story 3148b6: the `REOPEN` line names the test, the outcome and every
-/// step of the record, with `none` for a part not seen.
+/// step of the record, with `none` for a part not seen. Story 123304: each
+/// sample's render figures, the sender's pauses, the monitor's overshoots
+/// and the mean host tick, with their `none` forms.
 #[test]
 fn reopen_line_names_the_test_and_the_steps() {
     let ms = Duration::from_millis;
@@ -1457,37 +1459,111 @@ fn reopen_line_names_the_test_and_the_steps() {
         close: ms(4),
         driver: Default::default(),
     };
+    let render = RenderSample {
+        underrun: 3,
+        rebuffers: 1,
+        restarts: 2,
+        state: Some(StreamState::Concealing),
+        fill_ms: Some(4.3),
+        target_ms: 20.0,
+        delta_ppm: -2000.0,
+        burst_ms: 17.5,
+        ..RenderSample::default()
+    };
     let record = ReopenRecord {
         closed: Some(ms(10)),
         stop: Some((stop, ms(60))),
         requested: Some(ms(8)),
         reopened: Some((ms(1100), 98)),
         samples: Some(vec![
-            (ms(900), "no render part".to_owned()),
-            (ms(1900), "Streaming".to_owned()),
+            ReopenSample {
+                at: ms(900),
+                state: "no render part".to_owned(),
+                render: None,
+            },
+            ReopenSample {
+                at: ms(1900),
+                state: "Concealing".to_owned(),
+                render: Some(render),
+            },
+            ReopenSample {
+                at: ms(2900),
+                state: "Priming".to_owned(),
+                render: Some(RenderSample {
+                    fill_ms: None,
+                    ..render
+                }),
+            },
         ]),
+        sender: Some(Pauses {
+            breaking: 3,
+            stalls: 1,
+            worst: Some(Duration::from_micros(21_300)),
+        }),
+        monitor: Some(Pauses::default()),
         worst_gap: ms(7),
     };
     let line = reopen_line("t (f.rs:1)", "Streaming again after 1.9s", &record);
+    // The stop ends at 8 + 40 + 1 + 2 + 4 = 55 ms; (1100 - 55) / 98 passes.
     assert_eq!(
         line,
         format!(
             "REOPEN t (f.rs:1): Streaming again after 1.9s; closed 10ms; stop ({stop}) requested 8ms \
-             seen 60ms; reopened 1.1s, service passes 98 (after the stop 1.045s); poller worst \
-             gap 7ms; samples 900ms no render part, 1.9s Streaming"
+             seen 60ms; reopened 1.1s, service passes 98 (after the stop 1.045s); mean host tick \
+             10.7 ms; poller worst gap 7ms; sender pauses 3 >= 10ms, 1 >= 20ms, worst 21.3 ms; \
+             monitor 0 >= 10ms, 0 >= 20ms, worst under 10ms; samples 900ms no render part (fill \
+             none, target none, burst none, trim none, underrun none, rebuffers none, restarts \
+             none), 1.9s Concealing (fill 4.3 ms, target 20.0 ms, burst 17.5 ms, trim -2000.0 \
+             ppm, underrun 3, rebuffers 1, restarts 2), 2.9s Priming (fill none, target 20.0 ms, \
+             burst 17.5 ms, trim -2000.0 ppm, underrun 3, rebuffers 1, restarts 2)"
         )
     );
     let empty = reopen_line("t", "reopened after 3s", &ReopenRecord::default());
     assert_eq!(
         empty,
         "REOPEN t: reopened after 3s; closed none; stop none; reopened none (after the stop \
-         unknown); poller worst gap 0ns"
+         unknown); mean host tick none; poller worst gap 0ns"
     );
+    // No service pass: no mean tick.
+    let idle = ReopenRecord {
+        reopened: Some((ms(1100), 0)),
+        ..record.clone()
+    };
+    assert_eq!(idle.mean_tick(), None);
     assert_eq!(
         ReopenRecord::default().missing(),
         ["closed", "stop", "reopened"]
     );
     assert!(record.missing().is_empty());
+}
+
+/// Story 123304, R1: a sample counts only when it was stamped after the
+/// [`ReopenWatch`]'s reopen stamp, and none counts before the stamp is set.
+#[test]
+fn a_sample_after_the_reopen_stamp_counts() {
+    const S: u64 = 1_000_000_000;
+    let loss = 500 * S;
+    let reopen = loss + 1_033_000_000;
+    assert!(after_reopen(reopen + 1, reopen));
+    assert!(!after_reopen(reopen, reopen));
+    assert!(!after_reopen(reopen - 1, reopen));
+    assert!(!after_reopen(loss + 4 * S, 0));
+    assert!(!after_reopen(u64::MAX, 0));
+    // Regression run 173 of be2d1b: reopened at 1.033 s; the samples at
+    // 0.998 s (Priming) and 2.000 s (Streaming), each read about 5 ms after
+    // its stamp. The stamp the test sees is the poller's (0 until it reads
+    // the reopen). The old rule stamped the reopen at the 2.000 s sample and
+    // refused it, so that run failed; this one ends at it.
+    let samples = [
+        (loss + 998_000_000, StreamState::Priming),
+        (loss + 2_000_000_000, StreamState::Streaming),
+        (loss + 3_000_000_000, StreamState::Streaming),
+    ];
+    let seen = |read_ns: u64| if read_ns >= reopen { reopen } else { 0 };
+    let back = samples.iter().find(|(at, state)| {
+        after_reopen(*at, seen(at + 5_000_000)) && *state == StreamState::Streaming
+    });
+    assert_eq!(back.map(|(at, _)| at - loss), Some(2_000_000_000));
 }
 
 /// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
@@ -1903,58 +1979,20 @@ fn assert_complete(record: &ReopenRecord, line: &str) {
 
 /// 06af49: a streaming session survives a device loss and the reopen. The
 /// same session (client id and generation, no goodbye) is Streaming again
-/// within 5 s of the loss, in a sample read after the reopen.
+/// within 5 s of the loss, in a sample produced after the reopen (story
+/// 123304: after the reopen stamp of the [`ReopenWatch`]).
 #[test]
 fn a_session_survives_device_loss_and_reopen() {
     const LIMIT: Duration = Duration::from_secs(5);
     let (h, wav) = start("loss_session", 1);
-    let to = h.audio_addr();
-    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (mut c, w) = admitted(h.control_addr(), UUID_A, "loss-c");
-    let id = w.client_id;
-    let done = AtomicBool::new(false);
-    let (generation, after, record, line) = std::thread::scope(|s| {
-        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
-        let end = SetOnDrop(&done);
-        let streaming = |s: &TelemetrySample| {
-            let t = s.slot(id)?;
-            (t.render?.state == Some(StreamState::Streaming)).then_some(t.generation)
-        };
-        let generation = poll_samples(&h, &mut c, Duration::from_secs(10), |s| streaming(&s))
-            .expect("streaming before the loss");
-        let watch = ReopenWatch::start(s, &h, &wav);
-        let t = Instant::now();
-        let t_ns = monotonic_ns();
-        h.report_device_lost();
-        let (mut reopened_ns, mut samples) = (None, Vec::new());
-        let back = poll_samples(&h, &mut c, LIMIT, |s| {
-            if s.at_ns > t_ns {
-                samples.push((t.elapsed(), render_state(&s, id)));
-            }
-            if reopened_ns.is_none() && h.stats().device_opens == 2 {
-                reopened_ns = Some(monotonic_ns());
-            }
-            let r = reopened_ns?;
-            (s.at_ns > r).then(|| streaming(&s)).flatten()
-        });
-        let after = t.elapsed();
-        let record = ReopenRecord {
-            samples: Some(samples),
-            ..watch.finish(t, t_ns)
-        };
-        drop(end);
-        sender.join().unwrap();
-        let not = if back.is_some() { "" } else { "not " };
-        let outcome = format!("{not}Streaming again after {after:?}");
-        let line = reopen_line(&test_label(), &outcome, &record);
-        print_reopen(&line, after, LIMIT);
-        assert_eq!(
-            back,
-            Some(generation),
-            "not Streaming again after {after:?}; {line}"
-        );
-        (generation, after, record, line)
-    });
+    let run = device_loss_session(&h, &wav, &mut c, &w, None, LIMIT, false);
+    let (generation, after, line) = (run.generation, run.after, &run.line);
+    assert_eq!(
+        run.back,
+        Some(generation),
+        "not Streaming again after {after:?}; {line}"
+    );
     eprintln!("generation {generation} Streaming again {after:?} after the loss");
     assert!(after < LIMIT, "{after:?}; {line}");
     let st = h.stats();
@@ -1974,8 +2012,210 @@ fn a_session_survives_device_loss_and_reopen() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     goodbye(c, &w);
-    assert_complete(&record, &line);
+    assert_complete(&run.record, line);
     stop_server(h);
+}
+
+/// What [`device_loss_session`] saw.
+struct LossRun {
+    /// The session's generation while Streaming before the loss.
+    generation: u32,
+    /// The generation of the first Streaming sample produced after the
+    /// reopen ([`after_reopen`]), if one came within the limit.
+    back: Option<u32>,
+    /// When that sample was read, from the `report_device_lost()` call.
+    back_after: Option<Duration>,
+    /// When the polling ended, from the call: at `back_after` when the run
+    /// stops at the first Streaming sample, else at the limit.
+    after: Duration,
+    /// The record with the samples, the sender's pauses and the monitor.
+    record: ReopenRecord,
+    /// Its `REOPEN` line.
+    line: String,
+    /// The slot's render part in the last sample before the loss.
+    before: Option<RenderSample>,
+    /// The `at_ns` and render part of each sample of `record.samples`.
+    stamped: Vec<(u64, Option<RenderSample>)>,
+    /// The reopen stamp ([`ReopenWatch::reopen_ns`]) when the polling ended.
+    reopen_ns: u64,
+}
+
+/// The sequence of [`a_session_survives_device_loss_and_reopen`] (story
+/// 123304): sends the tone (with the network hold `hold` of
+/// [`send_tone_with`]) for the admitted session `w`, waits until it is
+/// Streaming, starts the 2 ms monitor and the [`ReopenWatch`], reports the
+/// device lost and polls the samples for `limit`: until the first Streaming
+/// sample produced after the reopen, or (with `whole`) for all of `limit`.
+/// Builds and prints the `REOPEN` line ([`print_reopen`]).
+#[track_caller]
+fn device_loss_session(
+    h: &ServerHandle,
+    wav: &Path,
+    c: &mut Client,
+    w: &ServerWelcome,
+    hold: Option<(Duration, Duration)>,
+    limit: Duration,
+    whole: bool,
+) -> LossRun {
+    let label = test_label();
+    let to = h.audio_addr();
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let id = w.client_id;
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let sender = s.spawn(|| send_tone_with(&udp, to, w, &done, hold, || ()));
+        let end = SetOnDrop(&done);
+        let streaming = |s: &TelemetrySample| {
+            let t = s.slot(id)?;
+            (t.render?.state == Some(StreamState::Streaming)).then_some(t.generation)
+        };
+        let mut before = None;
+        let generation = poll_samples(h, c, Duration::from_secs(10), |s| {
+            before = s.slot(id).and_then(|t| t.render);
+            streaming(&s)
+        })
+        .expect("streaming before the loss");
+        let monitor = MonitorWatch::start();
+        let watch = ReopenWatch::start(s, h, wav);
+        let t = Instant::now();
+        let t_ns = monotonic_ns();
+        h.report_device_lost();
+        let (mut samples, mut stamped) = (Vec::new(), Vec::new());
+        let (mut back, mut back_after) = (None, None);
+        poll_samples(h, c, limit, |s| {
+            let reopen_ns = watch.reopen_ns();
+            let render = s.slot(id).and_then(|t| t.render);
+            if s.at_ns > t_ns {
+                samples.push(ReopenSample {
+                    at: t.elapsed(),
+                    state: render_state(&s, id),
+                    render,
+                });
+                stamped.push((s.at_ns, render));
+            }
+            if back.is_none()
+                && let Some(g) = after_reopen(s.at_ns, reopen_ns)
+                    .then(|| streaming(&s))
+                    .flatten()
+            {
+                back = Some(g);
+                back_after = Some(t.elapsed());
+            }
+            back.filter(|_| !whole)
+        });
+        let after = t.elapsed();
+        let reopen_ns = watch.reopen_ns();
+        let base = watch.finish(t, t_ns);
+        drop(end);
+        let sent = sender.join().unwrap();
+        let monitor = monitor.stop();
+        let record = ReopenRecord {
+            samples: Some(samples),
+            sender: Some(Pauses::since(&sent.pauses, Some(t))),
+            monitor: Some(Pauses::since(&monitor, None)),
+            ..base
+        };
+        let shown = if whole {
+            back_after.unwrap_or(after)
+        } else {
+            after
+        };
+        let not = if back.is_some() { "" } else { "not " };
+        let outcome = format!("{not}Streaming again after {shown:?}");
+        let line = reopen_line(&label, &outcome, &record);
+        print_reopen(&line, shown, limit);
+        LossRun {
+            generation,
+            back,
+            back_after,
+            after,
+            record,
+            line,
+            before,
+            stamped,
+            reopen_ns,
+        }
+    })
+}
+
+/// Story 123304, R3: the session test's sequence on an idle host with a
+/// bursty sender, to see whether the sender alone gives Concealing in
+/// consecutive samples after a reopen. Three cases of the tone sender's
+/// network hold (none; 15 ms every 17 ms, the loaded sender's cadence; 40 ms
+/// every 100 ms), five runs each, the device lost once the session is
+/// Streaming and the samples polled for the session test's 5 s. Prints each
+/// `REOPEN` line and a table: the time from the loss to the first Streaming
+/// sample after the reopen, the samples read 2 s or later that are not
+/// Streaming, `underrun` and `restarts` before the loss and at the end, and
+/// the largest `|delta_ppm|` after the reopen. It asserts only that each
+/// record is complete. Run it alone on an idle host:
+/// `cargo test -p lanmixer --test server_runtime -- --ignored --nocapture
+/// manual_device_loss_with_a_bursty_sender`.
+#[test]
+#[ignore = "manual: run alone on an idle host (story 123304)"]
+fn manual_device_loss_with_a_bursty_sender() {
+    const LIMIT: Duration = Duration::from_secs(5);
+    const RUNS: usize = 5;
+    let ms = Duration::from_millis;
+    let cases: [(&str, Option<(Duration, Duration)>); 3] = [
+        ("no hold", None),
+        ("15 ms every 17 ms", Some((ms(17), ms(15)))),
+        ("40 ms every 100 ms", Some((ms(100), ms(40)))),
+    ];
+    let mut rows = Vec::new();
+    let mut incomplete = Vec::new();
+    for (case, hold) in cases {
+        for n in 1..=RUNS {
+            let (h, wav) = start("loss_bursty", 1);
+            let (mut c, w) = admitted(h.control_addr(), UUID_A, "loss-bursty");
+            let run = device_loss_session(&h, &wav, &mut c, &w, hold, LIMIT, true);
+            eprintln!("{case} run {n}: {}", run.line);
+            rows.push(format!("{case:<19} {n:>3}  {}", bursty_row(&run)));
+            let missing = run.record.missing();
+            if !missing.is_empty() {
+                incomplete.push(format!("{case} run {n} lacks {missing:?}"));
+            }
+            goodbye(c, &w);
+            stop_server(h);
+        }
+    }
+    eprintln!(
+        "BURSTY case                run  back after loss  not Streaming >= 2 s  \
+         underrun  restarts  max |delta_ppm|"
+    );
+    for r in &rows {
+        eprintln!("BURSTY {r}");
+    }
+    assert!(incomplete.is_empty(), "{incomplete:?}");
+}
+
+/// One row of [`manual_device_loss_with_a_bursty_sender`]'s table.
+fn bursty_row(run: &LossRun) -> String {
+    let back = run
+        .back_after
+        .map_or("none".to_owned(), |d| format!("{:.3} s", d.as_secs_f64()));
+    let samples = run.record.samples.as_deref().unwrap_or_default();
+    let not_streaming = samples
+        .iter()
+        .filter(|x| x.at >= Duration::from_secs(2) && x.state != "Streaming")
+        .count();
+    let last = run.stamped.iter().rev().find_map(|(_, r)| *r);
+    let counter = |f: fn(&RenderSample) -> u64| {
+        let v = |r: Option<RenderSample>| r.map_or("none".to_owned(), |r| f(&r).to_string());
+        format!("{}->{}", v(run.before), v(last))
+    };
+    let trim = run
+        .stamped
+        .iter()
+        .filter(|(at, _)| after_reopen(*at, run.reopen_ns))
+        .filter_map(|(_, r)| r.map(|r| r.delta_ppm.abs()))
+        .reduce(f64::max)
+        .map_or("none".to_owned(), |d| format!("{d:.0}"));
+    format!(
+        "{back:>15}  {not_streaming:>20}  {:>8}  {:>8}  {trim:>15}",
+        counter(|r| r.underrun),
+        counter(|r| r.restarts)
+    )
 }
 
 /// The slot's render state in `s` for the `REOPEN` line's samples.
