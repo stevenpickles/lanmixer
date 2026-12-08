@@ -588,7 +588,108 @@ pub struct GapSample {
     pub post_tone: bool,
 }
 
+/// The path the longest gap took, named from the counters of the render
+/// samples that bracket it (story 7fd335): see [`gap_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapKind {
+    /// `restarts + rebuffers` rose by `n` (at least 1): the stream ended
+    /// its timeline or re-buffered and primed to the applied target.
+    Restart(u64),
+    /// No restart or re-buffer, `underrun` rose by 2 or more (the count):
+    /// a chain of underruns with too little tone between them.
+    Chain(u64),
+    /// No restart or re-buffer, `underrun` rose by 1.
+    Single,
+    /// No counter changed across the bracket.
+    Uncounted,
+    /// No sample after the gap.
+    Unknown,
+}
+
+/// What [`gap_path`] read from a gap's bracket: its kind, `n` (the
+/// `restarts + rebuffers` gained) and the larger `target_ms` (`T`) and
+/// `burst_ms` (`U`) of the two samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapPath {
+    pub kind: GapKind,
+    pub n: u64,
+    pub target_ms: f64,
+    pub burst_ms: f64,
+}
+
+impl GapPath {
+    /// No bracket, or no sample after the gap.
+    pub const UNKNOWN: Self = Self {
+        kind: GapKind::Unknown,
+        n: 0,
+        target_ms: 0.0,
+        burst_ms: 0.0,
+    };
+
+    /// The kind, `n`, `T` and `U`, for the `STALLS` line.
+    pub fn text(&self) -> String {
+        let kind = match self.kind {
+            GapKind::Restart(n) => format!("restart ({n})"),
+            GapKind::Chain(u) => format!("chain ({u} underruns)"),
+            GapKind::Single => "single".to_owned(),
+            GapKind::Uncounted => "uncounted".to_owned(),
+            GapKind::Unknown => "unknown".to_owned(),
+        };
+        format!(
+            "gap kind {kind}, n {}, T {:.1} ms, U {:.1} ms",
+            self.n, self.target_ms, self.burst_ms
+        )
+    }
+}
+
+/// Names the longest gap's path from the render samples that bracket it
+/// (story 7fd335). `n` is the `restarts + rebuffers` gained from `before`
+/// (from 0 without one) to `after`; the kind is [`GapKind::Restart`] for
+/// `n ≥ 1`, else [`GapKind::Chain`] for an `underrun` gain of 2 or more,
+/// [`GapKind::Single`] for 1 and [`GapKind::Uncounted`] for none;
+/// [`GapKind::Unknown`] (with `n = 0`) without `after`. `T` and `U` are
+/// the larger `target_ms` and `burst_ms` of the samples present.
+///
+/// Known limit: telemetry is 1 Hz, so a counter that changed anywhere in
+/// the bracket (up to about 2 s wide under load) is credited to the gap;
+/// and a sample read after the tone counts the tone's end as one more
+/// underrun.
+pub fn gap_path(before: Option<&RenderSample>, after: Option<&RenderSample>) -> GapPath {
+    let Some(a) = after else {
+        return GapPath::UNKNOWN;
+    };
+    let zero = RenderSample::default();
+    let b = before.unwrap_or(&zero);
+    let n = (a.restarts + a.rebuffers).saturating_sub(b.restarts + b.rebuffers);
+    let u = a.underrun.saturating_sub(b.underrun);
+    let kind = match (n, u) {
+        (1.., _) => GapKind::Restart(n),
+        (0, 2..) => GapKind::Chain(u),
+        (0, 1) => GapKind::Single,
+        (0, 0) => GapKind::Uncounted,
+    };
+    let (t, burst) = before.map_or((a.target_ms, a.burst_ms), |b| {
+        (b.target_ms.max(a.target_ms), b.burst_ms.max(a.burst_ms))
+    });
+    GapPath {
+        kind,
+        n,
+        target_ms: t,
+        burst_ms: burst,
+    }
+}
+
 impl ToneCounts {
+    /// [`gap_path`] of the bracket ([`GapPath::UNKNOWN`] without one).
+    pub fn path(&self) -> GapPath {
+        self.bracket.map_or(GapPath::UNKNOWN, |(before, after, _)| {
+            gap_path(
+                before.as_ref().map(|g| &g.render),
+                after.as_ref().map(|g| &g.render),
+            )
+        })
+    }
+
     /// The gap, target and counter figures, for the `STALLS` line and the
     /// gap assertion's message.
     pub fn gap_text(&self) -> String {
@@ -615,19 +716,27 @@ impl ToneCounts {
                     .map_or("none".to_owned(), |f| format!("{f:.1} ms"));
                 format!(
                     "[{:+.1} s{post}, {state}, target {:.1} ms, burst {:.1} ms, fill {fill}, \
-                     underrun {}, rebuffers {}, restarts {}]",
-                    g.offset_s, r.target_ms, r.burst_ms, r.underrun, r.rebuffers, r.restarts
+                     delta {:+.1} ppm, setpoint {:.1} ms, underrun {}, rebuffers {}, restarts {}]",
+                    g.offset_s,
+                    r.target_ms,
+                    r.burst_ms,
+                    r.delta_ppm,
+                    r.setpoint_ms,
+                    r.underrun,
+                    r.rebuffers,
+                    r.restarts
                 )
             })
         };
         let bracket = match (len, self.bracket) {
             (0, _) => String::new(),
-            (_, None) => "; no bracket (no stop record)".to_owned(),
+            (_, None) => format!("; no bracket (no stop record); {}", self.path().text()),
             (_, Some((before, after, error))) => format!(
-                "; before the gap {}, after it {} (mapping error {:.1} ms)",
+                "; before the gap {}, after it {} (mapping error {:.1} ms); {}",
                 sample(before),
                 sample(after),
-                ms(error)
+                ms(error),
+                self.path().text()
             ),
         };
         format!(
