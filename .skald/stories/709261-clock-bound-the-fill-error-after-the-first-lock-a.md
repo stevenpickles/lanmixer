@@ -1,11 +1,12 @@
 ---
 title: "Clock: bound the fill error after the first lock (a backlog or deficit of tens of ms takes minutes at the trim clamp)"
-status: "ready"
-rank: 620
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "hw:win-a", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
+assignee: "opus-worker"
 created_at: "2026-12-07T01:44:57Z"
-updated_at: "2026-12-08T13:00:28Z"
+updated_at: "2026-12-08T13:01:30Z"
 ---
 ## Requirements
 
