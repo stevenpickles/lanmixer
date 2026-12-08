@@ -1,11 +1,12 @@
 ---
 title: "Arrival holds with the mock client on a busy A (one underrun and re-buffer per run): find the late thread, elevate the mock capture driver if it is the one"
-status: "ready"
-rank: 570
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-06T21:11:00Z"
-updated_at: "2026-12-08T14:20:04Z"
+updated_at: "2026-12-08T17:43:56Z"
 ---
 ## Requirements
 
@@ -113,3 +114,6 @@ Gate 1 verdict (Fable, 2026-12-08): PASS after rescope. The story stays open as 
 - D8. Hardware rules: every run is agent-only and changes nothing on the machine (`state_dir = "none"`, a per-process priority class that ends with the process). The loaded arm needs the exclusive `lane:a-load` slot, about 45 min with the attribution arm. I ran one 10 min run for this gate (evidence note); it was meant as an idle run and another agent's tests started with it, so it counts as a light-load run and M1's idle arm is still to do.
 
 Rubric: every acceptance item is a recorded run with a stated bound, a named test or a command. Nothing here touches a real-time thread except R1's one call before the mock driver's loop (the same call the sender thread makes).
+
+## [orchestrator] 2026-12-08 17:43 UTC · decision
+Human answer (orchestrator session, 2026-12-08): run the 45 min check ("Run the 45 min check (Recommended)").
