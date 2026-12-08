@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T17:50:41Z"
+updated_at: "2026-12-08T20:02:37Z"
 ---
 ## Requirements
 
@@ -71,7 +71,7 @@ SPEC and docs:
 
 Hardware on A (hw:win-a; report as a `--kind handoff` note with `docs/hw-report-template.md`; release build of the branch; mock tone client at -45 dBFS on A's LAN address; a scratch `state_dir`, so the user's burst memory file is not written; confirm first that no cargo, rustc or test process is busy):
 - [x] H1, agent, changes nothing on the machine: server with `output_backend = "wasapi"`, `output_device = "default"`, 60 s. The `server listening` line has `device_watch=ok`; 0 underruns after lock; no WARN or ERROR line; both processes exit 0 on Ctrl-Break, and `server stopped total=` is within 100 ms of the same run on the `dev` binary. Also `LANMIXER_HW_DAC="Realtek" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture` passes, with one new ignored test `wasapi_hw_device_watch_registers` that requires `DeviceWatch::start` to be `Ok` and `default_render_id()` to equal the ID that `--list-devices` marks as default
-- [ ] H2, **changes the default playback device of A for about 2 minutes; only after the human's answer to Q1** (who triggers it: an agent with a scratch script, or the human with two clicks in the Sound flyout). A has two active render endpoints today: "Speakers (Realtek(R) Audio)" (default) and "Speakers (Sonic Studio Virtual Mixer)". With `output_device = "default"` and the client streaming: the default is switched to the other endpoint and, at least 20 s later, back. Each time the log shows `default output device changed; reopening`, then "output device reopened" naming the new endpoint with `trigger=default`, less than 1 s after the switch; the session stays connected (same generation, no reconnect); the slot is Streaming and locked again within 15 s (TH-6). Then the same two switches with `output_device = "Realtek"`: no reopen, no log line, `underrun` and `rebuffers` unchanged. Afterwards `--list-devices` shows the original default again, and the note says so
+- [x] H2 (reworded at Gate 2, 2026-12-08): **changes the default playback device of A for about 2 minutes; only after the human's answer to Q1** (who triggers it: an agent with a scratch script, or the human with two clicks in the Sound flyout). A has two active render endpoints today: "Speakers (Realtek(R) Audio)" (default) and "Speakers (Sonic Studio Virtual Mixer)". With `output_device = "default"` and the client streaming: the default is switched to the other endpoint and, at least 20 s later, back. Each time the log shows `default output device changed; reopening`, then "output device reopened" naming the new endpoint with `trigger=default`, less than 1 s after the switch; the session stays connected (same generation, no reconnect); the slot is Streaming and locked again within 15 s (TH-6). Then the same two switches with `output_device = "Realtek"`: no reopen, no log line, `underrun` and `rebuffers` unchanged. Afterwards `--list-devices` shows the original default again, and the note says so The "Streaming and locked again within 15 s" clause applies to the leg that returns to Realtek; on the Sonic Studio leg H2 shows the notification, the follow and the named-device behaviour only, and that endpoint's lock is deferred to e96666 (it opens at a 128-frame period and does not stream; not this story's code)
 - [x] Pre-merge hw smoke (PLAN §3 Gate 2 step 7): H1 on the final commit counts as it
 
 ## Gate 1 notes for the worker
@@ -152,3 +152,23 @@ H2 run by the orchestrator on A, 2026-12-08 17:37 to 17:40 UTC. The opus-worker 
 
 ## [opus-worker] 2026-12-08 17:50 UTC
 Gate 2 fixes (opus-worker): runtime.rs drops the device watch with `self.device_watch = None` (clippy::drop_non_drop off Windows; same order); Shutdown docs say the watch stops after RenderHost::shutdown, inside total, no phase of its own; NOTIFY_REOPEN_GAP marked PROVISIONAL in SPEC §6.1 and B.1; new tests a_reopen_that_misses_the_default_is_not_repeated (default B, open lands on X: 2 attempts in total, none more in 300 ms; default C: followed, 3 opens, trigger default) and the_device_watch_is_unsupported_off_windows (cfg(not(windows))); the events() checks right after start are >= 1. On A: fmt, clippy -D warnings (Windows), cargo doc -D warnings clean; lanmixer-audio lib 60 passed, lanmixer lib 191 passed. Non-Windows clippy and the cfg(not(windows)) test not run locally (no Linux target): CI.
+
+## [fable] 2026-12-08 20:02 UTC · review
+Gate 2 round 1 (Fable, fresh reviewer) on PR #149, head 16bd9d7: CHANGES REQUIRED. There was one blocking finding; the worker has fixed it, along with the others, in 4424ed1.
+
+1. BLOCKING, fixed. Linux clippy failed with `clippy::drop_non_drop` at `runtime.rs:1386`. The fix is `self.device_watch = None;`. Linux CI must be green before item 15 is ticked.
+2. The hardware runs used the user's real burst-memory file (`%LOCALAPPDATA%\lanmixer\burst-memory.toml`): H1, the dev baseline, and the orchestrator's H2 arms. This is corrected below. The human was told, and the folder has been deleted with their OK.
+3. Fixed: `NOTIFY_REOPEN_GAP` is now marked PROVISIONAL in §6.1 and B.1.
+4. Fixed: the Shutdown module docs now mention the watch stop.
+5. Fixed: new guard test `a_reopen_that_misses_the_default_is_not_repeated`.
+6. Accepted as written: notifications are dropped while a device is open, matching R2. The cost is a fall-back to the 1 s poll. The question goes to cae983: keep an event seen shortly before the fault if the replug measurement shows the lag matters.
+7. Fixed: new `#[cfg(not(windows))]` test `the_device_watch_is_unsupported_off_windows`.
+8. Noted: the 100 to 500 ms bounds in the runtime tests are tight. If they flake, apply the e00bda measured-stall rule rather than widening them.
+9. Minor, part fixed: the `events() >= 1` checks are changed. `Watch::drop` still joins unconditionally, so a hung audio service could hang shutdown; this is left as is.
+
+Checked and sound: `unsafe` and COM in `win_notify.rs` (apartment order, unregister on the registering thread, refcounted callback object holding only an `Arc`, no `unsafe impl Send/Sync`, `SAFETY:` comments); the park/unpark protocol; real-time safety of the callbacks (one `fetch_add` plus unpark, `AbortOnPanic`); role and ID consistency (`eConsole`, `GetId`); the host loop (pending is never overwritten, the gap applies to notifications only, a notification during an attempt is kept); shutdown order; no new crate; the orchestrator's merge adaptation of `a_session_follows_a_default_change`; SPEC sections.
+
+Item 19 (H2): reworded and ticked per the reviewer's proposal. The 15 s lock clause applies to the return to Realtek, which was met. The Sonic Studio leg shows the notification, the follow and the named-device behaviour only; its lock is deferred to e96666, because this diff adds nothing on the render or open path. e96666 should also record a dev baseline with `output_device` naming Sonic Studio directly.
+
+## [orchestrator] 2026-12-08 20:02 UTC · decision
+Correction to the orchestrator's H2 hardware report: "No other setting was touched" is wrong. H1, the dev baseline, the aborted first H2 attempt and both H2 arms ran with no scratch `state_dir`, so the server read and wrote the user's `%LOCALAPPDATA%\lanmixer\burst-memory.toml` (created 13:28 UTC by 709261's hardware step; last written 17:35:59 UTC). It held only two test-client entries ("a-mock" and "tone-997"). The human was told and chose to delete the folder, which the orchestrator did. Hardware runs from now on set a scratch `state_dir`.

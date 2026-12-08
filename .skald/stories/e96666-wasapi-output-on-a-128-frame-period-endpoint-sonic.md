@@ -30,3 +30,5 @@ The jitter buffer fills while the render path counts underruns. So the render si
 * Name the cause: the lanmixer render path at small periods, or the endpoint.
 * If it is lanmixer, fix it with a test at a 128-frame period, for example in the WASAPI hardware tests or a mock host with that period. If it is the endpoint, document the limit and, if the evidence supports it, refuse or warn at open.
 * Check whether other devices with small minimum periods are affected; machine C is next weekend.
+
+* Baseline (from e89c32's Gate 2): run dev with `output_device` naming Sonic Studio directly, so the fault is confirmed as the 128-frame path and not specific to reopening from a 480-frame device. Use a scratch `state_dir`.
