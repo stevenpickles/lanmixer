@@ -3,9 +3,9 @@ title: "Clock: a short pause in a slow catch-up closes the post-catch-up window 
 status: "ready"
 rank: 730
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1"]
-blocked_by: ["2dab45", "7e8817"]
+blocked_by: ["2dab45", "7e8817", "dcf2fb"]
 created_at: "2026-12-07T16:20:38Z"
-updated_at: "2026-12-07T22:06:15Z"
+updated_at: "2026-12-08T14:07:17Z"
 ---
 ## Requirements
 
