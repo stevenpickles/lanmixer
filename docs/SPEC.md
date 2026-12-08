@@ -1622,8 +1622,10 @@ Active slot, in this order:
    stream is Idle.
 4. **Fill:** compute `fill` at this block's instant (§5.6.2), if the
    arrival DLL has a point.
-5. **Re-buffer test** (§5.5.2): the clock's request, in Concealing only
-   (story `c11f29`); the PLC applies a request in Streaming or
+5. **Re-buffer test** (§5.5.2): the clock's request, for either of two
+   causes after the first lock: the refill request in Concealing (story
+   `c11f29`) and the fill bound in Streaming or Concealing (§5.6.3,
+   story `709261`); the PLC applies a request in Streaming or
    Concealing.
 6. **State checks** for the current state. These are per state, not one
    ordered list; each state runs only its own checks:
@@ -1823,27 +1825,35 @@ waiting for frames.
 * The clock loop is frozen (not reset) while concealing.
 * **Re-buffer.** A re-buffer returns the stream to Priming when the
   buffer target is further above the fill than the trim can make up
-  without concealing again. Since story `c11f29` (D4) the clock requests
-  one from the state, not from a target rise. At the start of each block
-  the render thread computes the request before the low-watermark check
-  (§5.5.1) and before Concealing check 1. The clock requests a re-buffer
-  when all of these hold:
-  * the stream is in **Concealing** at the start of the block. The clock
-    never requests one in Streaming, Priming, Stalled or Idle;
-  * the clock loop has locked at least once for the bound generation
-    (§5.6.3), so there is never a re-buffer before the first lock;
-  * `target_frames − setpoint_frames ≥ round(fs_in / 1000)`: the applied
-    target (§5.6.4) is at least 1 ms above the PI setpoint (§5.6.3)
+  without concealing again, or when the fill is further from the setpoint
+  than the trim should work off. Since story `c11f29` (D4) the clock
+  requests one from the state, not from a target rise. At the start of
+  each block the render thread computes the request before the
+  low-watermark check (§5.5.1) and before Concealing check 1. The clock
+  requests a re-buffer for either of two causes, never before the clock
+  loop has locked at least once for the bound generation (§5.6.3) and
+  never in Priming, Stalled or Idle:
+  * **Refill** (story `c11f29` D4): the stream is in **Concealing** at
+    the start of the block and `target_frames − setpoint_frames ≥
+    round(fs_in / 1000)`: the applied target (§5.6.4) is at least 1 ms
+    above the PI setpoint (§5.6.3) (*provisional*, Appendix B.1).
+  * **Fill bound** (story `709261`): the stream is in **Streaming or
+    Concealing** at the start of the block and the §5.6.3 fill bound
+    holds: `|e_f|` has stayed above 10 ms for 0.5 s of loop updates, and
+    no fill-bound re-prime was applied in the last 10 s of render time
     (*provisional*, Appendix B.1).
 
-  The PLC applies a request only when no known final segment is pending:
+  The request is the OR of the two; it is repeated each block until it is
+  applied or its conditions end. The PLC applies a request only when no
+  known final segment is pending:
   no `EndOfStream{at}` or same-generation `Reset{at}` is at the front of
   the pending list (§5.5.3). A foreign-generation `Reset` at the front
   does **not** block it; it is handled by the state checks (§5.5.3). The
   PLC's handling of a request is unchanged and is specified for both
-  states (story `c11f29` D12): in Streaming, which only a test hook
-  reaches now, it also runs during a low-watermark fade-out, because the
-  stream is still in Streaming until the fade ends.
+  states (story `c11f29` D12): in Streaming, which the fill bound
+  reaches (story `709261`), it also runs during a low-watermark
+  fade-out, because the stream is still in Streaming until the fade
+  ends; it is not applied in the block that entered Streaming.
 
   To re-buffer, the render thread fades out over `F` output frames in
   Streaming, as on entry to Concealing (§5.5.1). In Concealing the output
@@ -2635,7 +2645,8 @@ and makes the loop warble.
   is still in Priming (render loop started before the first datagram) is
   covered by the same run (story `045908`). The frames-lost pattern (the
   stalled frames stay in the ring) is not recovered before the lock: the
-  backlog is worked off at the acquisition clamp (story `709261`).
+  backlog is worked off at the acquisition clamp, and the fill bound
+  (below) does not apply before the lock (story `d0e2a9`).
 * **Setpoint.** The PI error is taken against a setpoint
   `setpoint_frames` (f64, input frames; `setpoint_ms` is it in ms of
   `fs_in`). Before the first lock it equals `target_frames` (the applied
@@ -2669,6 +2680,73 @@ and makes the loop warble.
   final segment after a re-buffer (§5.5.3), plays out with the loop
   frozen and ends in Idle or Priming. While Idle, `target_frames` is not
   updated at all (§5.6.4).
+* **Fill bound** (story `709261`; *provisional*, Appendix B.1). After the
+  first lock a true fill error of `D` ms is answered by the tracking loop
+  alone, slew-limited at 8 ppm/s and clamped at ±500 ppm, so a large one
+  takes minutes. Model of the tracking loop (10 ms blocks, drift
+  +100 ppm, a step of `D` in the fill, one-block `δ` lag):
+
+  | D (ms) | first zero crossing (s) | overshoot (ms) | last `|e_f|` > 0.5 ms (s) | peak `|δ − d|` (ppm) | at the clamp (s) |
+  | :--- | :--- | :--- | :--- | :--- | :--- |
+  | 0.93 | 15.5 | 0.52 | 29.5 | 108 | 0 |
+  | 2 | 22.6 | 1.4 | 85 | 164 | 0 |
+  | 5 | 35.5 | 4.0 | 295 | 268 | 0 |
+  | 10 | 50.1 | 8.6 | 630 | 385 | 0 |
+  | 20 | 75 | 9.3 | 695 | 400 | 23 |
+  | 300 | 775 | 9.3 | 1395 | 400 | 723 |
+
+  The rule chooses by size (human decision, story `a00397` Q1): an error
+  up to the bound is left to the loop with no break; a larger one costs
+  one short break, a re-prime, after which the fill is on the target at
+  once. With `FILL_BOUND_MS` = 10 ms, `FILL_BOUND_HOLD_S` = 0.5 s and
+  `FILL_REPRIME_SPACING_S` = 10 s:
+  * **Hold.** In every block in which the loop updates after the first
+    lock, after the update: if `|e_f| > FILL_BOUND_MS`, the slot's hold
+    time `over` grows by `T_block`; otherwise `over = 0`. A frozen block
+    (below) leaves `over` unchanged. `over = 0` at every Start of
+    Streaming, on a new generation and on an output device (re)open.
+  * **Request.** The clock requests a re-buffer (§5.5 step 5, §5.5.2)
+    when all of these hold: the loop has locked in the bound generation;
+    the stream is in Streaming or Concealing at the start of the block;
+    `over ≥ FILL_BOUND_HOLD_S`; and at least `FILL_REPRIME_SPACING_S` of
+    render time (every block counts, `T_block` each) has passed since the
+    last block that applied a request made by this rule in the
+    generation (no limit before the first one). The request is repeated
+    each block until it is applied or the conditions end; it is OR-ed
+    with the refill request of §5.5.2.
+  * **Re-prime.** The PLC applies it as any re-buffer (§5.5.2): in
+    Streaming a fade-out over `F` frames and Priming with `R` kept, in
+    Concealing the debt dropped; not while a known final segment is
+    pending. The ordinary Priming exit follows, with the skip (below):
+    a backlog is skipped down to the target in the next block, a deficit
+    waits in Priming until the ring holds the target. The loop resumes in
+    tracking with `δ = I` = the last locked trim, the setpoint on the
+    target and `e_f` from 0. It counts `rebuffers`, not `underrun`
+    (§5.12). Measured (Appendix B.1 "Fill bound"): a frames-lost render
+    stall of 0.15 to 1 s is re-primed 0.58 to 0.68 s after it ends, with
+    the output below full gain for about 12 ms (574 frames at 48 kHz,
+    fades included), and the fill is within ±0.01 ms of the target 5 s
+    after the stall instead of 140 to 1000 ms above it.
+  * **Why 10 ms.** It is ten times the largest step the design allows
+    without a rule (0.93 ms after a re-phase, §5.11) and twenty times
+    TH-10, so no designed transient reaches it; and it is the largest
+    step the loop takes without reaching the clamp (peak `|δ − d|`
+    385 ppm, so the clamp stays free for `|d|` ≤ 115 ppm). The hold is
+    on `e_f`, which already has the 1 s low-pass, so one bad block of
+    `X` ms moves it by about `X/100`.
+  * **Limits.** (1) Between 10 and 12 ms the rule may or may not fire:
+    the loop pulls `e_f` back while the hold runs (model: 12 ms fires
+    2.29 s after the step, 11 ms 2.9 s, 10 ms never; 20 ms 1.18 s, 50 ms
+    0.71 s, 300 ms 0.5 s). An error that stays below the bound is worked
+    off by the loop as in the table (630 s for 10 ms). (2) The rule
+    trusts the DLL fill. An estimator error above the bound that lasts
+    longer than the hold (the residual render-gap limits of §5.6.2:
+    `Ŷ` up to hundreds of ms behind, decaying by 0.81 per second, about
+    17 s above 10 ms from 400 ms) costs a re-prime that the skip cannot
+    complete (it is limited by `W_low`), and one more per 10 s while it
+    lasts: about three for that case, the last a refill once the
+    estimate is right (story `3c5627`). (3) Before the first lock the rule
+    never requests (story `d0e2a9`).
 
 * **Start of Streaming.** On Priming → Streaming, the render thread
   advances the read position by
@@ -3348,7 +3426,13 @@ Each threshold is a testable requirement. The test scenarios are in §7 (M1).
 * from an injected loss onward, for which TH-15 applies. A render stall
   (a render gap, §5.6.2, in the §7 M1 "render stall" run) is judged like
   a loss: TH-15 applies from the first Streaming block after the
-  catch-up.
+  catch-up. A frames-lost render stall shorter than the ring (the
+  backlog it leaves is re-primed by the fill bound, §5.6.3, story
+  `709261`) is judged the same way: TH-15 from the first Streaming
+  block after the stall, which the re-prime precedes by at most 1.5 s in
+  simulation, so the fill is back within ±0.5 ms of the setpoint 5 s
+  after the stall. The post-refill recovery window (TH-7, below) applies
+  from the re-prime's resume as for any re-buffer.
 
 **Post-re-phase window** (TH-7 and TH-10 only; *provisional*,
 Appendix B.1, validated by story `aa635f`, the closed-loop
@@ -3539,8 +3623,11 @@ Per slot, lock-free, readable off the real-time threads: `malformed`
 (global), `unknown_session` (global), `wrong_epoch`, `lost`, `late`,
 `duplicate`, `timeline_reset`, `overrun`, `event_overflow`,
 `pending_overflow` (pending-list drops, §5.5.3), `underrun`
-(entries into Concealing), `rebuffers` (re-buffers, §5.5.2; not counted as
-`underrun`), `restarts` (same-generation `Reset`s that take effect while the
+(entries into Concealing), `rebuffers` (re-buffers, §5.5.2, for either
+cause: the refill request in Concealing, or the fill bound of §5.6.3 in
+Streaming or Concealing; not counted as `underrun`. A re-buffer with no
+`underrun` before it is a fill-bound re-prime, since the refill request
+needs Concealing), `restarts` (same-generation `Reset`s that take effect while the
 stream is in Streaming, §5.5.3: a timeline that ended under an audible
 stream; story `2161ad`), `reacquires` (returns of the clock loop from tracking to
 acquisition after the first lock, §5.6.3; a re-buffer is not one; since
@@ -4086,14 +4173,23 @@ Exit gates are judged at Gate 3 (PLAN §3).
        (2 and 3 s: the stall itself fills it, and the catch-up may
        underrun, which (e) allows), from 1 s after the catch-up ends. In
        the *frames-lost* pattern (a WASAPI-style loop: one block at the
-       end of the stall, then the period; 0.5 and 2 s) the run asserts
-       (a) against the moved device line and reports the fill error, the
-       largest `|δ|` and the time at the clamp: a backlog that a stall
-       shorter than the ring leaves behind is story `709261`. Seed 1 of
-       the 2 s / 100 µs case is in the default set, 20 seeds of every
-       case in the full set. `pipeline_sim` runs the 2 s / 100 µs case on
-       the real ingest and `Mixer` path (seeds 1 to 3) and asserts (b) to
-       (e), TH-13, TH-14 and `render_faults == 0` there. *Irregular
+       end of the stall, then the period; 0.15, 0.3, 0.5, 1 and 2 s, and
+       0.3 s at 44.1 kHz → 48 kHz and with render blocks 128 and 1024)
+       a stall shorter than the ring leaves a backlog of about its length,
+       which the fill bound re-primes (§5.6.3, story `709261`): these runs
+       assert (a) against the moved device line, (b) to (e) as above with
+       `rebuffers == 1` in place of 0, TH-9 and TH-11 over the whole run,
+       and (f) the one re-buffer applied at most 1.5 s after the catch-up
+       ends, with no underrun. The 2 s stall (overruns the ring, a
+       timeline restart) asserts (a) and `rebuffers == 0` and reports the
+       rest. Seed 1 of the 2 s / 100 µs case and of the 0.3 s frames-lost
+       case (`render_stall_300ms_frames_lost`) is in the default set, 20
+       seeds of every case in the full set. `pipeline_sim` runs the 2 s /
+       100 µs case and the 0.3 s frames-lost case on the real ingest and
+       `Mixer` path (seeds 1 to 3 each) and asserts the same bounds,
+       TH-13, TH-14 and `render_faults == 0` there; for the frames-lost
+       case also `rebuffers == 1` and the output below full gain after the
+       stall for at most 2 render blocks plus 2 `F` frames. *Irregular
        catch-ups* (story `9d75c4`; same setup): a 2 s stall with overdue
        blocks 1000 or 2000 µs apart and a 3 s stall at 1000 µs, each with
        one 6 ms pause after half of the blocks that were overdue at the
@@ -4171,7 +4267,8 @@ Exit gates are judged at Gate 3 (PLAN §3).
        58.5 s (500 ms) of the 60 s; the first lock 58.0 to 58.9 s after
        the first Primed block for 115 ms (none within 60 s in one seed)
        and none within 60 s for 500 ms (the same backlog after the lock
-       is story `709261`); a 2 s catch-up stall at 1.0 s (overruns the
+       is re-primed by the fill bound, §5.6.3, story `709261`; before the
+       lock it is story `d0e2a9`); a 2 s catch-up stall at 1.0 s (overruns the
        ring) locks at most 14.87 s after the first Primed block (8.88 s
        later) and ends outside bound (d) in 1 of the 20 seeds (largest
        `|Δtarget|` 0.417 ms); and the PR #74 pattern, three 115 ms stalls each 0.1 s
@@ -4340,7 +4437,8 @@ update.
 | `ping.last_rtt_us` | optional u64 | §4.A.3 |
 | macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
 | Client capture re-init schedule and log rule (story `fc1f21` D9) | fault poll ≤ 50 ms; re-open at once, 1 s after the first failure, then every 5 s, every error retried, the session kept; a failed attempt is logged when its text differs from the previous attempt's, else at most once per 60 s with the attempts since the last line (the `06af49` rule); the 1 s retry covers a re-open that races the engine's reconfiguration after `AUDCLNT_E_DEVICE_INVALIDATED` | §6.2, §4.C |
-| Re-buffer request (**PROVISIONAL**; story `c11f29` D4, replacing the predicate `aa635f` validated) | The clock requests a re-buffer only in Concealing, after the first lock, when `target_frames − setpoint_frames ≥ round(fs_in / 1000)` (the 1 ms *refill threshold*); never in Streaming, Priming, Stalled or Idle. The PLC applies it when no final segment is pending, and its handling in both states is unchanged (D12). Before `c11f29`: after the first lock, on a target rise, in Streaming if and only if `fill − burst_frames < W_low`, in Concealing on every rise. **`c11f29` (20 seeds, both drifts):** loss-free matrix 0 re-buffers and 0 re-acquires (1600 runs); burst-step exactly one re-buffer (from Concealing) in 20 of 20; "A trace" and "random holds" one re-buffer each, in the first cluster, and none after it (80 runs); "capped" at most one, in the first cluster (40 runs) | §5.5.2 |
+| Re-buffer request (**PROVISIONAL**; story `c11f29` D4, replacing the predicate `aa635f` validated; second cause story `709261`) | The clock requests a re-buffer after the first lock for either of two causes: the *refill* request, only in Concealing, when `target_frames − setpoint_frames ≥ round(fs_in / 1000)` (the 1 ms *refill threshold*); and the *fill bound* (row below), in Streaming or Concealing. Never in Priming, Stalled or Idle. The PLC applies it when no final segment is pending, and its handling in both states is unchanged (D12). Before `c11f29`: after the first lock, on a target rise, in Streaming if and only if `fill − burst_frames < W_low`, in Concealing on every rise. **`c11f29` (20 seeds, both drifts):** loss-free matrix 0 re-buffers and 0 re-acquires (1600 runs); burst-step exactly one re-buffer (from Concealing) in 20 of 20; "A trace" and "random holds" one re-buffer each, in the first cluster, and none after it (80 runs); "capped" at most one, in the first cluster (40 runs) | §5.5.2 |
+| Fill bound (**PROVISIONAL**; story `709261`) | After the first lock, `|e_f| > FILL_BOUND_MS` = 10 ms held for `FILL_BOUND_HOLD_S` = 0.5 s of loop updates requests a re-buffer (a re-prime) in Streaming or Concealing, at most one per `FILL_REPRIME_SPACING_S` = 10 s of render time per generation (§5.6.3). Basis: the human's answer "by size" (`a00397` Q1) and a model of the tracking loop (§5.6.3 table). **`709261`, unit (closed-loop rig, +100 ppm):** first request 2.30 s after a ±12 ms step, 1.19 s (±20 ms), 0.72 s (+50 ms), 0.56 s (±150 ms), 0.53 s (±300 ms), 0.51 s (+1000 ms); none in 60 s after ±0.93, ±5 or ±9 ms; second request 10.01 s after the block that applied the first with the error held. **`clock_sim` (20 seeds):** frames-lost stalls of 0.15, 0.3, 0.5 and 1 s at 48 kHz +100 ppm 480/480 and 0.3 s at 44.1 kHz and render 128 and 1024 (140 runs, all pass): exactly one re-buffer, 0.58 to 0.68 s after the stall ends; `e_f` within ±0.5 ms 0.58 to 0.69 s after it and ≤ 0.0059 ms from 5 s on; the true fill error 5 s after the stall within ±0.01 ms (before the rule +140 to +1000 ms, still +137 to +997 ms at the end of the run, `|δ|` up to 339 ppm); largest `|δ|` 105.2 ppm, never at a clamp; `|δ − d|` ≤ 2.00 ppm from 15 s on; no underrun, re-acquire or late Concealing entry. The 2 s frames-lost stall (overruns the ring) stays at 0 re-buffers. Every other `clock_sim` table, the default sets and the `pipeline_sim` release set are identical to the base. Largest `|e_f|` after the first lock in the base, over every asserted run outside the frames-lost rows: 0.61 ms (pause/resume `RESET_STREAM`), except four irregular slow catch-ups (2 s uniform at 4900 and 5000 µs: 8.2 and 8.9 ms; at 8000 µs with or without 70 ms pauses: 68 to 74 ms), where it is one block long (0.01 s above 5 ms; the ring overrun restarts the timeline in the next block), so the 0.5 s hold never fills. **`pipeline_sim` (0.3 s frames lost, seeds 1 to 3):** one re-buffer 0.63 to 0.64 s after the stall, output below full gain for 574 frames (11.96 ms: fade-out, Priming block, fade-in) in each seed, TH-13, TH-14, `render_faults == 0`. **Machine A** (WASAPI, Realtek speakers, one local mock client; only the `lanmixer-wasapi-render` thread suspended, 3 runs × 0.30–0.31 s and 1.00–1.02 s): every suspension `rebuffers` +1, first seen in the 1 Hz telemetry 0.7 to 1.3 s after the resume, no `underrun`, `restarts`, `reacquires` or `render_faults`, fill − setpoint back in the band of the 30 s before (±0.15 ms) from 5 s after, `|δ|` ≤ 60 ppm. Without the rule (1 run each): a backlog of +288 ms and +978 ms, still +273 and +963 ms 60 s later with `δ` slewing to 488 ppm | §5.6.3, §5.5.2 |
 | Arrival DLL at a timeline start (validated by `aa635f`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `aa635f` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7). **`aa635f` (closed loop, 20 seeds):** validated. 200 ms dropout: `Shift(9600)` in 20 of 20, TH-15 recovery ≤ 0.03 s, 0 re-acquires. Implausible jump (`frame_index += fs_in`): re-initialised in 20 of 20, TH-15 recovery ≤ 2.82 s, `|δ|` ≤ 0.35 of the clamp. `RESET_STREAM` and the resume after EOS: re-phased in 40 of 40; largest overwrite step 0.658 ms (peak `δ − d` +87.5 ppm, back within ±8 ppm after 41.6 s) | §5.6.2 |
 | Post-re-phase window for TH-7 and TH-10 (**PROVISIONAL**, validated by story `aa635f`) | from the datagram that re-phases the arrival DLL until 60 s of PI updates after the first block that reads the DLL published by the overwrite; ends early only on an arrival-DLL re-initialisation, replaced by a new re-phase. TH-8, TH-9, TH-11 to TH-14 and the `reacquires`/`rebuffers`/`underrun` counts are not exempt. Derived from a deterministic model of the tracking loop (0.6 ms step: 39 s; 0.9 ms: 55 s), not from S4. Accepted for 0.1.0 by the human on 2026-12-01 (transient +84/−52 ppm for about 40 s at p99, about 106 ppm for 55 s at p99.9); a post-M1 story will hide the phase correction from the loop. `aa635f` asserts TH-7/TH-10 after the window in the ≥ 120 s pause/resume run (TH-16) and reports and stops if any seed is still outside at the window's end. **`aa635f` (40 pause/resume runs, 20 seeds per variant):** validated. The window ends at 85.1 s (`RESET_STREAM`) and 90.1 s (EOS); at its end `|δ − d|` ≤ 0.93 ppm and `|e_f|` ≤ 0.0031 ms; no TH-7 or TH-10 miss before the cut or after the window. Largest step 0.658 ms: +87.5 ppm, back within ±8 ppm after 41.6 s, `e_f` within ±0.5 ms after 7.0 s | §5.11, §7 M1, TH-16 |
 | Post-lock settle window for TH-7 (human decision 2026-12-01, story `64caf1`; validated by `aa635f`) | TH-7 peak and rms are judged from 5 s of render time after each lock switch (first lock, re-lock after a re-acquire, lock after a re-initialisation that starts in acquisition, that is a new session; an in-session re-initialisation resumes in tracking and opens none; a re-buffer is covered by the post-refill recovery window instead); inside, the peak bound is ±16 ppm. Cause: at the switch `δ = I = d̂`, so the error is that of the DLL rate estimate (sd 1.6 ppm, tails to 9.8 ppm, observed worst 11.6 ppm), back within ±8 ppm after at most 2.1 s. Fable analysis with the 5 s window: 0 of 32,000 runs fail; worst peak 5.89 ppm, ramp worst 8.46 ppm. Steady-state limits unchanged. **`aa635f` (1600 loss-free runs, 2 ms head):** validated. Worst settle-window peak 8.25 ppm (48 kHz +100 ppm, 1024/1024, seed 17); steady-state worst peak 5.39 ppm (ramp 4.66 ppm) and rms 1.71 ppm | §5.11, §5.6.3 |
@@ -4352,7 +4450,7 @@ update.
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (decided after story `aa635f`: no bound) | not bounded. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probed TH-15 with long outages, and none needs a bound on `Δt` in `k2` (largest rate step 25.7 ppm, TH-15 recovered within 0.03 s). **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
-| Render gap (**PROVISIONAL**; story `a00397`) | A render block 100 ms (`RENDER_GAP`) or more after the previous one: the render DLL keeps `r`, `n`, `T`, `σ_e²` and `S`, has no point, collects the catch-up without a loop step, ends it at the first point `S/2` or more after its predecessor, which opens a window of `min(16·S, 0.1 s)` with the best point so far as its reference; a point half a period less late than the reference (`CATCH_UP_RESTART_SPACINGS` = 0.5, story `9d75c4`) restarts the window and becomes the reference; a point `pause_len = max(0.5·W, 4.5·S)` or more after its predecessor (`CATCH_UP_PAUSE_WINDOWS` = 0.5, `CATCH_UP_PAUSE_SPACINGS` = 4.5, both **PROVISIONAL**, story `87c19f`) is the reference itself when it opens the window and restarts the open window as the reference, never closing it, but only if the best point has gained half a period since the last pause re-base (so a device that delivers its callbacks in bursts re-bases once, and any periodic pattern ends: uniform bursts of 5 to 32 at 64 to 1024 frames get a point again 0.03 to 0.30 s after the gap block, alternating 5 and 8 at 480 frames 0.31 s); a pause point the gain test refuses re-bases on credit if its predecessor is `0.05·S` or more off the best point at the last re-base the gain test allowed, at most once between two such re-bases (`CATCH_UP_PAUSE_CREDIT` = 1, `CATCH_UP_PAUSE_CREDIT_SPACINGS` = 0.05, both **PROVISIONAL**, story `7e8817`), so a second pause before the first is won back keeps the device line; a third such pause, or a second on the block where the first is won back exactly, closes the window on a late point; when the window closes, the best point since the gap sets the phase (no step); fewer than two points re-initialise. Limit: a catch-up with overdue blocks more than `W·S/(W + S/2)` apart (9.5 ms at a 10 ms period) is not seen. A second limit: a pause shorter than `pause_len` in a slow catch-up closes the window on a late point (`RenderDll` alone: 480-frame blocks at 9 ms with a 20 to 45 ms pause −400 to −403 ms 1 s after the true end, at 8 ms −734 and −746 ms, 128 at 1500 µs with a 20 ms pause −1058 ms; story `3c5627`). **`7e8817` (credit):** `RenderDll` alone, a second pause before the first is won back went from −400 to −1176 ms 1 s after the true end to a point again 0.043 to 0.110 s after it with `|Ŷ − Y|` ≤ 0.025 ms, and bursts of mixed size still get a point again 0.056 to 0.31 s after the gap block (uniform bursts with start jitter above `0.05·S` up to one pattern later, at most 0.36 s). `clock_sim` adds render 128 at 300 µs with 50 ms pauses after 200 and 210 overdue blocks and render 480 at 8000 µs with 70 ms pauses after 100 and 120 (12 irregular cases × 20 seeds, 240 runs, all pass): a point again 0.040 to 0.110 s after the true end, `|Ŷ − Y|` ≤ 0.0112 ms, largest `|e_f|` from 5 s on 0.079 ms; every other `clock_sim` table and the `pipeline_sim` log are unchanged. **`87c19f` (pauses of `pause_len` or more):** `RenderDll` alone (2 s stall), the Gate 2 probe rows of PR #118 and two predicted rows went from −407 to −1068 ms 1 s after the true end to a point again 0.043 to 0.100 s after it with `|Ŷ − Y|` ≤ 0.053 ms; `clock_sim` adds render 128 at 300 µs with 5 and 50 ms pauses and render 480 at 8000 µs with a 70 ms pause (10 irregular cases × 20 seeds, 200 runs, all pass), which before the rule failed 20 of 20 seeds each (`Ŷ` up to 795 and 750 ms behind) and after it get a point again 0.040 to 0.110 s after the true end with `|Ŷ − Y|` ≤ 0.0076 ms and largest `|e_f|` from 5 s on 0.058 ms. Every other `clock_sim` table and the `pipeline_sim` log are unchanged. **`a00397` (`clock_sim` "render stall", 20 seeds; 19 catch-up cases, 380 runs):** a point again 0.04 to 0.11 s after the catch-up ends; `|Ŷ − Y|` ≤ 0.015 ms from then on (0.007 ms before the stall; bound 0.25 ms); `e_f` within ±0.5 ms from the first Streaming block after the catch-up in every run (largest `|e_f|` from 5 s on 0.036 ms); `δ` never at a clamp (largest `|δ|` 115.4 ppm at +100 ppm drift), `|δ − d|` ≤ 4.32 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the catch-up in 37 runs of the 2 and 3 s stalls, which overrun the ring). Before the rule, a 2 s stall at 100 µs left `Ŷ` 333 to 351 ms behind 1 s after the catch-up and failed in 20 of 20 seeds. Frames lost (0.5 and 2 s): `|Ŷ − Y|` ≤ 0.005 ms against the moved line; the backlog of a 0.5 s stall stays (+487 to +496 ms after 30 s; story `709261`). `pipeline_sim` (seeds 1 to 3): passes with TH-13, TH-14 and no render fault. **`9d75c4` (irregular catch-ups, the first 8 cases × 20 seeds, 160 runs):** all pass (a) to (e), TH-9 and TH-11 from the true end of the catch-up: a point again 0.08 to 0.11 s after it; `|Ŷ − Y|` ≤ 0.016 ms from then on; largest `|e_f|` from 5 s on 0.163 ms (2 s at 8000 µs; 0.037 ms in the other cases); `δ` never at a clamp (largest `|δ|` 147.1 ppm), `|δ − d|` ≤ 10.13 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the 8000 µs catch-up in one run); every existing `clock_sim` and `pipeline_sim` table is unchanged (`full_render_stall` 420 of 420). Before the restart (end test of `ddaf13b`), `Ŷ − Y` 1 s after the true end was −165 to −176 ms (2 s, 1000 µs + 6 ms pause), −629 to −641 ms (2 s, 2000 µs + 6 ms), −591 to −606 ms (3 s, 1000 µs + 6 ms) and down to −1268 ms (2 s uniform at 5000 µs, 13 of 20 seeds; the others had `S` just above 10 ms), and the 30 ms pause and 8000 µs cases failed too (−182 to −195 ms, −756 to −768 ms); the 4900 µs and 300 µs + 6 ms controls passed. `RenderDll` alone (unit test, 10 ms blocks at 48 kHz): −176, −637, −597 and −1263 ms in the four probe rows before, `|Ŷ − Y|` ≤ 0.055 ms after. Skeleton: one injected 2 s WAV-driver stall costs no gate (`two_clients_recover_after_a_render_stall`, 17 s from the stall to the gate on A) | §5.6.2, §7 M1 |
+| Render gap (**PROVISIONAL**; story `a00397`) | A render block 100 ms (`RENDER_GAP`) or more after the previous one: the render DLL keeps `r`, `n`, `T`, `σ_e²` and `S`, has no point, collects the catch-up without a loop step, ends it at the first point `S/2` or more after its predecessor, which opens a window of `min(16·S, 0.1 s)` with the best point so far as its reference; a point half a period less late than the reference (`CATCH_UP_RESTART_SPACINGS` = 0.5, story `9d75c4`) restarts the window and becomes the reference; a point `pause_len = max(0.5·W, 4.5·S)` or more after its predecessor (`CATCH_UP_PAUSE_WINDOWS` = 0.5, `CATCH_UP_PAUSE_SPACINGS` = 4.5, both **PROVISIONAL**, story `87c19f`) is the reference itself when it opens the window and restarts the open window as the reference, never closing it, but only if the best point has gained half a period since the last pause re-base (so a device that delivers its callbacks in bursts re-bases once, and any periodic pattern ends: uniform bursts of 5 to 32 at 64 to 1024 frames get a point again 0.03 to 0.30 s after the gap block, alternating 5 and 8 at 480 frames 0.31 s); a pause point the gain test refuses re-bases on credit if its predecessor is `0.05·S` or more off the best point at the last re-base the gain test allowed, at most once between two such re-bases (`CATCH_UP_PAUSE_CREDIT` = 1, `CATCH_UP_PAUSE_CREDIT_SPACINGS` = 0.05, both **PROVISIONAL**, story `7e8817`), so a second pause before the first is won back keeps the device line; a third such pause, or a second on the block where the first is won back exactly, closes the window on a late point; when the window closes, the best point since the gap sets the phase (no step); fewer than two points re-initialise. Limit: a catch-up with overdue blocks more than `W·S/(W + S/2)` apart (9.5 ms at a 10 ms period) is not seen. A second limit: a pause shorter than `pause_len` in a slow catch-up closes the window on a late point (`RenderDll` alone: 480-frame blocks at 9 ms with a 20 to 45 ms pause −400 to −403 ms 1 s after the true end, at 8 ms −734 and −746 ms, 128 at 1500 µs with a 20 ms pause −1058 ms; story `3c5627`). **`7e8817` (credit):** `RenderDll` alone, a second pause before the first is won back went from −400 to −1176 ms 1 s after the true end to a point again 0.043 to 0.110 s after it with `|Ŷ − Y|` ≤ 0.025 ms, and bursts of mixed size still get a point again 0.056 to 0.31 s after the gap block (uniform bursts with start jitter above `0.05·S` up to one pattern later, at most 0.36 s). `clock_sim` adds render 128 at 300 µs with 50 ms pauses after 200 and 210 overdue blocks and render 480 at 8000 µs with 70 ms pauses after 100 and 120 (12 irregular cases × 20 seeds, 240 runs, all pass): a point again 0.040 to 0.110 s after the true end, `|Ŷ − Y|` ≤ 0.0112 ms, largest `|e_f|` from 5 s on 0.079 ms; every other `clock_sim` table and the `pipeline_sim` log are unchanged. **`87c19f` (pauses of `pause_len` or more):** `RenderDll` alone (2 s stall), the Gate 2 probe rows of PR #118 and two predicted rows went from −407 to −1068 ms 1 s after the true end to a point again 0.043 to 0.100 s after it with `|Ŷ − Y|` ≤ 0.053 ms; `clock_sim` adds render 128 at 300 µs with 5 and 50 ms pauses and render 480 at 8000 µs with a 70 ms pause (10 irregular cases × 20 seeds, 200 runs, all pass), which before the rule failed 20 of 20 seeds each (`Ŷ` up to 795 and 750 ms behind) and after it get a point again 0.040 to 0.110 s after the true end with `|Ŷ − Y|` ≤ 0.0076 ms and largest `|e_f|` from 5 s on 0.058 ms. Every other `clock_sim` table and the `pipeline_sim` log are unchanged. **`a00397` (`clock_sim` "render stall", 20 seeds; 19 catch-up cases, 380 runs):** a point again 0.04 to 0.11 s after the catch-up ends; `|Ŷ − Y|` ≤ 0.015 ms from then on (0.007 ms before the stall; bound 0.25 ms); `e_f` within ±0.5 ms from the first Streaming block after the catch-up in every run (largest `|e_f|` from 5 s on 0.036 ms); `δ` never at a clamp (largest `|δ|` 115.4 ppm at +100 ppm drift), `|δ − d|` ≤ 4.32 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the catch-up in 37 runs of the 2 and 3 s stalls, which overrun the ring). Before the rule, a 2 s stall at 100 µs left `Ŷ` 333 to 351 ms behind 1 s after the catch-up and failed in 20 of 20 seeds. Frames lost (0.5 and 2 s): `|Ŷ − Y|` ≤ 0.005 ms against the moved line; the backlog of a 0.5 s stall stayed (+487 to +496 ms after 30 s); since story `709261` the fill bound re-primes it once. `pipeline_sim` (seeds 1 to 3): passes with TH-13, TH-14 and no render fault. **`9d75c4` (irregular catch-ups, the first 8 cases × 20 seeds, 160 runs):** all pass (a) to (e), TH-9 and TH-11 from the true end of the catch-up: a point again 0.08 to 0.11 s after it; `|Ŷ − Y|` ≤ 0.016 ms from then on; largest `|e_f|` from 5 s on 0.163 ms (2 s at 8000 µs; 0.037 ms in the other cases); `δ` never at a clamp (largest `|δ|` 147.1 ppm), `|δ − d|` ≤ 10.13 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the 8000 µs catch-up in one run); every existing `clock_sim` and `pipeline_sim` table is unchanged (`full_render_stall` 420 of 420). Before the restart (end test of `ddaf13b`), `Ŷ − Y` 1 s after the true end was −165 to −176 ms (2 s, 1000 µs + 6 ms pause), −629 to −641 ms (2 s, 2000 µs + 6 ms), −591 to −606 ms (3 s, 1000 µs + 6 ms) and down to −1268 ms (2 s uniform at 5000 µs, 13 of 20 seeds; the others had `S` just above 10 ms), and the 30 ms pause and 8000 µs cases failed too (−182 to −195 ms, −756 to −768 ms); the 4900 µs and 300 µs + 6 ms controls passed. `RenderDll` alone (unit test, 10 ms blocks at 48 kHz): −176, −637, −597 and −1263 ms in the four probe rows before, `|Ŷ − Y|` ≤ 0.055 ms after. Skeleton: one injected 2 s WAV-driver stall costs no gate (`two_clients_recover_after_a_render_stall`, 17 s from the stall to the gate on A) | §5.6.2, §7 M1 |
 | DLL rate bound (human decision 2026-12-03; story `139eac`) | ±1000 ppm around the nominal rate, on both DLLs, applied after every loop step. Without it, the first least-squares step (`n = 2`, `k2 = 1/T`) between the unfiltered seed and a window best one spacing later moved the arrival rate by up to +1,240,964 ppm and the render rate by up to 262,306 ppm (loss-free matrix, seeds 1–400). In 118 of those 32,000 runs (117 at capture block 128) `Ŵ` ran ahead, the Priming exit skipped real fill and the slot entered Concealing in its first 1.75 s (2525 entries, all inside the warm-up; thinnest TH-11 margin +0.023 ms). A render-start sweep (offsets 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 s × 80 cells × seeds 1–100) found 135 such runs at every capture size, and 6 TH-11 failures (worst −3.32 ms). **With the bound (`clock_sim_startup`):** 0 underruns, re-buffers, re-acquires and failing checks in the 32,000 runs and the 56,000 sweep runs; thinnest TH-11 margin 4.116 ms (sweep 4.227 ms). TH-6 worst 11.68 s (14.33 s before), TH-7 steady peak 8.46 ppm (ramp, unchanged), settle-window peak 8.85 ppm (11.62 ppm before). Over both runs a rate is last at the bound at most 0.38 s (arrival) and 0.72 s (render) after the start. Bounds of 300, 3000 and 10,000 ppm give the same zero-underrun result on 32,000 runs (10,000 ppm also on the sweep), so the value is set by the clock offsets it must pass, not by the simulation (which barely discriminates: the render-start sweep's TH-11 minimum falls to 3.556 ms at 10,000 ppm against 4.227 ms at 1000 ppm, weak evidence for the smaller bound): twice the tracking clamp per DLL, the acquisition clamp for their ratio | §5.6.2 |
 | TH-6 lock time (measured; story `1b66e7`) | **Loss-free matrix, seeds 1–2000 (160,000 runs, `clock_sim_startup` `manual_lock_time_tail`, run on the tree of commit 8ef354c before its de-duplication of the probe list, which changes no number):** every run locks; median 4.224 s, p99 7.701 s, p99.9 8.792 s, worst 11.680 s (48k −30 ppm + 0.3 ppm/s, C1024 B480, seed 352, the same run as the 400-seed worst). 9 runs over 10 s, none over 12 s, 13.5 s or 15 s; 0 failing checks. The median grows with the capture block (about 3.1–3.7 s at C48 and C128, 3.9–4.9 s at C480, 4.7–6.4 s at C1024), and 8 of the 9 runs over 10 s are at C1024. **Cause (lock-criterion probe of the 10 slowest runs):** the lock statistic is in bounds by 9.0 s at the latest over all 160,000 runs (median 3.2 s over all runs; 7.0 s for the 9 runs over 10 s) and is not what delays these runs, except in part one run (44.1k, C1024 B1024, seed 423), where it was out until 9.0 s and the late rises at 8.77 and 8.83 s add only about the last 1.6 s. Each is held back by a late pre-lock rise of `target_frames` (a new maximum of the burst estimate, the last one 0.05–0.98 ms, between 7.8 and 10.0 s): the rise restarts the hold and the error average (§5.6.3), and `|ē|` then needs 1.0–2.3 s from the last rise to settle within 0.01 ms and hold there for 0.5 s (0 to 4 hold restarts per run; in one run (48k −100 ppm, C1024 B128, seed 175) the last restart is `|ē|` leaving the bound 1.0 s after a rise). No restart had a cause §5.6.3 does not give. The tail is the chance of a burst-estimate record late in acquisition, so a longer run is not expected to approach 15 s, but this is a measurement, not a bound | §5.6.3, §5.11 |
 | Burst window (**PROVISIONAL**; human decision 2026-12-06, story `c11f29` D3) | 600 s of active time, 100 buckets of 6 s (an interval leaves 594 to 600 s after it was recorded); the hint still applies only until 10 s of active time exist. **`c11f29` "holds then quiet" (40 runs):** the target falls at 710.01–710.02 s for a last long interval at 90 s; target 10 min after the last hold 23.83–25.10 ms (bound 25.5 ms, a Gate 1 correction by the human on 2026-12-06: it was 25.0 ms, which −21 ppm seed 3 missed) | §5.6.4 |

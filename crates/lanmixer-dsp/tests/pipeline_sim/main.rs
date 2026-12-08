@@ -21,7 +21,8 @@
 //!   the three impairment kinds over seeds 1 to 20, for the five
 //!   scenarios and six cells, plus the tone runs over seeds 1 to 20, and
 //!   the a00397 render stall (2 s, overdue blocks 100 µs apart) over
-//!   seeds 1 to 3.
+//!   seeds 1 to 3, and the 709261 frames-lost render stall (0.3 s, one
+//!   fill-bound re-prime) over seeds 1 to 3.
 //! * Manual (`#[ignore]`, `-- --ignored --nocapture manual_`): the full
 //!   16-cell set, a 1 h run (TH-16), and the tone isolation (the ASRC
 //!   alone under a tone run's own `ρ` sequence and under a fixed `ρ`).
@@ -51,6 +52,7 @@ mod sim;
 
 mod checks;
 mod harness;
+mod restart_gap;
 mod tables;
 
 use checks::{ControlResult, ImpairResult, ToneResult};
@@ -321,6 +323,37 @@ fn holds_no_output_gap() {
     assert_passed(&[&r]);
 }
 
+/// Story 7fd335: the silence of each hold case is within the tone test's
+/// priming bound for its own `n`, `T`, `U` and hold length, and gains
+/// exactly the case's `underrun`, `restarts` and `rebuffers`.
+#[test]
+fn restart_gap_is_within_the_priming_bound() {
+    let ms = restart_gap::run_cases();
+    let mut out = String::new();
+    restart_gap::table(&ms, &mut out);
+    println!("{out}");
+    for (m, c) in ms.iter().zip(&restart_gap::CASES) {
+        assert!(m.locked, "{}: no lock before the hold", m.name);
+        assert!(
+            m.silence_ms <= m.bound_ms,
+            "{}: {} ms of silence over the bound of {:.1} ms{out}",
+            m.name,
+            m.silence_ms,
+            m.bound_ms
+        );
+        let gained = (
+            m.after.underrun - m.before.underrun,
+            m.after.restarts - m.before.restarts,
+            m.after.rebuffers - m.before.rebuffers,
+        );
+        assert_eq!(
+            gained, c.gained,
+            "{}: (underrun, restarts, rebuffers) gained{out}",
+            m.name
+        );
+    }
+}
+
 fn determinism_report() -> String {
     let mut pc = checks::cell(Drift::In44k1, 128, 480, 1, Impair::Random);
     pc.sim.duration_s = 20.0;
@@ -401,6 +434,28 @@ fn release_set_render_stall() {
     let seeds: Vec<u64> = CONTROL_SEEDS.collect();
     let rs = run_all(&seeds, true, |&s| {
         checks::check_render_stall(&case, &harness::run(&checks::render_stall_cell(&case, s)))
+    });
+    let mut out = String::new();
+    report::event_table(&format!("pipeline {}", case.name()), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// 709261: the 0.3 s frames-lost render stall, 48 kHz +100 ppm, 480/480,
+/// seeds 1 to 3, on the real ingest and `Mixer` path: one fill-bound
+/// re-prime, and the output below full gain only around it.
+#[test]
+#[ignore = "release set: run in release by the pipeline-sim CI job"]
+fn release_set_render_stall_frames_lost() {
+    let case = render_stall::frames_lost_reference();
+    let seeds: Vec<u64> = CONTROL_SEEDS.collect();
+    let rs = run_all(&seeds, true, |&s| {
+        checks::check_render_stall_frames_lost(
+            &case,
+            &harness::run(&checks::render_stall_cell(&case, s)),
+        )
     });
     let mut out = String::new();
     report::event_table(&format!("pipeline {}", case.name()), &rs, &mut out);
