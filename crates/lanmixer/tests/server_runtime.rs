@@ -33,14 +33,18 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use lanmixer::config::{Config, Network, OutputBackend, Role, ServerConfig, StateDir, WavConfig};
 use lanmixer::server::burst_memory::decode_state;
 use lanmixer::server::burst_state::{BURST_STATE_FILE_NAME, LoadOutcome};
-use lanmixer::server::runtime::{Server, ServerHandle, StartError};
+use lanmixer::server::runtime::{
+    DeviceWatchState, ReopenTrigger, Server, ServerHandle, StartError,
+};
 use lanmixer::server::telemetry::TelemetrySample;
+use lanmixer_audio::device_watch::DeviceSignal;
 use lanmixer_audio::mock::{
     StopDelays, inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays, wav_sink_stop_delays,
 };
@@ -1975,6 +1979,95 @@ fn a_session_survives_device_loss_and_reopen() {
         .unwrap();
     goodbye(c, &w);
     assert_complete(&record, &line);
+    stop_server(h);
+}
+
+/// e89c32 R3: a streaming session follows a change of the default
+/// endpoint. The test's [`DeviceSignal`] stands in for the device watch
+/// (`output_device = "default"`); the WAV sink's ID is its path, so
+/// "another default" makes the host leave it and open it again, once. The
+/// same session (client id and generation, no goodbye) is Streaming again
+/// within 5 s, in a sample read after the reopen.
+#[test]
+fn a_session_follows_a_default_change() {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let wav = scratch("default_change").join("out.wav");
+    let signal = Arc::new(DeviceSignal::new());
+    let h = Server::start_with_device_signal(&config(&wav, 1), Arc::clone(&signal))
+        .expect("server starts");
+    assert_eq!(h.stats().device_watch, DeviceWatchState::Injected);
+    let to = h.audio_addr();
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (mut c, w) = admitted(h.control_addr(), UUID_A, "default-c");
+    let id = w.client_id;
+    let done = AtomicBool::new(false);
+    let (generation, after, record, line) = std::thread::scope(|s| {
+        let sender = s.spawn(|| send_tone(&udp, to, &w, &done));
+        let end = SetOnDrop(&done);
+        let streaming = |s: &TelemetrySample| {
+            let t = s.slot(id)?;
+            (t.render?.state == Some(StreamState::Streaming)).then_some(t.generation)
+        };
+        let generation = poll_samples(&h, &mut c, Duration::from_secs(10), |s| streaming(&s))
+            .expect("streaming before the change");
+        let watch = ReopenWatch::start(s, &h, &wav);
+        let t = Instant::now();
+        let t_ns = monotonic_ns();
+        signal.notify(Some("another-endpoint".to_owned()));
+        let (mut reopened_ns, mut samples) = (None, Vec::new());
+        let back = poll_samples(&h, &mut c, LIMIT, |s| {
+            if s.at_ns > t_ns {
+                samples.push((t.elapsed(), render_state(&s, id)));
+            }
+            if reopened_ns.is_none() && h.stats().device_opens == 2 {
+                reopened_ns = Some(monotonic_ns());
+            }
+            let r = reopened_ns?;
+            (s.at_ns > r).then(|| streaming(&s)).flatten()
+        });
+        let after = t.elapsed();
+        let record = ReopenRecord {
+            samples: Some(samples),
+            ..watch.finish(t, t_ns)
+        };
+        drop(end);
+        sender.join().unwrap();
+        let not = if back.is_some() { "" } else { "not " };
+        let outcome = format!("{not}Streaming again after {after:?}");
+        let line = reopen_line(&test_label(), &outcome, &record);
+        print_reopen(&line, after, LIMIT);
+        assert_eq!(
+            back,
+            Some(generation),
+            "not Streaming again after {after:?}; {line}"
+        );
+        (generation, after, record, line)
+    });
+    eprintln!("generation {generation} Streaming again {after:?} after the default change");
+    assert!(after < LIMIT, "{after:?}; {line}");
+    let st = h.stats();
+    assert_eq!(st.device_opens, 2, "{st:?}");
+    assert_eq!(st.last_reopen_trigger, Some(ReopenTrigger::Default));
+    // No goodbye reached the client: only pongs are waiting.
+    c.stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    while let Some(m) = c.recv() {
+        assert!(
+            !matches!(m, ControlMessage::Goodbye(_)),
+            "the session was ended: {m:?}"
+        );
+    }
+    c.stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    goodbye(c, &w);
+    // The reopen follows within a host tick, faster than the watch's 5 ms
+    // poll can see the closed device or the lost sink's stop record.
+    assert!(record.reopened.is_some(), "not reopened; {line}");
+    assert!(st.service_passes >= 1, "no pass without a device: {st:?}");
+    // The open did not land on the reported default: it is not left again.
+    assert_eq!(h.stats().device_opens, 2);
     stop_server(h);
 }
 

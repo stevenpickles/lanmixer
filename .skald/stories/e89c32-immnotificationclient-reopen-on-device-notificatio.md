@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T14:21:27Z"
+updated_at: "2026-12-08T14:38:22Z"
 ---
 ## Requirements
 
@@ -49,25 +49,25 @@ Out of scope: the client following the default endpoint (95f520, which reuses `D
 ## Acceptance
 
 Tests (CI, all OSes unless marked; the runtime tests use a stub factory and a `DeviceSignal` driven by the test, no real device):
-- [ ] `device_watch` tests, `signal_counts_events_and_default_changes`: `notify` with the same ID bumps `events` only; with another ID, or `None` after `Some`, it bumps both and `default_render_id()` returns the new value
-- [ ] Windows, `win_notify` tests, `callbacks_through_the_com_interface_wake_the_watch`: the callback object is cast to `IMMNotificationClient` and called through the interface (this is the in-process fake notification): `OnDeviceAdded`, `OnDeviceRemoved`, `OnDeviceStateChanged` (active and disabled) and `OnDefaultDeviceChanged` (with an ID and with a null ID) each return `Ok` and each produce one wake; `OnPropertyValueChanged` returns `Ok` and produces none
-- [ ] Windows, `win_notify` tests, `callbacks_do_not_allocate`: the same calls under `lanmixer-testkit::no_alloc` allocate nothing
-- [ ] Windows, `device_watch_starts_and_stops_promptly`: `DeviceWatch::start` returns within 2 s with `Ok` or `Err` (a CI runner may have no audio service), and the drop returns within 1 s; non-Windows: `device_watch_is_unsupported_off_windows` (an error, no thread)
-- [ ] `a_notification_starts_a_reopen_at_once` (`runtime.rs` tests): device reported lost, a notification 100 ms later; the stub factory has begun 1 attempt within 100 ms of the notification (the poll alone would begin it 1 s after the loss) and "reopened" carries `trigger=notification` (assert on the recorded trigger, not on log text)
-- [ ] `notifications_neither_overlap_nor_storm_reopens`: with an attempt pending, 20 notifications begin no second attempt; with a factory that always fails and a notification every 10 ms for 500 ms, at most 6 attempts begin
-- [ ] `a_notification_during_a_failing_attempt_is_not_lost`: a notification while an attempt is pending that then fails begins the next attempt within 150 ms of the failure, not at the 1 s poll
-- [ ] `a_default_change_reopens_an_open_default_device`: request `"default"`, open stream ID `A`; the signal reports default `B`; within 200 ms the device is closed and a reopen begun, and `device_opens` is 2 after it resolves
-- [ ] `an_unchanged_or_missing_default_keeps_the_open_device`: the signal re-announces `A`, then reports `None`; 300 ms later `device_opens` is still 1 and no attempt was begun
-- [ ] `a_named_device_does_not_follow_the_default`: request `"Stub"`, the signal reports default `B`: `device_opens` stays 1
-- [ ] `a_default_change_during_a_pending_reopen_is_followed`: the default becomes `C` while the reopen opened for `B` is pending; after it resolves with ID `B` the host reopens again without a further notification, and the final open has been requested after `C` was reported
-- [ ] `a_failed_device_watch_keeps_the_1_s_poll`: with a watch that failed to start, the server binds, `device_watch=failed` is recorded in `RuntimeStats`, and `device_loss_runs_service_passes_and_reopens_after_1_s` behaviour holds
-- [ ] `a_session_follows_a_default_change` (`crates/lanmixer/tests/server_runtime.rs`): a streaming raw-socket client, the signal reports another default; within 5 s the same session (same `client_id` and generation, no `goodbye`) is Streaming again and `device_opens` is 2
-- [ ] Still passing unchanged: `device_loss_runs_service_passes_and_reopens_after_1_s`, `a_stream_fault_closes_and_reopens_the_device`, `a_pending_reopen_does_not_pause_the_service_loop`, `reopen_attempts_do_not_overlap`, `a_stop_during_a_pending_reopen_shuts_down_promptly`, `a_session_survives_device_loss_and_reopen`
+- [x] `device_watch` tests, `signal_counts_events_and_default_changes`: `notify` with the same ID bumps `events` only; with another ID, or `None` after `Some`, it bumps both and `default_render_id()` returns the new value
+- [x] Windows, `win_notify` tests, `callbacks_through_the_com_interface_wake_the_watch`: the callback object is cast to `IMMNotificationClient` and called through the interface (this is the in-process fake notification): `OnDeviceAdded`, `OnDeviceRemoved`, `OnDeviceStateChanged` (active and disabled) and `OnDefaultDeviceChanged` (with an ID and with a null ID) each return `Ok` and each produce one wake; `OnPropertyValueChanged` returns `Ok` and produces none
+- [x] Windows, `win_notify` tests, `callbacks_do_not_allocate`: the same calls under `lanmixer-testkit::no_alloc` allocate nothing
+- [x] Windows, `device_watch_starts_and_stops_promptly`: `DeviceWatch::start` returns within 2 s with `Ok` or `Err` (a CI runner may have no audio service), and the drop returns within 1 s; non-Windows: `device_watch_is_unsupported_off_windows` (an error, no thread)
+- [x] `a_notification_starts_a_reopen_at_once` (`runtime.rs` tests): device reported lost, a notification 100 ms later; the stub factory has begun 1 attempt within 100 ms of the notification (the poll alone would begin it 1 s after the loss) and "reopened" carries `trigger=notification` (assert on the recorded trigger, not on log text)
+- [x] `notifications_neither_overlap_nor_storm_reopens`: with an attempt pending, 20 notifications begin no second attempt; with a factory that always fails and a notification every 10 ms for 500 ms, at most 6 attempts begin
+- [x] `a_notification_during_a_failing_attempt_is_not_lost`: a notification while an attempt is pending that then fails begins the next attempt within 150 ms of the failure, not at the 1 s poll
+- [x] `a_default_change_reopens_an_open_default_device`: request `"default"`, open stream ID `A`; the signal reports default `B`; within 200 ms the device is closed and a reopen begun, and `device_opens` is 2 after it resolves
+- [x] `an_unchanged_or_missing_default_keeps_the_open_device`: the signal re-announces `A`, then reports `None`; 300 ms later `device_opens` is still 1 and no attempt was begun
+- [x] `a_named_device_does_not_follow_the_default`: request `"Stub"`, the signal reports default `B`: `device_opens` stays 1
+- [x] `a_default_change_during_a_pending_reopen_is_followed`: the default becomes `C` while the reopen opened for `B` is pending; after it resolves with ID `B` the host reopens again without a further notification, and the final open has been requested after `C` was reported
+- [x] `a_failed_device_watch_keeps_the_1_s_poll`: with a watch that failed to start, the server binds, `device_watch=failed` is recorded in `RuntimeStats`, and `device_loss_runs_service_passes_and_reopens_after_1_s` behaviour holds
+- [x] `a_session_follows_a_default_change` (`crates/lanmixer/tests/server_runtime.rs`): a streaming raw-socket client, the signal reports another default; within 5 s the same session (same `client_id` and generation, no `goodbye`) is Streaming again and `device_opens` is 2
+- [x] Still passing unchanged: `device_loss_runs_service_passes_and_reopens_after_1_s`, `a_stream_fault_closes_and_reopens_the_device`, `a_pending_reopen_does_not_pause_the_service_loop`, `reopen_attempts_do_not_overlap`, `a_stop_during_a_pending_reopen_shuts_down_promptly`, `a_session_survives_device_loss_and_reopen`
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` (with `-D warnings`) pass on A; CI is green on the PR (Windows and Linux), `cargo deny check` unchanged (no new crate in `Cargo.lock`)
 
 SPEC and docs:
-- [ ] SPEC §6.1, §5.3.4, §5.1, §2 and Appendix B.1 updated as R4; `grep -n "e89c32" docs/SPEC.md` finds no "not implemented yet"
-- [ ] Module docs of `runtime.rs`, `win_playback.rs` and `lanmixer-audio/src/lib.rs` match; every new `unsafe` block has a `SAFETY:` comment; `## Changelog` section added
+- [x] SPEC §6.1, §5.3.4, §5.1, §2 and Appendix B.1 updated as R4; `grep -n "e89c32" docs/SPEC.md` finds no "not implemented yet"
+- [x] Module docs of `runtime.rs`, `win_playback.rs` and `lanmixer-audio/src/lib.rs` match; every new `unsafe` block has a `SAFETY:` comment; `## Changelog` section added
 
 Hardware on A (hw:win-a; report as a `--kind handoff` note with `docs/hw-report-template.md`; release build of the branch; mock tone client at -45 dBFS on A's LAN address; a scratch `state_dir`, so the user's burst memory file is not written; confirm first that no cargo, rustc or test process is busy):
 - [ ] H1, agent, changes nothing on the machine: server with `output_backend = "wasapi"`, `output_device = "default"`, 60 s. The `server listening` line has `device_watch=ok`; 0 underruns after lock; no WARN or ERROR line; both processes exit 0 on Ctrl-Break, and `server stopped total=` is within 100 ms of the same run on the `dev` binary. Also `LANMIXER_HW_DAC="Realtek" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture` passes, with one new ignored test `wasapi_hw_device_watch_registers` that requires `DeviceWatch::start` to be `Ok` and `default_render_id()` to equal the ID that `--list-devices` marks as default
@@ -79,6 +79,10 @@ Hardware on A (hw:win-a; report as a `--kind handoff` note with `docs/hw-report-
 - Windows fires several callbacks for one user action (one `OnDefaultDeviceChanged` per role, state changes around a plug). The design above needs no debounce: wakes coalesce, the watch thread does one lookup per wake, and `default_changes` moves only when the ID differs.
 - `UnregisterEndpointNotificationCallback` waits for callbacks in flight and must not be called from a callback; the watch thread is the only caller.
 - The test seam for the runtime is the `DeviceSignal` handed to `bind_inner` beside the factory (tests pass their own and never start a `DeviceWatch`).
+
+## Changelog
+
+On Windows the server now listens for audio device notifications: when the output device comes back (or another one is added) it reopens at once instead of on the next 1 s retry, and with `output_device = "default"` it follows a change of the Windows default playback device, moving playback to the new device while clients stay connected. A named `output_device` stays on that device.
 
 ## [fable] 2026-12-08 14:07 UTC · decision
 Gate 1 verdict (Fable, 2026-12-08): PASS after rewrite. One worker (Opus), one PR, finishable on A alone this week. Requirements and acceptance rewritten against `dev` at 3f338a4. One follow-up story filed (cae983); one question for the human (Q1, the default switch on A).
