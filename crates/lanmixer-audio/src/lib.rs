@@ -366,6 +366,10 @@ pub enum AudioError {
         /// The OS's text for the code, or a well-known name; may be empty.
         message: String,
     },
+    /// The device consumes audio faster than its nominal rate at every
+    /// period tried (SPEC §6.1, the open-time consumption check). The text
+    /// names the endpoint, the periods and the measured rates.
+    DeviceRate(String),
 }
 
 impl fmt::Display for AudioError {
@@ -375,9 +379,10 @@ impl fmt::Display for AudioError {
             Self::AlreadyStarted => f.write_str("audio stream is already started"),
             Self::Stopped => f.write_str("audio stream was stopped and cannot be restarted"),
             Self::Io(e) => write!(f, "audio I/O error: {e}"),
-            Self::DeviceNotFound(m) | Self::UnsupportedFormat(m) | Self::Unsupported(m) => {
-                f.write_str(m)
-            }
+            Self::DeviceNotFound(m)
+            | Self::UnsupportedFormat(m)
+            | Self::Unsupported(m)
+            | Self::DeviceRate(m) => f.write_str(m),
             Self::Os {
                 call,
                 code,
