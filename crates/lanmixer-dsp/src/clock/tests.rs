@@ -2307,6 +2307,11 @@ struct Rig {
     off: f64,
     arrival_point: bool,
     last_pre: Option<PreBlock>,
+    /// Closed loop (709261): after each block `off` moves by the frames
+    /// the drift brought in less the extra frames the trim consumed,
+    /// `(fs_in / fs_out)·B·(drift − δ_used)`, so the loop works a fill
+    /// error off as it would on a real stream.
+    closed: bool,
 }
 
 const B: u32 = 480;
@@ -2333,6 +2338,7 @@ impl Rig {
             off: 0.0,
             arrival_point: true,
             last_pre: None,
+            closed: false,
         }
     }
 
@@ -2382,6 +2388,11 @@ impl Rig {
             phi: self.phi,
             final_segment_pending: final_pending,
         });
+        if self.closed {
+            let nominal = f64::from(self.fs_in) / f64::from(self.fs_out);
+            let used = pre.rho / nominal - 1.0;
+            self.off += nominal * f64::from(self.b) * (self.drift - used);
+        }
         self.state = after;
         self.r += self.skip + u64::from(self.b);
         self.skip = 0;
@@ -2763,6 +2774,10 @@ fn a_fall_ramps_the_setpoint_down_in_tracking() {
     let mut prev = g.clock.setpoint_frames();
     assert!(prev > 2266.0);
     while g.clock.setpoint_frames() > 1235.0 {
+        // The fill follows the setpoint, as the loop keeps it (with the
+        // fill on the target it would be 21.5 ms off: a fill-bound
+        // re-prime, 709261).
+        g.off = g.clock.setpoint_frames() - g.clock.target_frames() as f64;
         g.stream(1);
         let sp = g.clock.setpoint_frames();
         assert!(sp < prev && prev - sp <= SP_STEP + 1e-9, "{prev} -> {sp}");
@@ -3250,4 +3265,261 @@ fn w_low_delta_margin_uses_the_acquisition_clamp() {
     // acquisition clamp (tracking's 500 ppm is smaller).
     let ppm = (ACQ_CLAMP.max(TRK_CLAMP) * 1e6).round() as u32;
     assert_eq!(ppm, crate::plc::W_LOW_DELTA_MAX_PPM);
+}
+
+// ---- Fill bound (709261) ----------------------------------------------------
+
+/// Frames of `ms` at 48 kHz.
+fn ms48(ms: f64) -> f64 {
+    ms * 48.0
+}
+
+/// A locked closed-loop rig at +100 ppm (the Gate 1 model's drift).
+fn locked_closed() -> Rig {
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.lock();
+    g.stream(100);
+    g.closed = true;
+    g
+}
+
+/// Streams until the clock requests a re-buffer or `max_s` passes; the
+/// requesting block ran as a Streaming block (not yet applied). Returns
+/// the request's time after `t0`, s.
+fn stream_until_request(g: &mut Rig, t0: u64, max_s: f64) -> Option<f64> {
+    let n = (max_s * 100.0).round() as u32;
+    for _ in 0..n {
+        g.stream(1);
+        if g.pre().rebuffer {
+            return Some((g.t() - 10 * MS - t0) as f64 / 1e9);
+        }
+    }
+    None
+}
+
+#[test]
+fn fill_bound_small_steps_are_left_to_the_loop() {
+    for d in [0.93, -0.93, 5.0, -5.0, 9.0, -9.0] {
+        let mut g = locked_closed();
+        g.off += ms48(d);
+        let t0 = g.t();
+        let mut peak: f64 = 0.0;
+        for _ in 0..6000 {
+            g.stream(1);
+            assert!(!g.pre().rebuffer, "step {d} ms: request");
+            assert!(g.clock.fill_bound_hold_s() == 0.0, "step {d} ms: held");
+            peak = peak.max(g.clock.pi().filtered_error().abs());
+        }
+        assert_eq!(g.t() - t0, 60_000 * MS);
+        assert!(peak > 0.5 * d.abs(), "step {d} ms: peak e_f {peak}");
+        assert_eq!(g.clock.mode(), Mode::Tracking);
+    }
+}
+
+#[test]
+fn fill_bound_large_steps_request_a_reprime() {
+    for d in [
+        12.0, -12.0, 20.0, -20.0, 50.0, 150.0, -150.0, 300.0, -300.0, 1000.0,
+    ] {
+        let mut g = locked_closed();
+        g.off += ms48(d);
+        let t0 = g.t();
+        let t = stream_until_request(&mut g, t0, 5.0).unwrap_or(f64::INFINITY);
+        let max = if d.abs() >= 50.0 { 1.0 } else { 3.0 };
+        assert!(t >= 0.5 && t <= max, "step {d} ms: first request at {t} s");
+        assert!(g.clock.fill_bound_hold_s() >= FILL_BOUND_HOLD_S);
+        // Repeated until applied: the PLC applies it in the next block.
+        g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+        assert!(g.pre().rebuffer, "step {d} ms: request repeated");
+        let trim = g.clock.pi().integrator();
+        // Priming: no request; then the aligned exit (the skip, or the
+        // ring refilled to the target) puts the fill on the target, with
+        // the loop's own effect left out from here.
+        g.closed = false;
+        g.off = 0.0;
+        g.block(StreamState::Priming, None, false, false);
+        assert!(!g.pre().rebuffer, "step {d} ms: request in Priming");
+        g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+        assert!(!g.pre().rebuffer);
+        assert_eq!(
+            g.clock.setpoint_frames(),
+            g.clock.target_frames() as f64,
+            "step {d} ms"
+        );
+        assert_eq!(g.clock.mode(), Mode::Tracking, "step {d} ms");
+        close(g.clock.delta(), trim, 1e-9);
+        close(g.clock.pi().integrator(), trim, 1e-9);
+        close(g.clock.pi().filtered_error(), 0.0, 1e-6);
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "step {d} ms");
+        // And no further request: the fill is back on the setpoint.
+        for _ in 0..1500 {
+            g.stream(1);
+            assert!(!g.pre().rebuffer, "step {d} ms: second request");
+        }
+    }
+}
+
+#[test]
+fn fill_bound_never_requests_before_the_first_lock() {
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.off = ms48(300.0);
+    g.prime();
+    for k in 0..3000 {
+        g.stream(1);
+        assert!(!g.pre().rebuffer, "block {k}");
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    }
+    assert!(!g.clock.locked_once());
+    assert!(g.clock.pi().filtered_error() > 250.0);
+    // Concealing before the lock: no request either.
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer);
+}
+
+#[test]
+fn fill_bound_ramp_and_frozen_blocks_do_not_count() {
+    // A 30 ms target rise and fall after the lock, the fill on the
+    // setpoint (ramped at 0.05 ms/s): no request although the fill is up
+    // to 30 ms from the target.
+    let mut g = Rig::new();
+    g.lock();
+    g.shared.publish_burst(32_000_000, 10_000_000);
+    let follow = |g: &mut Rig, n: u32| {
+        for _ in 0..n {
+            g.off = g.clock.setpoint_frames() - g.clock.target_frames() as f64;
+            g.stream(1);
+            assert!(!g.pre().rebuffer);
+            assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+        }
+    };
+    follow(&mut g, 1);
+    assert_eq!(g.clock.target_frames(), 1235 + 1440, "30 ms rise");
+    let mut widest: f64 = 0.0;
+    while g.gap() > 0.0 {
+        follow(&mut g, 1);
+        widest = widest.max(g.gap());
+    }
+    assert!(widest > ms48(29.0), "gap {widest}");
+    g.shared.publish_burst(10_000_000, 10_000_000);
+    while g.clock.target_frames() != 1235 {
+        follow(&mut g, 1);
+    }
+    while g.gap() < 0.0 {
+        follow(&mut g, 1);
+        widest = widest.max(-g.gap());
+    }
+    assert_eq!(g.clock.setpoint_frames(), 1235.0);
+
+    // Frozen blocks neither add to nor clear the hold.
+    let mut g = Rig::new();
+    g.lock();
+    g.off = ms48(20.0);
+    while g.clock.fill_bound_hold_s() < 0.1 {
+        g.stream(1);
+    }
+    let held = g.clock.fill_bound_hold_s();
+    assert!(held < FILL_BOUND_HOLD_S);
+    // With the fill on the setpoint these blocks would clear it.
+    g.off = 0.0;
+    g.block(StreamState::Streaming, None, false, true);
+    assert_eq!(g.clock.fill_bound_hold_s(), held, "final segment pending");
+    g.arrival_point = false;
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.clock.fill_bound_hold_s(), held, "no arrival point");
+    g.arrival_point = true;
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert_eq!(g.clock.fill_bound_hold_s(), held, "Concealing");
+    g.off = ms48(20.0);
+    g.block(StreamState::Streaming, Some(Cause::Resumed), false, false);
+    close(g.clock.fill_bound_hold_s(), held + 0.01, 1e-12);
+    while g.clock.fill_bound_hold_s() < FILL_BOUND_HOLD_S {
+        assert!(!g.pre().rebuffer);
+        g.stream(1);
+    }
+    // Requested in Streaming and in Concealing (the setpoint is on the
+    // target: not the c11f29 refill request), not in Priming or Idle.
+    let c = g.clock.clone();
+    let snap = (g.t_ns, g.y, g.r);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    assert!(g.pre().rebuffer, "Streaming");
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.pre().rebuffer, "Concealing");
+    assert_eq!(g.gap(), 0.0);
+    for state in [StreamState::Priming, StreamState::Idle] {
+        g.clock = c.clone();
+        (g.t_ns, g.y, g.r) = snap;
+        g.state = state;
+        g.block(state, None, false, false);
+        assert!(!g.pre().rebuffer, "{state:?}");
+        assert!(g.clock.fill_bound_hold_s() >= FILL_BOUND_HOLD_S);
+    }
+    // A device reopen and a new generation clear the hold.
+    g.clock = c.clone();
+    g.clock.on_device_open(48_000);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "device reopen");
+    g.clock = c;
+    (g.t_ns, g.y, g.r) = snap;
+    g.generation = Some(2);
+    g.state = StreamState::Priming;
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "new generation");
+}
+
+#[test]
+fn fill_bound_requests_are_spaced() {
+    let mut g = Rig::new();
+    g.lock();
+    g.off = ms48(50.0);
+    let t0 = g.t();
+    let first = stream_until_request(&mut g, t0, 2.0).expect("first request");
+    assert!(first <= 1.0, "first request at {first} s");
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let applied = g.t() - 10 * MS;
+    // The error is held across the Primed block (no skip applied).
+    g.prime();
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=11.0).contains(&t),
+        "second request {t} s after the block that applied the first"
+    );
+    // The hold itself was long reached: only the spacing held it back.
+    assert!(g.clock.fill_bound_hold_s() > 9.0);
+    // A request made in Concealing counts as well: applied there, it
+    // restarts the spacing.
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let applied = g.t() - 10 * MS;
+    g.prime();
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=11.0).contains(&t),
+        "third at {t} s"
+    );
 }
