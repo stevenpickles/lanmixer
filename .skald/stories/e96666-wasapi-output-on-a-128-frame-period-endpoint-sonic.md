@@ -101,6 +101,10 @@ Hardware on A (agent-run; names `Sonic Studio` directly, changes no default and 
 
 Not in this story: A's USB DAC (story `afeb67`, needs the human to connect it), the loopback keepalive and capture (story `36d3c4`), machine C (its endpoints are fixed at 480 frames, so the check never runs there).
 
+## Changelog
+
+An output device whose smallest period plays audio faster than its sample rate (seen on the Sonic Studio Virtual Mixer endpoint) now plays correctly: the server measures this when it opens the device and falls back to the device's default period, with a warning in the log.
+
 ## [fable] 2026-12-08 20:34 UTC · decision
 Gate 1 verdict: APPROVE with the requirements rewritten (fix in lanmixer; the cause is the endpoint).
 

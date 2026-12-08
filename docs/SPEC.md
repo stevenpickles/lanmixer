@@ -3772,6 +3772,42 @@ counter and gauge above under its name.
   API behaviour and is not measured by S1. If `IAudioClient3` is
   unavailable, fall back to `IAudioClient::Initialize`, shared,
   event-driven, at the default period. Exclusive mode is not used.
+* **Consumption check at open** (story `e96666`). Some endpoints take
+  frames faster than their nominal rate at their advertised minimum
+  period (Sonic Studio on A, below). So a render stream initialized
+  below the engine's default period (from `GetSharedModeEnginePeriod`;
+  the minimum and the locked-period cases above) is measured on the
+  render thread before it is handed over: it is started and runs the
+  ordinary wake (bounded wait, `GetCurrentPadding`, top the buffer up to
+  full) writing silence. The first wake is the reference: its time is
+  `t_0` and its frames are not counted. The frames written at every
+  later wake are counted, until the first wake at or after `t_0 +`
+  `PERIOD_CHECK_WINDOW` (200 ms, **PROVISIONAL**, Appendix B.1). The
+  stream **runs fast** when `frames > (1 + PERIOD_CHECK_FAST) × fs ×
+  (t_last − t_0)`, with `PERIOD_CHECK_FAST` = 0.10 (**PROVISIONAL**).
+  Only the fast side is judged: a late wake lets the buffer run dry and
+  can only lower the count.
+  * Pass: the stream is stopped, reset and prefilled with silence again,
+    and opened as without the check.
+  * Fast: it is released and a stream is initialized at the default
+    period (`IAudioClient::Initialize`, shared, event-driven) and
+    measured the same way. If that one passes it is used; the open
+    line's `init` names the default period, the refused period and the
+    measured rate (for example `IAudioClient at the default period (480;
+    minimum 128 refused: it consumed 64000 frames/s at 48000 Hz)`), and
+    the server logs one `warn` after the open line naming the device,
+    the refused period, the measured rate and the period in use. If the
+    default period runs fast too, the open fails with an error naming
+    the endpoint, both periods and both rates, and the host stays
+    without a device and retries as below.
+  * A failed call during the check is an open error. Every open measures
+    again; nothing about a refused period is remembered.
+  * Limits: a stream at the default period or above is never checked
+    (there is no shorter alternative, and the open is not delayed on
+    such endpoints), and the check runs only at open: an endpoint that
+    starts running fast later is not detected by it. The open takes
+    about 0.2 s longer on an endpoint whose minimum is below its
+    default, and about 0.4 s when the fallback is taken.
 * Render in the **device mix format** from `GetMixFormat`. It may have
   more than 2 channels and may be `WAVEFORMATEXTENSIBLE`, but it MUST be
   32-bit float, with no channel mask or a mask that has front left and
@@ -3849,6 +3885,18 @@ counter and gauge above under its name.
     requirement): the probe kept the buffer full, and at each wake 402
     frames (8.4 ms) were still queued at 336 (A) and 576 frames (12 ms)
     at 480 (A and C).
+  * Sonic Studio Virtual Mixer on A (story `e96666`, a virtual
+    endpoint; a per-device measurement, not a guarantee): engine period
+    minimum 128, default 480 frames, render buffer 280 frames at 128. At
+    128 frames (`InitializeSharedAudioStream`) it woke every 2.000 ms
+    (nominal 2.667 ms) and took exactly 128 frames at every wake, so it
+    consumed 64,000 frames/s at 48 kHz (+33.3 %) while
+    `IAudioClock::GetPosition` advanced at 48 kHz; at its default period
+    of 480 frames (`IAudioClient::Initialize`, buffer 1056) it consumed
+    at −1 ppm. The engine was back at 480 as soon as the 128-frame stream
+    closed (unlike A's USB DAC above). Before the consumption check the
+    server opened it at 128 frames and counted about 14 underruns per
+    second. With the check the open refuses 128 and uses 480.
 
 ### 6.2 Windows client (C): WASAPI loopback
 
@@ -4439,7 +4487,7 @@ Numeric thresholds: §5.11 (TH-1 to TH-16), used in §7.
 | ID | Item | Decided by |
 | :--- | :--- | :--- |
 | OI-1 | Latency headline N (§1.2, §7 M2) | Decided (computed, 40 ms; human decision 2026-12-04, story `29fca1`) from S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c) with the §5.5.1 and §5.6.4 formulas; derivation and assumptions in §1.2. The M2 latency tool (`1a0079`) and the soak (`7793e1`) confirm, tighten or revise it |
-| OI-2 | WASAPI engine periods of A's DAC and C's endpoint; loopback chunk size with and without the keepalive; volume/mute effect; callback jitter (§6.1, §6.2) | Closed: measured on A (`f69926`) and C (`9ccfe2`); values are per-device, not guarantees. A's DAC: engine period min 336, default 480 frames; C: fixed at 480. Loopback packets follow the keepalive-on minimum period (336 on A, 480 on C); without the keepalive an idle endpoint stalls. Loopback on C is captured before endpoint volume and mute (one endpoint, possibly device-dependent). Wake jitter and timeouts in §6.1 |
+| OI-2 | WASAPI engine periods of A's DAC and C's endpoint; loopback chunk size with and without the keepalive; volume/mute effect; callback jitter (§6.1, §6.2) | Closed: measured on A (`f69926`) and C (`9ccfe2`); values are per-device, not guarantees. A's DAC: engine period min 336, default 480 frames; C: fixed at 480. Loopback packets follow the keepalive-on minimum period (336 on A, 480 on C); without the keepalive an idle endpoint stalls. Loopback on C is captured before endpoint volume and mute (one endpoint, possibly device-dependent). Wake jitter and timeouts in §6.1. The render minimum period is used only when the endpoint consumes at its nominal rate there (the consumption check of §6.1, story `e96666`) |
 | OI-3 | Render timestamp source for the render DLL (§5.6.2) | Decided by S1 (`f69926` on hw:win-a, `9ccfe2` on hw:win-c; human decision 2026-12-04, revised after Gate 2 of `29fca1`): the render timestamp is the wake-up time; OS-reported device positions are not mixed in (§5.6.2, §4.D). Wake-up residual rms A 115.3 / 124.5 µs (B = 336 / 480), C 48.6 µs; p99 0.35–0.40 ms on A and 0.16–0.18 ms on C, unloaded, within S4's ≤ 1 ms p99. `IAudioClock::GetPosition` (A 41.0 / 82.3 µs, C 22.3 µs) is an option for `9e27ae` that would need a separate design, because feeding it into the fill removes the first-order cancellation of render-wake jitter. S4 (`f5826f`) finding: render-timestamp jitter must stay below the render period; ≤ 1 ms p99 costs little |
 | OI-4 | DLL bandwidths and coefficients (§5.6.2) | Decided by S4 (`f5826f`): 0.05 Hz, ζ 0.7, least-squares start-up, 0.5 ms burst merge, min-delay prefilter (min(16 bursts, 0.1 s)) on both DLLs |
 | OI-5 | PI gains, lock criterion, acquisition → tracking switch, slew-limit values (§5.6.3) | Decided by S4 (`f5826f`): acquisition 1 Hz / ζ 0.8; tracking design 0.065 Hz / ζ 1.2 with a 1 s error low-pass (measured 0.085 Hz, ζ 0.91); slew 20000 / 8 ppm/s; lock on \|e\| ≤ 0.01 ms and DLL rate s.e. ≤ 2.5 ppm; direct switch to the DLL rate ratio at lock |
@@ -4482,6 +4530,8 @@ update.
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
 | Loop-driven TH-2 (human decision 2026-12-02; story `2bacdb`) | With `ρ` driven by the locked clock loop, the 19 kHz THD+N limit (`thd_n_db_notch`, ±2 Hz) is −85 dB; the fixed-ratio ASRC limit stays −90 dB, and TH-1 and both close-in limits are unchanged. Measured (pipeline simulation, 20 seeds, 480/480): worst −89.12 dB at 44.1 kHz + 100 ppm → 48 kHz, seed 10. The run's `ρ` sequence equals `clock_sim`'s bit for bit; the ASRC driven alone with that `ρ` reproduces the analysis window bit for bit; the same ASRC at a fixed `ρ` gives −107.61 dB. The loss is the ASRC's response to the loop's δ wander (phase modulation) | §5.11 TH-2, §7 M1 |
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
+| Consumption check window (**PROVISIONAL**; story `e96666`) | 200 ms (`PERIOD_CHECK_WINDOW`): the check ends at the first wake at or after the reference wake plus this. It adds about 0.2 s to the open of an endpoint whose minimum period is below its default, about 0.4 s when the fallback is taken | §6.1 |
+| Consumption check bound (**PROVISIONAL**; story `e96666`) | +10 % (`PERIOD_CHECK_FAST`): a stream that consumed more than 1.10 × `fs` × the measured span runs fast. Basis: the measured fault is +33.3 %; within a 200 ms window a false "fast" needs the first counted wake 20 ms later than the last, and costs only the longer period; a missed fault needs the last wake about 40 ms late, and is found at the next open | §6.1 |
 | Notification reopen gap (**PROVISIONAL**; story `e89c32`) | 100 ms (`NOTIFY_REOPEN_GAP`): the least time from the begin of one reopen attempt to the begin of one a device notification starts early | §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (decided after story `aa635f`: no bound) | not bounded. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probed TH-15 with long outages, and none needs a bound on `Δt` in `k2` (largest rate step 25.7 ppm, TH-15 recovered within 0.03 s). **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
