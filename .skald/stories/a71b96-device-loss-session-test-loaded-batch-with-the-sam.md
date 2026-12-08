@@ -1,11 +1,12 @@
 ---
 title: "Device-loss session test: loaded batch with the sample record, and the cause of Concealing after the reopen"
-status: "ready"
-rank: 770
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["123304"]
+assignee: "opus-worker"
 created_at: "2026-12-08T13:08:46Z"
-updated_at: "2026-12-08T21:19:33Z"
+updated_at: "2026-12-08T21:47:30Z"
 ---
 ## Requirements
 
