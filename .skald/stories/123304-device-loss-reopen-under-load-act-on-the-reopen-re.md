@@ -1,12 +1,12 @@
 ---
 title: "Device-loss session test: reopen time from the poller, and a sample record that names why the slot is Concealing after the reopen"
-status: "review"
-rank: 10
+status: "done"
+rank: 300
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["3148b6", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:08Z"
-updated_at: "2026-12-08T13:56:50Z"
+updated_at: "2026-12-08T14:04:19Z"
 ---
 ## Requirements
 
@@ -53,7 +53,7 @@ R5. **Not in this story** (each has its owner, see the decision note): the loade
 - [x] R3: `manual_device_loss_with_a_bursty_sender` exists, is `#[ignore]`, and its table from an idle A (3 cases, 5 repetitions, CPU before the run) is in the handoff with one sentence on what it shows
 - [x] R4: `git diff origin/dev --stat` shows no file under `crates/*/src` and none of `docs/SPEC.md`; the limits' values are unchanged (5 s; 900 ms and 2500 ms; 30 passes)
 - [x] `cargo test -p lanmixer --test server_runtime -- device_loss a_session_survives reopen_line a_sample_after` passes on A, and each device-loss test prints its `REOPEN` line with `LANMIXER_TEST_SHUTDOWN_RECORDS=1`
-- [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
+- [x] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## [orchestrator] 2026-12-08 12:35 UTC · decision
 From be2d1b's Gate 2: in `device_loss_runs_service_passes_and_reopens_after_1_s`, `join after exit` was 100 to 400 ms in 223 of 300 batch runs, against under 50 ms in the sibling device-loss test. That is systematic to this test's path, not host noise, and this story should find its cause together with the test's `service passes >= 30` failures (regression runs 4, 50, 82 and 139 in `be2d1b-reg`). In regression runs 82, 130 and 184 the largest part of the loss stop is `driver exit` (312 to 505 ms), not `join after exit`. The be2d1b data from block 3 (runs 201 to 300) and from the regression batch was taken under heavier load than specified (1.6 to 1.9 times slower per run, cause not identified), so read the failure counts with that in mind.
@@ -134,3 +134,6 @@ Non-blocking findings:
 4. **The handoff's conclusion is narrower than it reads.** The holds were constant and the target was trained before the loss, so the target never rose after the reopen. No-hold run 2 (trim at −2000 ppm while the target went 22.5 to 24.0 ms) shows the acquisition clamp after a reopen, but small. Input for a71b96 is noted there.
 
 Findings 1 to 3 are filed as a triage story.
+
+## [orchestrator] 2026-12-08 14:03 UTC · decision
+CI green on Ubuntu and Windows for 3ac8be9 (PR #147): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok.
