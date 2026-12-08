@@ -1,11 +1,12 @@
 ---
 title: "WASAPI output on a 128-frame-period endpoint (Sonic Studio Virtual Mixer): fill grows about 70 ms/s with about 14 underruns/s"
-status: "ready"
-rank: 770
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-08T17:40:55Z"
-updated_at: "2026-12-08T20:34:45Z"
+updated_at: "2026-12-08T20:35:53Z"
 ---
 ## Found by
 
