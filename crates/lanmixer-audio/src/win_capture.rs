@@ -68,8 +68,9 @@
 //! never follows a change by itself: the client's capture thread re-opens
 //! a faulted stream (a format change in Sound settings or an unplug ends
 //! in a fault; story fc1f21), and a re-open with `"default"` picks the
-//! default endpoint of that moment. A default-endpoint change without a
-//! fault is not followed yet (story 95f520).
+//! default endpoint of that moment. A default-endpoint change does not
+//! fault the stream: the client's capture thread follows it (story
+//! 95f520), leaving a stream whose endpoint is no longer the default.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
