@@ -1,12 +1,12 @@
 ---
 title: "Mock test wav_sink_driver_records_its_delays_by_kind failed on Windows CI after a 460 ms host file write"
-status: "review"
-rank: 10
+status: "done"
+rank: 290
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T21:41:11Z"
-updated_at: "2026-12-08T12:44:19Z"
+updated_at: "2026-12-08T12:52:06Z"
 ---
 ## Found by
 
@@ -55,7 +55,7 @@ Test code only: `crates/lanmixer-audio/tests/mock.rs`. No change to `lanmixer-au
 - [x] `cargo test -p lanmixer-audio --test mock wav_sink_driver -- --nocapture` passes 20 times in a row on A
 - [x] `git diff dev --stat` shows only `crates/lanmixer-audio/tests/mock.rs` and `.skald/`
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` and `cargo test --workspace --locked` pass on A, run after be2d1b's batch has ended
-- [ ] CI green on Ubuntu and Windows
+- [x] CI green on Ubuntu and Windows
 
 ## [orchestrator] 2026-12-07 21:41 UTC · decision
 Likely cause (a reading, not measured): the 460 ms write ended at 915.5 ms, so about 46 blocks were overdue and the wall driver fired them back to back. The counter can then pass 60 before the test's reset at 921.9 ms; `until(60)` returns at once, the sink stops, and no block runs after the reset, which leaves only the stop-time wake in the record. If so, it is a test flaw: the test should wait for a block count taken after the reset (for example `until(blocks_at_reset + 30)`), not a fixed 60.
@@ -93,3 +93,6 @@ Non-blocking findings:
 1. The doc comment said the old wait always fails; it fails about 90% of runs. Reworded by the orchestrator to "usually", with the 18 of 20 figure.
 2. The visibility argument rests on Relaxed/Release atomics without a formal happens-before edge; with 30 blocks of margin this cannot fail on real hardware. No change.
 3. Trailers: checked by the orchestrator, every commit carries `Skald-Story: 359f19`.
+
+## [orchestrator] 2026-12-08 12:51 UTC · decision
+CI green on Ubuntu and Windows for dc0055d (PR #144): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok.
