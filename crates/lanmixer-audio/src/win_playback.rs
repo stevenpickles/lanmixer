@@ -595,6 +595,11 @@ impl PeriodOpener for Opener<'_> {
 
     fn measure(&mut self, s: &mut Initialized) -> Result<Consumption, AudioError> {
         let client = &s.shared.client;
+        // Every stream of the open signals the same auto-reset event: a
+        // signal left by an earlier stream (or by this one before a
+        // previous Stop) would make the reference wake stale and the count
+        // one period high (Gate 2 finding 1).
+        self.event.reset()?;
         // SAFETY: live, initialized, prefilled client; Start has no
         // pointer arguments.
         unsafe { client.Start() }.ctx("IAudioClient::Start(period check)")?;
@@ -611,6 +616,9 @@ impl PeriodOpener for Opener<'_> {
         let stopped = unsafe { client.Stop() }.ctx("IAudioClient::Stop(period check)");
         let c = measured?;
         stopped?;
+        // A signal between the last wake and Stop must not reach the next
+        // check or the render loop's first wake.
+        self.event.reset()?;
         // SAFETY: live, stopped client; Reset has no pointer arguments.
         unsafe { client.Reset() }.ctx("IAudioClient::Reset(period check)")?;
         prefill_silence(&s.render, s.buffer_frames)?;

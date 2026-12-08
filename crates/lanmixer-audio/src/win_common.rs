@@ -40,7 +40,7 @@ use windows::Win32::System::Com::{
     CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, ResetEvent,
     WaitForSingleObject,
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -159,6 +159,16 @@ impl Event {
     /// `self`, which must outlive the stream that signals it.
     pub(crate) fn handle(&self) -> HANDLE {
         self.0
+    }
+
+    /// `ResetEvent`: clears a pending signal, so the next wait waits for a
+    /// new one (the period check of `win_playback`, whose streams share
+    /// one event).
+    pub(crate) fn reset(&self) -> Result<(), OsError> {
+        // SAFETY: `self.0` is the live event handle this `Event` owns; it
+        // is closed only in `Drop`, which cannot run during this borrow.
+        // ResetEvent only changes the event's state.
+        unsafe { ResetEvent(self.0) }.ctx("ResetEvent")
     }
 
     /// Waits up to `timeout_ms`. `Ok(true)` when signalled, `Ok(false)` on
@@ -628,4 +638,27 @@ pub(crate) fn init_default_period(
         default_frames: period_frames,
         path: path(period_frames),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Threading::SetEvent;
+
+    /// A pending signal is cleared by `reset` (Gate 2 finding 1 of
+    /// e96666): the next zero-timeout wait times out.
+    #[test]
+    fn event_reset_clears_a_pending_signal() {
+        let e = Event::new().expect("event");
+        assert!(!e.wait(0).expect("wait"), "a new event is not signalled");
+        // SAFETY: `e.handle()` is the live event handle `e` owns.
+        unsafe { SetEvent(e.handle()) }.expect("SetEvent");
+        e.reset().expect("reset");
+        assert!(!e.wait(0).expect("wait"), "reset cleared the signal");
+        // Without a reset, an auto-reset event keeps the signal for one wait.
+        // SAFETY: as above.
+        unsafe { SetEvent(e.handle()) }.expect("SetEvent");
+        assert!(e.wait(0).expect("wait"));
+        assert!(!e.wait(0).expect("wait"));
+    }
 }

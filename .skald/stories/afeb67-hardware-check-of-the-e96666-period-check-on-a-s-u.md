@@ -7,8 +7,6 @@ blocked_by: ["e96666"]
 created_at: "2026-12-08T20:34:24Z"
 updated_at: "2026-12-08T20:34:24Z"
 ---
-## Requirements
-
 ## Found by
 
 Gate 1 of e96666 (2026-12-08). e96666 adds a consumption check to the server's WASAPI playback open: a stream opened below the engine's default period is measured for 200 ms, and an endpoint that takes frames more than 10 % too fast is reopened at the default period. On A it could be run only on Sonic Studio (minimum 128, faulty) and Realtek (minimum = default = 480, never checked). A's USB DAC ("Mesh Card", minimum 336, default 480) was not connected that day; S1 (`f69926`) measured it healthy at 336 (wake interval p99 7.3 ms).

@@ -7,8 +7,6 @@ blocked_by: ["e96666"]
 created_at: "2026-12-08T20:34:23Z"
 updated_at: "2026-12-08T20:34:23Z"
 ---
-## Requirements
-
 ## Found by
 
 Gate 1 of e96666 (2026-12-08). On A, "Speakers (Sonic Studio Virtual Mixer)" advertises a minimum engine period of 128 frames, and a render stream opened at that period has frames taken at 64,000 per second (a 128-frame packet every 2 ms) while the endpoint plays at 48 kHz (S1 probe, 10 s: +333,333 ppm against the wake time, `IAudioClock::GetPosition` −28 ppm). At the default period (480) the same endpoint is at −1 ppm. e96666 adds a consumption check and a default-period fallback to the server's playback open only.

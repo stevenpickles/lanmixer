@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-08T17:40:55Z"
-updated_at: "2026-12-08T20:52:26Z"
+updated_at: "2026-12-08T20:58:15Z"
 ---
 ## Found by
 
@@ -148,3 +148,13 @@ Results:
 * Hygiene: every server used state_dir `scratchpad/hw-e96666/w-state` (checked in each `burst memory` line). No device setting was changed, and the default is still Speakers (Realtek). Every process started was stopped.
 
 Unmet: item 7 waits for CI on the three OSes.
+
+## [opus-worker] 2026-12-08 20:58 UTC
+Gate 2 follow-ups (non-blocking findings on PR #152, head 824fa5d):
+
+1. Stale event: `Opener::measure` now clears the shared auto-reset event (`Event::reset`, which is `ResetEvent`) before each period-check `Start` and after the post-check `Stop`. New Windows unit test `win_common::tests::event_reset_clears_a_pending_signal` (no hardware). The fake devices in `wasapi_core` cannot model the event, so the fix is covered by that test.
+2. The SPEC B.1 basis for `PERIOD_CHECK_FAST` now states the ±1 period quantization: a false "fast" needs 20 ms minus one period of excess audio over 200 ms, and the event clearing is stated.
+3. New `a_failed_measurement_releases_the_stream_and_fails_the_open`: a failed measure on the chain stream or on the default stream propagates the error and leaves no stream live.
+4. Removed the empty duplicate `## Requirements` heading from 36d3c4 and afeb67.
+
+Checks on A (no hardware, no workspace test while 3c5627 runs): fmt, clippy with `-D warnings` and doc with `-D warnings` pass; `cargo test -p lanmixer-audio --lib` 71 passed, 7 ignored. The H1 to H4 runs were not repeated. The change adds two `ResetEvent` calls at open and nothing in the render loop.

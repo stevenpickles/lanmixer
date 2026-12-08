@@ -3051,6 +3051,8 @@ mod period_check_tests {
         measures: Vec<&'static str>,
         refused_seen: Option<Refused>,
         live: Rc<Cell<u32>>,
+        /// The measurement of the stream with this name fails.
+        fail_on: Option<&'static str>,
     }
 
     fn sp(period: u32, default: u32, minimum: bool) -> StreamPeriod {
@@ -3071,6 +3073,7 @@ mod period_check_tests {
                 measures: Vec::new(),
                 refused_seen: None,
                 live: Rc::new(Cell::new(0)),
+                fail_on: None,
             }
         }
 
@@ -3103,6 +3106,13 @@ mod period_check_tests {
 
         fn measure(&mut self, s: &mut FakeStream) -> Result<Consumption, AudioError> {
             self.measures.push(s.name);
+            if self.fail_on == Some(s.name) {
+                return Err(AudioError::Os {
+                    call: "IAudioClient::GetCurrentPadding",
+                    code: 0x8889_0004_u32 as i32,
+                    message: "AUDCLNT_E_DEVICE_INVALIDATED".to_owned(),
+                });
+            }
             let rate = self.rates.pop_front().expect("unexpected measurement");
             let p = s.period.period_frames;
             let buffer = p * 2 + 200;
@@ -3151,6 +3161,34 @@ mod period_check_tests {
             assert!(text.contains(part), "{part:?} not in {text:?}");
         }
         assert_eq!(e.to_string(), *text);
+    }
+
+    /// A failed call during the check is an open error: it propagates and
+    /// the stream is released, on either stream.
+    #[test]
+    fn a_failed_measurement_releases_the_stream_and_fails_the_open() {
+        for (fail_on, rates, measured) in [
+            ("chain", &[][..], &["chain"][..]),
+            ("default", &[4.0 / 3.0][..], &["chain", "default"][..]),
+        ] {
+            let mut o = FakeOpener::new(sp(128, 480, true), rates);
+            o.fail_on = Some(fail_on);
+            let Err(e) = open_checked(&mut o, "x") else {
+                panic!("opened with a failed {fail_on} measurement");
+            };
+            assert!(
+                matches!(
+                    e,
+                    AudioError::Os {
+                        call: "IAudioClient::GetCurrentPadding",
+                        ..
+                    }
+                ),
+                "{e:?}"
+            );
+            assert_eq!(o.measures, measured);
+            assert_eq!(o.live.get(), 0, "{fail_on}: stream released");
+        }
     }
 
     #[test]
