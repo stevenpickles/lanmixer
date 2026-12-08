@@ -465,6 +465,41 @@ pub fn check_render_stall(case: &crate::render_stall::Case, pt: &PipeTrace) -> R
     run
 }
 
+/// A frames-lost render-stall run (709261): [`check_render_stall`], and
+/// the output below full gain (the concealment level under `F`) after the
+/// stall for at most 2 render blocks plus 2 `F` frames in all: the 2 ms
+/// fade-out, the Priming block and the fade-in of the re-prime.
+pub fn check_render_stall_frames_lost(
+    case: &crate::render_stall::Case,
+    pt: &PipeTrace,
+) -> RunResult {
+    let mut run = check_render_stall(case, pt);
+    let at = (crate::render_stall::STALL_AT_S * 1e9) as u64;
+    let after: Vec<&(u64, u64)> = pt.gaps.iter().filter(|g| g.0 >= at).collect();
+    let below: u64 = after.iter().map(|g| g.1).sum();
+    let limit = 2 * u64::from(pt.tr.cfg.render) + 2 * u64::from(pt.th14.fade_len);
+    run.checks.push(
+        Check::le(
+            "frames below full gain after the stall",
+            below as f64,
+            limit as f64,
+        )
+        .no_margin(),
+    );
+    run.checks.push(Check::eq(
+        "gaps before the stall",
+        pt.gaps.iter().filter(|g| g.0 < at).count() as f64,
+        0.0,
+    ));
+    run.info.push((
+        "below full gain after the stall (frames / ms)",
+        format!("{below} / {:.2}", below as f64 / f64::from(FS_OUT) * 1000.0),
+    ));
+    run.info
+        .push(("gaps after the stall", after.len().to_string()));
+    run
+}
+
 // ------------------------------------------------------------ TH-1, TH-2
 
 #[derive(Debug, Clone)]

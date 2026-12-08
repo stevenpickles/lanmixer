@@ -5,7 +5,7 @@ rank: 340
 tags: ["epic:m2-windows"]
 blocked_by: ["0db8ac"]
 created_at: "2026-12-06T15:52:06Z"
-updated_at: "2026-12-07T15:08:02Z"
+updated_at: "2026-12-08T13:00:28Z"
 ---
 ## Requirements
 
@@ -21,3 +21,6 @@ Also from Gate 2 of PR #91 (c11f29), not added there: a capped burst-step clock_
 
 ## [orchestrator] 2026-12-07 15:08 UTC
 From 2161ad Gate 2 round 2: when this story removes the underrun-then-re-buffer path, tighten `late_burst_with_a_reset_below_the_debt_counts_one_underrun` (render_scenarios) to also assert `rebuffers == 0` across its hold sweep (30 and 35 ms holds give (1, 1, 0) today).
+
+## [fable] 2026-12-08 13:00 UTC
+From 709261 Gate 1 (Fable, 2026-12-08): 709261 (fill bound after the first lock) makes the clock request a re-buffer in Streaming again (a filtered fill error above 10 ms held for 0.5 s), through the PLC's existing Streaming path. If 709261 merges, that path is requested and must stay; what is left of this story is the test hook SlotRenderer::request_rebuffer and the capped burst-step run of the note above.
