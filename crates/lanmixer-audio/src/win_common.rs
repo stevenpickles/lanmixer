@@ -16,6 +16,7 @@
 //! | [`select_endpoint`] | an active endpoint by `"default"` or friendly name |
 //! | [`endpoint_by_id`] | an endpoint by ID (the keepalive's second stream) |
 //! | [`init_shared_event`] | the SPEC §6.1 period chain for an event-driven shared stream (D6) |
+//! | [`init_default_period`] | the same stream at the default device period (`IAudioClient`) |
 //! | [`AbortOnPanic`] | aborts the process if the backend thread unwinds |
 //! | [`os_error`], [`Ctx`] | HRESULT failures as [`OsError`] / [`AudioError`] |
 //!
@@ -39,7 +40,7 @@ use windows::Win32::System::Com::{
     CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, ResetEvent,
     WaitForSingleObject,
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -158,6 +159,16 @@ impl Event {
     /// `self`, which must outlive the stream that signals it.
     pub(crate) fn handle(&self) -> HANDLE {
         self.0
+    }
+
+    /// `ResetEvent`: clears a pending signal, so the next wait waits for a
+    /// new one (the period check of `win_playback`, whose streams share
+    /// one event).
+    pub(crate) fn reset(&self) -> Result<(), OsError> {
+        // SAFETY: `self.0` is the live event handle this `Event` owns; it
+        // is closed only in `Drop`, which cannot run during this borrow.
+        // ResetEvent only changes the event's state.
+        unsafe { ResetEvent(self.0) }.ctx("ResetEvent")
     }
 
     /// Waits up to `timeout_ms`. `Ok(true)` when signalled, `Ok(false)` on
@@ -479,6 +490,10 @@ pub(crate) struct SharedStream {
     pub format: MixFormat,
     /// The stream's period, frames.
     pub period_frames: u32,
+    /// The engine's default period for the format, frames
+    /// (`GetSharedModeEnginePeriod`; the stream's own period on the
+    /// `IAudioClient` paths).
+    pub default_frames: u32,
     /// Which branch of the period chain was taken.
     pub path: InitPath,
 }
@@ -512,11 +527,15 @@ pub(crate) fn init_shared_event(
     let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | extra_flags;
     let c3 = match activate::<IAudioClient3>(device, "IMMDevice::Activate(IAudioClient3)") {
         Ok(c3) => c3,
-        Err(e) => return init_default_period(device, flags, e.code, check),
+        Err(e) => {
+            return init_default_period(device, flags, check, |_| InitPath::Fallback {
+                client3_error: e.code,
+            });
+        }
     };
     let format = MixFormat::of(&c3)?;
     check(&format.raw())?;
-    let (_default, _fundamental, min, _max) = shared_mode_engine_period(&c3, &format)?;
+    let (default_frames, _fundamental, min, _max) = shared_mode_engine_period(&c3, &format)?;
     // SAFETY: live, uninitialized client; shared mode only; `format` is
     // valid for the call; no session GUID.
     let first = unsafe { c3.InitializeSharedAudioStream(flags, min, format.as_ptr(), None) };
@@ -544,6 +563,7 @@ pub(crate) fn init_shared_event(
         client,
         format,
         period_frames,
+        default_frames,
         path,
     })
 }
@@ -582,12 +602,20 @@ pub(crate) fn current_engine_period(c3: &IAudioClient3) -> Result<u32, OsError> 
     Ok(frames)
 }
 
-/// The `IAudioClient` fallback of [`init_shared_event`].
-fn init_default_period(
+/// An event-driven shared-mode stream on `device` at the default device
+/// period (`IAudioClient::Initialize`): the `IAudioClient` fallback of
+/// [`init_shared_event`], and the stream the render open falls back to when
+/// the stream at a smaller period ran fast (story e96666). `path` gets the
+/// period, frames.
+///
+/// # Errors
+///
+/// `check`'s error, or the OS error of the first failed call.
+pub(crate) fn init_default_period(
     device: &IMMDevice,
     flags: u32,
-    client3_error: i32,
     check: &dyn Fn(&RawFormat) -> Result<(), AudioError>,
+    path: impl FnOnce(u32) -> InitPath,
 ) -> Result<SharedStream, AudioError> {
     let client: IAudioClient = activate(device, "IMMDevice::Activate(IAudioClient)")?;
     let format = MixFormat::of(&client)?;
@@ -602,10 +630,35 @@ fn init_default_period(
     // `format` is valid for the call; no session GUID.
     unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, format.as_ptr(), None) }
         .ctx("IAudioClient::Initialize(AUDCLNT_SHAREMODE_SHARED)")?;
+    let period_frames = hns_to_frames(default_hns, raw.rate);
     Ok(SharedStream {
         client,
         format,
-        period_frames: hns_to_frames(default_hns, raw.rate),
-        path: InitPath::Fallback { client3_error },
+        period_frames,
+        default_frames: period_frames,
+        path: path(period_frames),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Threading::SetEvent;
+
+    /// A pending signal is cleared by `reset` (Gate 2 finding 1 of
+    /// e96666): the next zero-timeout wait times out.
+    #[test]
+    fn event_reset_clears_a_pending_signal() {
+        let e = Event::new().expect("event");
+        assert!(!e.wait(0).expect("wait"), "a new event is not signalled");
+        // SAFETY: `e.handle()` is the live event handle `e` owns.
+        unsafe { SetEvent(e.handle()) }.expect("SetEvent");
+        e.reset().expect("reset");
+        assert!(!e.wait(0).expect("wait"), "reset cleared the signal");
+        // Without a reset, an auto-reset event keeps the signal for one wait.
+        // SAFETY: as above.
+        unsafe { SetEvent(e.handle()) }.expect("SetEvent");
+        assert!(e.wait(0).expect("wait"));
+        assert!(!e.wait(0).expect("wait"));
+    }
 }

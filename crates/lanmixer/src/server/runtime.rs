@@ -765,7 +765,8 @@ fn wasapi_factory(device: &str) -> Result<(DeviceFactory, &'static str), StartEr
     Ok((factory, "server.output_device"))
 }
 
-/// Logs what a WASAPI open opened.
+/// Logs what a WASAPI open opened, and one `warn` after it when the open
+/// refused a period that ran fast (story e96666, SPEC §6.1).
 #[cfg(windows)]
 fn log_opened(stream: lanmixer_audio::win_playback::WasapiPlayback) -> Box<dyn AudioPlayback> {
     {
@@ -786,6 +787,18 @@ fn log_opened(stream: lanmixer_audio::win_playback::WasapiPlayback) -> Box<dyn A
             %mmcss,
             "output device opened (WASAPI shared mode)"
         );
+        if let Some(r) = &i.refused_period {
+            warn!(
+                device = %i.name,
+                refused_period_frames = r.period_frames,
+                refused_minimum = r.minimum,
+                consumed_fps = r.consumed_fps,
+                fs_out = i.format.sample_rate,
+                period_frames = i.period_frames,
+                "output device consumed audio too fast at its smaller period; \
+                 using its default period"
+            );
+        }
     }
     Box::new(stream)
 }

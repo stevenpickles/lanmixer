@@ -376,6 +376,21 @@ pub(crate) enum InitPath {
         /// The HRESULT of the failed `IAudioClient3` activation.
         client3_error: i32,
     },
+    /// The stream at `refused` ran fast in the open-time check (story
+    /// e96666): `IAudioClient::Initialize` at the default device period.
+    DefaultAfterFast {
+        /// The default period, frames.
+        default: u32,
+        /// The refused period, frames.
+        refused: u32,
+        /// The refused period was the engine minimum (else the locked
+        /// current engine period).
+        minimum: bool,
+        /// What the stream consumed at the refused period, frames/s.
+        consumed_fps: u32,
+        /// The nominal rate, Hz.
+        rate: u32,
+    },
 }
 
 impl fmt::Display for InitPath {
@@ -391,6 +406,18 @@ impl fmt::Display for InitPath {
                 f,
                 "IAudioClient at the default period (IAudioClient3 unavailable: \
                  0x{client3_error:08X})"
+            ),
+            Self::DefaultAfterFast {
+                default,
+                refused,
+                minimum,
+                consumed_fps,
+                rate,
+            } => write!(
+                f,
+                "IAudioClient at the default period ({default}; {} {refused} refused: it \
+                 consumed {consumed_fps} frames/s at {rate} Hz)",
+                if *minimum { "minimum" } else { "engine period" }
             ),
         }
     }
@@ -683,6 +710,229 @@ pub(crate) fn run_render_loop<D: RenderDevice + ?Sized>(
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Open-time consumption check (story e96666, SPEC §6.1)
+// ---------------------------------------------------------------------------
+
+/// How long the open-time consumption check measures, ns (SPEC Appendix
+/// B.1, **provisional**): it ends at the first wake at or after the
+/// reference wake plus this.
+pub(crate) const PERIOD_CHECK_WINDOW_NS: u64 = 200_000_000;
+
+/// The open-time consumption check's bound (SPEC Appendix B.1,
+/// **provisional**): a stream that consumes more than `1 + this` times its
+/// nominal rate runs fast. Only the fast side is judged.
+pub(crate) const PERIOD_CHECK_FAST: f64 = 0.10;
+
+/// What [`measure_consumption`] saw: the frames written at the counted
+/// wakes and the time they span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Consumption {
+    /// Frames written at every wake after the reference wake.
+    pub frames: u64,
+    /// From the reference wake to the last wake, ns.
+    pub span_ns: u64,
+    /// Wakes counted (the reference wake excluded).
+    pub wakes: u32,
+}
+
+impl Consumption {
+    /// The measured rate, frames per second (0 over an empty span).
+    pub(crate) fn frames_per_second(&self) -> f64 {
+        if self.span_ns == 0 {
+            return 0.0;
+        }
+        self.frames as f64 * 1e9 / self.span_ns as f64
+    }
+
+    /// The rate rounded to whole frames per second, for the log and the
+    /// open info.
+    pub(crate) fn rounded_fps(&self) -> u32 {
+        let r = self.frames_per_second().round();
+        if r >= f64::from(u32::MAX) {
+            u32::MAX
+        } else {
+            r as u32
+        }
+    }
+
+    /// The stream runs fast at nominal rate `rate`: `frames > (1 +
+    /// PERIOD_CHECK_FAST) × rate × span`. Only the fast side is judged: a
+    /// late wake lets the buffer run dry and can only lower the count.
+    pub(crate) fn is_fast(&self, rate: u32) -> bool {
+        let allowed = (1.0 + PERIOD_CHECK_FAST) * f64::from(rate) * self.span_ns as f64 / 1e9;
+        self.frames as f64 > allowed
+    }
+}
+
+/// Measures what a started stream consumes (SPEC §6.1): [`render_wake`]
+/// with a silent callback (the device buffer is zeroed by
+/// [`RenderDevice::write`]) until the first wake at or after the reference
+/// wake plus `window_ns`. The first wake is the reference: its time is
+/// `t_0` and its frames are not counted.
+///
+/// Runs at open, before the stream is handed over, so it may take as long
+/// as the window; it does not allocate.
+///
+/// # Errors
+///
+/// The first device error.
+pub(crate) fn measure_consumption<D: RenderDevice + ?Sized>(
+    dev: &mut D,
+    params: LoopParams,
+    now: &mut impl FnMut() -> u64,
+    window_ns: u64,
+) -> Result<Consumption, D::Error> {
+    let mut silent = |_: &mut [f32], _: &BlockInfo| {};
+    let mut t = 0u64;
+    render_wake(
+        dev,
+        params,
+        &mut || {
+            t = now();
+            t
+        },
+        &mut silent,
+    )?;
+    let t0 = t;
+    let end = t0.saturating_add(window_ns);
+    let mut c = Consumption {
+        frames: 0,
+        span_ns: 0,
+        wakes: 0,
+    };
+    loop {
+        let w = render_wake(
+            dev,
+            params,
+            &mut || {
+                t = now();
+                t
+            },
+            &mut silent,
+        )?;
+        c.frames += u64::from(w.frames);
+        c.wakes += 1;
+        c.span_ns = t.saturating_sub(t0);
+        if t >= end {
+            return Ok(c);
+        }
+    }
+}
+
+/// The periods of an initialized render stream, for [`open_checked`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StreamPeriod {
+    /// The stream's period, frames.
+    pub period_frames: u32,
+    /// The engine's default period for the format, frames
+    /// (`GetSharedModeEnginePeriod`; the stream's own period on the
+    /// `IAudioClient` paths).
+    pub default_frames: u32,
+    /// The period is the engine minimum (else the locked current engine
+    /// period).
+    pub minimum: bool,
+    /// The stream's sample rate, Hz.
+    pub rate: u32,
+}
+
+/// A period [`open_checked`] refused because the stream ran fast there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refused {
+    /// The refused period, frames.
+    pub period_frames: u32,
+    /// It was the engine minimum (else the locked current engine period).
+    pub minimum: bool,
+    /// What the stream consumed there, frames per second.
+    pub consumed_fps: u32,
+    /// The nominal rate, Hz.
+    pub rate: u32,
+}
+
+impl Refused {
+    /// `minimum 128` or `engine period 256`.
+    fn label(&self) -> String {
+        if self.minimum {
+            format!("minimum {}", self.period_frames)
+        } else {
+            format!("engine period {}", self.period_frames)
+        }
+    }
+}
+
+/// The streams [`open_checked`] orders: the WASAPI render open in
+/// `win_playback`, fakes in the tests.
+pub(crate) trait PeriodOpener {
+    /// An initialized, prefilled, stopped stream. Dropping it releases it.
+    type Stream;
+
+    /// Initializes a stream with the SPEC §6.1 period chain (the engine
+    /// minimum, the locked current period, or the `IAudioClient` default).
+    fn open_chain(&mut self) -> Result<Self::Stream, crate::AudioError>;
+
+    /// Initializes a stream at the engine default period, after `refused`.
+    fn open_default(&mut self, refused: &Refused) -> Result<Self::Stream, crate::AudioError>;
+
+    /// The stream's periods and rate.
+    fn period(&self, stream: &Self::Stream) -> StreamPeriod;
+
+    /// Starts the stream, runs [`measure_consumption`] for
+    /// [`PERIOD_CHECK_WINDOW_NS`], then returns it stopped and prefilled
+    /// with silence, as it was.
+    fn measure(&mut self, stream: &mut Self::Stream) -> Result<Consumption, crate::AudioError>;
+}
+
+/// The SPEC §6.1 open order: the period chain; a stream below the engine
+/// default period is measured and, when it runs fast, released and
+/// replaced by one at the default period, which is measured too. Returns
+/// the stream and the refused period, if any.
+///
+/// A stream at the default period or above is not measured.
+///
+/// # Errors
+///
+/// The opener's errors, or [`AudioError::DeviceRate`](crate::AudioError::DeviceRate) naming
+/// `endpoint`, both periods and both rates when the default period runs
+/// fast too.
+pub(crate) fn open_checked<O: PeriodOpener>(
+    opener: &mut O,
+    endpoint: &str,
+) -> Result<(O::Stream, Option<Refused>), crate::AudioError> {
+    let mut first = opener.open_chain()?;
+    let p = opener.period(&first);
+    if p.period_frames >= p.default_frames {
+        return Ok((first, None));
+    }
+    let c = opener.measure(&mut first)?;
+    if !c.is_fast(p.rate) {
+        return Ok((first, None));
+    }
+    drop(first);
+    let refused = Refused {
+        period_frames: p.period_frames,
+        minimum: p.minimum,
+        consumed_fps: c.rounded_fps(),
+        rate: p.rate,
+    };
+    let mut second = opener.open_default(&refused)?;
+    let d = opener.period(&second);
+    let c2 = opener.measure(&mut second)?;
+    if !c2.is_fast(d.rate) {
+        return Ok((second, Some(refused)));
+    }
+    Err(crate::AudioError::DeviceRate(format!(
+        "render endpoint {endpoint:?} consumes audio more than {:.0} % faster than its \
+         nominal rate of {} Hz at both periods tried: at its {} frames it consumed {} \
+         frames/s, and at its default period of {} frames {} frames/s",
+        PERIOD_CHECK_FAST * 100.0,
+        d.rate,
+        refused.label(),
+        refused.consumed_fps,
+        d.period_frames,
+        c2.rounded_fps()
+    )))
 }
 
 // ---------------------------------------------------------------------------
@@ -2530,5 +2780,452 @@ mod listing_tests {
     #[test]
     fn empty_list_prints_none() {
         assert_eq!(format_listing("h:", &[]), "h:\n  (none)\n");
+    }
+}
+
+#[cfg(test)]
+mod period_check_tests {
+    //! The open-time consumption check (story e96666): the measurement
+    //! over a fake endpoint on a virtual clock, the verdict, and the open
+    //! order of [`open_checked`] over a fake opener.
+
+    use super::*;
+    use crate::AudioError;
+    use lanmixer_testkit::no_alloc::assert_no_alloc;
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    const FS: u32 = 48_000;
+    const MS: u64 = 1_000_000;
+
+    /// A render endpoint on a virtual clock: it drains its buffer at
+    /// `rate_fps` (a continuous position, floored to whole frames) and
+    /// wakes at scripted times. A buffer that runs dry loses the frames it
+    /// could not play, as a real one does.
+    struct Timed {
+        clock: Rc<Cell<u64>>,
+        rate_fps: f64,
+        padding: u32,
+        last_ns: u64,
+        wakes: VecDeque<(u64, bool)>,
+        scratch: Vec<f32>,
+        writes: Vec<u32>,
+    }
+
+    impl Timed {
+        fn new(clock: &Rc<Cell<u64>>, rate_fps: f64, buffer: u32, wakes: Vec<(u64, bool)>) -> Self {
+            Self {
+                clock: Rc::clone(clock),
+                rate_fps,
+                padding: buffer,
+                last_ns: 0,
+                wakes: wakes.into(),
+                scratch: vec![0.0; buffer as usize * 2],
+                writes: Vec::with_capacity(1024),
+            }
+        }
+
+        fn position(&self, t_ns: u64) -> u64 {
+            (self.rate_fps * t_ns as f64 / 1e9).floor() as u64
+        }
+    }
+
+    impl RenderDevice for Timed {
+        type Error = OsError;
+
+        fn wait(&mut self, _timeout_ms: u32) -> Result<bool, OsError> {
+            let (t, signalled) = self.wakes.pop_front().expect("wake script ran out");
+            let consumed = self.position(t) - self.position(self.last_ns);
+            self.padding = self
+                .padding
+                .saturating_sub(u32::try_from(consumed).unwrap_or(u32::MAX));
+            self.last_ns = t;
+            self.clock.set(t);
+            Ok(signalled)
+        }
+
+        fn padding(&mut self) -> Result<u32, OsError> {
+            Ok(self.padding)
+        }
+
+        fn write(&mut self, frames: u32, fill: &mut dyn FnMut(&mut [f32])) -> Result<(), OsError> {
+            fill(&mut self.scratch[..frames as usize * 2]);
+            self.padding += frames;
+            self.writes.push(frames);
+            Ok(())
+        }
+    }
+
+    /// Wake times every `interval_ns` from `start_ns`, each moved by a
+    /// deterministic jitter in ±`jitter_ns`, kept increasing, for 400 ms.
+    fn cadence(start_ns: u64, interval_ns: u64, jitter_ns: u64) -> Vec<(u64, bool)> {
+        let mut seed = 0x2545_f491_u64;
+        let mut out = Vec::new();
+        let mut prev = 0u64;
+        let mut k = 0u64;
+        loop {
+            let nominal = start_ns + k * interval_ns;
+            if nominal > start_ns + 400 * MS {
+                return out;
+            }
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let j = if jitter_ns == 0 {
+                0
+            } else {
+                (seed >> 33) % (2 * jitter_ns + 1)
+            };
+            let t = (nominal + j).saturating_sub(jitter_ns).max(prev + 1);
+            out.push((t, true));
+            prev = t;
+            k += 1;
+        }
+    }
+
+    fn params(buffer: u32, period: u32) -> LoopParams {
+        LoopParams {
+            buffer_frames: buffer,
+            timeout_ms: wait_timeout_ms(period, FS),
+        }
+    }
+
+    /// Runs the check over `dev` with its virtual clock.
+    fn measure(dev: &mut Timed, clock: &Rc<Cell<u64>>, p: LoopParams) -> Consumption {
+        let c = Rc::clone(clock);
+        let mut now = move || c.get();
+        measure_consumption(dev, p, &mut now, PERIOD_CHECK_WINDOW_NS).expect("measure")
+    }
+
+    /// An endpoint at `period` (buffer `buffer`) consuming `rate` times the
+    /// nominal rate, waking every period with `jitter_ns`.
+    fn run(period: u32, buffer: u32, rate: f64, jitter_ns: u64) -> (Consumption, Timed) {
+        let clock = Rc::new(Cell::new(0));
+        let interval = u64::from(period) * 1_000_000_000 / u64::from(FS);
+        let mut dev = Timed::new(
+            &clock,
+            rate * f64::from(FS),
+            buffer,
+            cadence(interval, interval, jitter_ns),
+        );
+        let c = measure(&mut dev, &clock, params(buffer, period));
+        (c, dev)
+    }
+
+    #[test]
+    fn period_check_passes_at_the_nominal_rate() {
+        for (period, buffer) in [(128, 280), (336, 738), (480, 1056)] {
+            for jitter in [0, 1_500_000] {
+                let (c, _) = run(period, buffer, 1.0, jitter);
+                let fps = c.frames_per_second();
+                eprintln!("period {period}, jitter {jitter} ns: {c:?}, {fps:.1} frames/s");
+                assert!(!c.is_fast(FS), "period {period} jitter {jitter}: {c:?}");
+                assert!(c.span_ns >= PERIOD_CHECK_WINDOW_NS, "{c:?}");
+                assert!((fps / f64::from(FS) - 1.0).abs() < 0.01, "{fps}");
+            }
+        }
+    }
+
+    #[test]
+    fn period_check_flags_128_frames_every_2_ms() {
+        for jitter in [0, 300_000] {
+            let clock = Rc::new(Cell::new(0));
+            let mut dev = Timed::new(&clock, 64_000.0, 280, cadence(2 * MS, 2 * MS, jitter));
+            let c = measure(&mut dev, &clock, params(280, 128));
+            eprintln!("jitter {jitter} ns: {c:?}, {} frames/s", c.rounded_fps());
+            if jitter == 0 {
+                // Every wake writes the 128-frame packet the device took.
+                assert!(dev.writes.iter().all(|&w| w == 128), "{:?}", dev.writes);
+                assert_eq!(c.wakes, 100);
+            }
+            assert!(c.is_fast(FS), "{c:?}");
+            assert!(
+                c.rounded_fps().abs_diff(64_000) <= 700,
+                "{}",
+                c.rounded_fps()
+            );
+        }
+    }
+
+    #[test]
+    fn period_check_bound_is_ten_percent() {
+        for (period, buffer) in [(128, 280), (480, 1056)] {
+            let (slow, _) = run(period, buffer, 1.09, 0);
+            let (fast, _) = run(period, buffer, 1.11, 0);
+            assert!(!slow.is_fast(FS), "+9 % at {period}: {slow:?}");
+            assert!(fast.is_fast(FS), "+11 % at {period}: {fast:?}");
+        }
+        // The verdict alone, at the boundary: 200 ms at 48 kHz is 9600
+        // frames; 10 % more is 10 560.
+        let at = |frames| Consumption {
+            frames,
+            span_ns: 200 * MS,
+            wakes: 20,
+        };
+        assert!(!at(10_560).is_fast(FS));
+        assert!(at(10_561).is_fast(FS));
+    }
+
+    #[test]
+    fn period_check_ignores_the_first_wake_and_a_slow_device() {
+        // The first wake comes 50 ms after start: the device has drained
+        // the whole buffer (1056 frames), which that wake refills. Counted,
+        // those frames would read 53 280 frames/s, which is fast.
+        let clock = Rc::new(Cell::new(0));
+        let mut dev = Timed::new(&clock, f64::from(FS), 1056, cadence(50 * MS, 10 * MS, 0));
+        let c = measure(&mut dev, &clock, params(1056, 480));
+        assert_eq!(dev.writes[0], 1056);
+        let later: u64 = dev.writes[1..].iter().map(|&w| u64::from(w)).sum();
+        assert_eq!(c.frames, later);
+        assert_eq!(c.wakes as usize, dev.writes.len() - 1);
+        assert_eq!(c.frames, 9600, "{c:?}");
+        assert!(!c.is_fast(FS), "{c:?}");
+
+        // A device at half the rate.
+        let (c, _) = run(480, 1056, 0.5, 0);
+        assert!(!c.is_fast(FS), "{c:?}");
+        assert!(c.frames_per_second() < 25_000.0, "{c:?}");
+
+        // Timeouts: every fifth wake is a timeout 20 ms after the one
+        // before (at 480 frames the bounded wait is 20 ms). The buffer is
+        // still topped up, and the count is not high.
+        let clock = Rc::new(Cell::new(0));
+        let mut t = 0u64;
+        let wakes: Vec<(u64, bool)> = (1..=40u64)
+            .map(|k| {
+                let timeout = k % 5 == 0;
+                t += if timeout { 20 * MS } else { 10 * MS };
+                (t, !timeout)
+            })
+            .collect();
+        let mut dev = Timed::new(&clock, f64::from(FS), 1056, wakes);
+        let c = measure(&mut dev, &clock, params(1056, 480));
+        assert!(!c.is_fast(FS), "{c:?}");
+        assert!(c.frames_per_second() <= f64::from(FS) * 1.001, "{c:?}");
+
+        // A dry buffer: 128-frame period, 280-frame buffer, a wake every
+        // 8 ms (the buffer lasts 5.8 ms). Frames are lost, so the count is
+        // low.
+        let clock = Rc::new(Cell::new(0));
+        let mut dev = Timed::new(&clock, f64::from(FS), 280, cadence(8 * MS, 8 * MS, 0));
+        let c = measure(&mut dev, &clock, params(280, 128));
+        assert!(!c.is_fast(FS), "{c:?}");
+        assert!(c.frames_per_second() < 36_000.0, "{c:?}");
+    }
+
+    #[test]
+    fn measurement_does_not_allocate() {
+        let clock = Rc::new(Cell::new(0));
+        let mut dev = Timed::new(&clock, 64_000.0, 280, cadence(2 * MS, 2 * MS, 0));
+        let c = Rc::clone(&clock);
+        let mut now = move || c.get();
+        let r = assert_no_alloc(|| {
+            measure_consumption(&mut dev, params(280, 128), &mut now, PERIOD_CHECK_WINDOW_NS)
+        });
+        assert!(r.expect("measure").is_fast(FS));
+    }
+
+    // ---- the open order ----
+
+    /// A stream of the fake opener; counts live streams.
+    struct FakeStream {
+        name: &'static str,
+        period: StreamPeriod,
+        live: Rc<Cell<u32>>,
+    }
+
+    impl Drop for FakeStream {
+        fn drop(&mut self) {
+            self.live.set(self.live.get() - 1);
+        }
+    }
+
+    /// Opens the chain stream at `chain`, the default one at `default`;
+    /// each measurement runs [`measure_consumption`] on a [`Timed`] device
+    /// consuming the next rate factor of `rates` at the stream's period.
+    struct FakeOpener {
+        chain: StreamPeriod,
+        default: StreamPeriod,
+        rates: VecDeque<f64>,
+        measures: Vec<&'static str>,
+        refused_seen: Option<Refused>,
+        live: Rc<Cell<u32>>,
+        /// The measurement of the stream with this name fails.
+        fail_on: Option<&'static str>,
+    }
+
+    fn sp(period: u32, default: u32, minimum: bool) -> StreamPeriod {
+        StreamPeriod {
+            period_frames: period,
+            default_frames: default,
+            minimum,
+            rate: FS,
+        }
+    }
+
+    impl FakeOpener {
+        fn new(chain: StreamPeriod, rates: &[f64]) -> Self {
+            Self {
+                chain,
+                default: sp(480, 480, false),
+                rates: rates.iter().copied().collect(),
+                measures: Vec::new(),
+                refused_seen: None,
+                live: Rc::new(Cell::new(0)),
+                fail_on: None,
+            }
+        }
+
+        fn stream(&self, name: &'static str, period: StreamPeriod) -> FakeStream {
+            self.live.set(self.live.get() + 1);
+            FakeStream {
+                name,
+                period,
+                live: Rc::clone(&self.live),
+            }
+        }
+    }
+
+    impl PeriodOpener for FakeOpener {
+        type Stream = FakeStream;
+
+        fn open_chain(&mut self) -> Result<FakeStream, AudioError> {
+            Ok(self.stream("chain", self.chain))
+        }
+
+        fn open_default(&mut self, refused: &Refused) -> Result<FakeStream, AudioError> {
+            assert_eq!(self.live.get(), 0, "the refused stream is released first");
+            self.refused_seen = Some(*refused);
+            Ok(self.stream("default", self.default))
+        }
+
+        fn period(&self, s: &FakeStream) -> StreamPeriod {
+            s.period
+        }
+
+        fn measure(&mut self, s: &mut FakeStream) -> Result<Consumption, AudioError> {
+            self.measures.push(s.name);
+            if self.fail_on == Some(s.name) {
+                return Err(AudioError::Os {
+                    call: "IAudioClient::GetCurrentPadding",
+                    code: 0x8889_0004_u32 as i32,
+                    message: "AUDCLNT_E_DEVICE_INVALIDATED".to_owned(),
+                });
+            }
+            let rate = self.rates.pop_front().expect("unexpected measurement");
+            let p = s.period.period_frames;
+            let buffer = p * 2 + 200;
+            let (c, _) = run(p, buffer, rate, 0);
+            Ok(c)
+        }
+    }
+
+    #[test]
+    fn open_falls_back_to_the_default_period_when_the_minimum_runs_fast() {
+        let mut o = FakeOpener::new(sp(128, 480, true), &[4.0 / 3.0, 1.0]);
+        let (s, refused) = open_checked(&mut o, "Sonic Studio").expect("open");
+        assert_eq!(s.name, "default");
+        assert_eq!(o.measures, ["chain", "default"]);
+        let r = refused.expect("refused");
+        assert_eq!(o.refused_seen, Some(r));
+        assert_eq!((r.period_frames, r.minimum, r.rate), (128, true, FS));
+        assert!(r.consumed_fps.abs_diff(64_000) <= 700, "{r:?}");
+        assert_eq!(o.live.get(), 1);
+
+        // A passing minimum is returned as it is, measured once.
+        let mut o = FakeOpener::new(sp(128, 480, true), &[1.0]);
+        let (s, refused) = open_checked(&mut o, "x").expect("open");
+        assert_eq!((s.name, refused), ("chain", None));
+        assert_eq!(o.measures, ["chain"]);
+    }
+
+    #[test]
+    fn open_fails_when_the_default_period_runs_fast_too() {
+        let mut o = FakeOpener::new(sp(128, 480, true), &[4.0 / 3.0, 1.25]);
+        let Err(e) = open_checked(&mut o, "Sonic Studio Virtual Mixer") else {
+            panic!("opened");
+        };
+        assert_eq!(o.measures, ["chain", "default"]);
+        assert_eq!(o.live.get(), 0, "both streams released");
+        let AudioError::DeviceRate(text) = &e else {
+            panic!("{e:?}");
+        };
+        eprintln!("{text}");
+        for part in [
+            "\"Sonic Studio Virtual Mixer\"",
+            "minimum 128 frames it consumed 640",
+            "default period of 480 frames 60000 frames/s",
+            "48000 Hz",
+        ] {
+            assert!(text.contains(part), "{part:?} not in {text:?}");
+        }
+        assert_eq!(e.to_string(), *text);
+    }
+
+    /// A failed call during the check is an open error: it propagates and
+    /// the stream is released, on either stream.
+    #[test]
+    fn a_failed_measurement_releases_the_stream_and_fails_the_open() {
+        for (fail_on, rates, measured) in [
+            ("chain", &[][..], &["chain"][..]),
+            ("default", &[4.0 / 3.0][..], &["chain", "default"][..]),
+        ] {
+            let mut o = FakeOpener::new(sp(128, 480, true), rates);
+            o.fail_on = Some(fail_on);
+            let Err(e) = open_checked(&mut o, "x") else {
+                panic!("opened with a failed {fail_on} measurement");
+            };
+            assert!(
+                matches!(
+                    e,
+                    AudioError::Os {
+                        call: "IAudioClient::GetCurrentPadding",
+                        ..
+                    }
+                ),
+                "{e:?}"
+            );
+            assert_eq!(o.measures, measured);
+            assert_eq!(o.live.get(), 0, "{fail_on}: stream released");
+        }
+    }
+
+    #[test]
+    fn a_stream_at_the_default_period_or_above_is_not_checked() {
+        for chain in [sp(480, 480, true), sp(960, 480, false)] {
+            let mut o = FakeOpener::new(chain, &[]);
+            let (s, refused) = open_checked(&mut o, "Realtek").expect("open");
+            assert_eq!((s.name, refused), ("chain", None));
+            assert!(o.measures.is_empty(), "measured {:?}", o.measures);
+        }
+    }
+
+    #[test]
+    fn default_after_fast_init_path_text() {
+        let p = InitPath::DefaultAfterFast {
+            default: 480,
+            refused: 128,
+            minimum: true,
+            consumed_fps: 64_000,
+            rate: 48_000,
+        };
+        assert_eq!(
+            p.to_string(),
+            "IAudioClient at the default period (480; minimum 128 refused: it consumed \
+             64000 frames/s at 48000 Hz)"
+        );
+        let p = InitPath::DefaultAfterFast {
+            default: 480,
+            refused: 256,
+            minimum: false,
+            consumed_fps: 60_000,
+            rate: 48_000,
+        };
+        assert_eq!(
+            p.to_string(),
+            "IAudioClient at the default period (480; engine period 256 refused: it \
+             consumed 60000 frames/s at 48000 Hz)"
+        );
     }
 }
