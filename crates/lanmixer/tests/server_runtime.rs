@@ -371,10 +371,10 @@ const LEVEL_WINDOW_MS: f64 = 10.0;
 /// its gap shows as `single` or `chain` with `n = 0` and keeps
 /// `cause + 30 ms` (see d89766). The three kinds of over-limit gap in
 /// be2d1b's loaded batches: a restart (the priming term above); a chain of
-/// underruns before the first lock under a starved sender, which keeps the
-/// limit (it fails the attempt on a host under all-core load until dcf2fb
-/// changes the server's pre-lock rule); and a single underrun at the start,
-/// which keeps the limit too (d89766).
+/// underruns before the first lock under a starved sender, which now ends
+/// in a counted re-buffer (the server's pre-lock refill, story dcf2fb), so
+/// its `n` already gets the priming term; and a single underrun at the
+/// start, which keeps the limit (d89766).
 ///
 /// Known limit: telemetry is 1 Hz, so a restart counted anywhere in the
 /// bracket (up to about 2 s wide under load) is credited to the gap.
@@ -713,7 +713,9 @@ fn wav_open_failure_names_the_key() {
 ///
 /// Host load cannot be told from a defect by the audio alone: a late sender
 /// (the arrival side) moves the buffer target, and the clock loop then
-/// spends tens of seconds at its clamp (story dcf2fb). So the steady-state
+/// follows it at its acquisition clamp, or re-buffers to it before the
+/// first lock when a hold underran (the pre-lock refill, story dcf2fb). So
+/// the steady-state
 /// checks apply to 3 s shortly before the tone ends, which it does only
 /// once telemetry has shown [`GATE_PAIRS`] s of steady trim without a break
 /// ([`gate`]). The checks on the whole run allow for the breaks that

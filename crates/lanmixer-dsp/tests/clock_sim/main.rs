@@ -39,12 +39,22 @@
 //!   printed-only cases in the full set (`full_prelock_render_stall`); the
 //!   asserted set includes four Priming cases (story 045908: render start
 //!   0.0 s, a stall between two render blocks while the slot is in
-//!   Priming).
+//!   Priming). The PR #74 row (stalls after network holds) is asserted
+//!   with the bounds of the pre-lock hold case H2 (story dcf2fb).
+//! * Pre-lock hold runs (story dcf2fb, `prelock_hold.rs`): network holds
+//!   before the first lock on an unseeded session, each run with and
+//!   without the pre-lock refill; seed 1 of H2 (three 40 ms holds) in the
+//!   default run (`prelock_hold_40ms_x3`); seeds 1 to 20 of H1 to H5 in the
+//!   full set (`full_prelock_hold`).
+//! * Every report ends with the pre-lock Concealing entries per scenario
+//!   (story dcf2fb, R1): the deficit `target − fill` that the pre-lock
+//!   refill compares with its threshold.
 //!
 //! Each run's seed is `seed ^ FNV-1a(scenario name)`. Results are printed
 //! as fixed-width tables under `--nocapture`.
 
 mod holds;
+mod prelock_hold;
 mod prelock_stall;
 mod render_stall;
 mod report;
@@ -334,6 +344,88 @@ fn full_prelock_render_stall() {
         if !seeds.is_empty() {
             unjudged.push_str(&format!(
                 "\n  {}: not judged (the run without a stall locked before the stall), seeds {}",
+                c.name(),
+                seeds.join(", ")
+            ));
+        }
+    }
+    assert!(
+        unjudged.is_empty(),
+        "unjudged runs of asserted cases:{unjudged}"
+    );
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
+fn prelock_hold_runs(
+    case: &prelock_hold::Case,
+    seeds: &[u64],
+    parallel: bool,
+) -> Vec<prelock_hold::HoldRun> {
+    run_all(seeds, parallel, |&s| {
+        prelock_hold::run(case, &prelock_hold::base(case, s))
+    })
+}
+
+fn prelock_hold_report(all: &[(prelock_hold::Case, Vec<prelock_hold::HoldRun>)]) -> Vec<RunResult> {
+    let mut out = String::new();
+    for (c, hs) in all {
+        let rs: Vec<RunResult> = hs.iter().map(|h| h.r.clone()).collect();
+        report::event_table(&c.name(), &rs, &mut out);
+    }
+    prelock_hold::summary(all, &mut out);
+    let rs: Vec<RunResult> = all
+        .iter()
+        .flat_map(|(_, hs)| hs.iter().map(|h| h.r.clone()))
+        .collect();
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    rs
+}
+
+/// dcf2fb: seed 1 of H2, three 40 ms network holds before the first lock
+/// on an unseeded session: one re-buffer, no underrun 1 s after the last
+/// target rise, TH-6.
+#[test]
+fn prelock_hold_40ms_x3() {
+    let case = prelock_hold::reference();
+    let all = vec![(
+        case.clone(),
+        prelock_hold_runs(&case, &DEFAULT_SEEDS, false),
+    )];
+    let rs = prelock_hold_report(&all);
+    assert!(all[0].1[0].judged, "the reference case is a pre-lock case");
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
+/// dcf2fb: H1 to H5, seeds 1 to 20, each with and without the pre-lock
+/// refill; the bounds asserted on H1 to H4 (every run judged), TH-9 and
+/// `rebuffers <= underrun` on H5.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_prelock_hold() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(prelock_hold::Case, Vec<prelock_hold::HoldRun>)> = prelock_hold::cases()
+        .into_iter()
+        .map(|c| {
+            let hs = prelock_hold_runs(&c, &seeds, true);
+            (c, hs)
+        })
+        .collect();
+    let rs = prelock_hold_report(&all);
+    let mut unjudged = String::new();
+    for (c, hs) in all.iter().filter(|(c, _)| c.asserted) {
+        let seeds: Vec<String> = hs
+            .iter()
+            .filter(|h| !h.judged)
+            .map(|h| h.r.seed.to_string())
+            .collect();
+        if !seeds.is_empty() {
+            unjudged.push_str(&format!(
+                "
+  {}: not judged (the run without holds locked before the first hold), seeds {}",
                 c.name(),
                 seeds.join(", ")
             ));

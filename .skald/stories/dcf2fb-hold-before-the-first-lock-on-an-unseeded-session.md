@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "7fd335"]
 assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-08T17:43:34Z"
+updated_at: "2026-12-08T20:08:52Z"
 ---
 ## Requirements
 
@@ -119,3 +119,41 @@ Read for this: the notes here; 7fd335 (Gate 1 table, R4 finding), 123304 (branch
 8. **Order on `crates/lanmixer-dsp/src/clock.rs`:** 709261 (PR #146, merging) → **dcf2fb** → 3c5627 → d0e2a9. dcf2fb is blocked by 709261 (same lines of `pre_block`) and by 7fd335 (harness and test wording). 3c5627 changes `Dll::offer_catch_up`, another function, but both stories must show simulation logs identical to a base, so they run one after the other; dcf2fb goes first because its Gate 1 is done and it carries the loaded tone and reopen failures, and 3c5627 is set blocked by dcf2fb here. d0e2a9 builds on this story's pre-lock request and must be blocked by dcf2fb; its file is on PR #146's branch, so that `skald block d0e2a9 +dcf2fb` is the orchestrator's once #146 is on `dev`.
 9. **a71b96** (the loaded device-loss batch) should run on a `dev` that has this story: its class (a) is this story's regime, and one batch then shows whether the rule ends it. Its file is on PR #147's branch; not changed here.
 10. **Machine C, hardware.** None needed. No loaded batch. The human has no step.
+
+## [opus-worker] 2026-12-08 20:08 UTC
+R1 base measurement (before the rule), run on A 2026-12-08, release, `--test-threads=1`. The base tree is the final tree with the pre-lock refill forced off: `SlotClock::new` defaults it off, and `clock_sim`'s `with_prelock_refill` call is forced to false. So the instrumentation is identical and only the rule differs. Logs: scratchpad\hw-dcf2fb\sims\base-*.log (full `clock_sim` set, `clock_sim` default set, `pipeline_sim` release set and default set).
+
+Pre-lock Concealing entries per family (entries / entries with a deficit of 5 ms or more / largest deficit / longest time at the acquisition clamp):
+- Loss-free matrix, all 5 scenarios × 16 cells × 20 seeds (1600 runs): 0 entries. Longest at the clamp 0.88 s (48k +100 ppm). **The stop rule is not triggered.**
+- Events (burst-step, both pause/resume variants, dropout, jump): 0 entries; at the clamp ≤ 0.11 s.
+- c11f29 hold runs (A trace, then quiet, random, capped, capped below the floor): 0 entries; ≤ 0.28 s.
+- Reconnect: 0 entries in the reported results, but its printed "without seed" columns for session 2 (unseeded) do have pre-lock underruns: 2 to 5 underruns and 0 re-buffers in 15 of 40 runs. With the rule those runs show 1 underrun and 1 re-buffer.
+- Pre-lock render stalls (27 asserted cases, Priming cases, 2 s catch-up, frames-lost): 0 entries. At the clamp ≤ 0.98 s, except frames-lost 55.0 / 58.5 s (backlog, d0e2a9).
+- PR #74 row (stalls + holds) and "none + 40ms holds": 60 entries in 20 runs, all ≥ 5 ms; largest 37.70 ms; at the clamp 17.79 / 17.92 s.
+- Render stalls (catch-up, frames-lost, irregular): 0 entries; ≤ 0.21 s.
+- `pipeline_sim` release set (control, random loss, burst loss, injection, tones, render stalls): 0 entries; ≤ 0.53 s.
+- New dcf2fb cases (rule off), entries ≥ 5 ms / largest deficit / at the clamp: H1 20 / 37.71 ms / 17.92 s; H2 60 / 37.70 / 17.92; H3 55 / 31.60 / 17.91; H4 60 each / ≤ 37.82 / up to 19.61; H5 3 of 20 runs / 10.46 / 4.94; pipeline chain 30–45 ms 41 / 27.63 / 13.02; chain 30–70 ms 71 entries (13 ≥ 5 ms) / 31.98 / 7.19.
+
+So the rule can touch only the hold cases and the PR #74 rows; no existing asserted run besides those has a pre-lock Concealing entry.
+
+## [opus-worker] 2026-12-08 20:08 UTC · decision
+Worker decision (opus-worker): a test seam `SlotClock::with_prelock_refill(bool)` (builder, default on). Only `clock_sim` calls it (`Config::prelock_refill`), so each pre-lock hold case and the PR #74 row run once without the rule in the same build. This is what lets the acceptance bound "end target within 0.25 ms of the run with the same holds and no rule" be asserted in the test, and what puts the before/after columns side by side. Cost: one bool per slot, read once per block; the server never calls the builder (orchestrator approved, 2026-12-08). `pipeline_sim` cannot reach it through the `Mixer`, so its rule-off figures come from the base build (`SlotClock::new` patched to default off, worktree dcf2fb-base, uncommitted).
+
+## [opus-worker] 2026-12-08 20:08 UTC · question
+QUESTION (opus-worker, stopped per the acceptance): H3 misses the bound "δ at the acquisition clamp for at most 2.0 s more than the same seed's run without holds" in 6 of 20 seeds. Every other bound of H1 to H4 passes, in every seed.
+
+H3 = holds of 20, 30 and 40 ms at 0.9, 2.4 and 3.9 s (48k +100 ppm, 480/480, unseeded). Rule on (rule off in brackets):
+- Seeds 10, 14, 17, 18, 19: at the clamp 5.95–5.96 s (17.5–17.7), against 0.00–0.01 s without holds. Lock 11.04–11.05 s (20.8–21.2), 8.6 s after the last Start of Streaming. 1 underrun, 1 re-buffer.
+- Seed 13: at the clamp 9.50 s (17.91), against 0.23 s without holds. Lock 14.28 s (21.35), 13.34 s after the last Start of Streaming. 1 underrun, 1 re-buffer.
+- The 14 passing seeds: at the clamp about 1.44 s, lock about 7.0 s, 2 underruns, 2 re-buffers.
+
+Cause, from the numbers: in each failing seed the last target rise (3.94 s, the 40 ms hold) comes 1.52 s after the last underrun (3.03 s in seed 13). So the later hold or holds raised the target while the stream was in **Streaming**, with no underrun: the first re-buffer had already refilled to a target that covers 30 ms but not 40 ms of hold. That rise is followed at the acquisition clamp, 2 ms/s, which is R4's unchanged case: "a target rise before the first lock in Streaming with no underrun is still followed at the acquisition clamp". The story leaves a break added to a playing stream to d0e2a9. The other H3 bounds pass: TH-6 ≤ 14.28 s, no underrun after the last rise, end target equal to the rule-off run, TH-9, no re-acquire.
+
+H5 (printed only) shows the same: a 15 ms hold that does not underrun (17 of 20 seeds) keeps δ at the clamp for 4.5–4.9 s with or without the rule.
+
+The bounds are not mine to relax, so I stopped. Options as I see them:
+(a) Keep the rule. Apply the clamp bound only where every rise underran (H1, H2, H4), or measure the clamp time only up to the last pre-lock re-prime, and print H3 with the bound named as R4/d0e2a9's case.
+(b) Decide now the d0e2a9 question for this case: a pre-lock rise in Streaming of 5 ms or more also re-buffers, which adds a break to a playing stream.
+(c) Raise H3's clamp allowance to about 10 s.
+
+Nothing else blocks. The rest of the run is in the handoff draft: H1/H2/H4 pass in 20/20 seeds; the PR #74 row passes in 20/20 seeds; pipeline chain 30–45 ms passes in 3/3 seeds; the regression diff is clean.

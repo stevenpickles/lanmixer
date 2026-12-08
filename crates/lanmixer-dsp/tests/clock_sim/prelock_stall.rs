@@ -17,7 +17,12 @@
 //! * (d) `target_ms` at the end within 0.25 ms of the run without a stall.
 //!
 //! The printed-only cases (the frames-lost pattern, a 2 s catch-up stall
-//! and the PR #74 pattern with network holds) assert nothing.
+//! and the PR #74 holds without the stalls) assert nothing. The PR #74
+//! pattern itself (three 115 ms stalls, each 0.1 s after a 40 ms network
+//! hold, on an unseeded session) is asserted since story dcf2fb with the
+//! bounds of the pre-lock hold case H2 (`prelock_hold::hold_checks`, from
+//! a second run without the pre-lock refill) instead of (a) to (d): its
+//! holds underrun before the first lock, which now re-buffers.
 //!
 //! The Priming cases (story 045908) start the render loop at 0.0 s, before
 //! the first datagram, and begin the stall about half a render period
@@ -80,6 +85,9 @@ pub struct Case {
     pub holds: Vec<f64>,
     /// Bounds (a) to (d) are asserted on judged runs.
     pub asserted: bool,
+    /// The bounds of the pre-lock hold case H2 are asserted on judged
+    /// runs instead of (a) to (d) (the PR #74 row; story dcf2fb).
+    pub hold_bounds: bool,
 }
 
 impl Case {
@@ -134,6 +142,7 @@ fn case(drift: Drift, render: u32, stalls: &[(f64, f64)]) -> Case {
         },
         holds: Vec::new(),
         asserted: true,
+        hold_bounds: false,
     }
 }
 
@@ -180,10 +189,11 @@ pub fn asserted_cases() -> Vec<Case> {
     out
 }
 
-/// The printed-only cases: the frames-lost pattern for 115 and 500 ms at
-/// 1.0 s, a 2 s catch-up stall at 1.0 s, the PR #74 pattern (three 115 ms
-/// stalls, each 0.1 s after a 40 ms network hold, on an unseeded session),
-/// and the same holds without the stalls.
+/// The cases after the asserted set: the frames-lost pattern for 115 and
+/// 500 ms at 1.0 s and a 2 s catch-up stall at 1.0 s (printed only), the
+/// PR #74 pattern (three 115 ms stalls, each 0.1 s after a 40 ms network
+/// hold, on an unseeded session; asserted with H2's bounds since story
+/// dcf2fb), and the same holds without the stalls (printed only).
 pub fn printed_cases() -> Vec<Case> {
     let mut out = Vec::new();
     for len in [0.115, 0.5] {
@@ -205,9 +215,11 @@ pub fn printed_cases() -> Vec<Case> {
         .iter()
         .map(|st| st.0 - PR74_HOLD_BEFORE_S)
         .collect();
-    c.asserted = false;
+    c.hold_bounds = true;
     let mut h = c.clone();
     h.stalls.clear();
+    h.asserted = false;
+    h.hold_bounds = false;
     out.push(c);
     out.push(h);
     out
@@ -472,9 +484,10 @@ fn stalls_seen(case: &Case, tr: &Trace, base: &Base) -> bool {
 }
 
 /// Checks one stall run: on every run of the asserted set that the stalls
-/// happened, and bounds (a) to (d) on its judged runs; nothing on any
-/// other run.
-pub fn check(case: &Case, tr: &Trace, base: &Base) -> PreLock {
+/// happened, and bounds (a) to (d) on its judged runs (H2's bounds for a
+/// `hold_bounds` case, with `off` its run without the pre-lock refill);
+/// nothing on any other run.
+pub fn check(case: &Case, tr: &Trace, off: Option<&Trace>, base: &Base) -> PreLock {
     let (s, m) = measure(case, tr, base);
     let mut c = Vec::new();
     if case.asserted {
@@ -483,7 +496,15 @@ pub fn check(case: &Case, tr: &Trace, base: &Base) -> PreLock {
     if case.asserted && case.priming() {
         c.push(Check::yes("stall in Priming", m.in_priming));
     }
-    if case.asserted && m.judged {
+    let hold = off.map(|off| {
+        (
+            crate::prelock_hold::measure(tr).1,
+            crate::prelock_hold::measure(off).1,
+        )
+    });
+    if let Some((on, off)) = hold.as_ref().filter(|_| m.judged) {
+        c.extend(crate::prelock_hold::hold_checks(on, off, base));
+    } else if case.asserted && m.judged {
         c.push(Check::le(
             "(a) TH-6 lock (s)",
             m.lock_s.unwrap_or(f64::INFINITY),
@@ -543,12 +564,23 @@ pub fn check(case: &Case, tr: &Trace, base: &Base) -> PreLock {
         ("bounds", bounds_str(m.bounds)),
     ];
     r.info.extend(prime_info);
+    if let Some((on, off)) = &hold {
+        r.info
+            .extend(crate::prelock_hold::info(on, off, base).into_iter().skip(2));
+    }
     PreLock { r, m }
 }
 
-/// Runs `case` for `base` and checks it.
+/// Runs `case` for `base` and checks it; a `hold_bounds` case also runs
+/// without the pre-lock refill.
 pub fn run(case: &Case, base: &Base) -> PreLock {
-    check(case, &sim::run(&config(case, base)), base)
+    let cfg = config(case, base);
+    let off = case.hold_bounds.then(|| {
+        let mut cfg = cfg.clone();
+        cfg.prelock_refill = false;
+        sim::run(&cfg)
+    });
+    check(case, &sim::run(&cfg), off.as_ref(), base)
 }
 
 fn median(v: &mut [f64]) -> f64 {

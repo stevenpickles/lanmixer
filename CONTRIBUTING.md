@@ -215,11 +215,12 @@ pushes to `dev` and `main`:
   credited to the gap. A drained stream that stalls on 50 ms of debt and
   primes again counts only `underrun`, so it shows as `single` or `chain`
   with `n = 0` and keeps the 30 ms (see d89766). A chain or a single
-  underrun keeps the 30 ms: a chain of underruns before the first lock, under
-  a sender that a host under all-core load starves into 17 ms bursts, fails
-  the attempt (2 of 200 loaded runs in be2d1b's batch; the server's pre-lock
-  rule is story dcf2fb), and a single 90 ms gap at the tone's start is story
-  d89766. The two
+  underrun keeps the 30 ms. Before the first lock, a hold that underruns and
+  raises the target now ends in a counted re-buffer (the server's pre-lock
+  refill, story dcf2fb), so a sender that a host under all-core load starves
+  into 17 ms bursts gives `restart (n)` with the priming term instead of the
+  chain that failed 2 of 200 loaded runs in be2d1b's batch; a single 90 ms
+  gap at the tone's start is story d89766. The two
   device-loss tests of `server_runtime` each build one `REOPEN` line (story
   3148b6): the time to Streaming again (session test) or to the reopen, then,
   from the `report_device_lost()` call, the first read of the closed device,
