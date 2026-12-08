@@ -1,12 +1,12 @@
 ---
 title: "Clock: bound the fill error after the first lock (a backlog or deficit of tens of ms takes minutes at the trim clamp)"
-status: "review"
-rank: 10
+status: "done"
+rank: 300
 tags: ["epic:m1-core", "hw:win-a", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 assignee: "opus-worker"
 created_at: "2026-12-07T01:44:57Z"
-updated_at: "2026-12-08T13:48:51Z"
+updated_at: "2026-12-08T13:56:24Z"
 ---
 ## Requirements
 
@@ -76,11 +76,11 @@ Limits to state in §5.6.3, with numbers: a step between 10 and 12 ms may or may
 - [x] Unit test `fill_bound_requests_are_spaced`: an error held at +50 ms across the Primed block (no skip applied): the second request comes no earlier than 10 s of render time after the block that applied the first, and comes within 11 s
 - [x] `clock_sim` `full_render_stall`, frames-lost 0.15, 0.3, 0.5 and 1 s (480/480, +100 ppm) and 0.3 s at 44.1 kHz and render 128 and 1024, seeds 1 to 20, asserted: bound (a) as before; exactly one `rebuffers`, applied at most 1.5 s after the catch-up ends; `e_f` within ±0.5 ms from 5 s after the stall's end to the end of the run; `δ` never at a clamp; `|δ − d|` ≤ 16 ppm from 15 s after the resume; `underrun == 0`, `reacquires == 0`; TH-9, TH-11. The 2 s frames-lost case: `rebuffers == 0`. `render_stall_300ms_frames_lost` (seed 1) passes in the default set
 - [x] `pipeline_sim` release set, 0.3 s frames-lost, seeds 1 to 3: the same bounds, `rebuffers == 1`, TH-13, TH-14, `render_faults == 0`, and the output is below full gain for at most 2 render blocks plus 2 F frames around the re-prime (the measured length is in the handoff)
-- [ ] No regression: the `--nocapture` logs of the full `clock_sim` set, the default sets and the `pipeline_sim` release set are identical to the base of item 1 apart from the frames-lost rows after the first lock and the new cases (diff in the handoff); the c11f29 matrices and every loss-free run keep `rebuffers`, `reacquires` and `underrun`; the pre-lock frames-lost rows are unchanged; `clock-sim` and `pipeline-sim` CI jobs pass (`ci.yml` grep count 7)
+- [x] No regression: the `--nocapture` logs of the full `clock_sim` set, the default sets and the `pipeline_sim` release set are identical to the base of item 1 apart from the frames-lost rows after the first lock and the new cases (diff in the handoff); the c11f29 matrices and every loss-free run keep `rebuffers`, `reacquires` and `underrun`; the pre-lock frames-lost rows are unchanged; `clock-sim` and `pipeline-sim` CI jobs pass (`ci.yml` grep count 7)
 - [x] `render_fill_bound_under_no_alloc` in `crates/lanmixer-dsp/tests/mixer.rs` passes; no allocation, lock or blocking added on the render path
 - [x] Machine A (WASAPI output, one `capture_mode = "mock"` client on A, agent run): after the first lock, suspend the `lanmixer-wasapi-render` thread once for 300 ms and once for 1 s, 3 runs each, 60 s apart. From the 1 Hz telemetry, per suspension: `rebuffers` rises by exactly 1 within 3 s, `underrun`, `restarts`, `reacquires` and `render_faults` do not rise, from 5 s after it the fill minus `setpoint_ms` is back inside the band it held in the 30 s before the suspension, widened by 0.5 ms, `|δ|` stays below 500 ppm. The same on `dev` without the rule (1 run each) records the backlog and the trim for 60 s. Numbers, and what the run does not show, in a note. If the thread cannot be suspended this way, say so in a `--kind question` note; the code PR does not wait for it
 - [x] SPEC §5.5 step 5, §5.5.2, §5.6.3, §5.11, §5.12, §7 M1 item 5 and Appendix B.1 updated; no TH-* value and no PI, setpoint, target or DLL rule changed
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings` and `cargo test --workspace --locked` pass on A; CI green
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc` with `-D warnings` and `cargo test --workspace --locked` pass on A; CI green
 
 ## [fable] 2026-12-07 01:45 UTC · question
 For the human (asked at a00397's Gate 1, Fable, 2026-12-07; needed before this story's design, not before a00397): when the fill is truly tens of ms or more away from the setpoint after the first lock (for example a 300 ms backlog after a WASAPI render stall), which is preferred? (a) One short break: the stream re-primes (about 50 to 150 ms of silence, 2 ms fades) and is back at its target latency at once; or (b) no break: the loop works it off at up to 500 ppm (0.5 ms/s, so 300 ms takes 10 minutes of raised latency and a pitch offset of under 1 cent). A bound could also choose by size, for example (b) below 10 ms and (a) above.
@@ -205,3 +205,6 @@ Non-blocking findings, filed as a triage story:
 3. `fill_bound_requests_are_spaced` covers only a held error; add a row where the error clears and returns within 10 s.
 4. Process: the worker raised item 1 as a question but finished the rest; nothing merged on that basis. Recorded only.
 5. SPEC §5.6.3 limit (2) could name the stale-fill Primed-block peak (up to about 75 ms, hold 0.01 s).
+
+## [orchestrator] 2026-12-08 13:55 UTC · decision
+CI green on Ubuntu and Windows for 8847a8c (PR #146): check, clock-sim, pipeline-sim (7 passed), skeleton on both OSes, deny, ci-ok.
