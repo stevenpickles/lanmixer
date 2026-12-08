@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["3148b6", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:08Z"
-updated_at: "2026-12-08T13:51:00Z"
+updated_at: "2026-12-08T13:56:50Z"
 ---
 ## Requirements
 
@@ -117,3 +117,20 @@ Details from the REOPEN lines (`C:\Users\Steven\AppData\Local\Temp\claude\9101e4
 So the loaded records' Concealing after the reopen needs more than designed holds on a trained target. a71b96's loaded batch, with this record, should show which: the starved sender's pauses, the target at the reopen, or the pre-lock rule (dcf2fb).
 
 Unmet: acceptance 6's CI part (not ticked, per instructions; nothing pushed).
+
+## [fable] 2026-12-08 13:56 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #147, head 97c3ef8: APPROVE, conditional on CI. No blocking findings.
+
+Checked and sound:
+- **Reopen stamp:** race-free. `device_opens` rises only after `host.open` succeeds, and the poller stamps after reading 2, so the stamp is never before the reopen. A stamp of 0 refuses every sample. The only valid samples it can reject fall within the poller gap (about 5.6 ms).
+- **Nothing loosened:** the limits and asserts are as before, with nothing under `crates/*/src` and no SPEC change.
+- **REOPEN fields:** the sender window, the monitor, the mean host tick (10.7 ms = (1100 − 55)/98) and the `none` forms are correct. The line test compares the whole line verbatim.
+- **BURSTY table:** matches `bursty-123304.log` row for row. The CPU-before figures are not in the log, so they could not be checked.
+
+Non-blocking findings:
+1. **`bursty_row` cutoff** (`server_runtime.rs:2196`): `x.at >= 2 s` misses the first sample after the reopen in 7 of 15 runs, which was read at 1.991 to 2.000 s. The result stands, but count samples with `after_reopen` and rename the column. a71b96's "at 2 s or later" wording should also read "after the reopen" (note added there).
+2. **`Pauses::since`** (`common/mod.rs:993`) has no unit test. Also, `CONTRIBUTING.md:220-221` says each record has the "worst under 10ms" form; only the sender's windowed record does.
+3. **The reopen-before-stop-end branch** (`common/mod.rs:926-940`, the `-{d}` print and `mean_tick` None) is untested.
+4. **The handoff's conclusion is narrower than it reads.** The holds were constant and the target was trained before the loss, so the target never rose after the reopen. No-hold run 2 (trim at −2000 ppm while the target went 22.5 to 24.0 ms) shows the acquisition clamp after a reopen, but small. Input for a71b96 is noted there.
+
+Findings 1 to 3 are filed as a triage story.

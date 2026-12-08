@@ -5,7 +5,7 @@ rank: 770
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["123304"]
 created_at: "2026-12-08T13:08:46Z"
-updated_at: "2026-12-08T13:08:46Z"
+updated_at: "2026-12-08T13:56:50Z"
 ---
 ## Requirements
 
@@ -31,3 +31,9 @@ R6. The handoff has the tables, because the scratchpad can be cleared: every cla
 - [ ] R4: every record with a non-Streaming sample at 2 s or later is quoted and classified (a), (b) or (c); the note on dcf2fb, the evidence-rule decision, or the defect story exists and cites the records
 - [ ] R5: the 30-run distribution of `join after exit` is in a note on 2117b0
 - [ ] No file outside `.skald/` changed
+
+## [orchestrator] 2026-12-08 13:56 UTC · decision
+From 123304's Gate 2, for this batch:
+- **Wording:** read "a non-Streaming sample at 2 s or later" in R2 and R4 as "a non-Streaming sample after the reopen", tested with `after_reopen(at_ns, reopen_ns)`. In 7 of 15 idle runs, the first sample after the reopen was read at 1.991 to 2.000 s. `MonitorWatch::start` blocks on a barrier before the request, so under load the sample phase can drift further.
+- **Baseline:** use the sample at about 1 s, taken while the device is away. It holds the target, burst and counters before the reopen. In each record, compare target and burst at the samples after the reopen against it, and look for trim at ±2000 ppm with fill below target.
+- **What 123304's idle runs left open:** they never raised the target after the reopen, because the holds were constant and the target was already trained. An optional idle case whose hold starts or grows after the reopen would test that reading directly.
