@@ -5,7 +5,7 @@ rank: 620
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 created_at: "2026-12-07T01:44:57Z"
-updated_at: "2026-12-07T04:14:36Z"
+updated_at: "2026-12-08T04:34:46Z"
 ---
 ## Requirements
 
@@ -90,3 +90,6 @@ Catch-up stalls before the lock (20 ms to 0.5 s) leave no backlog and are harmle
 
 ## [claude] 2026-12-07 04:14 UTC · context
 From the 9a7ea3 Gate 2 (2026-12-07): the frames-lost pattern also fails before the first lock. A 115 ms stall locks only about 58 s after the first Primed block (one seed not within 60 s), and a 500 ms stall does not lock within 60 s; δ sits at the 2000 ppm clamp for 54–58 s. That is a TH-6 miss. This story's acceptance (Gate 1 when it is claimed) must cover the pre-lock case too, not only after the first lock, or a separate story must be filed. The numbers are in the 9a7ea3 note on this story.
+
+## [orchestrator] 2026-12-08 04:34 UTC · decision
+Human answer to the question above (2026-12-07): by size. A small offset after the first lock (the example bound: under 10 ms) is worked off by the loop with no break; a large one (tens of ms or more, e.g. a 300 ms backlog after a render stall) takes one short break, re-priming the stream (about 50 to 150 ms of silence with 2 ms fades) so it is back at its target latency at once. The threshold is for this story's Gate 1 to fix.
