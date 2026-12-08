@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T17:27:56Z"
+updated_at: "2026-12-08T17:28:38Z"
 ---
 ## Requirements
 
@@ -130,3 +130,7 @@ For Gate 2 (deviations from the story text):
 2. Notification drop while open: the host reads the event count every tick, also while a device is open, and drops those events (R2 "since the host last looked"). A notification seen in the same tick as the fault, or after it, begins the reopen at once; one that arrives a tick or more before the fault is noticed is lost and the 1 s poll reopens. cae983 (a returning device) is not affected: the return notification comes while no device is open.
 3. DeviceWatchState::Injected ("injected") for test seams only.
 4. a_session_follows_a_default_change asserts only the reopened part of the ReopenRecord: the reopen follows within a host tick, faster than the 5 ms watcher sees the close or the stop record.
+
+## [human] 2026-12-08 17:28 UTC · decision
+Answers Q1 [fable] 2026-12-08 14:07 UTC · For the human (Gate 1, Fable, 2026-12-08), needed before hardware step H2, not before the code: H2 switches the default playback device of A from "Speakers (Realtek(R) Audio)" to "Speakers (Sonic Studio Virtual Mixer)" and back, twice (about 2 minutes in total), while a quiet test tone plays. Anything else playing on A moves with the default for that time. Who does it? (a) An agent, with a scratch PowerShell script that calls the per-user IPolicyConfig interface (undocumented, no elevation; it sets the default for all three roles and restores the original afterwards, checked with `--list-devices`); or (b) you, with two clicks in the taskbar Sound flyout each time, when an agent tells you. If neither is wanted this week, H2 moves to cae983 and the PR merges on H1 and the unit tests alone.
+Agent does it: an agent switches A's default playback device between Speakers (Realtek(R) Audio) and Speakers (Sonic Studio Virtual Mixer) with a scratch IPolicyConfig script and restores the original. (The human's choice in the orchestrator session, 2026-12-08, recorded by the orchestrator.)
