@@ -1265,9 +1265,23 @@ fn wall_clock_driver_smoke() {
 /// still has every frame.
 #[test]
 fn wav_sink_driver_records_its_delays_by_kind() {
-    const SLOW_CALLBACK: Duration = Duration::from_millis(60);
+    wav_sink_delays_by_kind("delays", Duration::from_millis(60));
+}
+
+/// Story 359f19: the same body with a callback slow enough that the catch-up
+/// after it passes block 60 before the test thread can reset the record (as a
+/// 460 ms host write did on a CI runner). The wait for the injected stall must
+/// count blocks from after the injection, so this passes; with a fixed count
+/// of 60 the sink usually stops before any block runs after the reset and
+/// `output` is empty (Gate 2: 18 of 20 runs failed that way).
+#[test]
+fn wav_sink_driver_records_a_stall_after_a_long_catch_up() {
+    wav_sink_delays_by_kind("delays-long", Duration::from_millis(550));
+}
+
+fn wav_sink_delays_by_kind(tag: &str, slow_callback: Duration) {
     const STALL: Duration = Duration::from_millis(150);
-    let path = temp_path("delays");
+    let path = temp_path(tag);
     let mut sink = WavSink::open(
         WavSinkParams {
             path: path.clone(),
@@ -1284,7 +1298,7 @@ fn wav_sink_driver_records_its_delays_by_kind() {
         out.fill(0.25);
         // Block 10 is slow: the server's code, not the host.
         if b.fetch_add(1, Ordering::Relaxed) == 10 {
-            std::thread::sleep(SLOW_CALLBACK);
+            std::thread::sleep(slow_callback);
         }
     }))
     .unwrap();
@@ -1307,7 +1321,7 @@ fn wav_sink_driver_records_its_delays_by_kind() {
     let t_read = monotonic_ns();
     let start = t0 - 1;
     eprintln!("{early:?}");
-    assert!(early.callback.duration >= SLOW_CALLBACK, "{early:?}");
+    assert!(early.callback.duration >= slow_callback, "{early:?}");
     assert!((start..t_read).contains(&early.callback.at_ns), "{early:?}");
     // The record keeps only the worst `output`, and a host write of over
     // 150 ms before the injection would hide the stall. Reset after the time
@@ -1322,7 +1336,13 @@ fn wav_sink_driver_records_its_delays_by_kind() {
     let injected_at = monotonic_ns();
     assert!(reset_wav_sink_delays(&path));
     assert!(inject_wav_sink_stall(&path, STALL));
-    until(60);
+    // Count from after the injection (story 359f19): the callback counts a
+    // block before its write and before the driver checks the injection, so
+    // any block counted after this read sees it, and the stalled block
+    // records after the reset. A fixed count can already be passed by a
+    // catch-up after a long write or callback.
+    let at_inject = blocks.load(Ordering::Relaxed);
+    until(at_inject + 30);
     // Stop first: a running driver can record a new worst `wake` between
     // two readings.
     sink.stop().unwrap();
