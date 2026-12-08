@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T20:20:36Z"
-updated_at: "2026-12-08T12:44:15Z"
+updated_at: "2026-12-08T12:48:50Z"
 ---
 ## Background
 
@@ -86,3 +86,13 @@ R5 measured with `mixed_burst_run` (this branch equals dev in behaviour): `[16, 
 Diff of `cargo test -p lanmixer-dsp --lib clock -- --nocapture --test-threads=1` before/after (logs in the orchestrator scratchpad 2dab45-before.log, 2dab45-after.log): additions only, the two margin rows.
 
 Unmet: CI green (orchestrator).
+
+## [fable] 2026-12-08 12:48 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #145, head f6bc93e: CHANGES REQUIRED on one SPEC clause, fixed by the orchestrator in this branch; everything else checked out.
+
+1. BLOCKING, fixed. SPEC §5.6.2 *Credit* gave the +0.33 s slowdown to `[16, 13, 8]` at 256 frames (whose own figures give +0.32 s). The largest slowdown at jitter up to 5 ms in the saved probe logs is `[19, 5, 22, 4]` at 128 frames and 5 ms, 0.20 s before and 0.524 s after. The sentence now names that pattern and gives `[16, 13, 8]` as the second margin row (0.27 s to 0.594 s).
+2. NON-BLOCKING, recorded here. The handoff's descriptions of mutations (a) and (c) are not the story's. The reviewer ran the story's own three mutations alone; each fails exactly one of the 81 `clock` tests: (a) (renewal deleted at `clock.rs:770`) fails `pause_credit_is_renewed_only_by_a_gain_re_base` at assertion 3, "the credit is renewed" (left 1, right 0); (b) fails the same test at assertion 2, "a re-base on credit keeps the point"; (c) (`CATCH_UP_PAUSE_CREDIT = 2`) fails `third_close_pause_gets_no_second_credit` at "no re-base" on the 128-frame row, and on the 480-frame row with the 128 row skipped. The mutation acceptance item holds on that record.
+3. NON-BLOCKING, fixed. The doc comment of `pause_credit_is_renewed_only_by_a_gain_re_base` now names both pinned mutations and their assertions.
+4. NON-BLOCKING, fixed. The margin-row format string had a raw line break; it is now `\n`. The printed output is unchanged.
+
+Checked and sound: R4's arm is unreachable (every `catch_up_win = None` clears `catch_up_pause_best`; it is set `Some` only alongside an open window); the R1 generator change (the test asserts the best point moved at the credit block, which is what makes (b) visible); the R3 change (on the 128-frame row the refused 50 ms pause closes the window and clears the count, so the literal 1 is asserted before the block); every pre-existing `clock` row prints unchanged (79 to 81 tests); the margin rows match the logs and are not counted; the 3c5627 edit only adds the Gate 1 `blocked_by`. Logs: the orchestrator's scratchpad `g2-2dab45`.

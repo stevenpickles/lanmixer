@@ -2447,8 +2447,10 @@ and makes the loop warble.
       gap block at jitter up to 5 ms (`[21, 7, 16, 17]` at 128 frames and
       5 ms, the same 0.634 s before `7e8817`, so over the 0.6 s of the unit
       table `mixed_bursts_leave_the_catch_up`, which holds for its 40 rows
-      only) and the largest slowdown there +0.33 s (`[16, 13, 8]` at 256
-      frames and 5 ms, 0.27 s before and 0.594 s after); above 5 ms the
+      only) and the largest slowdown there +0.33 s (`[19, 5, 22, 4]` at
+      128 frames and 5 ms, 0.20 s before and 0.524 s after; the second
+      margin row, `[16, 13, 8]` at 256 frames and 5 ms, went from 0.27 s
+      to 0.594 s); above 5 ms the
       latest 0.73 s (at 20 ms) and the largest slowdown +0.42 s (at 12 ms);
       none was faster than before `7e8817`. Both 5 ms patterns are printed
       as margin rows of that test (2dab45), not asserted; a later re-base
