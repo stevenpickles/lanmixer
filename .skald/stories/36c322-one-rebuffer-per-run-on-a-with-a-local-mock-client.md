@@ -1,12 +1,12 @@
 ---
 title: "Arrival holds with the mock client on a busy A (one underrun and re-buffer per run): find the late thread, elevate the mock capture driver if it is the one"
-status: "review"
-rank: 10
+status: "done"
+rank: 320
 tags: ["epic:m2-windows", "hw:win-a", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T21:11:00Z"
-updated_at: "2026-12-08T20:06:27Z"
+updated_at: "2026-12-08T20:15:19Z"
 ---
 ## Requirements
 
@@ -47,7 +47,7 @@ Out of scope: any change to the jitter-buffer, target or re-buffer rules; the pr
 - [x] The M2 case (a, b, c or d) recorded as a decision note with the numbers that select it; in case (b) or (d) the follow-up story's id is in the note
 - [x] Case (c) only: `mock_capture_elevate_flag_keeps_delivery` (`crates/lanmixer-audio/tests/mock.rs`): a wall-clock `MockCapture` with `elevate: true` delivers at least 20 blocks in 400 ms with the same timestamps rule as without; the default stays `false` (asserted)
 - [x] Case (c) only: the loaded arm with the change, 3 runs of 5 min: no hold in at least 2 of 3 runs, and fewer holds in total than the loaded arm without it; `underrun` and `rebuffers` reported
-- [ ] Case (c) only: SPEC §3.6 and the module docs updated; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on the PR
+- [x] Case (c) only: SPEC §3.6 and the module docs updated; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on the PR
 - [ ] Cases (a), (b), (d): no code change; the PR carries only this story's notes (and the new story, if any)
 
 ## Original report (2026-12-06)
@@ -247,3 +247,6 @@ Non-blocking findings (1, 2 and 4 are filed as a triage story):
 4. SPEC §5.1 (lines 1176-1179) and the `thread_priority.rs` module doc still list two `thread_priority` users and say a failure is logged.
 5. Tests that run the client with `capture_mode = "mock"` (skeleton, config_cli) now run the driver elevated on Windows. This is inherent to R1 and can only reduce lateness. Recorded only.
 6. The measured holds all come at load onset. That the 2026-12-06 holds had the same cause is an inference. Recorded only.
+
+## [orchestrator] 2026-12-08 20:14 UTC · decision
+CI green on Ubuntu and Windows for baaf8c8 (PR #150): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok. Item 6 does not apply (outcome c).
