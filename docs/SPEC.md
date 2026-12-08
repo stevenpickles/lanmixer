@@ -2876,8 +2876,10 @@ and makes the loop warble.
     complete (it is limited by `W_low`), and one more per 10 s while it
     lasts: about three for that case, the last a refill once the
     estimate is right (measured on the short-pause cases before story
-    `3c5627`; its gaps G1 to G3 cost the same). (3) Before the first lock the rule
-    never requests (story `d0e2a9`).
+    `3c5627`; of its gaps, G1 and G2 were measured in `clock_sim` at 1 to
+    3 re-primes per seed, none in the one failing 9100 µs seed, and G3
+    was not run in the sim). (3) Before the first lock the rule never
+    requests (story `d0e2a9`).
 
 * **Start of Streaming.** On Priming → Streaming, the render thread
   advances the read position by

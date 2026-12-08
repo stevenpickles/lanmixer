@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["2dab45", "709261", "7e8817", "dcf2fb"]
 assignee: "opus-worker"
 created_at: "2026-12-07T16:20:38Z"
-updated_at: "2026-12-08T21:11:45Z"
+updated_at: "2026-12-08T21:19:06Z"
 ---
 ## Requirements
 
@@ -211,3 +211,32 @@ Handoff (opus-worker, Opus 5.5), 2026-12-08. All runs on machine A. Base = `dev`
 **Checks** (A): `cargo fmt --all --check`, clippy `-D warnings` and `cargo doc --no-deps` with `-D warnings` are clean; `cargo test --workspace` passes (41 result lines, all ok).
 
 **Unmet:** CI is not ticked (not pushed).
+
+## [fable] 2026-12-08 21:19 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #153: APPROVE, conditional on CI. No blocking findings.
+
+**What the reviewer re-ran on A:**
+- Clock unit tables: 92 passed, log identical to the worker's. Against base, only the rows Gate 1 named changed. Margin rows are unchanged at 0.5939 and 0.6335 s.
+- `clock_sim` default set: identical to base.
+- `clock_sim` full set: identical to base apart from the two new cases. Both pass 20 of 20 with 0 rebuffers.
+- fmt, clippy and doc are clean.
+- The worker's mutations (a) to (d) are confirmed from the logs. Four of the reviewer's own mutations are killed; three survive (findings 1 to 3).
+- The residual cost table (G1 and G2 at 0.4 s: 20 of 20 seeds fail, up to 145 underruns, 1 to 3 fill-bound re-primes; G1 at 9100 µs, 2 s: 1 of 20) matches SPEC §5.6.2 and B.1.
+
+**Code (`offer_catch_up`):** RT-safe, O(1).
+- The flag lifecycle is complete on every path.
+- The pause credit is shared correctly with 2dab45's renewal and bounded by the guard.
+- `pause` cannot be true on the drop interval.
+- 709261's fill bound is unaffected.
+
+**Non-blocking findings.** Finding 4 is fixed by the orchestrator: SPEC §5.6.3 no longer says G1 to G3 "cost the same"; it gives the measured G1 and G2 cost and says G3 was not run in the sim. The rest are filed as a triage story:
+1. The drop re-base's upper bound (`clock.rs:804`, `d < 1.5·S`) is unpinned; removing it passes all 92 tests.
+2. The window-opening drop point (`clock.rs:823-825`) is unpinned.
+3. `CATCH_UP_DROP_SPACINGS` is pinned only from above: 1.1 passes all unit tests.
+5. SPEC §5.6.2 omits two things:
+   - Gate 1's seed-16 observation: 480 at 9000 µs, 30 ms after 100 and 110; `|e_f|` 0.60 ms against bound (b), back after 8.57 s, 1 underrun.
+   - The G2 9300 µs sim row.
+6. `drop_flag_is_cleared` cannot detect a missing clear in `render_gap` (an equivalent mutant). Say so in the test comment, or assert through `render_gap()`.
+7. `render_stall.rs:29` and some edited SPEC lines are overlong.
+
+The reviewer's logs are in the orchestrator's scratchpad `g2-3c5627`.
