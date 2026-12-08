@@ -1,12 +1,12 @@
 ---
 title: "Tone gap limit: a counted restart adds the priming to the server's target; name the gap's kind from the counters"
-status: "review"
-rank: 10
+status: "done"
+rank: 310
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-08T14:09:38Z"
+updated_at: "2026-12-08T14:17:23Z"
 ---
 ## Requirements
 
@@ -77,7 +77,7 @@ R7. No loaded batch is needed: the rule is derived, R4 checks it without the hos
 - [x] R4: `restart_gap_is_within_the_priming_bound` runs in the default `pipeline_sim` set and passes; its table and smallest margin are in the handoff (or a blocker note with the table and no limit change)
 - [x] R5: unit test `be2d1b_gaps_against_the_limit` with the 22 records passes
 - [x] R6: `CONTRIBUTING.md` and the doc comments state the rule and the kinds; `git diff origin/dev --stat` shows no file under `crates/*/src` and none of `docs/SPEC.md`
-- [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes (including the `pipeline-sim` job)
+- [x] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes (including the `pipeline-sim` job)
 
 ## [orchestrator] 2026-12-07 21:24 UTC · decision
 From 5286d5's Gate 2 (Fable): two shapes of over-limit gap now exist. Run 189: first sample after the gap fill_ms 22.23 against target_ms 34.42 (the stream did not prime to the raised target). 5286d5's round 3 loaded run (110 ms gap at 130 ms, much heavier load): first sample after the gap (+0.7 s) fill 42.2 ms against target 41.7 ms (it did). The priming term must cover both, and the deterministic reproduction should explain run 189's. The bracket's mapping error is about 50 to 113 ms under load and the telemetry is 1 Hz, so an exact target at the Priming exit must come from the reproduction, not from the STALLS line.
@@ -177,3 +177,6 @@ Findings:
 
 ## [fable] 2026-12-08 14:09 UTC · review
 Gate 2 round 2 (same reviewer) on 67de8b2: APPROVE. Finding 1 fixed; the docs match SPEC §5.3.4, §5.5.2, §5.5.3 and §5.12. Findings 3 and 5 fixed; 4 done; 2 filed as 95a11c. Re-run on A: fmt, clippy, doc clean, server_runtime 37/37, restart_gap with exact asserts passes. Two nits fixed by the orchestrator: the doc's "while the break is not an underrun" (a re-buffer from Concealing counts underrun then rebuffers) is reworded, and the empty Requirements heading skald new leaves is removed from 95a11c, 2117b0 and 98ae83.
+
+## [orchestrator] 2026-12-08 14:16 UTC · decision
+CI green on Ubuntu and Windows for c0f94f0 (PR #148): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok.
