@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-08T14:08:01Z"
+updated_at: "2026-12-08T14:09:38Z"
 ---
 ## Requirements
 
@@ -174,3 +174,6 @@ Findings:
    - d89766's 50 ms line is marked superseded.
    - The dcf2fb pointer was passed to dcf2fb's running Gate 1.
 5. NON-BLOCKING, fixed in 67802c7: `saturating_mul` and `saturating_add`.
+
+## [fable] 2026-12-08 14:09 UTC · review
+Gate 2 round 2 (same reviewer) on 67de8b2: APPROVE. Finding 1 fixed; the docs match SPEC §5.3.4, §5.5.2, §5.5.3 and §5.12. Findings 3 and 5 fixed; 4 done; 2 filed as 95a11c. Re-run on A: fmt, clippy, doc clean, server_runtime 37/37, restart_gap with exact asserts passes. Two nits fixed by the orchestrator: the doc's "while the break is not an underrun" (a re-buffer from Concealing counts underrun then rebuffers) is reworded, and the empty Requirements heading skald new leaves is removed from 95a11c, 2117b0 and 98ae83.

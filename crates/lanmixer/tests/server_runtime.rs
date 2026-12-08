@@ -344,8 +344,8 @@ const LEVEL_WINDOW_MS: f64 = 10.0;
 /// limit = cause + (n − 1)·50 ms + n·priming(T, U)     n ≥ 1
 /// ```
 ///
-/// `n` counts the two paths that end in a Priming to the applied target
-/// while the break is not an underrun:
+/// `n` counts the two paths that count a restart or re-buffer and end in a
+/// Priming to the applied target:
 ///
 /// * a **restart** in Streaming (`restarts`): the 50 ms inter-arrival
 ///   timer ended the timeline while audio was still buffered, so the
