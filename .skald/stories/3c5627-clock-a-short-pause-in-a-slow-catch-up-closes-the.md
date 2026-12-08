@@ -1,12 +1,12 @@
 ---
 title: "Clock: a short pause in a slow catch-up closes the post-catch-up window on a late point"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["2dab45", "709261", "7e8817", "dcf2fb"]
 assignee: "opus-worker"
 created_at: "2026-12-07T16:20:38Z"
-updated_at: "2026-12-08T20:53:48Z"
+updated_at: "2026-12-08T21:11:45Z"
 ---
 ## Requirements
 
@@ -74,18 +74,22 @@ Runs: machine A only, agent-run, no human step, no machine C; the full sim sets 
 ## Acceptance
 
 - [x] This story's Gate 1 confirms the rule or replaces it (decision note), against the code as 7e8817 left it (confirmed with precisions, 2026-12-08, bb03749)
-- [ ] Base logs taken on `dev` after dcf2fb (commit named in the handoff): `cargo test -p lanmixer-dsp --lib clock -- --nocapture --test-threads=1`, the `clock_sim` default and full (`--release -- --ignored`) sets and the seven `pipeline_sim` release-set tests
-- [ ] Before the fix (numbers in the handoff): the six short-pause rows fail as recorded (−400 to −403, −734, −746, −1058 ms)
-- [ ] After the fix: `second_pause_keeps_the_device_line` asserts and passes the six rows, the 10 ms row, the four alignment rows, the two-short-pause and mixed-pair rows and "480, 9000 us, 70 ms after 100 and 161": a point again within 0.25 s after the true end and none before it, `|Ŷ − Y|` ≤ 0.25 ms from that block to the end of the run, no loop step before the phase is set
-- [ ] The new state test passes (first drop re-base by the gain test, second on credit, third refused; flag false after a back-to-back successor and after the close), and `catch_up_drop` is covered by the cleared-state test
-- [ ] Mutations (a) to (d) each fail a named test and assertion (handoff); none passes all tests
-- [ ] Bursts of 4 callbacks at 128, 480 and 960 frames still never restart the open window (`burst_callbacks_leave_the_catch_up`, `paired_callbacks_leave_the_catch_up` unchanged)
-- [ ] Every existing clock unit test passes with no bound or expected value edited. The diff of the printed tables against the base shows only: the five `mixed_bursts_leave_the_catch_up` rows (`[8, 1, 1, 1]` at 128 frames, three rows, at most 0.12 s; `[6, 1, 1]` at 480 frames at 0 and 300 µs, at most 0.31 s), the two `second_pause_fails_only_where_the_first_is_won_back` rows (480 at 8000 and 9000 µs, now `[]`), the residual and moved rows of `second_pause_keeps_the_device_line`, and new rows and tests. Any other changed row is reported and explained before review
-- [ ] `mixed_bursts_leave_the_catch_up` passes its 0.6 s bound on all 40 rows; the margin rows print 0.5939 s and 0.6335 s (or the handoff gives the new values and the SPEC sentence is corrected)
-- [ ] `clock_sim` default and full sets and the `pipeline_sim` release set: logs identical to the base apart from the two new cases, which pass bounds (a) to (e) with `rebuffers == 0`, TH-9 and TH-11 for seeds 1 to 20. The five slow cases named by 709261's Gate 2 (2 s at 4900, 5000 and 8000 µs, the last also with one and two 70 ms pauses) have `rebuffers == 0` and the same one-block `|e_f|` peaks as the base
-- [ ] G1, G2 and G3 are printed as residual rows and stated in SPEC §5.6.2 with their numbers and their cost in underruns and fill-bound re-primes; §7 M1 item 5 (fourteen cases, 280 runs) and B.1 updated
-- [ ] `offer_catch_up` stays O(1) with no allocation, lock or blocking; `catch_up_drop` is cleared with the other catch-up state
+- [x] Base logs taken on `dev` after dcf2fb (commit named in the handoff): `cargo test -p lanmixer-dsp --lib clock -- --nocapture --test-threads=1`, the `clock_sim` default and full (`--release -- --ignored`) sets and the seven `pipeline_sim` release-set tests
+- [x] Before the fix (numbers in the handoff): the six short-pause rows fail as recorded (−400 to −403, −734, −746, −1058 ms)
+- [x] After the fix: `second_pause_keeps_the_device_line` asserts and passes the six rows, the 10 ms row, the four alignment rows, the two-short-pause and mixed-pair rows and "480, 9000 us, 70 ms after 100 and 161": a point again within 0.25 s after the true end and none before it, `|Ŷ − Y|` ≤ 0.25 ms from that block to the end of the run, no loop step before the phase is set
+- [x] The new state test passes (first drop re-base by the gain test, second on credit, third refused; flag false after a back-to-back successor and after the close), and `catch_up_drop` is covered by the cleared-state test
+- [x] Mutations (a) to (d) each fail a named test and assertion (handoff); none passes all tests
+- [x] Bursts of 4 callbacks at 128, 480 and 960 frames still never restart the open window (`burst_callbacks_leave_the_catch_up`, `paired_callbacks_leave_the_catch_up` unchanged)
+- [x] Every existing clock unit test passes with no bound or expected value edited. The diff of the printed tables against the base shows only: the five `mixed_bursts_leave_the_catch_up` rows (`[8, 1, 1, 1]` at 128 frames, three rows, at most 0.12 s; `[6, 1, 1]` at 480 frames at 0 and 300 µs, at most 0.31 s), the two `second_pause_fails_only_where_the_first_is_won_back` rows (480 at 8000 and 9000 µs, now `[]`), the residual and moved rows of `second_pause_keeps_the_device_line`, and new rows and tests. Any other changed row is reported and explained before review
+- [x] `mixed_bursts_leave_the_catch_up` passes its 0.6 s bound on all 40 rows; the margin rows print 0.5939 s and 0.6335 s (or the handoff gives the new values and the SPEC sentence is corrected)
+- [x] `clock_sim` default and full sets and the `pipeline_sim` release set: logs identical to the base apart from the two new cases, which pass bounds (a) to (e) with `rebuffers == 0`, TH-9 and TH-11 for seeds 1 to 20. The five slow cases named by 709261's Gate 2 (2 s at 4900, 5000 and 8000 µs, the last also with one and two 70 ms pauses) have `rebuffers == 0` and the same one-block `|e_f|` peaks as the base
+- [x] G1, G2 and G3 are printed as residual rows and stated in SPEC §5.6.2 with their numbers and their cost in underruns and fill-bound re-primes; §7 M1 item 5 (fourteen cases, 280 runs) and B.1 updated
+- [x] `offer_catch_up` stays O(1) with no allocation, lock or blocking; `catch_up_drop` is cleared with the other catch-up state
 - [ ] fmt, clippy `-D warnings`, `cargo doc` `-D warnings`, `cargo test --workspace` pass on A; CI green
+
+## Changelog
+
+After a render stall, a short pause while the output device catches up slowly no longer leaves the server's view of the output clock hundreds of milliseconds behind for many seconds (which caused hundreds of underruns); the clock is back on the device within about 0.1 s of the catch-up's end.
 
 ## [fable] 2026-12-07 16:21 UTC
 Filed by Gate 1 of 7e8817 (Fable). The rule in the body is a proposal derived by hand (no code was run): it has had no Gate 1 of its own. It rests on 7e8817's credit, so run this story's Gate 1 against the code as 7e8817 leaves it, and treat the "checked by hand" claims (which rows re-base in time, which existing rows have no drop point followed by a block S/2 to 1.5·S later) as to be measured first.
@@ -113,3 +117,97 @@ Decisions:
 Observation outside this story (not filed): with the rule, 480 at 9000 µs with 30 ms pauses after 100 and 110 has `Ŷ` on the line in 20 of 20 seeds, but seed 16 misses bound (b) (`|e_f|` 0.60 ms from +5 s, 8.57 s to come back, 1 underrun) after an 18 s catch-up. That is the loop's recovery after a long catch-up, not the DLL; the case is not added to CI. The orchestrator decides whether it wants a story.
 
 No question for the human.
+
+## [opus-worker] 2026-12-08 21:11 UTC · handoff
+Handoff (opus-worker, Opus 5.5), 2026-12-08. All runs on machine A. Base = `dev` after dcf2fb, 7882fe5 (Merge PR #151), in the detached worktree `scratchpad\wt\3c5627-base`. Logs are in `scratchpad\hw-3c5627\sims`: `base-*` and `final-*` for unit (debug), clock_sim default (debug and release), clock_sim full (release `--ignored`) and the seven pipeline_sim release-set tests; the script is `hw-3c5627\sims.sh`.
+
+**Code** (`crates/lanmixer-dsp/src/clock.rs`)
+- New `CATCH_UP_DROP_SPACINGS` = 1.5 (pub, provisional).
+- New field `Dll::catch_up_drop`. It is read and cleared at the start of every `offer_catch_up`. It is set only on the open-window fall-through and on the window-opening block when that block is not a pause point. It is also cleared in `Dll::new`, `rephase`, `render_gap` and at the close.
+- The drop re-base comes after draining or pause, before the close test. It needs an interval of at least `0.5·S` and below `1.5·S`, and either `gained` or credit left. With `gained` it is a gain-test re-base; otherwise it uses one credit and leaves `catch_up_pause_best` unchanged.
+- Docs: `offer_catch_up`, `CATCH_UP_PAUSE_CREDIT`, the new constant and the new field.
+- O(1): one bool, no allocation, lock or blocking.
+
+**Tests** (`clock/tests.rs`)
+- `second_pause_keeps_the_device_line` now asserts 16 more rows:
+  - the six short-pause rows and the 10 ms row;
+  - 30 ms after 101 to 104;
+  - two short pauses (480 at 9000 µs, 30 ms after 100 and 110; 128 at 1500 µs, 20 ms after 300 and 310);
+  - the mixed 30/70 pairs in both orders;
+  - "70 ms after 100 and 161".
+- Residual rows, printed:
+  - the two three-pause rows;
+  - "128, 300 us, 50 ms after 200 and 221";
+  - G3: 480 at 9000 µs, 20 ms after 100, 102 and 104;
+  - G1 and G2, through the new `judge_irregular_stall` with a 400 ms stall: G1 is 480 at 9300 and 9100 µs, 14 ms after 30; G2 is 480 at 9400 µs, 45 ms after 26, and 9300 µs after 24.
+- New `drop_re_base_shares_the_pause_credit`:
+  - Row 1, pauses after 100, 102 and 104: the first re-base is by the gain test, the second on credit, the third is refused.
+  - Row 2, pauses after 100, 114 and 128: pins the renewal; the third is a gain-test re-base because the credit re-base left the pause best point where it was. This row was needed to kill mutation (b).
+  - Bursts of 4 at 480: the flag is set only on the first callback of a burst, and its back-to-back successor clears it without restarting the window.
+  - The flag is false after the close.
+- New `drop_flag_is_cleared`: gap, rephase, reinit and device open.
+- Doc comments changed only: `mixed_bursts_leave_the_catch_up`, `MIXED_BURST_AGAIN_S` and `second_pause_fails_only_where_the_first_is_won_back`. No bound or expected value was edited.
+
+**Before the fix** (base unit log), `Ŷ − Y` at +1 s:
+- −399.9392, −401.9837, −402.9561, −734.3362, −746.4465 and −1058.0758 ms;
+- the 10 ms row passed (+0.045 s);
+- "70 ms after 100 and 161": −406.3843 ms.
+
+**After the fix**
+- All asserted rows: a point again +0.040 to +0.110 s after the true end, `|Ŷ − Y|` ≤ 0.0435 ms.
+  - The six rows: +0.040 to +0.110 s, ≤ 0.0334 ms.
+  - 101 to 104: +0.060 to +0.090 s, 0.0435 ms.
+  - "after 100 and 161": +0.070 s, 0.0132 ms.
+- Residual, `Ŷ − Y` at +1 s: G1 −186.4 and −204.2 ms; G2 −170.9 and −182.7 ms; G3 −397.4 ms.
+
+**Diff of the unit tables against the base** (`base-unit.log` vs `final-unit.log`). This is exactly the allowed list:
+- `[8, 1, 1, 1]` at 128 frames: 0.0560, 0.0560, 0.0562 → 0.1147, 0.1148, 0.1156 s.
+- `[6, 1, 1]` at 480 frames: 0.2200, 0.2200 → 0.3000, 0.3002 s.
+- `second_pause_fails_only…`: 480 at 8000 and 9000 µs, `[131]` and `[161]` → `[]`.
+- The moved and residual rows, and the two new tests.
+- Margin rows unchanged: 0.5939 and 0.6335 s. All 40 mixed rows are within 0.6 s.
+- Bursts of 4 and paired callbacks: unchanged.
+
+**Mutations** (each applied alone with `hw-3c5627\mut.py`, then reverted)
+- (a) Drop re-base always allowed: fails `drop_re_base_shares_the_pause_credit` ("third: no re-base") and `mixed_bursts_leave_the_catch_up` (five rows over 0.6 s).
+- (b) Credit re-base also sets `catch_up_pause_best`: fails `drop_re_base_shares_the_pause_credit`, renewal row (`[(true,0,true),(true,1,true),(false,1,false)]`). Before row 2 was added, (b) passed every test.
+- (c) No `0.5·S` lower bound: fails `burst_callbacks_leave_the_catch_up` ("bursts of 4, B480: the open window restarted", 6), `paired_callbacks_leave_the_catch_up` ("the open window restarted") and `drop_re_base_shares_the_pause_credit` ("and does not restart the window").
+- (d) Drop points only below `pause_len`: fails `second_pause_keeps_the_device_line` ("short 480, 9000 us, 70 ms after 100 and 161").
+
+**Sims**
+- clock_sim default (debug and release) and the pipeline_sim release set (7 tests): identical to the base.
+- clock_sim full: identical apart from the two new cases. Their margin and `|e_f|` table rows are new; one thin-margin row is new (8000/30 at 0.130 s, 48 % margin).
+- New case 480 at 8000 µs, 30 ms after 100: 20 of 20 pass. Point again 0.080 to 0.130 s; `|Ŷ−Y|` ≤ 0.0061 ms; `|e_f|` +5 s ≤ 0.110 ms; 0 underruns and 0 re-buffers. The one-block Primed peak is 69.59 ms.
+- New case render 128 at 1500 µs, 20 ms after 300: 20 of 20 pass. Point again 0.040 to 0.045 s; ≤ 0.0038 ms; ≤ 0.027 ms; at most 1 underrun (inside the catch-up); 0 re-buffers. Peak 3.86 ms.
+- Base of the same two cases (probe on the base tree): 0 of 20 pass (149 to 210 underruns; 1 seed with a re-prime) and 13 of 20 pass (failing seeds 1787 to 2315 underruns, 2 re-primes each).
+- The five slow cases of 709261 Gate 2: 0 re-buffers. Peaks unchanged: 8.23, 8.93, 68.32, 71.32 and 74.43 ms.
+
+**Residual cost in clock_sim** (probe, not committed: `base-probe.log`, `final-probe.log`, identical for G rows)
+- G1, 9300 µs, 14 ms after 30, 0.4 s stall: 0 of 20 pass, 75 to 107 underruns, 1 to 2 re-primes.
+- G1, 9100 µs, 14 ms after 100, 2 s stall: 19 of 20 pass; one seed has 214 underruns and 0 re-primes.
+- G2, 9400 µs, 45 ms after 26: 0 of 20, 78 to 139 underruns, 1 to 3 re-primes.
+- G2, 9300 µs, 45 ms after 24: 0 of 20, 79 to 145 underruns, 1 to 3 re-primes.
+- 480 at 9000 µs, 30 ms after 100 and 110: 19 of 20 pass with the rule (0 of 20 on base). The failing seed has 1 underrun, as Gate 1 recorded for its seed 16.
+
+**Burst probes** (Gate 1 generators, re-run on base and final)
+- 1369 patterns: 23 change; the latest is 0.5939 s in both; the largest slowdown is +0.20 s.
+- 1903 small-burst patterns: 482 change; the latest goes from 0.5405 to 0.56 s; the largest slowdown is +0.32 s (`[3, 4, 1]` at 960 frames); none is left without a point.
+- This is the same as Gate 1.
+
+**Docs**
+- SPEC §5.6.2:
+  - new *Drop* paragraph;
+  - *Credit* figures and margin sentence;
+  - "within the three limits";
+  - *Limit (short pause)* rewritten for G1 to G3 with numbers and cost;
+  - *Limit (third pause)* now has the `S/2` condition and the 480 rows passing;
+  - "Three stored points, a count and a flag".
+- §5.6.3 fill-bound limit sentence.
+- §7 M1 item 5: two cases, fourteen cases (280 runs).
+- B.1 Render gap row: the drop rule with `CATCH_UP_DROP_SPACINGS` = 1.5 provisional, the residual limit, and a `3c5627` results paragraph.
+- `clock_sim` module docs (`main.rs`, `render_stall.rs`).
+- Story `## Changelog`.
+
+**Checks** (A): `cargo fmt --all --check`, clippy `-D warnings` and `cargo doc --no-deps` with `-D warnings` are clean; `cargo test --workspace` passes (41 result lines, all ok).
+
+**Unmet:** CI is not ticked (not pushed).
