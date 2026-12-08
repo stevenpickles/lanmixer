@@ -226,13 +226,28 @@ pushes to `dev` and `main`:
   the lost WAV sink's stop record (as the `SHUTDOWN RECORD` line prints it)
   with its request time on the server's clock and when it was seen, the reopen
   with the service passes then and its time after the end of the stop (request
-  plus steps), the poller's worst gap between reads (how late its times can
-  be), and (session test) each telemetry sample with the slot's render state.
+  plus steps), the mean host tick while the device was away (that time over
+  the service passes; `none` without both or with no pass), the poller's
+  worst gap between reads (how late its times can be), and, in the session
+  test (story 123304): the tone sender's pauses from the request to the end
+  and the 2 ms monitor's overshoots over the same window (the monitor starts
+  just before the request), each as the count of 10 ms or more, the count of
+  20 ms or more and the worst (`worst under 10ms` when the window has no
+  listed pause), then each telemetry sample with the slot's render state and,
+  from its render part, `fill_ms`, `target_ms`, `burst_ms`, the trim
+  (`delta_ppm`), `underrun`, `rebuffers` and `restarts` (`none` where
+  absent). The session test counts a sample as produced after the reopen
+  when its `at_ns` is after the reopen watch's stamp: `monotonic_ns()` at the
+  poller's first read of the reopen, late by at most its worst gap.
   It is in the message of every limit of the two tests, and is written
   uncaptured when the time is 4/5 of its limit or more (4 s of 5 s, 2 s of 2.5
   s), with a `::warning title=reopen slow::` line under GitHub Actions, and in
   every run with `LANMIXER_TEST_SHUTDOWN_RECORDS` set, the switch that also
-  prints a `SHUTDOWN RECORD` line for every shutdown.
+  prints a `SHUTDOWN RECORD` line for every shutdown. The manual
+  `manual_device_loss_with_a_bursty_sender` (`#[ignore]`, run alone on an idle
+  host) runs the session test's sequence with three sender holds (none, 15 ms
+  every 17 ms, 40 ms every 100 ms), five times each, and prints each `REOPEN`
+  line and a `BURSTY` table.
 * `deny`: `cargo deny check` against `deny.toml` (ubuntu only). A yanked
   crate is a warning on a pull request into `dev` and on a push to `dev`
   (`yanked = "warn"` in `deny.toml`), so a crate yanked upstream does not turn

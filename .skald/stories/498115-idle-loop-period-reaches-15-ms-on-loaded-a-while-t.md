@@ -5,7 +5,7 @@ rank: 400
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-07T08:33:37Z"
-updated_at: "2026-12-08T12:29:12Z"
+updated_at: "2026-12-08T13:09:22Z"
 ---
 ## Requirements
 
@@ -45,3 +45,17 @@ All are in `device_loss_runs_service_passes_and_reopens_after_1_s` (each reopene
 Example line (run 7): `REOPEN device_loss_runs_service_passes_and_reopens_after_1_s (crates\lanmixer\tests\server_runtime.rs:1882): reopened after 1.5866228s; closed 493.4109ms; stop (driver join 554.1229ms (driver exit 516.1µs, join after exit 553.6068ms); last block start -9.4656ms, callback 49.8µs, write 54.9µs, end -9.3609ms; lock 7.3µs; flush 174.6µs; sync 12.837ms; close 201.5µs; ...) requested 10.3305ms seen 581.6795ms; ...`
 
 The logs are in the session scratchpad (`be2d1b-batch/run-N.log`) and may be cleared; the figures above are the record.
+
+## [fable] 2026-12-08 13:09 UTC
+From 123304's Gate 1 (Fable, 2026-12-08): the host loop's 10 ms tick (`HOST_TICK`, the no-device service passes) on loaded A, from be2d1b's `REOPEN` records. It is the same kind of question as this story's (the period of a normal-priority loop under 32 busy loops), on another thread.
+
+Service passes at the reopen, about 1.01 s after the end of the lost sink's stop (100 would be a 10 ms tick):
+
+| Batch, test | Median | 10th percentile | Minimum |
+|---|---|---|---|
+| 300-run batch, reopen test | 98 | 97 | 40 (run 6; every other run 97 to 100) |
+| 300-run batch, session test | 98 | 97 | 96 |
+| regression batch, reopen test | 47 | 35 | 24 |
+| regression batch, session test | 97 | 34 | 27 |
+
+`device_loss_runs_service_passes_and_reopens_after_1_s` failed its `service passes >= 30` check in regression runs 4, 50, 82 and 139 (27, 26, 28, 24 passes). The low counts start at regression run 1 and are absent from all three blocks of the first batch, block 3 included, although block 3 was as slow per run (75.8 s against 77.7 s). So the regression batch's load differed in kind, and the tick is a sensitive sign of it: counts near 32 and 64 (a tick of about 31 and 16 ms) are common there. No assert was changed. 123304 adds the mean host tick to the `REOPEN` line; a71b96 reports it per block of its batch. If this story's batch runs, record the service passes of the two device-loss tests per run as a load check.
