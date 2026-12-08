@@ -1157,7 +1157,7 @@ impl Server {
             audio = %audio_addr,
             fs_out = fs,
             net_priority = %net_priority,
-            device_watch = watch_state.label(),
+            device_watch = %watch_state.label(),
             dscp_ef = %dscp_tcp.and(dscp_udp).label(),
             "server listening"
         );
@@ -1471,9 +1471,9 @@ impl Server {
                         let (failed, gone) = away.reopened(Instant::now());
                         info!(
                             key = self.device_key,
-                            device = host.device_name().unwrap_or(""),
+                            device = %host.device_name().unwrap_or(""),
                             fs_out = fs,
-                            trigger = trigger.label(),
+                            trigger = %trigger.label(),
                             failed_attempts = failed,
                             away_ms = u64::try_from(gone.as_millis()).unwrap_or(u64::MAX),
                             "output device reopened"
