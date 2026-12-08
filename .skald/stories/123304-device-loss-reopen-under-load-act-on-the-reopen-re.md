@@ -1,11 +1,12 @@
 ---
 title: "Device-loss session test: reopen time from the poller, and a sample record that names why the slot is Concealing after the reopen"
-status: "ready"
-rank: 750
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["3148b6", "be2d1b"]
+assignee: "opus-worker"
 created_at: "2026-12-07T20:30:08Z"
-updated_at: "2026-12-08T13:09:22Z"
+updated_at: "2026-12-08T13:14:25Z"
 ---
 ## Requirements
 
