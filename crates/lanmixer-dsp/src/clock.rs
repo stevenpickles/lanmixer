@@ -754,9 +754,11 @@ impl Dll {
                     // A pause point is the reference itself: the best point
                     // is from before the pause and less late by about it.
                     self.catch_up_ref = if pause { Some(pt) } else { self.best };
-                    if on_credit {
-                        self.catch_up_credit_used += 1;
-                    } else if pause {
+                    // `catch_up_pause_best` is `Some` only while the window
+                    // is open (set with `catch_up_win`, cleared with it), so
+                    // here it is `None`, `gained` is true and `on_credit`
+                    // false: a pause is always a gain-test re-base.
+                    if pause {
                         self.catch_up_pause_best = self.best;
                         self.catch_up_credit_used = 0;
                     }
