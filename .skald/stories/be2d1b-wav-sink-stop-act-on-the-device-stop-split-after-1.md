@@ -1,12 +1,12 @@
 ---
 title: "WAV sink stop: shared loaded batch at dev until the 1 s device stop recurs, then the fix its record selects"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734", "3148b6", "5286d5"]
 assignee: "opus-worker"
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-08T06:54:01Z"
+updated_at: "2026-12-08T12:29:32Z"
 ---
 ## Requirements
 
@@ -44,12 +44,12 @@ R7. **Hand the batch to the other stories.** Keep the logs in the session scratc
 
 ## Acceptance
 
-- [ ] R1: CI searched since 27a1268; every device stop of 500 ms or more cited by run, OS and test, or "none" with the number of runs searched
-- [ ] R2: the batch ran at a `dev` head with 3148b6 and 5286d5 merged (commit named), arms alternating, summary and host side log kept; busy loops left after the stop: 0
-- [ ] R3: the stop rule that ended the batch is named, with runs done and wall time (at most 600 runs and 8 h)
-- [ ] R4: every device stop of 500 ms or more quoted verbatim with its largest part, arm and run; the selected branch named in a `--kind decision` note
-- [ ] R7: the reopen records and the tone-gap table are in the handoff
-- [ ] Branch S only: no `sync_all` in `crates/lanmixer-audio/src/mock/` (`grep`), the WAV unit tests still read the finalized sizes back from the file, SPEC §3.6 has the sentence, the 250-run regression batch has no device stop of 500 ms or more and its `flush` and `close` p99 and max are reported beside 11a734's
+- [x] R1: CI searched since 27a1268; every device stop of 500 ms or more cited by run, OS and test, or "none" with the number of runs searched
+- [x] R2: the batch ran at a `dev` head with 3148b6 and 5286d5 merged (commit named), arms alternating, summary and host side log kept; busy loops left after the stop: 0
+- [x] R3: the stop rule that ended the batch is named, with runs done and wall time (at most 600 runs and 8 h)
+- [x] R4: every device stop of 500 ms or more quoted verbatim with its largest part, arm and run; the selected branch named in a `--kind decision` note
+- [x] R7: the reopen records and the tone-gap table are in the handoff
+- [x] Branch S only: no `sync_all` in `crates/lanmixer-audio/src/mock/` (`grep`), the WAV unit tests still read the finalized sizes back from the file, SPEC §3.6 has the sentence, the 250-run regression batch has no device stop of 500 ms or more and its `flush` and `close` p99 and max are reported beside 11a734's
 - [ ] Branches F, C and W: the follow-up story or the note on 498115 exists and cites the records; no file under `crates/` changed
 - [ ] Branch N: the closing note has both distributions; no file under `crates/` changed
 - [ ] If code changed: fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
@@ -103,3 +103,124 @@ Injection link: the one batch episode is in the injection arm and on the injecte
 Loss stops (the device-loss path's stop, from the `REOPEN` lines; not a shutdown): 10 of 600 were 500 ms or more, all in `device_loss_runs_service_passes_and_reopens_after_1_s`, largest part `join after exit` in 9 and `driver exit` in 1 (run 285), with `sync` at most 39 ms: W (host scheduling of the joining thread; no failure, all reopened within the 2.5 s limit). Listed in the handoff and as a note on 498115; no change for them here.
 
 Action (R5 S): `File::sync_all` removed from `WavWriter::finalize_timed`; the `sync` step removed from `FinalizeTimes`, `StopDelays` and its `Display`, the server's shutdown record docs, the REOPEN record's stop sum, the tests that list the steps (they now also check that no `sync` step is printed) and SPEC §3.6 (with the sentence). `CONTRIBUTING.md` named no `sync` step, so it is unchanged. `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP` and `JOIN_LIMIT` unchanged; no RT-thread code changed (the finalize runs on the stopping thread).
+
+## [opus-worker] 2026-12-08 12:29 UTC · handoff
+Handoff for be2d1b. Branch taken: **S** (the WAV sink no longer calls `sync_all`), plus a W note on 498115 for the loss-stop joins. The decision note has the R1 and R4 records verbatim.
+
+**R1, CI.** I searched 45 workflow runs (89 `server_runtime` runs: 45 Ubuntu, 44 Windows), created from 27a1268's merge (2026-12-07 18:58 UTC) to 2026-12-08 05:02 UTC. They had one device stop of 500 ms or more: run 47927443080, Ubuntu, `no_state_file_without_an_explicit_state_dir`, device stop 562.4 ms with `sync` 560.7 ms (a `SHUTDOWN SLOW`; the test passed). Also cited from 359f19: Windows run 47924069755 attempt 1 had a 460 ms WAV block write.
+
+**R2/R3, the batch.** It ran on A at 8cfc540 / 2781318 (dev a220101 merged, plus story-only commits), debug, `--locked`, 32 busy loops, with odd runs taking every test and even runs `--skip an_injected`. Blocks:
+* block 1: CPU before 5 %, 82.5 min;
+* block 2: CPU before 25 % (the threshold), 68.3 min;
+* (session interrupt; the coordinator found nothing left running);
+* block 3: CPU before 14 %, 130.1 min.
+
+The batch ended on the first stop rule: 300 runs done and one episode recorded. Batch wall time was 4 h 41 min, not counting the interrupt. Busy loops left after each block: 0. The host logs are typeperf at 1 s (disk write latency, queue, MsMpEng, total CPU) and a read-only process sampler. Volume C: is NVMe (Samsung 990 EVO Plus) and Defender real-time protection is on. Nothing on the machine was changed.
+
+Block 3 and the regression batch ran heavier than blocks 1 and 2: the mean run took 75.8 s and 77.7 s, against 48.2 s and 39.8 s. The sampler saw no outside process using notable CPU, but it skipped processes named bash, cargo, rustc and the test binary, so another build or loop of those names cannot be ruled out. The CPU check before each block was 7 to 14 %.
+
+**R4, episodes** (device stops of 500 ms or more):
+* Run 147 (injection arm, test `an_injected_render_stall_overruns_the_ring_and_is_a_miss`, which failed the shutdown bound at 2.144 s): device stop 1908.4 ms, `sync` 1891.8 ms. The record is quoted in the decision note.
+  * The other 20 stops in that run were all 30.2 ms or less.
+  * Disk counters in that run's window stayed low: write latency at most 2.9 ms, queue 0.
+* CI run 47927443080 (Ubuntu), described under R1: largest part `sync`.
+* Loss stops (device-loss path; the test passed): 10 of 600 were 500 ms or more, all in `device_loss_runs_service_passes_and_reopens_after_1_s`. The largest part was `join after exit` in 9 and `driver exit` in 1. This is branch W; the records are in a note on 498115.
+
+The injection link has 1 episode in the batch, fewer than 3, so there is no question note.
+
+300-run distribution (5989 shutdown stops, ms, given as median / p99 / max):
+
+| Step | Median | p99 | Max |
+|---|---|---|---|
+| device stop | 10.81 | 83.84 | 1908.39 |
+| driver exit | 1.95 | 27.04 | 66.04 |
+| join after exit | 0.09 | 36.47 | 77.60 |
+| lock | 0.01 | 0.01 | 0.11 |
+| flush | 0.14 | 1.43 | 75.23 |
+| sync | 2.60 | 54.35 | 1891.80 |
+| close | 0.21 | 0.54 | 13.46 |
+
+**R5 S, the change** (commit 5d709d7):
+* Removed `File::sync_all` from `WavWriter::finalize_timed`.
+* Removed the `sync` field from `FinalizeTimes` and `StopDelays` and from its `Display`.
+* Updated the docs in `mock.rs`, `mock/engine.rs`, `mock/wav.rs` and the server `runtime.rs` module docs.
+* Removed `sync` from the REOPEN record's stop sum (`tests/common/mod.rs`) and from the step sums in `tests/mock.rs` and `tests/server_runtime.rs`.
+* The tests that list the steps (`a_clean_shutdown_has_a_phase_record` and the runtime unit test) now also check that no sync step prints. `reopen_line_names_the_test_and_the_steps` now expects 1.045 s.
+* SPEC §3.6 has the sentence.
+* `CONTRIBUTING.md` named no sync step, so it is unchanged.
+
+The WAV unit test `finalize_timed` still reads the finalized sizes back from the file. A grep finds no `sync_all` under `crates/lanmixer-audio/src/mock/`. `SHUTDOWN_BOUND`, `SHUTDOWN_ALLOWANCE_CAP` and `JOIN_LIMIT` are unchanged, and no RT-thread code changed.
+
+Checks on A:
+* fmt;
+* clippy `-D warnings`;
+* doc `-D warnings`;
+* `cargo test --workspace --locked`: 870 passed, 0 failed, 34 ignored.
+
+CI has not run because nothing was pushed.
+
+**Regression batch after S** (250 loaded runs at 5d709d7, every test on, CPU before 7 to 9 %): no device stop of 500 ms or more and no `sync` step. Two hundred fifty runs cannot show that the rate fell, since about 41 % of such batches have no event even without a fix. The evidence is that the step no longer exists; this batch only checks where the time went.
+
+| Step (ms) | Regression median | Regression p99 | Regression max | 11a734 p99 | 11a734 max | be2d1b batch p99 | be2d1b batch max |
+|---|---|---|---|---|---|---|---|
+| device stop (5220 stops) | 14.15 | 68.89 | 180.99 | | | | |
+| flush | 0.14 | 4.90 | 180.26 | 1.45 | 309.25 | 1.43 | 75.23 |
+| close | 0.21 | 7.43 | 37.57 | 0.31 | 4.05 | 0.54 | 13.46 |
+| join after exit | 3.11 | 59.35 | 141.76 | | | | |
+
+`close` p99 rose from about 0.3 to 0.5 ms to 7.4 ms, and its max from 13.5 to 37.6 ms. Some of the time that `sync` took may now show up in `close` (Windows writes the cached pages at close), or it may be the heavier load. Either way it is far below the removed `sync` tail (p99 54 ms, max 1.9 s). The loss stops show no sync, with `join after exit` up to 586 ms as before (18 of 500 were 500 ms or more, all `device_loss_runs_service_passes_and_reopens_after_1_s`, all with `join` as the largest part).
+
+**R7 for 123304 (3148b6's follow-up).**
+
+300-run batch:
+* `record lacks` failures: 0.
+* Limit failures: run 70 (skip arm), `a_session_survives_device_loss_and_reopen` was not Streaming again after 5.0095 s. Its line: `closed 9.0389ms; stop (driver join 12.3131ms (driver exit 12.2317ms, join after exit 81.4µs); ... sync 4.8045ms; close 207.9µs; ...) requested 6.6986ms seen 36.6339ms; reopened 1.0325439s, service passes 98 (after the stop 1.0083953s); poller worst gap 36.1801ms; samples 1.0062694s Priming, 2.0040514s Concealing, 3.0058331s Concealing, 4.0346941s Concealing`. The device reopened at 1.03 s, but the session stayed in Concealing until the 5 s limit.
+* No other REOPEN line printed near its limit.
+* `device_loss_runs_service_passes_and_reopens_after_1_s`: n 300, median 1191 ms, p99 1707 ms, max 1813 ms (limit 2.5 s).
+* `a_session_survives...`: median 3001 ms, p99 3026 ms, max 5010 ms (limit 5 s).
+
+Regression batch (heavier load):
+* `record lacks` failures: 0.
+* `a_session_survives...` was not Streaming again after 5 s in runs 90, 107, 153 and 173. In each, the reopen came at about 1 s and the stop was under 62 ms.
+* Near the limit but passed: runs 36 (4.998 s), 98, 109 and 144 (4.0 s).
+* `device_loss_runs_service_passes_and_reopens_after_1_s` failed `service passes >= 30` in runs 4, 50, 82 and 139, with 27, 26, 28 and 24 passes.
+
+**R7 for 7fd335 (5286d5's follow-up)**, tone test `STALLS tone` lines, 300 per batch. Each figure is median / p99 / max, in ms; for the gap, the max is a single run.
+
+| Figure | 300-run batch | Regression batch |
+|---|---|---|
+| longest gap | 10 / 110 / 1650 | 20 / 170 / 230 |
+| limit | 80 / 103.0 / 142.5 | 80 / 108.7 / 120.5 |
+| target max | 55.5 / 73.4 / 73.7 | 60.0 / 73.7 / 73.7 |
+| burst | 31.8 / 49.7 / 49.9 | 36.5 / 50.0 / 50.0 |
+| monitor worst overshoot | 30.1 / 72.3 / 112.5 | 35.6 / 78.7 / 90.5 |
+| sender worst pause | 29.7 / 69.7 / 73.0 | 34.5 / 71.7 / 75.0 |
+
+Every batch run with a longest gap over 60 ms:
+* run 29 (all): gap 110 ms at 5180 ms, limit 80.0, target 22.0..66.4, burst 42.7, monitor worst 26.9, sender worst 40.6, WAV worst write 15.3 ms; tone FAILED
+* run 129 (all): gap 110 ms at 1220 ms, limit 83.1, target 22.5..63.9, burst 40.1, monitor 23.0, sender 53.1, write 16.1 ms; FAILED
+* run 142 (skip): gap 70 ms at 2170 ms, limit 88.9, target 22.2..73.1, burst 49.3, monitor 40.8, sender 58.9, write 15.8 ms; passed
+* run 207 (all): gap 1650 ms at 47260 ms, limit 80.0, target 22.0..58.9, burst 35.2, monitor 33.4, sender 33.1, **WAV worst write 2423.1 ms** (a host file write of 2.4 s in the tone test's own sink, no injection there); FAILED
+* run 213 (all): gap 90 ms at 20 ms, limit 80.0, target 22.0..59.7, burst 36.0, monitor 31.5, sender 33.9, write 31.5 ms; FAILED
+* run 220 (skip): gap 90 ms at 10 ms, limit 80.8, target 22.5..69.6, burst 45.9, monitor 50.8, sender 49.5, write 44.2 ms; FAILED
+* run 241 (all): gap 130 ms at 29510 ms, limit 99.7, target 55.9..71.7, burst 48.0, monitor 61.3, sender 69.7, write 31.2 ms; FAILED
+* run 261 (all): gap 120 ms at 220 ms, limit 80.0, target 56.5..61.6, burst 37.9, monitor 35.7, sender 35.8, write 31.7 ms; FAILED
+* run 266 (skip): gap 90 ms at 32210 ms, limit 93.3, target 22.0..67.3, burst 43.5, monitor 63.1, sender 63.3, write 69.5 ms; passed
+* run 271 (all): gap 100 ms at 2900 ms, limit 84.5, target 53.9..71.1, burst 47.4, monitor 33.5, sender 54.5, write 29.9 ms; FAILED
+* run 273 (all): gap 90 ms at 1130 ms, limit 103.0, target 22.5..73.4, burst 49.7, monitor 31.3, sender 73.0, write 43.6 ms; passed
+* run 280 (skip): gap 80 ms at 11090 ms, limit 102.8, target 22.0..73.6, burst 49.9, monitor 36.8, sender 72.8, write 31.0 ms; passed
+
+Regression runs with a gap over 60 ms: 9, 20, 25, 26, 39, 59, 66, 121, 123, 129, 141, 155, 184, 192, 202, 215, 230, 233, 247. The largest was 230 ms in run 9. They are in `be2d1b-reg/analysis.txt`.
+
+**Other failures in the 300-run batch, not fixed here** (run and arm):
+* `raw_socket_session_writes_the_tone_to_the_wav`: 29a, 129a, 184s (the gate was not steady after 90 s, with no host stall), 207a, 213a, 220s, 241a, 261a, 271a.
+* `burst_memory_seeds_the_next_session_with_the_same_name`: 7a, 221a, 225a, 263a, 271a. Message: "other names were seeded".
+* `burst_memory_survives_a_server_restart`: 225a, 255a.
+* `idle_network_loop_period_is_bounded`: 7a, 220s, 228s, 231a, 241a. The idle period was 20.1 to 25.2 ms against a limit of 20 ms; see 498115.
+* `an_injected_render_stall_inside_the_ring_does_not_overrun`: 51a, 233a, 287a, 289a. The gap check failed, 90 to 340 ms.
+* `an_injected_render_stall_overruns_the_ring_and_is_a_miss`: 147a (the episode).
+* `net_thread_priority_is_reported`: 300s. The shutdown took 1.0009 s (control join 495 ms, network stop 260 ms, device stop 44.6 ms).
+
+The regression batch had 63 failures under its heavier load, in the same tests plus `device_loss_runs_service_passes_and_reopens_after_1_s` (4) and `oversized_datagrams_do_not_throttle_the_loop` (1, a 1.052 s shutdown); they are listed in `be2d1b-reg/analysis.txt`.
+
+**Unmet:** acceptance 9's CI item (both OSes green) waits for a push. Item 7 (branches F, C, W) is not ticked: the W note on 498115 exists, but this story also took branch S, so files under `crates/` changed. Item 8 (branch N) does not apply. The logs are in the session scratchpad (`be2d1b-batch/`, `be2d1b-reg/`, `be2d1b-ci/`) and may be cleared.

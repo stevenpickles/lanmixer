@@ -5,7 +5,7 @@ rank: 400
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-07T08:33:37Z"
-updated_at: "2026-12-07T08:33:37Z"
+updated_at: "2026-12-08T12:29:12Z"
 ---
 ## Requirements
 
@@ -26,3 +26,22 @@ Shares the wake counter with 495628's phase record ("wakes sent during the netwo
 - [ ] Loaded A batch (at least 100 filtered runs, exclusive slot) tabulated; the note states which of the two readings holds
 - [ ] Decision note on the next step (or a question note for the human if it reverses D6)
 - [ ] fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace` pass; CI green
+
+## [opus-worker] 2026-12-08 12:29 UTC
+From be2d1b's loaded batch (300 whole-`server_runtime` runs on A under 32 busy loops, debug, dev a220101; R5 branch W): records of the WAV device stop on the device-loss path where the driver thread had ended but the join returned hundreds of ms later. Host scheduling of a normal-priority thread, like this story's wake-thread question; no change made in be2d1b.
+
+All are in `device_loss_runs_service_passes_and_reopens_after_1_s` (each reopened within its 2.5 s limit; none failed). Of its 300 loss stops, `join after exit` was under 50 ms in 50, 50 to 100 ms in 15, 100 to 400 ms in 223 and 400 ms or more in 12; in `a_session_survives_device_loss_and_reopen` it was under 100 ms in all 300 (294 under 50 ms). So the long joins belong to that one test's path, not to the sink. The 10 loss stops of 500 ms or more (`driver join`, `driver exit`, `join after exit`, `sync`):
+* run 7: 554.1, 0.5, 553.6, 12.8 ms
+* run 204: 516.5, 25.1, 491.3, 8.4 ms
+* run 206: 739.5, 105.0, 634.6, 5.6 ms (last block write 123.6 ms, ending +105.0 ms)
+* run 209: 499.6, 4.3, 495.3, 5.8 ms
+* run 219: 497.2, 109.9, 387.4, 5.6 ms
+* run 223: 647.3, 244.1, 403.2, 39.0 ms
+* run 273: 504.6, 1.6, 503.0, 17.1 ms
+* run 282: 484.3, 20.7, 463.5, 21.7 ms
+* run 285: 721.6, 389.8, 331.9, 10.6 ms (largest part: driver exit)
+* run 300: 733.4, 233.3, 500.1, 27.2 ms
+
+Example line (run 7): `REOPEN device_loss_runs_service_passes_and_reopens_after_1_s (crates\lanmixer\tests\server_runtime.rs:1882): reopened after 1.5866228s; closed 493.4109ms; stop (driver join 554.1229ms (driver exit 516.1µs, join after exit 553.6068ms); last block start -9.4656ms, callback 49.8µs, write 54.9µs, end -9.3609ms; lock 7.3µs; flush 174.6µs; sync 12.837ms; close 201.5µs; ...) requested 10.3305ms seen 581.6795ms; ...`
+
+The logs are in the session scratchpad (`be2d1b-batch/run-N.log`) and may be cleared; the figures above are the record.
