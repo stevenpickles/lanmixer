@@ -241,8 +241,9 @@ pub(crate) fn classify_render_format(raw: &RawFormat) -> Result<StreamFormat, Fo
     })
 }
 
-/// The `output_device` value that selects the default endpoint.
-pub(crate) const DEFAULT_DEVICE: &str = "default";
+/// The `output_device` (and `capture_device`) value that selects the
+/// default endpoint.
+pub const DEFAULT_DEVICE: &str = "default";
 
 /// Why [`match_endpoint`] (or the default-endpoint lookup) found no
 /// unique endpoint. The text lists the active endpoints.

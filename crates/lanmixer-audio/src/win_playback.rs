@@ -55,9 +55,11 @@
 //! Any failed call in the loop (for example `AUDCLNT_E_DEVICE_INVALIDATED`
 //! on unplug) ends the loop and sets the fault flag, which
 //! [`AudioPlayback::is_faulted`] reads. The owner then calls `stop`, which
-//! returns the error, and reopens (every 1 s, without blocking; see the
-//! server runtime). Reopening on device notifications and following the
-//! default endpoint (`IMMNotificationClient`) is story e89c32.
+//! returns the error, and reopens (every 1 s, or at once on a device
+//! notification, without blocking; see the server runtime). The
+//! notifications come from [`DeviceWatch`](crate::device_watch::DeviceWatch),
+//! which the server also uses to follow the default endpoint; this stream
+//! itself never watches the endpoints.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
