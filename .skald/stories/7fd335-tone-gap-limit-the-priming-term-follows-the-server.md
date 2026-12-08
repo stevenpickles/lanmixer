@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-08T13:14:49Z"
+updated_at: "2026-12-08T13:28:16Z"
 ---
 ## Requirements
 
@@ -71,12 +71,12 @@ R7. No loaded batch is needed: the rule is derived, R4 checks it without the hos
 
 ## Acceptance
 
-- [ ] R1: `tone_gap_limit_needs_a_stall` extended: no stall, `n = 0` gives 80 ms; e00bda's figures (214 ms, 930 ms, `n = 0`) give 960 ms; `n = 1`, target 22 ms, burst 3 ms, no stall gives 115 ms; run 241's figures (cause 69.7 ms, `n = 1`, target 71.7, burst 48.0) give 229.4 ms, so its 130 ms gap passes and a 250 ms gap fails; `n = 2` adds 50 ms and one more priming; no after-sample gives `n = 0`
-- [ ] R2: in the same test, `n = 0` with target 73 ms and burst 50 ms is still `cause + 30 ms`, and overshoots or pauses of 49 ms leave the cause at 50 ms; `STALL`, `SENDER_STALL`, `DRIVER_STALL`, `BREAKING_STALL` and the gap count assert are unchanged in the diff
-- [ ] R3: unit test `gap_kind_follows_the_counters` (restart with its `n`, chain, single, uncounted, unknown); `stalls_line_carries_the_tone_counts` checks the kind, `n`, `T`, `U`, `delta_ppm` and `setpoint_ms` in the line verbatim
-- [ ] R4: `restart_gap_is_within_the_priming_bound` runs in the default `pipeline_sim` set and passes; its table and smallest margin are in the handoff (or a blocker note with the table and no limit change)
-- [ ] R5: unit test `be2d1b_gaps_against_the_limit` with the 22 records passes
-- [ ] R6: `CONTRIBUTING.md` and the doc comments state the rule and the kinds; `git diff origin/dev --stat` shows no file under `crates/*/src` and none of `docs/SPEC.md`
+- [x] R1: `tone_gap_limit_needs_a_stall` extended: no stall, `n = 0` gives 80 ms; e00bda's figures (214 ms, 930 ms, `n = 0`) give 960 ms; `n = 1`, target 22 ms, burst 3 ms, no stall gives 115 ms; run 241's figures (cause 69.7 ms, `n = 1`, target 71.7, burst 48.0) give 229.4 ms, so its 130 ms gap passes and a 250 ms gap fails; `n = 2` adds 50 ms and one more priming; no after-sample gives `n = 0`
+- [x] R2: in the same test, `n = 0` with target 73 ms and burst 50 ms is still `cause + 30 ms`, and overshoots or pauses of 49 ms leave the cause at 50 ms; `STALL`, `SENDER_STALL`, `DRIVER_STALL`, `BREAKING_STALL` and the gap count assert are unchanged in the diff
+- [x] R3: unit test `gap_kind_follows_the_counters` (restart with its `n`, chain, single, uncounted, unknown); `stalls_line_carries_the_tone_counts` checks the kind, `n`, `T`, `U`, `delta_ppm` and `setpoint_ms` in the line verbatim
+- [x] R4: `restart_gap_is_within_the_priming_bound` runs in the default `pipeline_sim` set and passes; its table and smallest margin are in the handoff (or a blocker note with the table and no limit change)
+- [x] R5: unit test `be2d1b_gaps_against_the_limit` with the 22 records passes
+- [x] R6: `CONTRIBUTING.md` and the doc comments state the rule and the kinds; `git diff origin/dev --stat` shows no file under `crates/*/src` and none of `docs/SPEC.md`
 - [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes (including the `pipeline-sim` job)
 
 ## [orchestrator] 2026-12-07 21:24 UTC · decision
@@ -98,3 +98,29 @@ Gate 1 (Fable, 2026-12-08): APPROVE as rescoped. The formula is fixed in R1; the
 8. **No loaded batch** for this story, so it does not need A's exclusive slot (`lane:a-load` removed). The bound is checked without the host in `pipeline_sim` (R4) and against the 22 records as test vectors (R5). a71b96's batch, if it runs after this merges, prints the kinds for free.
 9. **Load caveat.** Blocks 1 and 2 (runs 1 to 200) are the specified load; every restart-kind and start-kind record is from block 3 or the regression batch. That does not weaken the formula (it is not fitted), but the rates of those kinds under the specified load are 0 in 200.
 10. `sync_all` (removed by be2d1b) plays no part here: no tone gap in either batch came from a sync; run 207's stall was a block write.
+
+## [opus-worker] 2026-12-08 13:28 UTC · decision
+R4 finding (opus-worker): `restarts` counts only a same-generation `Reset` that takes effect in Streaming (SPEC §5.5.3, `plc.rs` `restarted`). The Stalled path that R1 describes (debt past 50 ms, Stalled, restart request, Priming to the target) counts one `underrun` and no restart and no re-buffer, so the gap kind is `single`, not `restart`. In the bracket's terms that path has `n = 0`.
+
+`restart_gap_is_within_the_priming_bound` (pipeline_sim, 48 kHz +100 ppm, 480/480, seed 1, 997 Hz, holds released as one burst), debug run:
+
+| case | holds ms | fill before | +u | +restarts | +rebuffers | n | T | U | silence | cause | bound | margin |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| (i) one hold > fill + 50 ms | 100 | 26.5 | 1 | 0 | 0 | 0 | 26.5 | 11.0 | 90 | 100 | 130.0 | 40.0 |
+| (ii) two holds < fill + 50 ms | 45, 45 | 26.5 | 1 | 0 | 1 | 1 | 68.7 | 45.0 | 50 | 50 | 203.7 | 153.7 |
+| (iii) (i) after a raise (48 ms hold at 20 s) | 150 | 71.7 | 1 | 0 | 0 | 0 | 71.7 | 48.0 | 100 | 150 | 180.0 | 80.0 |
+| (iv) one 58 ms hold after a raise | 58 | 71.7 | 0 | 1 | 0 | 1 | 71.7 | 48.0 | 10 | 58 | 217.7 | 207.7 |
+| (v) two 58 ms holds, 0.3 s apart, after a raise | 58, 58 | 71.7 | 0 | 2 | 0 | 2 | 71.7 | 48.0 | 10 | 58 | 427.5 | 417.5 |
+
+Every case is within its bound. The smallest margin is 40.0 ms, in (i), at `n = 0`. Among the cases with `n ≥ 1` the smallest margin is (ii)'s 153.7 ms.
+
+How the shapes were adapted:
+* (i) and (iii), a hold longer than the fill plus 50 ms, do not count a restart. They are kept and judged at their own `n = 0`: the cause is the hold, which covers the silence.
+* (ii) counts its break as a re-buffer, not a restart.
+* Two cases were added for the restart in Streaming: a hold of 50 ms or more but shorter than a raised fill ((iv) and (v)).
+* A 52 ms hold ended no timeline. The ingest checks the 50 ms timer on its 5 ms poll, so the holds are 58 ms.
+* The test asserts, per case, `n` and `restarts` at least as shown.
+
+In (iv) and (v) the restart in Streaming is one 10 ms quiet window, because the held backlog arrives at once and refills to `T` immediately. The `T` and `U` terms are a worst case that this harness does not reach.
+
+The same point applies to d89766: a single counted underrun can include a full stall and a Priming, so "one underrun is at most 50 ms of debt" does not hold.

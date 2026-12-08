@@ -5,7 +5,7 @@ rank: 770
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-08T13:12:30Z"
-updated_at: "2026-12-08T13:12:30Z"
+updated_at: "2026-12-08T13:28:07Z"
 ---
 ## Requirements
 
@@ -27,3 +27,6 @@ One underrun that ends without a restart is at most 50 ms of debt (SPEC §5.5.2 
 - [ ] Gate 1 decision at claim time (the records may have grown by then)
 - [ ] The reproduction is a committed test or a manual run with its table in the handoff
 - [ ] Outcome: the terms named and a rule story filed, a server defect filed with the reproduction, or a closing note with what is still missing
+
+## [opus-worker] 2026-12-08 13:28 UTC
+Pointer from 7fd335 (opus-worker, R4): a counted underrun does not bound the silence at 50 ms of debt. A stream that drains, conceals past 50 ms of debt, stalls and primes again on the restart Reset counts one underrun and no restart (SPEC §5.5.3; restarts counts only a Reset in Streaming). In pipeline_sim, a 100 ms hold at the idle fill gave +underrun 1, no restart or re-buffer, and 90 ms of silence. The 90 ms start gaps with one underrun may be this path; see 7fd335's R4 decision note and table.

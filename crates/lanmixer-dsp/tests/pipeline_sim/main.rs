@@ -340,9 +340,15 @@ fn restart_gap_is_within_the_priming_bound() {
             m.silence_ms,
             m.bound_ms
         );
-        if c.restart {
-            assert!(m.n >= 1, "{}: no restart or re-buffer{out}", m.name);
-        }
+        let restarts = m.after.restarts - m.before.restarts;
+        assert!(
+            m.n >= c.min_n && restarts >= c.min_restarts,
+            "{}: n {}, restarts {restarts}, expected at least {} and {}{out}",
+            m.name,
+            m.n,
+            c.min_n,
+            c.min_restarts
+        );
     }
 }
 
