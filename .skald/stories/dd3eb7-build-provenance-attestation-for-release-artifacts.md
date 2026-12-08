@@ -1,12 +1,12 @@
 ---
 title: "Build-provenance attestation for release artifacts"
-status: "review"
-rank: 10
+status: "done"
+rank: 280
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-08T04:34:26Z"
+updated_at: "2026-12-08T04:46:12Z"
 ---
 ## Requirements
 
@@ -35,12 +35,12 @@ Out of scope: code-signing the exe, an SBOM, uploading the attestation bundle as
 
 - [x] `release.yml`: job `attest` as specified; `id-token: write` and `attestations: write` appear in that job only (`grep -n "id-token\|attestations" .github/workflows/release.yml`); the action is pinned by a 40-character SHA with a version comment that matches the tag
 - [x] `release` needs `attest` and runs only if it succeeded or was skipped; the v0.1.* path (no build, no attest) is unchanged by reading
-- [ ] Dry run on the pushed branch (after Q1 is answered yes): `plan`, `ci`, `notices`, `build` and `attest` succeed and `release` is skipped; the `attest` log shows the attestation URL and both in-workflow `gh attestation verify` calls passing. Run URL in a note
-- [ ] From machine A, on that run's `dist` artifact (`gh run download <run-id> -n dist -D <dir>`), commands and exit codes in a note: `gh attestation verify <zip> --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml` exits 0, the same for `SHA256SUMS` exits 0, with `--source-ref refs/tags/v0.2.1` added it exits non-zero (a dry-run build does not pass as the release), and a copy of the zip with one byte appended exits non-zero
-- [ ] If Q1 is answered no: `attest` runs on tag pushes only, the dry run shows it skipped and `release` skipped, and the note says the first proof is the v0.2.1 release run (the in-workflow verify step stops the release before the draft is created if it fails)
+- [x] N/A (Q1 answered no, see the 2026-12-08 decision note): Dry run on the pushed branch (after Q1 is answered yes): `plan`, `ci`, `notices`, `build` and `attest` succeed and `release` is skipped; the `attest` log shows the attestation URL and both in-workflow `gh attestation verify` calls passing. Run URL in a note
+- [x] N/A (Q1 answered no, see the 2026-12-08 decision note): From machine A, on that run's `dist` artifact (`gh run download <run-id> -n dist -D <dir>`), commands and exit codes in a note: `gh attestation verify <zip> --repo stevenpickles/lanmixer --signer-workflow stevenpickles/lanmixer/.github/workflows/release.yml` exits 0, the same for `SHA256SUMS` exits 0, with `--source-ref refs/tags/v0.2.1` added it exits non-zero (a dry-run build does not pass as the release), and a copy of the zip with one byte appended exits non-zero
+- [x] If Q1 is answered no: `attest` runs on tag pushes only, the dry run shows it skipped and `release` skipped, and the note says the first proof is the v0.2.1 release run (the in-workflow verify step stops the release before the draft is created if it fails)
 - [x] `CONTRIBUTING.md` and `README.md` updated as specified; no text says a v0.2.0 download has an attestation; "Nothing is signed" is gone
 - [x] `## Changelog` section present in the story
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass (no Rust change expected); PR CI green
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass (no Rust change expected); PR CI green
 
 ## Changelog
 
@@ -90,3 +90,9 @@ Gate 2 (Fable, fresh reviewer), PR #126 head 801cbe0: APPROVE, conditional on th
 
 ## [orchestrator] 2026-12-08 04:34 UTC · decision
 Human answer to Q1 (2026-12-07): No. Release dry runs must not create public attestations; attest on push only. Done: job `attest` now has `if: needs.plan.outputs.build == 'true' && github.event_name == 'push'`; the release.yml header and CONTRIBUTING (dry-run list, the re-run bullet) say a dry run skips `attest` and creates no attestation, and that the first proof of `attest` is the v0.2.1 release run (its in-workflow verify step stops the release before the draft is created if it fails). Acceptance items 3 and 4 (the attested dry run and the from-A verify) no longer apply; item 5 applies.
+
+## [orchestrator] 2026-12-08 04:44 UTC · review
+Dry run after the Q1 change (head d0910c1): https://github.com/stevenpickles/lanmixer/actions/runs/47987608667 — conclusion success; plan, notices, every ci job and build (x86_64-pc-windows-msvc) succeeded; `attest` skipped and `release` skipped, as acceptance item 5 requires. No attestation was created. The first proof of `attest` is the v0.2.1 release run (its in-workflow verify step stops the release before the draft is created if it fails). Items 3 and 4 are marked N/A. Gate 2's approval was conditional on this dry run; the change since that review is the one-clause `if` and its docs.
+
+## [orchestrator] 2026-12-08 04:44 UTC · review
+PR CI at d0910c1 (run 47987615081): green on all checks; the ci jobs run fmt, clippy -D warnings and the workspace tests on Ubuntu and Windows (no Rust change in this branch).
