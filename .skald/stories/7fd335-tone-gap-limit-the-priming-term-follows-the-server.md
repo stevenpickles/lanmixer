@@ -1,12 +1,12 @@
 ---
 title: "Tone gap limit: a counted restart adds the priming to the server's target; name the gap's kind from the counters"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: ["5286d5", "be2d1b"]
 assignee: "opus-worker"
 created_at: "2026-12-07T20:30:10Z"
-updated_at: "2026-12-08T13:28:16Z"
+updated_at: "2026-12-08T13:57:46Z"
 ---
 ## Requirements
 
@@ -124,3 +124,29 @@ How the shapes were adapted:
 In (iv) and (v) the restart in Streaming is one 10 ms quiet window, because the held backlog arrives at once and refills to `T` immediately. The `T` and `U` terms are a worst case that this harness does not reach.
 
 The same point applies to d89766: a single counted underrun can include a full stall and a Priming, so "one underrun is at most 50 ms of debt" does not hold.
+
+## [opus-worker] 2026-12-08 13:57 UTC · handoff
+Handoff (opus-worker).
+
+Files changed:
+* `crates/lanmixer/tests/server_runtime.rs`: `tone_gap_limit(monitor, sender, &GapPath)` uses R1's formula with P = W = 10 ms (cause + 30 ms when n = 0), and its doc comment states the rule, the three kinds, dcf2fb and the 1 Hz limit. The tone test computes the limit from the bracket's path. Tests: `tone_gap_limit_needs_a_stall` (extended), `gap_kind_follows_the_counters` (new), `be2d1b_gaps_against_the_limit` (new, holds the 22 records), `stalls_line_carries_the_tone_counts` (extended).
+* `crates/lanmixer/tests/common/mod.rs`: `GapKind`, `GapPath` and `gap_path`. The `STALLS` text gains the kind, n, T and U, and each bracketing sample gains `delta_ppm` and `setpoint_ms`.
+* `crates/lanmixer-dsp/tests/pipeline_sim/restart_gap.rs` (new), `main.rs` (`restart_gap_is_within_the_priming_bound` in the default set) and `harness.rs` (per-block slot telemetry for recorded runs).
+* `CONTRIBUTING.md`: the `STALLS` paragraph.
+* No file under `crates/*/src` and no `docs/SPEC.md` change.
+
+Results:
+* R5: all 22 records give the kind and the new limit the table shows (within 0.06 ms). Eight of the nine restarts are within the new limit; the smallest margin is reg 230 (170 ms against 245.2 ms, 75.2 ms to spare). Batch 207 is over its limit (1650 ms against 184.1 ms). The 10 chains and 3 singles keep their old limits and stay over them.
+* R4: the table is in the decision note of this session. Every case is within its bound. The smallest margin is 40.0 ms, in case (i) with n = 0; among the cases with n of 1 or more it is 153.7 ms, in case (ii).
+  * The R4 shapes were adapted: a hold longer than the fill plus 50 ms takes the Stalled path, which counts an underrun and no restart.
+  * Two cases with 58 ms holds after a raise exercise the restart in Streaming. A 52 ms hold ended no timeline, because the 50 ms timer is checked on the 5 ms poll.
+
+Gates on A, at commit 9b2e87a plus this story-file commit:
+* `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+* The default `pipeline_sim` set: 9 passed and 9 ignored (70 s), including `restart_gap_is_within_the_priming_bound`.
+* `cargo test --workspace --locked`: 873 passed, 0 failed and 34 ignored.
+* `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS="-D warnings"`: clean.
+
+Not done:
+* Acceptance 7 has its local part met; the CI part (both OSes and the `pipeline-sim` job) is left unticked.
+* Discovered work is noted rather than filed as a story: d89766 has a pointer note, because its single-underrun records may be the Stalled path.
