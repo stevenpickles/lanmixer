@@ -25,7 +25,7 @@ use lanmixer_dsp::ingest::{IngestCounters, IngestOutcome, SlotIngest};
 use lanmixer_dsp::limiter::CEILING_DB_DEFAULT;
 use lanmixer_dsp::mixer::{Mixer, MixerConfig};
 use lanmixer_dsp::plc::StreamState;
-use lanmixer_dsp::render::{BlockReport, KernelSet};
+use lanmixer_dsp::render::{BlockReport, KernelSet, SlotTelemetry};
 use lanmixer_dsp::slot::SlotTable;
 use lanmixer_protocol::packet::{decode, encode};
 use lanmixer_testkit::no_alloc::assert_no_alloc;
@@ -203,6 +203,9 @@ pub struct PipeTrace {
     pub gr: Vec<f32>,
     /// Per block: the render report (only with `record`).
     pub reps: Vec<BlockReport>,
+    /// Per block: the slot's telemetry after the block (only with
+    /// `record`; story 7fd335).
+    pub tel: Vec<SlotTelemetry>,
     /// Ring index of frame_index 0.
     pub w0: u64,
     /// Concealment gaps after the first frame at full level: `(block
@@ -345,6 +348,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
         out: Vec::new(),
         gr: Vec::new(),
         reps: Vec::new(),
+        tel: Vec::new(),
         w0: 0,
         gaps: Vec::new(),
         level_step_max: 0,
@@ -626,6 +630,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             pt.out.extend_from_slice(frames);
             pt.gr.push(gr);
             pt.reps.push(rep);
+            pt.tel.push(tel);
         }
         j += 1;
     }
