@@ -1,11 +1,12 @@
 ---
 title: "IMMNotificationClient: reopen on device notifications and follow the default endpoint"
-status: "ready"
-rank: 560
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
+assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T14:07:21Z"
+updated_at: "2026-12-08T14:21:27Z"
 ---
 ## Requirements
 
