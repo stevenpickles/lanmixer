@@ -1,12 +1,12 @@
 ---
 title: "Hold before the first lock on an unseeded session: underrun and 2000 ppm excursion"
-status: "review"
-rank: 10
+status: "done"
+rank: 330
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "7fd335"]
 assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-08T20:27:48Z"
+updated_at: "2026-12-08T20:36:53Z"
 ---
 ## Requirements
 
@@ -76,10 +76,10 @@ R9. **Machine A.** No loaded batch and no hardware run is needed for the PR: the
 - [x] H5 (15 ms hold) and the before/after table of every case are printed and in the handoff, with the lock time from the last Start of Streaming and the fill's overshoot after each pre-lock re-prime (R3)
 - [x] `pipeline_sim` `prelock_chain_is_bounded` (default set, seeds 1 to 3, pauses 30 to 45 ms): with the rule, no underrun later than 1 s after the last rise of the applied target, `rebuffers ≤ underrun`, the longest silence in 10 ms windows and the counts in the handoff next to the same run with the rule off (which must show the chain: underruns continuing while `δ` is at the clamp); TH-13, TH-14, `render_faults == 0`
 - [x] R6: the printed 30 to 70 ms cadence lists every Priming entry with its cause and counters; the handoff says whether the fill jump of runs 29, 129, 184 and 271 is the uncounted Stalled or `Reset`-in-Concealing path, and a note on d89766 carries it
-- [ ] No regression: the `--nocapture` logs of the full `clock_sim` set, the default sets and the `pipeline_sim` release set are identical to the base of R1 apart from the new columns, the new cases, the PR #74 row and runs that R1 listed as having a pre-lock Concealing entry at or above the bound (each named, with its old and new counts, in the handoff); the loss-free matrix, the c11f29 hold runs (`holds_*`, including "reconnect": its unseeded session 2 still has an underrun) and the 709261 frames-lost cases keep their asserted bounds; `clock-sim` and `pipeline-sim` CI jobs pass
+- [x] No regression: the `--nocapture` logs of the full `clock_sim` set, the default sets and the `pipeline_sim` release set are identical to the base of R1 apart from the new columns, the new cases, the PR #74 row and runs that R1 listed as having a pre-lock Concealing entry at or above the bound (each named, with its old and new counts, in the handoff); the loss-free matrix, the c11f29 hold runs (`holds_*`, including "reconnect": its unseeded session 2 still has an underrun) and the 709261 frames-lost cases keep their asserted bounds; `clock-sim` and `pipeline-sim` CI jobs pass
 - [x] SPEC §5.5 step 5, §5.5.2, §5.6.3, §5.6.4, §5.11, §5.12, §7 M1 item 5 and Appendix B.1 updated as in R7; `CONTRIBUTING.md` and the two doc comments in `server_runtime.rs` updated; no limit, formula or constant of the tone test changed
 - [x] No allocation, lock or blocking added on the render path (the diff of `clock.rs` shows O(1) state only)
-- [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
+- [x] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## Changelog
 
@@ -290,3 +290,6 @@ Gate 2 (Fable, fresh reviewer) on PR #151, head 647a14e: APPROVE, conditional on
   4. `CONTRIBUTING.md:218-223` and `server_runtime.rs:378-381` state a loaded-run outcome as fact. a71b96's batch should confirm it.
   6. The `fill_last` clear on an `fs_in` change has no unit assertion.
   7. Re-wrap the long added SPEC lines.
+
+## [orchestrator] 2026-12-08 20:36 UTC · decision
+CI green on Ubuntu and Windows for e11b918 (PR #151): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok. The log part of the no-regression item was verified by Gate 2.
