@@ -1,12 +1,12 @@
 ---
 title: "Mock test wav_sink_driver_records_its_delays_by_kind failed on Windows CI after a 460 ms host file write"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T21:41:11Z"
-updated_at: "2026-12-08T12:31:18Z"
+updated_at: "2026-12-08T12:40:00Z"
 ---
 ## Found by
 
@@ -49,12 +49,12 @@ Test code only: `crates/lanmixer-audio/tests/mock.rs`. No change to `lanmixer-au
 
 ## Acceptance
 - [x] Gate 1 decision
-- [ ] `wav_sink_driver_records_its_delays_by_kind` waits for `at_inject + 30` (R1); no assertion is loosened or removed
-- [ ] `wav_sink_driver_records_a_stall_after_a_long_catch_up` exists (R2) and passes
-- [ ] Negative control, run once and reverted: with the wait put back to `until(60)`, `wav_sink_driver_records_a_stall_after_a_long_catch_up` fails at `d.output.duration >= STALL` with an `output` of 0 ns in the second record; the printed records are in the handoff
-- [ ] `cargo test -p lanmixer-audio --test mock wav_sink_driver -- --nocapture` passes 20 times in a row on A
-- [ ] `git diff dev --stat` shows only `crates/lanmixer-audio/tests/mock.rs` and `.skald/`
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` and `cargo test --workspace --locked` pass on A, run after be2d1b's batch has ended
+- [x] `wav_sink_driver_records_its_delays_by_kind` waits for `at_inject + 30` (R1); no assertion is loosened or removed
+- [x] `wav_sink_driver_records_a_stall_after_a_long_catch_up` exists (R2) and passes
+- [x] Negative control, run once and reverted: with the wait put back to `until(60)`, `wav_sink_driver_records_a_stall_after_a_long_catch_up` fails at `d.output.duration >= STALL` with an `output` of 0 ns in the second record; the printed records are in the handoff
+- [x] `cargo test -p lanmixer-audio --test mock wav_sink_driver -- --nocapture` passes 20 times in a row on A
+- [x] `git diff dev --stat` shows only `crates/lanmixer-audio/tests/mock.rs` and `.skald/`
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` and `cargo test --workspace --locked` pass on A, run after be2d1b's batch has ended
 - [ ] CI green on Ubuntu and Windows
 
 ## [orchestrator] 2026-12-07 21:41 UTC · decision
@@ -74,3 +74,14 @@ Decisions:
 * D6, builds wait for the end of be2d1b's batch; it is a requirement line and an acceptance condition.
 
 No question for the human.
+
+## [sonnet-worker] 2026-12-08 12:39 UTC · handoff
+Files changed: crates/lanmixer-audio/tests/mock.rs only (plus this story file).
+R1: the body moved into `wav_sink_delays_by_kind(tag, slow_callback)`; after `inject_wav_sink_stall` it reads `at_inject` and waits `until(at_inject + 30)`. No assertion changed. R3: doc comments and the wait comment updated with this story id; the accepted-race comment is kept.
+R2: `wav_sink_driver_records_its_delays_by_kind` (60 ms) and new `wav_sink_driver_records_a_stall_after_a_long_catch_up` (550 ms). The helper takes a path tag: both tests used `temp_path("delays")`, and the sink registry is keyed by path, so running in parallel one failed at `wav_sink_delays(&path) == None` after drop; the tags are "delays" and "delays-long".
+Negative control (wait put back to `until(60)`, then reverted): the 550 ms test fails at `assert!(d.output.duration >= STALL)` (mock.rs line 1352) with
+DriverDelays { wake: WorstDelay { duration: 359.1us, at_ns: 655850700 }, callback: WorstDelay { duration: 0ns, at_ns: 0 }, output: WorstDelay { duration: 0ns, at_ns: 0 } }
+Passing run of the 550 ms test (relative wait): output 150.04 ms, at_ns 810277100, after injected_at.
+20 consecutive runs of `cargo test -p lanmixer-audio --test mock wav_sink_driver`: 20/20 pass. Load before the loop: CPU 36%, 4 cargo/rustc processes (other workers' builds); no run failed, so no rerun was needed. Each pair ran in about 0.96 s.
+Gates on A (after be2d1b's batch ended): cargo fmt --check, clippy --workspace --all-targets --locked -D warnings, cargo doc with -D warnings, cargo test --workspace --locked: all pass, no failures.
+Unmet: acceptance 8 (CI green), left for the orchestrator after push.
