@@ -1272,8 +1272,8 @@ fn wav_sink_driver_records_its_delays_by_kind() {
 /// after it passes block 60 before the test thread can reset the record (as a
 /// 460 ms host write did on a CI runner). The wait for the injected stall must
 /// count blocks from after the injection, so this passes; with a fixed count
-/// of 60 the sink stops before any block runs after the reset and `output`
-/// is empty.
+/// of 60 the sink usually stops before any block runs after the reset and
+/// `output` is empty (Gate 2: 18 of 20 runs failed that way).
 #[test]
 fn wav_sink_driver_records_a_stall_after_a_long_catch_up() {
     wav_sink_delays_by_kind("delays-long", Duration::from_millis(550));

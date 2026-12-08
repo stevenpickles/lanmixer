@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T21:41:11Z"
-updated_at: "2026-12-08T12:40:00Z"
+updated_at: "2026-12-08T12:44:19Z"
 ---
 ## Found by
 
@@ -85,3 +85,11 @@ Passing run of the 550 ms test (relative wait): output 150.04 ms, at_ns 81027710
 20 consecutive runs of `cargo test -p lanmixer-audio --test mock wav_sink_driver`: 20/20 pass. Load before the loop: CPU 36%, 4 cargo/rustc processes (other workers' builds); no run failed, so no rerun was needed. Each pair ran in about 0.96 s.
 Gates on A (after be2d1b's batch ended): cargo fmt --check, clippy --workspace --all-targets --locked -D warnings, cargo doc with -D warnings, cargo test --workspace --locked: all pass, no failures.
 Unmet: acceptance 8 (CI green), left for the orchestrator after push.
+
+## [fable] 2026-12-08 12:44 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #144, head 2ac3af3: APPROVE, conditional on CI. No blocking findings. The reviewer checked the ordering in `Device::fire` (callback count, then write, then the `inject_ns` swap and sleep, then the output record): every block counted after `at_inject` sees the injection, and `stop` joins the driver, so the relative wait is deterministic. It ran the negative control itself in a scratch copy: with `until(60)` the 550 ms test failed 18 of 20 runs with the CI shape (second record only a wake), while the 60 ms test passed 20 of 20. The fixed code passed 20 of 20. The per-test path tag is justified: `temp_path` is per process and `wav_sink_at` resolves the latest live sink at a path.
+
+Non-blocking findings:
+1. The doc comment said the old wait always fails; it fails about 90% of runs. Reworded by the orchestrator to "usually", with the 18 of 20 figure.
+2. The visibility argument rests on Relaxed/Release atomics without a formal happens-before edge; with 30 blocks of margin this cannot fail on real hardware. No change.
+3. Trailers: checked by the orchestrator, every commit carries `Skald-Story: 359f19`.
