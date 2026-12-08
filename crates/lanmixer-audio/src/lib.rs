@@ -15,11 +15,19 @@
 //! * [`thread_priority`]: elevated priority for the latency-path threads
 //!   outside this crate (the server's network thread, the client's
 //!   sender), without `unsafe` in the caller.
+//! * [`device_watch`]: endpoint change notifications (SPEC §6.1): a
+//!   [`device_watch::DeviceSignal`] with an event count and the default
+//!   render endpoint's ID, kept up to date by a
+//!   [`device_watch::DeviceWatch`] (Windows; other OSes report
+//!   [`AudioError::Unsupported`]). The file is cross-platform and has no
+//!   `unsafe`.
 //!
 //! `unsafe` code lives in [`denormals`] and in the Windows FFI modules: the
 //! private `win_common` (COM, events, MMCSS, endpoints, shared-mode
-//! initialization), `win_playback` (the WASAPI render stream) and
-//! `win_capture` (the WASAPI loopback capture and its silent keepalive).
+//! initialization), `win_playback` (the WASAPI render stream),
+//! `win_capture` (the WASAPI loopback capture and its silent keepalive) and
+//! `win_notify` (the `IMMNotificationClient` behind
+//! [`device_watch::DeviceWatch`]).
 //! The platform-independent part of the WASAPI backends (format rules, the
 //! capture downmix, endpoint matching, the render and capture loops) is the
 //! private, `unsafe`-free `wasapi_core`, compiled and tested on every OS.
@@ -85,6 +93,14 @@
 //! callbacks are `FnMut + Send + 'static`. A callback must not call `stop`
 //! on its own stream (that would wait for itself; the mock panics).
 //!
+//! **Device notification callbacks.** The `IMMNotificationClient`
+//! callbacks of `win_notify` are OS callbacks on a system thread, not
+//! audio threads, but they follow a stricter rule: an atomic increment and
+//! one non-blocking wake (`Thread::unpark`) of the `lanmixer-device-watch`
+//! thread, nothing else (no allocation, lock, logging or COM call), under
+//! an abort-on-panic guard. That thread owns all COM work of the watch:
+//! the registration, the default endpoint lookups and the unregistration.
+//!
 //! **Panics.** A panic in a callback is a bug. Real backends MUST wrap every
 //! callback invocation so that a panic **aborts the process** (SPEC §5.1,
 //! PLAN §4): unwinding into OS code is undefined behavior, and the release
@@ -117,6 +133,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 pub mod denormals;
+pub mod device_watch;
 pub mod mock;
 pub mod thread_priority;
 
@@ -127,13 +144,17 @@ pub mod macos_capture;
 // Used only by the Windows backends; compiled and unit-tested everywhere.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod wasapi_core;
-pub use wasapi_core::{EndpointInfo, Extensible, PeriodInfo, RawFormat, format_listing};
+pub use wasapi_core::{
+    DEFAULT_DEVICE, EndpointInfo, Extensible, PeriodInfo, RawFormat, format_listing,
+};
 #[cfg(target_os = "windows")]
 pub mod win_capture;
 #[cfg(target_os = "windows")]
 mod win_common;
 #[cfg(target_os = "windows")]
 pub mod win_devices;
+#[cfg(target_os = "windows")]
+mod win_notify;
 #[cfg(target_os = "windows")]
 pub mod win_playback;
 
@@ -332,6 +353,10 @@ pub enum AudioError {
     /// The device's format is not supported. The text states the format
     /// found.
     UnsupportedFormat(String),
+    /// The operation is not available on this OS or backend (for
+    /// example [`device_watch::DeviceWatch`] off Windows). The text says
+    /// what.
+    Unsupported(String),
     /// An OS audio API call failed.
     Os {
         /// The failed call, for example `"IAudioClient::Initialize"`.
@@ -350,7 +375,9 @@ impl fmt::Display for AudioError {
             Self::AlreadyStarted => f.write_str("audio stream is already started"),
             Self::Stopped => f.write_str("audio stream was stopped and cannot be restarted"),
             Self::Io(e) => write!(f, "audio I/O error: {e}"),
-            Self::DeviceNotFound(m) | Self::UnsupportedFormat(m) => f.write_str(m),
+            Self::DeviceNotFound(m) | Self::UnsupportedFormat(m) | Self::Unsupported(m) => {
+                f.write_str(m)
+            }
             Self::Os {
                 call,
                 code,

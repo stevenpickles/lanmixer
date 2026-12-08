@@ -218,6 +218,8 @@ lanmixer/
     │   └── src/
     │       ├── lib.rs            # AudioCapture / AudioPlayback / DeviceInfo traits
     │       ├── denormals.rs      # FTZ/DAZ for the calling thread (§5.2)
+    │       ├── device_watch.rs   # all OSes, no unsafe: DeviceSignal (endpoint events,
+    │       │                     # default render ID) and DeviceWatch (§6.1)
     │       ├── mock.rs           # seeded oscillator, drift/jitter, virtual clock,
     │       │                     # WAV-file playback sink (§3.6)
     │       ├── thread_priority.rs# all OSes, no unsafe: elevate the calling thread
@@ -230,6 +232,8 @@ lanmixer/
     │       ├── win_playback.rs   # cfg(target_os = "windows"): WASAPI render (§6.1)
     │       ├── win_capture.rs    # cfg(target_os = "windows"): loopback with the
     │       │                     # silent render keepalive (§6.2)
+    │       ├── win_notify.rs     # cfg(target_os = "windows"), private: the
+    │       │                     # IMMNotificationClient and its watch thread (§6.1)
     │       ├── macos_capture.rs  # cfg(target_os = "macos"): Process Tap (§6.4)
     │       └── linux_capture.rs  # cfg(target_os = "linux"): PipeWire sink (§6.3)
     ├── lanmixer/                 # lib + bin
@@ -270,8 +274,8 @@ Lint and safety rules for each crate are in PLAN §4. In shipping crates,
 `unsafe` code lives only in `lanmixer-audio`: setting FTZ/DAZ (§5.2) with `core::arch::asm!`
 in `denormals`, called by the render host's callback wrapper at the top of
 every device callback (§5.2), and the WASAPI/COM FFI of the Windows
-backends in `win_common`, `win_playback` (story `9e27ae`) and
-`win_capture` (story `534d97`).
+backends in `win_common`, `win_playback` (story `9e27ae`),
+`win_capture` (story `534d97`) and `win_notify` (story `e89c32`).
 `wasapi_core` holds their platform-independent logic without `unsafe`.
 `lanmixer-dsp` and `lanmixer-protocol` stay `forbid(unsafe_code)`.
 
@@ -1179,6 +1183,12 @@ capture event loops on clients, and the client sender thread. On them:
   ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
   paths. Review still checks for locks and syscalls, which the harness
   cannot detect.
+* **Device notification callbacks** (`IMMNotificationClient` on Windows,
+  §6.1) are OS callbacks on a system thread, not audio threads. Each does
+  at most atomic operations and one non-blocking wake of the device watch
+  thread: no allocation, lock, logging or COM call, and the endpoint ID
+  argument is not read. All COM work of the watch (registration, default
+  endpoint lookups, unregistration) happens on that thread.
 * A panic in any OS callback MUST abort the process (PLAN §4).
 
 ### 5.2 Numerics (amendment 9)
@@ -1452,8 +1462,8 @@ renderer's park, an instant silent cut).
 **Output device loss:** while the render thread has no device (§6.1), it
 runs a 10 ms service loop. In each pass it processes acks and events,
 discards all available frames in every slot, and keeps every Active slot
-in Priming. Reopen attempts run every 1 s alongside the loop and never
-pause it (§6.1). When a device is (re)opened, any slot still in Streaming
+in Priming. Reopen attempts run every 1 s, or at once on a device
+notification, alongside the loop and never pause it (§6.1). When a device is (re)opened, any slot still in Streaming
 or Concealing re-primes (§5.6.2, device (re)open).
 
 ### 5.4 Stream ingest (amendment 7)
@@ -3790,9 +3800,33 @@ counter and gauge above under its name.
   recomputed and the slots re-prime. A failed attempt is logged when its
   error differs from the previous attempt's, else at most once per 60 s
   with the number of attempts since the last line; the reopen line gives
-  the failed attempts and how long the device was away. Reopening on an
-  `IMMNotificationClient` callback, and following a change of the default
-  endpoint, is not implemented yet (story `e89c32`).
+  the failed attempts and how long the device was away.
+* Device notifications (story `e89c32`). With `output_backend = "wasapi"`
+  the server registers an `IMMNotificationClient` at start-up (after the
+  startup open) on its own device watch thread, which reads the default
+  console render endpoint's ID after every wake by a callback (device
+  added, removed, state changed, default changed; not property changes).
+  If the watch cannot start, the server warns once and reopens by the 1 s
+  poll only; the `server listening` line says `device_watch=ok`,
+  `unsupported`, `failed` or `off` (the WAV backend). While no device is
+  open, a notification begins the next reopen attempt at once instead of
+  at the poll, if none is pending and at least 100 ms (`NOTIFY_REOPEN_GAP`, **PROVISIONAL**,
+  Appendix B.1) has passed since the previous attempt began; one that
+  arrives during a pending attempt or inside the gap begins the attempt
+  once the pending one has failed and the gap has passed. The 1 s poll
+  stays as the fallback and restarts at each attempt begun.
+* Following the default endpoint (`e89c32`), only with
+  `output_device = "default"`. While a device is open, whenever the
+  default console render endpoint changes, and once after every completed
+  (re)open, a default whose ID differs from the open stream's closes the
+  stream through the device-loss path (slots re-prime, sessions stay),
+  logs `default output device changed; reopening` at info, and begins a
+  reopen at once. No default endpoint, or the same ID, keeps the open
+  device playing; a reopen that does not land on the default it was begun
+  for is not left again for that same default. If the open on the new
+  default fails, the ordinary no-device state follows (1 s poll and
+  notifications). A named `output_device` never follows the default.
+  The reopen line gives `trigger=notification|poll|default`.
 * Every COM HRESULT is checked. COM objects and MMCSS registration are
   released in `Drop`.
 * **Measured engine periods** (S1: `f69926` on hw:win-a, `9ccfe2` on
@@ -4448,6 +4482,7 @@ update.
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
 | Loop-driven TH-2 (human decision 2026-12-02; story `2bacdb`) | With `ρ` driven by the locked clock loop, the 19 kHz THD+N limit (`thd_n_db_notch`, ±2 Hz) is −85 dB; the fixed-ratio ASRC limit stays −90 dB, and TH-1 and both close-in limits are unchanged. Measured (pipeline simulation, 20 seeds, 480/480): worst −89.12 dB at 44.1 kHz + 100 ppm → 48 kHz, seed 10. The run's `ρ` sequence equals `clock_sim`'s bit for bit; the ASRC driven alone with that `ρ` reproduces the analysis window bit for bit; the same ASRC at a fixed `ρ` gives −107.61 dB. The loss is the ASRC's response to the loop's δ wander (phase modulation) | §5.11 TH-2, §7 M1 |
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
+| Notification reopen gap (**PROVISIONAL**; story `e89c32`) | 100 ms (`NOTIFY_REOPEN_GAP`): the least time from the begin of one reopen attempt to the begin of one a device notification starts early | §6.1 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (decided after story `aa635f`: no bound) | not bounded. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probed TH-15 with long outages, and none needs a bound on `Δt` in `k2` (largest rate step 25.7 ppm, TH-15 recovered within 0.03 s). **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
 | Render gap (**PROVISIONAL**; story `a00397`) | A render block 100 ms (`RENDER_GAP`) or more after the previous one: the render DLL keeps `r`, `n`, `T`, `σ_e²` and `S`, has no point, collects the catch-up without a loop step, ends it at the first point `S/2` or more after its predecessor, which opens a window of `min(16·S, 0.1 s)` with the best point so far as its reference; a point half a period less late than the reference (`CATCH_UP_RESTART_SPACINGS` = 0.5, story `9d75c4`) restarts the window and becomes the reference; a point `pause_len = max(0.5·W, 4.5·S)` or more after its predecessor (`CATCH_UP_PAUSE_WINDOWS` = 0.5, `CATCH_UP_PAUSE_SPACINGS` = 4.5, both **PROVISIONAL**, story `87c19f`) is the reference itself when it opens the window and restarts the open window as the reference, never closing it, but only if the best point has gained half a period since the last pause re-base (so a device that delivers its callbacks in bursts re-bases once, and any periodic pattern ends: uniform bursts of 5 to 32 at 64 to 1024 frames get a point again 0.03 to 0.30 s after the gap block, alternating 5 and 8 at 480 frames 0.31 s); a pause point the gain test refuses re-bases on credit if its predecessor is `0.05·S` or more off the best point at the last re-base the gain test allowed, at most once between two such re-bases (`CATCH_UP_PAUSE_CREDIT` = 1, `CATCH_UP_PAUSE_CREDIT_SPACINGS` = 0.05, both **PROVISIONAL**, story `7e8817`), so a second pause before the first is won back keeps the device line; a third such pause, or a second on the block where the first is won back exactly, closes the window on a late point; when the window closes, the best point since the gap sets the phase (no step); fewer than two points re-initialise. Limit: a catch-up with overdue blocks more than `W·S/(W + S/2)` apart (9.5 ms at a 10 ms period) is not seen. A second limit: a pause shorter than `pause_len` in a slow catch-up closes the window on a late point (`RenderDll` alone: 480-frame blocks at 9 ms with a 20 to 45 ms pause −400 to −403 ms 1 s after the true end, at 8 ms −734 and −746 ms, 128 at 1500 µs with a 20 ms pause −1058 ms; story `3c5627`). **`7e8817` (credit):** `RenderDll` alone, a second pause before the first is won back went from −400 to −1176 ms 1 s after the true end to a point again 0.043 to 0.110 s after it with `|Ŷ − Y|` ≤ 0.025 ms, and bursts of mixed size still get a point again 0.056 to 0.31 s after the gap block (uniform bursts with start jitter above `0.05·S` up to one pattern later, at most 0.36 s). `clock_sim` adds render 128 at 300 µs with 50 ms pauses after 200 and 210 overdue blocks and render 480 at 8000 µs with 70 ms pauses after 100 and 120 (12 irregular cases × 20 seeds, 240 runs, all pass): a point again 0.040 to 0.110 s after the true end, `|Ŷ − Y|` ≤ 0.0112 ms, largest `|e_f|` from 5 s on 0.079 ms; every other `clock_sim` table and the `pipeline_sim` log are unchanged. **`87c19f` (pauses of `pause_len` or more):** `RenderDll` alone (2 s stall), the Gate 2 probe rows of PR #118 and two predicted rows went from −407 to −1068 ms 1 s after the true end to a point again 0.043 to 0.100 s after it with `|Ŷ − Y|` ≤ 0.053 ms; `clock_sim` adds render 128 at 300 µs with 5 and 50 ms pauses and render 480 at 8000 µs with a 70 ms pause (10 irregular cases × 20 seeds, 200 runs, all pass), which before the rule failed 20 of 20 seeds each (`Ŷ` up to 795 and 750 ms behind) and after it get a point again 0.040 to 0.110 s after the true end with `|Ŷ − Y|` ≤ 0.0076 ms and largest `|e_f|` from 5 s on 0.058 ms. Every other `clock_sim` table and the `pipeline_sim` log are unchanged. **`a00397` (`clock_sim` "render stall", 20 seeds; 19 catch-up cases, 380 runs):** a point again 0.04 to 0.11 s after the catch-up ends; `|Ŷ − Y|` ≤ 0.015 ms from then on (0.007 ms before the stall; bound 0.25 ms); `e_f` within ±0.5 ms from the first Streaming block after the catch-up in every run (largest `|e_f|` from 5 s on 0.036 ms); `δ` never at a clamp (largest `|δ|` 115.4 ppm at +100 ppm drift), `|δ − d|` ≤ 4.32 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the catch-up in 37 runs of the 2 and 3 s stalls, which overrun the ring). Before the rule, a 2 s stall at 100 µs left `Ŷ` 333 to 351 ms behind 1 s after the catch-up and failed in 20 of 20 seeds. Frames lost (0.5 and 2 s): `|Ŷ − Y|` ≤ 0.005 ms against the moved line; the backlog of a 0.5 s stall stayed (+487 to +496 ms after 30 s); since story `709261` the fill bound re-primes it once. `pipeline_sim` (seeds 1 to 3): passes with TH-13, TH-14 and no render fault. **`9d75c4` (irregular catch-ups, the first 8 cases × 20 seeds, 160 runs):** all pass (a) to (e), TH-9 and TH-11 from the true end of the catch-up: a point again 0.08 to 0.11 s after it; `|Ŷ − Y|` ≤ 0.016 ms from then on; largest `|e_f|` from 5 s on 0.163 ms (2 s at 8000 µs; 0.037 ms in the other cases); `δ` never at a clamp (largest `|δ|` 147.1 ppm), `|δ − d|` ≤ 10.13 ppm from 15 s on; 0 re-buffers, re-acquires and late Concealing entries (one underrun inside the 8000 µs catch-up in one run); every existing `clock_sim` and `pipeline_sim` table is unchanged (`full_render_stall` 420 of 420). Before the restart (end test of `ddaf13b`), `Ŷ − Y` 1 s after the true end was −165 to −176 ms (2 s, 1000 µs + 6 ms pause), −629 to −641 ms (2 s, 2000 µs + 6 ms), −591 to −606 ms (3 s, 1000 µs + 6 ms) and down to −1268 ms (2 s uniform at 5000 µs, 13 of 20 seeds; the others had `S` just above 10 ms), and the 30 ms pause and 8000 µs cases failed too (−182 to −195 ms, −756 to −768 ms); the 4900 µs and 300 µs + 6 ms controls passed. `RenderDll` alone (unit test, 10 ms blocks at 48 kHz): −176, −637, −597 and −1263 ms in the four probe rows before, `|Ŷ − Y|` ≤ 0.055 ms after. Skeleton: one injected 2 s WAV-driver stall costs no gate (`two_clients_recover_after_a_render_stall`, 17 s from the stall to the gate on A) | §5.6.2, §7 M1 |

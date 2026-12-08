@@ -10,8 +10,9 @@
 //!   the first block), and the stream starts with a callback that owns the
 //!   `Box<Mixer>`.
 //! * [`RenderHost::device_lost`] when the owner detects loss (a stream
-//!   fault, [`RenderHost::is_faulted`]; notification-based detection is
-//!   story e89c32): the stream is stopped, the `Mixer` comes back over the
+//!   fault, [`RenderHost::is_faulted`]) or leaves the device (a change of
+//!   the default endpoint, story e89c32, compared with
+//!   [`RenderHost::device_id`]): the stream is stopped, the `Mixer` comes back over the
 //!   hand-off channel, and [`Mixer::on_device_lost`] runs.
 //! * [`RenderHost::service`] every 10 ms while there is no device, and a
 //!   new [`RenderHost::open`] about every 1 s (the owner's timers).
@@ -212,6 +213,25 @@ impl RenderHost {
         match &self.state {
             Some(State::Open { stream, .. }) => stream.is_faulted(),
             _ => false,
+        }
+    }
+
+    /// The open stream's [`DeviceInfo::id`](lanmixer_audio::DeviceInfo::id)
+    /// (for WASAPI the endpoint ID), or `None` without a device.
+    #[must_use]
+    pub fn device_id(&self) -> Option<&str> {
+        match &self.state {
+            Some(State::Open { stream, .. }) => Some(stream.id()),
+            _ => None,
+        }
+    }
+
+    /// The open stream's [`DeviceInfo::name`](lanmixer_audio::DeviceInfo::name), or `None` without a device.
+    #[must_use]
+    pub fn device_name(&self) -> Option<&str> {
+        match &self.state {
+            Some(State::Open { stream, .. }) => Some(stream.name()),
+            _ => None,
         }
     }
 

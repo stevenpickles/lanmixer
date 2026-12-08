@@ -5,15 +5,16 @@
 //!
 //! | Thread | Owns | Period |
 //! | :--- | :--- | :--- |
-//! | host (the caller of [`Server::run`]; `main` in the CLI) | [`RenderHost`]: open, 10 ms service passes and the 1 s reopen attempts (begun and polled, never waited for) while no device is open, device loss, shutdown | 10 ms |
+//! | host (the caller of [`Server::run`]; `main` in the CLI) | [`RenderHost`]: open, 10 ms service passes and the reopen attempts (1 s poll or a device notification; begun and polled, never waited for) while no device is open, device loss, following the default endpoint, shutdown | 10 ms |
 //! | `lanmixer-control` | the TCP listener and connections, [`SessionManager`] over [`MixerState`], the slot polls, the 1 Hz telemetry summary | 5 ms tick |
 //! | `lanmixer-net` | the UDP socket, every slot's ingest, arrival clock and ingest telemetry publisher, the global drop counters; elevated priority (`lanmixer_audio::thread_priority`, Windows: MMCSS "Pro Audio") | blocking receive; poll pass at most every 5 ms |
 //! | `lanmixer-wake` | the socket that wakes the network thread's receive ([`net::Waker`]) | 5 ms |
 //! | WAV driver (inside `WavSink`) | the render callback (`Mixer::process`) | `block_frames` |
 //! | `lanmixer-wasapi-render` (inside `WasapiPlayback`, Windows) | all COM work and the render callback (`Mixer::process`), MMCSS "Pro Audio" | the device period |
+//! | `lanmixer-device-watch` (inside [`DeviceWatch`], Windows, `wasapi` backend) | the `IMMNotificationClient` registration and the default render endpoint lookups; writes the [`DeviceSignal`] | woken by device notifications |
 //!
 //! Only `lanmixer-net` is elevated besides the WASAPI render thread; the
-//! wake, control and host threads run at normal priority (Gate 1 decision
+//! wake, control, device watch and host threads run at normal priority (Gate 1 decision
 //! D6 of story 1655a2). The network thread elevates itself before its loop
 //! and hands the outcome to the host, which [`Server::bind`] waits for (at
 //! most [`PRIORITY_REPORT_WAIT`]) and logs on the `server listening` line
@@ -50,7 +51,45 @@
 //! A failed reopen is logged when its message differs from the previous
 //! attempt's, else at most once per [`REOPEN_LOG_INTERVAL`] (60 s), with the
 //! number of attempts since the last line; "output device reopened" gives
-//! the failed attempts and how long the device was away.
+//! the device, the failed attempts, how long the device was away, and
+//! `trigger=notification|poll|default` (what began the attempt,
+//! [`RuntimeStats::last_reopen_trigger`]).
+//!
+//! ## Device notifications (story e89c32)
+//!
+//! For `output_backend = "wasapi"`, [`Server::bind`] starts one
+//! [`DeviceWatch`] after the startup open and keeps it until shutdown
+//! (dropped after the device stop). It writes a [`DeviceSignal`]: an event
+//! count and the default console render endpoint's ID. A watch that does
+//! not start is one `warn` and never fatal; the host then polls every 1 s
+//! only. The outcome is the `device_watch=ok|unsupported|failed|off` field
+//! of the `server listening` line (`off` for the WAV backend, which starts
+//! none) and [`RuntimeStats::device_watch`]. Tests pass their own signal
+//! ([`Server::start_with_device_signal`]) and never start a watch.
+//!
+//! The host reads the signal once per tick with two atomic loads (the
+//! mutex for the ID only when the default changed, or once after a
+//! completed open):
+//!
+//! * While no device is open, an event count that grew begins the next
+//!   attempt at that tick instead of at the poll, if none is pending and
+//!   [`NOTIFY_REOPEN_GAP`] (100 ms, provisional) has passed since the
+//!   previous attempt began. A notification during a pending attempt, or
+//!   inside the gap, is remembered and begins the attempt once the pending
+//!   one has failed and the gap has passed. The 1 s poll stays as the
+//!   fallback and its timer restarts at each attempt begun.
+//! * With `server.output_device = "default"` only, while a device is open:
+//!   whenever the default changed, and once after every completed (re)open,
+//!   a known default whose ID differs from the open stream's
+//!   ([`RenderHost::device_id`]) closes the stream through the device-loss
+//!   path (slots re-prime, sessions stay), logs `default output device
+//!   changed; reopening` (`info`) and begins a reopen at that tick. No
+//!   default, or the same ID, keeps the device playing. A (re)open that
+//!   does not land on the default it was begun for is not left again for
+//!   that same default (no reopen loop); a later change is followed. A
+//!   named device never follows the default.
+//!
+//! Nothing here runs on the render thread.
 //!
 //! # Startup ([`Server::bind`])
 //!
@@ -87,6 +126,9 @@
 //! joins the network thread and its wake thread, then calls
 //! [`RenderHost::device_lost`] (whose error is the WAV finalize error,
 //! logged and returned) and [`RenderHost::shutdown`]. Render stops last.
+//! The device watch (if one runs) is stopped right after
+//! [`RenderHost::shutdown`]; its stop is inside [`ShutdownTimings::total`]
+//! and has no phase of its own.
 //!
 //! The host thread times each phase with `Instant` (story 495628): the
 //! control join, the network stop ([`net::NetStop`]: the wait for the
@@ -117,14 +159,15 @@ pub mod net;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use lanmixer_audio::device_watch::{DeviceSignal, DeviceWatch};
 use lanmixer_audio::mock::{Pacing, StopDelays, WavSink, WavSinkParams, wav_sink_stop_delays};
 use lanmixer_audio::thread_priority::{self, Priority};
-use lanmixer_audio::{AudioError, AudioPlayback, monotonic_ns};
+use lanmixer_audio::{AudioError, AudioPlayback, DEFAULT_DEVICE, monotonic_ns};
 use lanmixer_dsp::slot::SlotTable;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tracing::{error, info, warn};
@@ -146,6 +189,10 @@ pub const HOST_TICK: Duration = Duration::from_millis(10);
 /// Reopen period while no device is open (SPEC §6.1): the least time
 /// between the begin of two attempts.
 pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
+/// The least time between the begin of an attempt and the begin of one
+/// that a device notification starts early (SPEC §6.1, Appendix B.1:
+/// provisional). It keeps a burst of notifications from storming reopens.
+pub const NOTIFY_REOPEN_GAP: Duration = Duration::from_millis(100);
 pub use crate::reopen_log::REOPEN_LOG_INTERVAL;
 /// When the start-up wake check runs: at the first host tick at least this
 /// long after [`Server::run`] began (module docs, "Wake check").
@@ -261,6 +308,83 @@ impl StopSignal {
     }
 }
 
+/// Whether the server watches the audio endpoints (module docs, "Output
+/// device"); the `device_watch` field of the `server listening` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum DeviceWatchState {
+    /// The `lanmixer-device-watch` thread runs.
+    Ok,
+    /// This OS has no device watch.
+    Unsupported,
+    /// The watch did not start (logged as one `warn`); reopens poll every
+    /// 1 s only.
+    Failed,
+    /// No watch: the WAV output backend.
+    #[default]
+    Off,
+    /// A test passed its own [`DeviceSignal`]
+    /// ([`Server::start_with_device_signal`]); no watch thread.
+    Injected,
+}
+
+impl DeviceWatchState {
+    /// The log field's value.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Unsupported => "unsupported",
+            Self::Failed => "failed",
+            Self::Off => "off",
+            Self::Injected => "injected",
+        }
+    }
+}
+
+/// What began a reopen attempt (the `trigger` field of "output device
+/// reopened").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReopenTrigger {
+    /// A device notification while no device was open.
+    Notification,
+    /// The 1 s poll ([`REOPEN_PERIOD`]).
+    Poll,
+    /// The default endpoint changed away from the open device
+    /// (`output_device = "default"` only).
+    Default,
+}
+
+impl ReopenTrigger {
+    /// The log field's value.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Notification => "notification",
+            Self::Poll => "poll",
+            Self::Default => "default",
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Notification => 1,
+            Self::Poll => 2,
+            Self::Default => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Notification),
+            2 => Some(Self::Poll),
+            3 => Some(Self::Default),
+            _ => None,
+        }
+    }
+}
+
 /// Runtime counters, for tests and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RuntimeStats {
@@ -286,6 +410,10 @@ pub struct RuntimeStats {
     /// host before its loop starts. `None` if it did not report within
     /// [`PRIORITY_REPORT_WAIT`].
     pub net_priority: Option<Priority>,
+    /// Whether the device watch runs (set at bind).
+    pub device_watch: DeviceWatchState,
+    /// What began the last successful reopen; `None` before the first.
+    pub last_reopen_trigger: Option<ReopenTrigger>,
 }
 
 /// State shared by the runtime threads and the handles.
@@ -307,6 +435,9 @@ struct Shared {
     wake_check_failed: AtomicBool,
     /// The network thread's priority outcome, set once by the host.
     net_priority: OnceLock<Priority>,
+    device_watch: DeviceWatchState,
+    /// [`ReopenTrigger::code`] of the last successful reopen, 0 before.
+    last_trigger: AtomicU8,
     telemetry: Arc<Mutex<Option<TelemetrySample>>>,
     control_addr: SocketAddrV4,
     audio_addr: SocketAddrV4,
@@ -328,6 +459,10 @@ impl Shared {
             device_opens: self.device_opens.load(Ordering::Relaxed),
             wake_check_failed: self.wake_check_failed.load(Ordering::Relaxed),
             net_priority: self.net_priority.get().copied(),
+            device_watch: self.device_watch,
+            last_reopen_trigger: ReopenTrigger::from_code(
+                self.last_trigger.load(Ordering::Relaxed),
+            ),
         }
     }
 }
@@ -441,6 +576,10 @@ type PendingDevice = Box<dyn FnMut() -> Option<Result<Box<dyn AudioPlayback>, St
 /// Begins opening a stopped output stream (module docs, "Output device").
 type DeviceFactory = Box<dyn FnMut() -> PendingDevice + Send>;
 
+/// The test seam for the device watch: the signal the host reads and the
+/// outcome it records. No watch thread is started.
+type WatchSeam = (Arc<DeviceSignal>, DeviceWatchState);
+
 /// An open that has already finished: it resolves at its first poll.
 fn ready(result: Result<Box<dyn AudioPlayback>, String>) -> PendingDevice {
     let mut result = Some(result);
@@ -473,6 +612,16 @@ pub struct Server {
     control: Option<JoinHandle<()>>,
     net: Option<JoinHandle<()>>,
     wake_timer: Option<JoinHandle<()>>,
+    /// What the device watch reports (a test's own, or the watch's).
+    signal: Arc<DeviceSignal>,
+    /// The watch thread, if one runs; dropped after the device stop.
+    device_watch: Option<DeviceWatch>,
+    /// The host loop's view of `signal`, taken at bind (so a report
+    /// between bind and run is not lost) and moved into [`Server::run`].
+    watch_cursor: Option<WatchCursor>,
+    /// `server.output_device` is [`DEFAULT_DEVICE`]: follow the default
+    /// endpoint.
+    follow_default: bool,
 }
 
 impl fmt::Debug for Server {
@@ -641,6 +790,33 @@ fn log_opened(stream: lanmixer_audio::win_playback::WasapiPlayback) -> Box<dyn A
     Box::new(stream)
 }
 
+/// The device watch for `backend` (module docs, "Output device"): started
+/// for `wasapi` only. A failure is one `warn` and never fatal: the host
+/// then polls every 1 s only.
+fn start_device_watch(
+    backend: OutputBackend,
+) -> (Arc<DeviceSignal>, Option<DeviceWatch>, DeviceWatchState) {
+    let signal = Arc::new(DeviceSignal::new());
+    if !matches!(backend, OutputBackend::Wasapi) {
+        return (signal, None, DeviceWatchState::Off);
+    }
+    match DeviceWatch::start(Arc::clone(&signal)) {
+        Ok(w) => (signal, Some(w), DeviceWatchState::Ok),
+        Err(e) => {
+            warn!(
+                error = %e,
+                "device notifications not watched; output device reopens poll every 1 s"
+            );
+            let state = if matches!(e, AudioError::Unsupported(_)) {
+                DeviceWatchState::Unsupported
+            } else {
+                DeviceWatchState::Failed
+            };
+            (signal, None, state)
+        }
+    }
+}
+
 /// Config validation refuses `"wasapi"` off Windows; this is the backstop.
 #[cfg(not(windows))]
 fn wasapi_factory(_device: &str) -> Result<(DeviceFactory, &'static str), StartError> {
@@ -648,6 +824,75 @@ fn wasapi_factory(_device: &str) -> Result<(DeviceFactory, &'static str), StartE
         key: "server.output_backend",
         message: "\"wasapi\" is only supported on Windows".to_owned(),
     })
+}
+
+/// The host loop's view of the [`DeviceSignal`] (module docs, "Output
+/// device"). Read once per tick with atomic loads.
+#[derive(Debug)]
+struct WatchCursor {
+    /// [`DeviceSignal::events`] when last read.
+    events: u64,
+    /// [`DeviceSignal::default_changes`] when last read.
+    default_changes: u64,
+    /// A notification not yet answered by an attempt (no device open).
+    notified: bool,
+    /// Compare the default endpoint with the open device at the next
+    /// open tick: the default changed, or a (re)open completed.
+    check_default: bool,
+    /// When the last reopen attempt began.
+    last_begin: Option<Instant>,
+    /// The default endpoint ID the host last left a device for, while no
+    /// open has landed on the default since. A (re)open that does not land
+    /// on that same default is not left again for it (no reopen loop when
+    /// an open of `"default"` yields another ID); a new default is
+    /// followed.
+    followed: Option<String>,
+}
+
+impl WatchCursor {
+    /// The cursor at the start of the host loop. The startup open counts
+    /// as a completed open.
+    fn new(signal: &DeviceSignal) -> Self {
+        Self {
+            events: signal.events(),
+            default_changes: signal.default_changes(),
+            notified: false,
+            check_default: true,
+            last_begin: None,
+            followed: None,
+        }
+    }
+
+    /// One tick's read: two atomic loads.
+    fn read(&mut self, signal: &DeviceSignal) {
+        let events = signal.events();
+        if events != self.events {
+            self.events = events;
+            self.notified = true;
+        }
+        let changes = signal.default_changes();
+        if changes != self.default_changes {
+            self.default_changes = changes;
+            self.check_default = true;
+        }
+    }
+
+    /// With no device and no attempt pending at `now`: what begins one,
+    /// if anything. A notification does once [`NOTIFY_REOPEN_GAP`] has
+    /// passed since the last attempt began; the poll does at
+    /// `next_reopen`.
+    fn due(&self, now: Instant, next_reopen: Instant) -> Option<ReopenTrigger> {
+        let gap_passed = self
+            .last_begin
+            .is_none_or(|t| now.saturating_duration_since(t) >= NOTIFY_REOPEN_GAP);
+        if self.notified && gap_passed {
+            Some(ReopenTrigger::Notification)
+        } else if now >= next_reopen {
+            Some(ReopenTrigger::Poll)
+        } else {
+            None
+        }
+    }
 }
 
 impl Server {
@@ -680,6 +925,27 @@ impl Server {
         Self::bind_inner(config, stop, None, None)
     }
 
+    /// [`Server::bind`] with `signal` in place of the device watch (none
+    /// is started; [`RuntimeStats::device_watch`] is
+    /// [`DeviceWatchState::Injected`]). For tests: they report endpoint
+    /// changes with [`DeviceSignal::notify`].
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`], naming the config key.
+    pub fn bind_with_device_signal(
+        config: &Config,
+        signal: Arc<DeviceSignal>,
+    ) -> Result<Self, StartError> {
+        Self::bind_seams(
+            config,
+            StopSignal::new(),
+            None,
+            None,
+            Some((signal, DeviceWatchState::Injected)),
+        )
+    }
+
     /// [`Server::bind_with_stop`] with the burst memory's state file given
     /// resolved: `None` uses no file, whatever `server.state_dir` says. The
     /// file is loaded here, before the control thread starts, and saved by
@@ -694,7 +960,7 @@ impl Server {
         stop: StopSignal,
         state_file: Option<PathBuf>,
     ) -> Result<Self, StartError> {
-        Self::bind_impl(config, stop, None, None, state_file)
+        Self::bind_impl(config, stop, None, None, None, state_file)
     }
 
     /// [`Server::bind_impl`] with the state file of an explicit
@@ -706,11 +972,22 @@ impl Server {
         factory: Option<DeviceFactory>,
         waker: Option<Waker>,
     ) -> Result<Self, StartError> {
+        Self::bind_seams(config, stop, factory, waker, None)
+    }
+
+    /// [`Server::bind_inner`] with the device watch's seam too.
+    fn bind_seams(
+        config: &Config,
+        stop: StopSignal,
+        factory: Option<DeviceFactory>,
+        waker: Option<Waker>,
+        watch: Option<WatchSeam>,
+    ) -> Result<Self, StartError> {
         let state_file = config
             .server
             .as_ref()
             .and_then(|s| s.state_dir.explicit_file());
-        Self::bind_impl(config, stop, factory, waker, state_file)
+        Self::bind_impl(config, stop, factory, waker, watch, state_file)
     }
 
     /// The common body.
@@ -719,6 +996,7 @@ impl Server {
         stop: StopSignal,
         factory: Option<DeviceFactory>,
         waker: Option<Waker>,
+        watch: Option<WatchSeam>,
         state_file: Option<PathBuf>,
     ) -> Result<Self, StartError> {
         // Decision 5: the time base starts before any runtime thread.
@@ -770,6 +1048,10 @@ impl Server {
             message: e.to_string(),
         })?;
         fs_out.store(fs, Ordering::Release);
+        let (signal, device_watch, watch_state) = match watch {
+            Some((signal, state)) => (signal, None, state),
+            None => start_device_watch(cfg.output_backend),
+        };
 
         // The burst memory's state file: read once, on this thread, before
         // the control thread starts (SPEC §5.6.5). Never a start error.
@@ -794,6 +1076,8 @@ impl Server {
             device_opens: AtomicU64::new(1),
             wake_check_failed: AtomicBool::new(false),
             net_priority: OnceLock::new(),
+            device_watch: watch_state,
+            last_trigger: AtomicU8::new(0),
             telemetry: Arc::new(Mutex::new(None)),
             control_addr,
             audio_addr,
@@ -825,6 +1109,10 @@ impl Server {
             control: None,
             net: None,
             wake_timer: None,
+            watch_cursor: Some(WatchCursor::new(&signal)),
+            signal,
+            device_watch,
+            follow_default: cfg.output_device == DEFAULT_DEVICE,
         };
         let s = Arc::clone(&shared);
         let wake_source = shared.waker.source();
@@ -872,6 +1160,7 @@ impl Server {
             audio = %audio_addr,
             fs_out = fs,
             net_priority = %net_priority,
+            device_watch = %watch_state.label(),
             dscp_ef = %dscp_tcp.and(dscp_udp).label(),
             "server listening"
         );
@@ -891,13 +1180,37 @@ impl Server {
     ///
     /// [`StartError`], naming the config key.
     pub fn start(config: &Config) -> Result<ServerHandle, StartError> {
+        Self::start_impl(config, None)
+    }
+
+    /// [`Server::start`] with `signal` in place of the device watch, as
+    /// [`Server::bind_with_device_signal`]. For tests.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`], naming the config key.
+    pub fn start_with_device_signal(
+        config: &Config,
+        signal: Arc<DeviceSignal>,
+    ) -> Result<ServerHandle, StartError> {
+        Self::start_impl(config, Some(signal))
+    }
+
+    fn start_impl(
+        config: &Config,
+        signal: Option<Arc<DeviceSignal>>,
+    ) -> Result<ServerHandle, StartError> {
         let config = config.clone();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let host = std::thread::Builder::new()
             .name("lanmixer-host".to_owned())
             .spawn(move || {
                 let _guard = AbortOnPanic;
-                match Self::bind(&config) {
+                let bound = match signal {
+                    Some(signal) => Self::bind_with_device_signal(&config, signal),
+                    None => Self::bind(&config),
+                };
+                match bound {
                     Ok(server) => {
                         let _ = tx.send(Ok(Arc::clone(&server.shared)));
                         server.run()
@@ -956,9 +1269,14 @@ impl Server {
         let started = Instant::now();
         let mut wake_checked = false;
         let mut next_reopen = started + REOPEN_PERIOD;
-        // At most one reopen attempt, polled once per tick.
-        let mut pending: Option<PendingDevice> = None;
+        // At most one reopen attempt, polled once per tick, with what
+        // began it.
+        let mut pending: Option<(PendingDevice, ReopenTrigger)> = None;
         let mut away = ReopenLog::new(started);
+        let mut watch = self
+            .watch_cursor
+            .take()
+            .unwrap_or_else(|| WatchCursor::new(&self.signal));
         while !self.shared.stop.is_stopped() {
             if !wake_checked && started.elapsed() >= WAKE_CHECK_AFTER {
                 wake_checked = true;
@@ -980,18 +1298,50 @@ impl Server {
                 next_reopen = now + REOPEN_PERIOD;
                 away = ReopenLog::new(now);
             }
+            watch.read(&self.signal);
+            if host.is_open() {
+                watch.notified = false;
+                if self.default_moved(&host, &mut watch) {
+                    self.shared.fs_out.store(0, Ordering::Release);
+                    if let Err(e) = host.device_lost() {
+                        error!(key = self.device_key, error = %e, "output device failed");
+                    }
+                    info!(
+                        key = self.device_key,
+                        "default output device changed; reopening"
+                    );
+                    let now = Instant::now();
+                    away = ReopenLog::new(now);
+                    next_reopen = now + REOPEN_PERIOD;
+                    watch.last_begin = Some(now);
+                    pending = Some(((self.factory)(), ReopenTrigger::Default));
+                }
+            }
             if !host.is_open() {
                 if host.service() {
                     self.shared.service_passes.fetch_add(1, Ordering::Relaxed);
                 }
                 let now = Instant::now();
-                if pending.is_none() && now >= next_reopen {
+                if pending.is_none()
+                    && let Some(trigger) = watch.due(now, next_reopen)
+                {
                     next_reopen = now + REOPEN_PERIOD;
-                    pending = Some((self.factory)());
+                    watch.last_begin = Some(now);
+                    watch.notified = false;
+                    pending = Some(((self.factory)(), trigger));
                 }
-                if let Some(result) = pending.as_mut().and_then(|p| p()) {
+                if let Some((result, trigger)) = pending
+                    .as_mut()
+                    .and_then(|(p, trigger)| p().map(|r| (r, *trigger)))
+                {
                     pending = None;
-                    self.reopened(&mut host, result, &mut away);
+                    if self.reopened(&mut host, result, trigger, &mut away) {
+                        // Once after every completed (re)open.
+                        watch.check_default = true;
+                        if trigger != ReopenTrigger::Default {
+                            watch.followed = None;
+                        }
+                    }
                 }
             }
             std::thread::sleep(HOST_TICK);
@@ -1035,6 +1385,8 @@ impl Server {
         let t = Instant::now();
         drop(host.shutdown());
         let render_shutdown = t.elapsed();
+        // After the device stop (module docs, "Shutdown").
+        self.device_watch = None;
         let timings = ShutdownTimings {
             control_join,
             net,
@@ -1077,14 +1429,38 @@ impl Server {
         );
     }
 
-    /// A reopen attempt resolved: starts the stream, or logs the failure
-    /// by the [`ReopenLog`] rule.
+    /// Whether the open device must be left for the default endpoint
+    /// (module docs, "Output device"): only with `output_device =
+    /// "default"`, when the default changed or a (re)open completed, and
+    /// the default is known and differs from the open stream's ID.
+    fn default_moved(&self, host: &RenderHost, watch: &mut WatchCursor) -> bool {
+        if !std::mem::take(&mut watch.check_default) || !self.follow_default {
+            return false;
+        }
+        let (Some(default), Some(open)) = (self.signal.default_render_id(), host.device_id())
+        else {
+            return false;
+        };
+        if default == open {
+            watch.followed = None;
+            return false;
+        }
+        if watch.followed.as_deref() == Some(default.as_str()) {
+            return false;
+        }
+        watch.followed = Some(default);
+        true
+    }
+
+    /// A reopen attempt begun by `trigger` resolved: starts the stream
+    /// (returns true), or logs the failure by the [`ReopenLog`] rule.
     fn reopened(
         &mut self,
         host: &mut RenderHost,
         result: Result<Box<dyn AudioPlayback>, String>,
+        trigger: ReopenTrigger,
         away: &mut ReopenLog,
-    ) {
+    ) -> bool {
         let message = match result {
             Ok(stream) => {
                 let fs = stream.format().sample_rate;
@@ -1092,15 +1468,20 @@ impl Server {
                     Ok(()) => {
                         self.shared.fs_out.store(fs, Ordering::Release);
                         self.shared.device_opens.fetch_add(1, Ordering::Relaxed);
+                        self.shared
+                            .last_trigger
+                            .store(trigger.code(), Ordering::Relaxed);
                         let (failed, gone) = away.reopened(Instant::now());
                         info!(
                             key = self.device_key,
+                            device = %host.device_name().unwrap_or(""),
                             fs_out = fs,
+                            trigger = %trigger.label(),
                             failed_attempts = failed,
                             away_ms = u64::try_from(gone.as_millis()).unwrap_or(u64::MAX),
                             "output device reopened"
                         );
-                        return;
+                        return true;
                     }
                     Err(e) => e.to_string(),
                 }
@@ -1115,6 +1496,7 @@ impl Server {
                 "output device reopen failed (a repeat is logged at most once per 60 s)"
             );
         }
+        false
     }
 
     /// Stops and joins the control thread (its stop sequence runs while the
@@ -1737,6 +2119,474 @@ mod tests {
         assert!(ok);
         assert!(took < Duration::from_secs(1), "stop took {took:?}");
         assert_eq!(shared.stats().device_opens, 1);
+    }
+
+    // ---- device notifications and the default endpoint (e89c32) ----
+
+    /// A stopped stream with a given endpoint ID.
+    struct Endpoint {
+        id: &'static str,
+        callback: Option<PlaybackCallback>,
+    }
+
+    impl DeviceInfo for Endpoint {
+        fn name(&self) -> &str {
+            self.id
+        }
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn is_default(&self) -> bool {
+            false
+        }
+    }
+
+    impl AudioPlayback for Endpoint {
+        fn format(&self) -> StreamFormat {
+            StreamFormat {
+                sample_rate: 48_000,
+                channels: 2,
+            }
+        }
+        fn period_frames(&self) -> u32 {
+            480
+        }
+        fn start(&mut self, callback: PlaybackCallback) -> Result<(), AudioError> {
+            self.callback = Some(callback);
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), AudioError> {
+            self.callback = None;
+            Ok(())
+        }
+    }
+
+    /// One open of a [`scripted`] factory: pending for `after` (`None`:
+    /// forever), then the endpoint `Some(id)` or a failure (`None`).
+    #[derive(Clone, Copy)]
+    struct Step {
+        after: Option<Duration>,
+        id: Option<&'static str>,
+    }
+
+    const fn opens(id: &'static str) -> Step {
+        Step {
+            after: Some(Duration::ZERO),
+            id: Some(id),
+        }
+    }
+
+    const fn fails() -> Step {
+        Step {
+            after: Some(Duration::ZERO),
+            id: None,
+        }
+    }
+
+    /// When each attempt began and resolved (index 0: the startup open).
+    #[derive(Default)]
+    struct Attempts {
+        begun: Vec<Instant>,
+        resolved: Vec<Option<Instant>>,
+    }
+
+    type AttemptLog = Arc<Mutex<Attempts>>;
+
+    fn lock(log: &AttemptLog) -> std::sync::MutexGuard<'_, Attempts> {
+        log.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn begun(log: &AttemptLog) -> usize {
+        lock(log).begun.len()
+    }
+
+    /// A factory whose attempt `n` follows `steps[n]` (the last step
+    /// repeats), logging each begin and resolution.
+    fn scripted(steps: Vec<Step>) -> (DeviceFactory, AttemptLog) {
+        let log = AttemptLog::default();
+        let l = Arc::clone(&log);
+        let factory: DeviceFactory = Box::new(move || {
+            let mut a = lock(&l);
+            let n = a.begun.len();
+            let step = steps.get(n).or(steps.last()).copied().unwrap_or_else(fails);
+            let at = Instant::now();
+            a.begun.push(at);
+            a.resolved.push(None);
+            drop(a);
+            let l = Arc::clone(&l);
+            Box::new(move || {
+                let due = step.after.is_some_and(|d| at.elapsed() >= d);
+                due.then(|| {
+                    if let Some(r) = lock(&l).resolved.get_mut(n) {
+                        *r = Some(Instant::now());
+                    }
+                    step.id
+                        .map(|id| {
+                            Box::new(Endpoint { id, callback: None }) as Box<dyn AudioPlayback>
+                        })
+                        .ok_or_else(|| "no such device".to_owned())
+                })
+            })
+        });
+        (factory, log)
+    }
+
+    /// A running server on `factory`, with `signal` (recorded as `state`)
+    /// in place of the device watch and `output_device = device`.
+    fn run_watched(
+        factory: DeviceFactory,
+        signal: &Arc<DeviceSignal>,
+        state: DeviceWatchState,
+        device: &str,
+    ) -> (
+        Arc<Shared>,
+        StopSignal,
+        std::sync::mpsc::Receiver<(bool, Instant)>,
+    ) {
+        let mut cfg = config();
+        if let Some(s) = cfg.server.as_mut() {
+            s.output_device = device.to_owned();
+        }
+        let stop = StopSignal::new();
+        let s = stop.clone();
+        let seam = (Arc::clone(signal), state);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let server =
+                Server::bind_seams(&cfg, s, Some(factory), None, Some(seam)).expect("bind");
+            let _ = tx.send(Arc::clone(&server.shared));
+            let ok = server.run().is_ok();
+            let _ = done_tx.send((ok, Instant::now()));
+        });
+        let shared = rx.recv_timeout(Duration::from_secs(10)).expect("bound");
+        (shared, stop, done_rx)
+    }
+
+    fn finish(stop: &StopSignal, done: &std::sync::mpsc::Receiver<(bool, Instant)>) {
+        stop.stop();
+        let (ok, _) = done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("run returns");
+        assert!(ok);
+    }
+
+    /// Reports the device lost and waits until the host has closed it.
+    fn lose(shared: &Shared) {
+        shared.lost.store(true, Ordering::Release);
+        assert!(
+            until(Duration::from_secs(2), || shared
+                .fs_out
+                .load(Ordering::Acquire)
+                == 0),
+            "not closed"
+        );
+    }
+
+    /// R2: a notification begins the attempt at once, not at the 1 s poll.
+    #[test]
+    fn a_notification_starts_a_reopen_at_once() {
+        let signal = Arc::new(DeviceSignal::new());
+        let (factory, log) = scripted(vec![opens("A")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        std::thread::sleep(Duration::from_millis(50));
+        lose(&shared);
+        std::thread::sleep(Duration::from_millis(100));
+        let notified = Instant::now();
+        signal.notify(None);
+        assert!(until(Duration::from_secs(2), || shared
+            .stats()
+            .device_opens
+            == 2));
+        let began = lock(&log).begun.get(1).copied().expect("an attempt");
+        let after = began.saturating_duration_since(notified);
+        eprintln!("attempt began {after:?} after the notification");
+        assert!(after < Duration::from_millis(100), "{after:?}");
+        assert_eq!(begun(&log), 2);
+        assert_eq!(
+            shared.stats().last_reopen_trigger,
+            Some(ReopenTrigger::Notification)
+        );
+        finish(&stop, &done);
+    }
+
+    /// R2: a pending attempt is never doubled, and a notification storm
+    /// begins at most one attempt per [`NOTIFY_REOPEN_GAP`].
+    #[test]
+    fn notifications_neither_overlap_nor_storm_reopens() {
+        // An attempt that stays pending.
+        let signal = Arc::new(DeviceSignal::new());
+        let pending = Step {
+            after: None,
+            id: None,
+        };
+        let (factory, log) = scripted(vec![opens("A"), pending]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        lose(&shared);
+        signal.notify(None);
+        assert!(until(Duration::from_secs(1), || begun(&log) == 2));
+        for _ in 0..20 {
+            signal.notify(None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            begun(&log),
+            2,
+            "a second attempt began while one was pending"
+        );
+        finish(&stop, &done);
+
+        // A factory that always fails, a notification every 10 ms.
+        let signal = Arc::new(DeviceSignal::new());
+        let (factory, log) = scripted(vec![opens("A"), fails()]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        lose(&shared);
+        let before = begun(&log);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(500) {
+            signal.notify(None);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let attempts = begun(&log) - before;
+        eprintln!(
+            "{attempts} attempts begun in {:?} of notifications",
+            t.elapsed()
+        );
+        assert!((1..=6).contains(&attempts), "{attempts} attempts");
+        finish(&stop, &done);
+    }
+
+    /// R2: a notification during a pending attempt that then fails begins
+    /// the next attempt right after the failure (and the gap).
+    #[test]
+    fn a_notification_during_a_failing_attempt_is_not_lost() {
+        let signal = Arc::new(DeviceSignal::new());
+        let slow_failure = Step {
+            after: Some(Duration::from_millis(300)),
+            id: None,
+        };
+        let (factory, log) = scripted(vec![opens("A"), slow_failure, opens("A")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        lose(&shared);
+        signal.notify(None);
+        assert!(until(Duration::from_secs(1), || begun(&log) == 2));
+        std::thread::sleep(Duration::from_millis(100));
+        signal.notify(None);
+        assert!(until(Duration::from_secs(2), || begun(&log) == 3));
+        let a = lock(&log);
+        let failed = a.resolved.get(1).copied().flatten().expect("resolved");
+        let next = a.begun.get(2).copied().expect("began");
+        drop(a);
+        let after = next.saturating_duration_since(failed);
+        eprintln!("next attempt {after:?} after the failure");
+        assert!(after < Duration::from_millis(150), "{after:?}");
+        assert!(until(Duration::from_secs(1), || shared
+            .stats()
+            .device_opens
+            == 2));
+        assert_eq!(
+            shared.stats().last_reopen_trigger,
+            Some(ReopenTrigger::Notification)
+        );
+        finish(&stop, &done);
+    }
+
+    /// R3: a new default endpoint is followed at once.
+    #[test]
+    fn a_default_change_reopens_an_open_default_device() {
+        let signal = Arc::new(DeviceSignal::new());
+        signal.notify(Some("A".to_owned()));
+        let (factory, log) = scripted(vec![opens("A"), opens("B")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(begun(&log), 1, "an equal default is not followed");
+        let t = Instant::now();
+        signal.notify(Some("B".to_owned()));
+        assert!(until(Duration::from_millis(200), || begun(&log) == 2));
+        let took = t.elapsed();
+        eprintln!("reopen begun {took:?} after the default change");
+        assert!(until(Duration::from_secs(1), || shared
+            .stats()
+            .device_opens
+            == 2));
+        let st = shared.stats();
+        assert_eq!(st.last_reopen_trigger, Some(ReopenTrigger::Default));
+        assert!(took < Duration::from_millis(200), "{took:?}");
+        // The open landed on B: nothing more.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(begun(&log), 2);
+        finish(&stop, &done);
+    }
+
+    /// R3: a re-announced default, or no default, keeps the open device.
+    #[test]
+    fn an_unchanged_or_missing_default_keeps_the_open_device() {
+        let signal = Arc::new(DeviceSignal::new());
+        signal.notify(Some("A".to_owned()));
+        let (factory, log) = scripted(vec![opens("A"), opens("B")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        std::thread::sleep(Duration::from_millis(50));
+        signal.notify(Some("A".to_owned()));
+        std::thread::sleep(Duration::from_millis(50));
+        signal.notify(None);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(shared.stats().device_opens, 1);
+        assert_eq!(begun(&log), 1, "an attempt began");
+        finish(&stop, &done);
+    }
+
+    /// R3: a named device does not follow the default.
+    #[test]
+    fn a_named_device_does_not_follow_the_default() {
+        let signal = Arc::new(DeviceSignal::new());
+        let (factory, log) = scripted(vec![opens("A"), opens("B")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "Stub");
+        std::thread::sleep(Duration::from_millis(50));
+        signal.notify(Some("B".to_owned()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(shared.stats().device_opens, 1);
+        assert_eq!(begun(&log), 1);
+        finish(&stop, &done);
+    }
+
+    /// R3: a default that changes again while the reopen for the previous
+    /// one is pending is followed once that reopen completes.
+    #[test]
+    fn a_default_change_during_a_pending_reopen_is_followed() {
+        let signal = Arc::new(DeviceSignal::new());
+        signal.notify(Some("A".to_owned()));
+        let slow_b = Step {
+            after: Some(Duration::from_millis(300)),
+            id: Some("B"),
+        };
+        let (factory, log) = scripted(vec![opens("A"), slow_b, opens("C")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        std::thread::sleep(Duration::from_millis(50));
+        signal.notify(Some("B".to_owned()));
+        assert!(until(Duration::from_millis(200), || begun(&log) == 2));
+        std::thread::sleep(Duration::from_millis(100));
+        let c_at = Instant::now();
+        signal.notify(Some("C".to_owned()));
+        assert!(until(Duration::from_secs(2), || shared
+            .stats()
+            .device_opens
+            == 3));
+        let a = lock(&log);
+        let opened_b = a.resolved.get(1).copied().flatten().expect("B resolved");
+        let last = a.begun.get(2).copied().expect("a third attempt");
+        let n = a.begun.len();
+        drop(a);
+        assert!(opened_b > c_at, "B resolved before C was reported");
+        assert!(last > c_at, "the final open was requested before C");
+        assert_eq!(n, 3);
+        assert_eq!(
+            shared.stats().last_reopen_trigger,
+            Some(ReopenTrigger::Default)
+        );
+        finish(&stop, &done);
+    }
+
+    /// R2: without a watch the 1 s poll still reopens, and the outcome is
+    /// recorded.
+    #[test]
+    fn a_failed_device_watch_keeps_the_1_s_poll() {
+        let signal = Arc::new(DeviceSignal::new());
+        let (factory, log) = scripted(vec![opens("A")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Failed, "default");
+        assert_eq!(shared.stats().device_watch, DeviceWatchState::Failed);
+        lose(&shared);
+        let t = Instant::now();
+        assert!(until(Duration::from_secs(3), || shared
+            .stats()
+            .device_opens
+            == 2));
+        let took = t.elapsed();
+        assert!(
+            took >= Duration::from_millis(900) && took < Duration::from_secs(3),
+            "reopen took {took:?}"
+        );
+        let st = shared.stats();
+        assert!(st.service_passes > 0);
+        assert_eq!(st.last_reopen_trigger, Some(ReopenTrigger::Poll));
+        assert_eq!(begun(&log), 2);
+        finish(&stop, &done);
+    }
+
+    /// The `server listening` field for each outcome.
+    #[test]
+    fn device_watch_labels() {
+        let labels = [
+            DeviceWatchState::Ok,
+            DeviceWatchState::Unsupported,
+            DeviceWatchState::Failed,
+            DeviceWatchState::Off,
+            DeviceWatchState::Injected,
+        ]
+        .map(DeviceWatchState::label);
+        assert_eq!(labels, ["ok", "unsupported", "failed", "off", "injected"]);
+        assert_eq!(RuntimeStats::default().device_watch, DeviceWatchState::Off);
+        // The WAV backend starts none.
+        let (_, watch, state) = start_device_watch(OutputBackend::Wav);
+        assert!(watch.is_none());
+        assert_eq!(state, DeviceWatchState::Off);
+    }
+
+    /// The reopen-loop guard (`WatchCursor::followed`): an open of the
+    /// default that lands on another endpoint is not left again for the
+    /// same default; a new default is followed.
+    #[test]
+    fn a_reopen_that_misses_the_default_is_not_repeated() {
+        let signal = Arc::new(DeviceSignal::new());
+        signal.notify(Some("A".to_owned()));
+        // Startup A; the reopen for B opens X; the next one opens C.
+        let (factory, log) = scripted(vec![opens("A"), opens("X"), opens("C")]);
+        let (shared, stop, done) =
+            run_watched(factory, &signal, DeviceWatchState::Injected, "default");
+        std::thread::sleep(Duration::from_millis(50));
+        signal.notify(Some("B".to_owned()));
+        assert!(until(Duration::from_secs(1), || shared
+            .stats()
+            .device_opens
+            == 2));
+        // The after-open comparison sees B != X: no further attempt.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(begun(&log), 2, "X was left again for B");
+        assert_eq!(shared.stats().device_opens, 2);
+        // A new default is followed.
+        signal.notify(Some("C".to_owned()));
+        assert!(until(Duration::from_secs(1), || shared
+            .stats()
+            .device_opens
+            == 3));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(begun(&log), 3);
+        assert_eq!(
+            shared.stats().last_reopen_trigger,
+            Some(ReopenTrigger::Default)
+        );
+        finish(&stop, &done);
+    }
+
+    /// Off Windows the `wasapi` backend's watch reports `Unsupported`
+    /// (config validation refuses that backend there; this is the
+    /// backstop's `Err` branch).
+    #[cfg(not(windows))]
+    #[test]
+    fn the_device_watch_is_unsupported_off_windows() {
+        let (_, watch, state) = start_device_watch(OutputBackend::Wasapi);
+        assert!(watch.is_none());
+        assert_eq!(state, DeviceWatchState::Unsupported);
     }
 
     #[test]
