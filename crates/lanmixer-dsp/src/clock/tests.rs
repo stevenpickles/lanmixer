@@ -1212,6 +1212,11 @@ fn burst_callbacks_leave_the_catch_up() {
 
 /// Mixed bursts: a point again at most this long after the gap block, s
 /// (7e8817). Before 7e8817 0.056 to 0.31 s at 0 and 300 µs start jitter.
+/// The bound holds for the 40 rows of [`mixed_bursts_leave_the_catch_up`]
+/// only: two patterns of the Gate 2 probes at 5 ms start jitter, printed
+/// there as margin rows, are at 0.5939 s (`[16, 13, 8]` at 256 frames,
+/// 0.2697 s before 7e8817) and 0.6335 s (`[21, 7, 16, 17]` at 128 frames,
+/// the same before). A later re-base path (3c5627) must re-check them.
 const MIXED_BURST_AGAIN_S: f64 = 0.6;
 
 /// A device that delivers its callbacks in bursts whose sizes cycle
@@ -1267,6 +1272,11 @@ fn mixed_burst_run(sizes: &[u64], block: u64, jitter: u64) -> Option<f64> {
 /// use it).
 /// 5 at 960 frames runs without jitter only: with jitter some of its 100 ms
 /// burst intervals are render gaps (SPEC §5.6.2).
+/// Two margin rows follow the 40, printed and not asserted (2dab45):
+/// `[16, 13, 8]` at 256 frames and `[21, 7, 16, 17]` at 128 frames, both at
+/// 5 ms start jitter, measured 0.5939 s and 0.6335 s (the second is over
+/// [`MIXED_BURST_AGAIN_S`] and was the same before 7e8817). Story 3c5627
+/// must re-check them.
 #[test]
 fn mixed_bursts_leave_the_catch_up() {
     let patterns: [(&[u64], u64); 14] = [
@@ -1304,6 +1314,15 @@ fn mixed_bursts_leave_the_catch_up() {
                 failed.push((sizes, block, jitter / US));
             }
         }
+    }
+    // Margin rows (2dab45): the two latest patterns of the Gate 2 probes of
+    // 7e8817, printed, not asserted, not counted in `rows`.
+    for (sizes, block) in [(&[16u64, 13, 8][..], 256u64), (&[21, 7, 16, 17][..], 128)] {
+        let after = mixed_burst_run(sizes, block, 5 * MS);
+        table.push_str(&format!(
+            "margin bursts {sizes:?}, B{block}, start jitter 5000 us: point again {} s\n",
+            after.map_or("never".to_string(), |a| format!("{a:.4}"))
+        ));
     }
     println!("{table}");
     assert_eq!(rows, 40);
@@ -1399,6 +1418,149 @@ fn pause_credit_state_is_cleared() {
     }
     assert!(d.has_point(), "the window closes");
     assert_eq!((d.dll.catch_up_prev, d.dll.catch_up_credit_used), (None, 0));
+}
+
+/// Credit renewal (7e8817, 2dab45): the pause credit is spent by a second
+/// close pause (a re-base on credit leaves the pause best point where it
+/// was) and comes back only with a gain-test re-base, which moves the pause
+/// best point. Two mutations are pinned that no behavioural row tells
+/// apart: a re-base on credit that also moves the pause best point
+/// (assertion 2), and a gain-test re-base that does not renew the credit
+/// (assertion 3); a draining restart that renews it fails here too. 128
+/// frames, 300 µs, 70 ms after 200, 230 and 270 overdue blocks (each
+/// 70 ms pause costs about 30 overdue blocks at 300 µs, so the second
+/// comes just before the first is won back, when the best point has moved
+/// by less than half a period (the
+/// 50 ms, 210 form of the residual rows leaves it on the pause best point
+/// and cannot tell the mutation apart), and the third after both are won
+/// back).
+#[test]
+fn pause_credit_is_renewed_only_by_a_gain_re_base() {
+    let (blocks, _) = gap_blocks_with(
+        48_000.0,
+        128,
+        2000 * MS,
+        pauses(300, &[(200, 70), (230, 70), (270, 70)]),
+    );
+    let mut d = RenderDll::new(48_000);
+    let mut pb0: Option<(u64, f64)> = None;
+    let mut second: Option<usize> = None;
+    let mut third: Option<usize> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let before = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        d.on_block(b.t, b.y);
+        let after = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        let used = d.dll.catch_up_credit_used;
+        if d.dll.phase() != DllPhase::CatchUp {
+            assert!(pb0.is_none(), "the window stays open");
+            continue;
+        }
+        match (pb0, second, third) {
+            (None, _, _) => {
+                if after.is_some() {
+                    // 1. The first gain-test re-base.
+                    assert_eq!(used, 0);
+                    pb0 = after;
+                    seen.insert(1);
+                }
+            }
+            (Some(pb), None, _) => {
+                if used == 1 {
+                    // 2. The second pause, on credit: the pause best point
+                    // stays and the reference is this block's point.
+                    let best = d.dll.best.map(|p| (p.t, p.x));
+                    assert_ne!(best, Some(pb), "the best point has moved a little");
+                    assert_eq!(after, Some(pb), "a re-base on credit keeps the point");
+                    assert_eq!(d.dll.catch_up_ref.map(|p| p.t), Some(b.t));
+                    second = Some(i);
+                    seen.insert(2);
+                } else {
+                    assert_eq!(after, before, "no re-base before the second pause");
+                }
+            }
+            (Some(pb), Some(_), None) => {
+                if after != before {
+                    // 3. The third pause: a gain-test re-base.
+                    let a = after.expect("a point");
+                    assert!(a.0 > pb.0, "the pause best point moved later");
+                    assert_eq!(used, 0, "the credit is renewed");
+                    assert_eq!(d.dll.catch_up_ref.map(|p| p.t), Some(b.t));
+                    third = Some(i);
+                    seen.insert(3);
+                } else {
+                    assert_eq!(used, 1, "the credit stays spent until then");
+                }
+            }
+            _ => {}
+        }
+        if third.is_some() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 3, "all three pause points seen: {seen:?}");
+}
+
+/// The limit of one credit (SPEC §5.6.2 *Limit (third pause)*, 2dab45): a
+/// third close pause, before the best point has gained half a period on
+/// that of the first, gets no second credit: the count is the literal 1
+/// before the pause and the pause is not a re-base (the reference is not
+/// its point, the count does not reach 2). The 128 frame row then closes
+/// the window on a late point, which clears the count; in the 480 frame
+/// row the window stays open with the count at 1. With a second credit the
+/// count would be 2. The two three-pause residual rows
+/// of [`second_pause_keeps_the_device_line`] (printed there, not asserted).
+/// Whoever changes the credit on purpose changes this test with it.
+#[test]
+fn third_close_pause_gets_no_second_credit() {
+    let rows: [(&str, u64, Comeback); 2] = [
+        (
+            "128, 300 us, 50 ms after 200, 205 and 210",
+            128,
+            pauses(300, &[(200, 50), (205, 50), (210, 50)]),
+        ),
+        (
+            "480, 9000 us, 70 ms after 100, 120 and 140",
+            480,
+            pauses(9000, &[(100, 70), (120, 70), (140, 70)]),
+        ),
+    ];
+    for (name, block, comeback) in rows {
+        let (blocks, _) = gap_blocks_with(48_000.0, block, 2000 * MS, comeback);
+        let mut d = RenderDll::new(48_000);
+        let mut credit_at = None;
+        let mut third = None;
+        for (i, b) in blocks.iter().enumerate() {
+            let before = d.dll.catch_up_credit_used;
+            d.on_block(b.t, b.y);
+            let Some(c) = credit_at else {
+                if d.dll.phase() == DllPhase::CatchUp && d.dll.catch_up_credit_used == 1 {
+                    credit_at = Some(i);
+                }
+                continue;
+            };
+            // The first pause point after the second pause, on credit.
+            if i > c && b.t - blocks[i - 1].t >= 20 * MS {
+                assert_eq!(before, 1, "{name}: the count is the literal 1");
+                assert_ne!(
+                    d.dll.catch_up_ref.map(|p| p.t),
+                    Some(b.t),
+                    "{name}: no re-base"
+                );
+                // Refused: the count stays 1, or the window closes on a
+                // late point and clears it (the 128 frame row).
+                if d.dll.phase() == DllPhase::CatchUp {
+                    assert_eq!(d.dll.catch_up_credit_used, 1, "{name}: no second credit");
+                } else {
+                    assert_eq!(d.dll.catch_up_credit_used, 0, "{name}: closed");
+                }
+                third = Some(i);
+                break;
+            }
+        }
+        assert!(credit_at.is_some(), "{name}: a re-base on credit");
+        assert!(third.is_some(), "{name}: a third pause point");
+    }
 }
 
 #[test]
