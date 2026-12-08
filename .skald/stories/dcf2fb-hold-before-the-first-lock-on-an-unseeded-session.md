@@ -1,12 +1,12 @@
 ---
 title: "Hold before the first lock on an unseeded session: underrun and 2000 ppm excursion"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "7fd335"]
 assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-08T20:08:52Z"
+updated_at: "2026-12-08T20:21:43Z"
 ---
 ## Requirements
 
@@ -67,18 +67,18 @@ R9. **Machine A.** No loaded batch and no hardware run is needed for the PR: the
 
 ## Acceptance
 
-- [ ] R1 base measurement (before the rule) in a note: per scenario family of the full `clock_sim` set and the `pipeline_sim` release set, the count of pre-lock Concealing entries, the largest `target − fill_last` at one, and the time at the acquisition clamp; no loss-free matrix run has a pre-lock Concealing entry with a deficit of 5 ms or more (else a question note and stop)
-- [ ] The rule is in `SlotClock::pre_block` as R2 with `PRELOCK_REFILL_MS` = 5.0 (or the worker's measured deviation, as a decision note); `git diff origin/dev --stat` shows no change to `plc.rs` or `render.rs` (or a decision note says why)
-- [ ] Unit test `prelock_refill_requests_in_concealing_below_the_target`: not locked, Concealing, deficits of 5, 20 and 40 ms: a request in the first Concealing block that sees the deficit; after the Primed block the setpoint is the target, the mode is acquisition, `δ = I` = the last trim, and `fill_last` is cleared
-- [ ] Unit test `prelock_refill_leaves_small_deficits_and_other_states`: deficits of 0, 2 and 4.9 ms in Concealing: no request; a 40 ms deficit in Streaming, Priming, Stalled and Idle: no request; no request before the loop's first update after a Start of Streaming; a fill 40 ms above the target: no request
-- [ ] Unit test `prelock_refill_ends_at_the_first_lock`: after the first lock the same state requests only by the c11f29 D4 and 709261 rules (their tests unchanged), and an output device (re)open or a new generation arms the pre-lock rule again
-- [ ] `clock_sim` `full_prelock_hold`, H1 to H4, seeds 1 to 20, asserted: `rebuffers ≥ 1` and `rebuffers ≤ underrun`; no underrun later than 1 s after the last rise of the applied target; first lock at most 15 s after the first Primed block (TH-6); `δ` at the acquisition clamp for at most 2.0 s more than the same seed's run without holds (today 17.5 to 17.9 s for H2); `reacquires == 0`; TH-9; end target within 0.25 ms of the base run with the same holds. If a bound is missed, the measured worst case goes into a `--kind question` note and the worker stops; the bounds are not the worker's to relax. `prelock_hold_40ms_x3` (seed 1) passes in the default set; the PR #74 row of `full_prelock_render_stall` is asserted with H2's bounds
-- [ ] H5 (15 ms hold) and the before/after table of every case are printed and in the handoff, with the lock time from the last Start of Streaming and the fill's overshoot after each pre-lock re-prime (R3)
-- [ ] `pipeline_sim` `prelock_chain_is_bounded` (default set, seeds 1 to 3, pauses 30 to 45 ms): with the rule, no underrun later than 1 s after the last rise of the applied target, `rebuffers ≤ underrun`, the longest silence in 10 ms windows and the counts in the handoff next to the same run with the rule off (which must show the chain: underruns continuing while `δ` is at the clamp); TH-13, TH-14, `render_faults == 0`
-- [ ] R6: the printed 30 to 70 ms cadence lists every Priming entry with its cause and counters; the handoff says whether the fill jump of runs 29, 129, 184 and 271 is the uncounted Stalled or `Reset`-in-Concealing path, and a note on d89766 carries it
+- [x] R1 base measurement (before the rule) in a note: per scenario family of the full `clock_sim` set and the `pipeline_sim` release set, the count of pre-lock Concealing entries, the largest `target − fill_last` at one, and the time at the acquisition clamp; no loss-free matrix run has a pre-lock Concealing entry with a deficit of 5 ms or more (else a question note and stop)
+- [x] The rule is in `SlotClock::pre_block` as R2 with `PRELOCK_REFILL_MS` = 5.0 (or the worker's measured deviation, as a decision note); `git diff origin/dev --stat` shows no change to `plc.rs` or `render.rs` (or a decision note says why)
+- [x] Unit test `prelock_refill_requests_in_concealing_below_the_target`: not locked, Concealing, deficits of 5, 20 and 40 ms: a request in the first Concealing block that sees the deficit; after the Primed block the setpoint is the target, the mode is acquisition, `δ = I` = the last trim, and `fill_last` is cleared
+- [x] Unit test `prelock_refill_leaves_small_deficits_and_other_states`: deficits of 0, 2 and 4.9 ms in Concealing: no request; a 40 ms deficit in Streaming, Priming, Stalled and Idle: no request; no request before the loop's first update after a Start of Streaming; a fill 40 ms above the target: no request
+- [x] Unit test `prelock_refill_ends_at_the_first_lock`: after the first lock the same state requests only by the c11f29 D4 and 709261 rules (their tests unchanged), and an output device (re)open or a new generation arms the pre-lock rule again
+- [x] `clock_sim` `full_prelock_hold`, H1 to H4, seeds 1 to 20, asserted: `rebuffers ≥ 1` and `rebuffers ≤ underrun`; no underrun later than 1 s after the last rise of the applied target; first lock at most 15 s after the first Primed block (TH-6); `δ` at the acquisition clamp for at most 2.0 s more than the same seed's run without holds (today 17.5 to 17.9 s for H2); `reacquires == 0`; TH-9; end target within 0.25 ms of the base run with the same holds. If a bound is missed, the measured worst case goes into a `--kind question` note and the worker stops; the bounds are not the worker's to relax. `prelock_hold_40ms_x3` (seed 1) passes in the default set; the PR #74 row of `full_prelock_render_stall` is asserted with H2's bounds
+- [x] H5 (15 ms hold) and the before/after table of every case are printed and in the handoff, with the lock time from the last Start of Streaming and the fill's overshoot after each pre-lock re-prime (R3)
+- [x] `pipeline_sim` `prelock_chain_is_bounded` (default set, seeds 1 to 3, pauses 30 to 45 ms): with the rule, no underrun later than 1 s after the last rise of the applied target, `rebuffers ≤ underrun`, the longest silence in 10 ms windows and the counts in the handoff next to the same run with the rule off (which must show the chain: underruns continuing while `δ` is at the clamp); TH-13, TH-14, `render_faults == 0`
+- [x] R6: the printed 30 to 70 ms cadence lists every Priming entry with its cause and counters; the handoff says whether the fill jump of runs 29, 129, 184 and 271 is the uncounted Stalled or `Reset`-in-Concealing path, and a note on d89766 carries it
 - [ ] No regression: the `--nocapture` logs of the full `clock_sim` set, the default sets and the `pipeline_sim` release set are identical to the base of R1 apart from the new columns, the new cases, the PR #74 row and runs that R1 listed as having a pre-lock Concealing entry at or above the bound (each named, with its old and new counts, in the handoff); the loss-free matrix, the c11f29 hold runs (`holds_*`, including "reconnect": its unseeded session 2 still has an underrun) and the 709261 frames-lost cases keep their asserted bounds; `clock-sim` and `pipeline-sim` CI jobs pass
-- [ ] SPEC §5.5 step 5, §5.5.2, §5.6.3, §5.6.4, §5.11, §5.12, §7 M1 item 5 and Appendix B.1 updated as in R7; `CONTRIBUTING.md` and the two doc comments in `server_runtime.rs` updated; no limit, formula or constant of the tone test changed
-- [ ] No allocation, lock or blocking added on the render path (the diff of `clock.rs` shows O(1) state only)
+- [x] SPEC §5.5 step 5, §5.5.2, §5.6.3, §5.6.4, §5.11, §5.12, §7 M1 item 5 and Appendix B.1 updated as in R7; `CONTRIBUTING.md` and the two doc comments in `server_runtime.rs` updated; no limit, formula or constant of the tone test changed
+- [x] No allocation, lock or blocking added on the render path (the diff of `clock.rs` shows O(1) state only)
 - [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked` pass on A; CI green on both OSes
 
 ## Changelog
@@ -157,3 +157,107 @@ The bounds are not mine to relax, so I stopped. Options as I see them:
 (c) Raise H3's clamp allowance to about 10 s.
 
 Nothing else blocks. The rest of the run is in the handoff draft: H1/H2/H4 pass in 20/20 seeds; the PR #74 row passes in 20/20 seeds; pipeline chain 30–45 ms passes in 3/3 seeds; the regression diff is clean.
+
+## [orchestrator] 2026-12-08 20:09 UTC · decision
+Orchestrator decision on the H3 question (relayed by opus-worker, quoted): "Orchestrator decision on the H3 question: option (a). Option (b) is d0e2a9's question for the human: re-buffering a playing stream adds a break, so it is not decided here. Option (c) would hide the residual." Instructions: keep the rule; assert the clamp bound (+2.0 s) for H1, H2, H4 and the PR #74 row, every seed; for H3 print the clamp time, keep every other H3 bound asserted, and assert that any seed over the +2.0 s allowance has its last target rise with no underrun after the last pre-lock re-prime (the d0e2a9 regime), printing the failing seeds as residual rows; state the residual in SPEC with the H3 numbers; note it on d0e2a9.
+
+## [orchestrator] 2026-12-08 20:09 UTC · decision
+Answers Q1 [opus-worker] 2026-12-08 20:08 UTC · QUESTION (opus-worker, stopped per the acceptance): H3 misses the bound "δ at the acquisition clamp for at most 2.0 s more than the same seed's run without holds" in 6 of 20 seeds. Every other bound of H1 to H4 passes, in every seed.
+Option (a), see the orchestrator's decision note: keep the rule, assert the clamp bound on H1, H2, H4 and the PR #74 row; H3 prints the clamp time and asserts that any seed over the allowance has its last target rise in Streaming with no underrun after the last pre-lock re-prime (the d0e2a9 regime).
+
+## [opus-worker] 2026-12-08 20:21 UTC · handoff
+Handoff (opus-worker, Opus 5.5), 2026-12-08. All runs on A, release, `--test-threads=1`. Logs: scratchpad\hw-dcf2fb\sims.
+- `base-*.log`: the final tree with the rule forced off (`SlotClock::new` default off, and `clock_sim`'s builder call forced to false).
+- `final-*.log`: the committed tree.
+
+**Files**
+- `crates/lanmixer-dsp/src/clock.rs`:
+  - `PRELOCK_REFILL_MS` = 5.0.
+  - `SlotClock` gains `fill_last: Option<f64>` and `prelock_refill: bool`.
+  - The third request is in `pre_block` step 5, OR-ed with the c11f29 D4 and 709261 requests.
+  - `fill_last` is set at every loop update and cleared at every Start of Streaming, new generation, `fs_in` change and device reopen.
+  - Docs updated: module rulings, `PreBlock::rebuffer`, `SlotClock`.
+  - No change to `plc.rs` or `render.rs`. O(1) state only; no allocation, lock or blocking.
+- **Test seam** (decision note): `SlotClock::with_prelock_refill(bool)`, a builder that defaults to on. Only `clock_sim` uses it (`Config::prelock_refill`), for the rule-off run of each pre-lock hold case and of the PR #74 row. The doc comment says it is a test seam.
+- `crates/lanmixer-dsp/src/clock/tests.rs`:
+  - New: `prelock_refill_requests_in_concealing_below_the_target`, `prelock_refill_leaves_small_deficits_and_other_states`, `prelock_refill_ends_at_the_first_lock`, `prelock_refill_can_be_turned_off`.
+  - **Changed existing test (for Gate 2):** `concealing_requests_a_rebuffer_while_the_setpoint_lags_by_1_ms`. Its first block asserted "no re-buffer before the first lock". It now asserts that a 1 ms rise in Concealing before the lock gives no request and a 10.5 ms rise does (the pre-lock refill). Its after-lock parts (c11f29 D4) are unchanged, and so are the 709261 tests.
+- `clock_sim`:
+  - `scenarios.rs`: `Stats::prelock_deficits_ms` and `Stats::acq_clamp_s`.
+  - `report.rs`: `prelock_entries`. It is printed after the largest-|e_f| table in every report; this is the R1 instrumentation, also shared with `pipeline_sim`.
+  - `sim.rs`: `Config::prelock_refill`.
+  - New `prelock_hold.rs`: H1–H5, rule on and off, plus the residual table.
+  - `prelock_stall.rs`: the PR #74 row is asserted with H2's bounds (`hold_bounds`).
+  - `main.rs`: `prelock_hold_40ms_x3` (default set) and `full_prelock_hold` (`#[ignore]`, run by the `clock-sim` job).
+- **Second changed existing test (for Gate 2):** `render_continuity::th14_dc_across_scenarios`.
+  - Its first scenario stalls the sender for 30 ms before the lock and requires a `Resumed` cause, so the resume fade-in is covered.
+  - With the rule that stall now re-buffers (`[Reset, Primed, LowWatermark, Rebuffer, Primed, ...]`).
+  - Fix: the test now holds the burst word across the stall (`burst_override`, already used by `render_scenarios`), so the target does not rise and the stream resumes by the debt-covered rule.
+  - The TH-14 checks themselves are unchanged.
+- `pipeline_sim`: new `prelock_chain.rs`, test `prelock_chain_is_bounded` in the default set.
+  - The sender is 17 ms naps modelled as `Hold`s, so each nap's datagrams arrive as one burst.
+  - The shape is adapted to the harness: capture blocks of 128 frames (2.7 ms datagrams), render 480, unseeded, 30 s.
+- Docs: SPEC §5.5 step 5, §5.5.2 (third cause and "Why"), §5.6.3 (acquisition wobble, first lock, target changes before the lock, Start of Streaming), §5.6.4 (before the first lock, the residual, behaviour), §5.11 (TH-6 after a pre-lock re-buffer), §5.12, §7 M1 item 5 (PR #74 row, pre-lock hold run, pre-lock chain), and B.1 (re-buffer row, new "Pre-lock refill" row). Also `CONTRIBUTING.md` (the STALLS paragraph) and two doc comments in `server_runtime.rs`. No limit, formula or constant of the tone test changed.
+
+**R1 (base):** no run outside the hold cases has a pre-lock Concealing entry, so the stop rule is not triggered. Figures in the R1 note:
+- the 1600 loss-free matrix runs: 0;
+- events, the c11f29 holds, every render stall, the whole `pipeline_sim` release set: 0;
+- the holds-only and PR #74 rows: 60 entries, all 5 ms or more, largest 37.70 ms.
+
+**Pre-lock hold run (20 seeds per case; rule off → on):**
+
+| Case | Lock max (s) | At clamp max (s) | Underruns | Re-buffers | Max deficit (ms) |
+|---|---|---|---|---|---|
+| H1 | 21.46 → 6.81 | 17.92 → 0.23 | 1 → 1 | 0 → 1 | 37.71 |
+| H2 | 21.39 → 6.81 | 17.92 → 0.23 | 3 → 1 | 0 → 1 | 37.70 |
+| H3 | 21.35 → 14.28 | 17.91 → 9.50 | 3 → 2 | 0 → 1–2 | 31.60 → 24.66 |
+| H4 −100 ppm | 23.09 → 5.80 | 19.61 → 0.02 | 3 → 1 | 0 → 1 | – |
+| H4 44.1 kHz | 20.93 → 6.33 | 17.43 → 0.23 | 3 → 1 | 0 → 1 | – |
+| H4 render 128 | 21.22 → 6.15 | 17.68 → 0.12 | 3 → 1 | 0 → 1 | – |
+| H4 render 1024 | 21.48 → 6.57 | 17.90 → 0.13 | 3 → 1 | 0 → 1 | – |
+| H5 | 8.46 → 8.33 | 4.94 → 4.72 | – | 0 → 1 in 3 of 20 seeds | – |
+
+- Every H4 variant passes in 20/20 seeds.
+- In every case the end target equals the rule-off run; TH-9 holds; reacquires 0.
+- Lock from the last Start of Streaming: at most 5.85 s (H1, H2, H4) and 13.34 s (H3).
+- Fill overshoot after a pre-lock re-prime (R3): at most 0.320 ms, well under 2 ms.
+- H5: the other 17 seeds do not underrun; the target rise in Streaming is followed at the clamp for 4.5–4.7 s, as before.
+- **H3 decision (orchestrator, option (a)):** 6 of 20 seeds go over the +2.0 s allowance against the run without holds:
+  - seeds 10, 14, 17, 18, 19: 5.95–5.96 s at the clamp, lock 11.05 s;
+  - seed 13: 9.50 s at the clamp, lock 14.28 s.
+  In each, the last rise (the 40 ms hold, 3.94 s) comes in Streaming after the last pre-lock re-prime, with no underrun after it. That is R4's unchanged case, left to d0e2a9.
+  - H3 now prints its clamp time and asserts "over the allowance only by a rise in Streaming after the last re-prime". The six seeds are printed as residual rows.
+  - All other H3 bounds stay asserted and pass.
+  - The bound is measured against the same seed's run without holds, as the acceptance says.
+  - Noted on d0e2a9 with the seeds. SPEC §5.6.4 states the residual.
+- PR #74 row with H2's bounds: 20/20 pass; lock median 5.12 s, max 6.81 s; at the clamp at most 0.23 s; 1 underrun and 1 re-buffer.
+
+**pipeline_sim chain (pauses 30–45 ms, seeds 1–3), rule off (base) / on:**
+- underruns 12, 13, 16 / 1, 1, 1; of those, while `δ` was at the clamp: 10, 12, 15 / 0. This is the chain the acceptance asks the rule-off run to show.
+- rebuffers 0 / 1 per seed; restarts 0; timeline_reset 0.
+- at the clamp 13.02, 12.97, 12.92 / 1.73, 1.81, 2.71 s.
+- lock 16.24, 15.66, 15.64 / 14.61, 15.57, 11.90 s. Seed 2 is still 0.57 s over TH-6, which is not asserted here.
+- last underrun minus last target rise: base 4.22 and 5.95 s in seeds 2 and 3 (they fail the bound); with the rule ≤ −0.14 s.
+- longest silence (10 ms windows): 20, 20, 20 / 50, 50, 40 ms.
+- TH-13 |out|/ceiling 0.518; TH-14 step 0.00521 (equal to its bound, by design); level step 1; render_faults 0. Passes with the rule.
+
+**R6 (pauses 30–70 ms):** every Priming entry is a re-buffer, a `Reset` in Concealing (16–26 per seed), or a restart in Streaming (29–44). There is no Stalled restart and no other cause. A `Reset` in Concealing counts only `underrun`, and the fill is on the target 1 s later. So the fill jump of runs 29, 129, 184 and 271 is the uncounted `Reset`-in-Concealing path, not the Stalled one (the inter-arrival timer ends the timeline first). Noted on d89766.
+
+**Regression:** final against base:
+- `pipeline_sim` release set: identical.
+- `clock_sim` full set and default sets: only the new sections and these changed:
+  - the PR #74 and holds-only rows (now 1 underrun and 1 re-buffer per run instead of 3 underruns);
+  - the reconnect run's printed "without seed" columns: session 2 underruns 2–5 → 1 and rebuffers 0 → 1, in 15 of 40 runs;
+  - the summary and failure sections that list them.
+- The loss-free matrix, the c11f29 holds (including reconnect: session 2 still has an underrun) and the 709261 frames-lost cases are unchanged and pass.
+
+**Checks on A:** fmt clean; clippy `-D warnings` clean; doc `-D warnings` clean; `cargo test --workspace --locked` passes (every target, 0 failures; after the `render_continuity` fix above). The final sim sets all pass:
+
+| Set | Time |
+|---|---|
+| `clock_sim` full | 19 s |
+| `clock_sim` default | 6 s |
+| `pipeline_sim` release | 41 s |
+| `pipeline_sim` default | 5 s |
+
+**Not done:** the CI ticks (items 10 and 13 wait for CI); the optional R9 device-loss run was skipped.

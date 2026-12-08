@@ -5,7 +5,7 @@ rank: 770
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "dcf2fb"]
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-08T17:43:13Z"
+updated_at: "2026-12-08T20:11:31Z"
 ---
 ## Requirements
 
@@ -32,3 +32,14 @@ SPEC §5.6.3 "Render stalls before the first lock" states this limit.
 - [ ] `clock_sim` pre-lock frames-lost cases (115 and 500 ms, seeds 1 to 20) asserted: first lock within TH-6 as Gate 1 defines it, `δ` at the clamp for a stated bound, every added break counted
 - [ ] The existing pre-lock runs (`clock_sim_startup`, the c11f29 matrices, the pre-lock catch-up stall cases) keep their counts and tables
 - [ ] SPEC §5.6.3, §5.5.2, §5.11 and Appendix B.1 updated; no allocation, lock or blocking added on the render path
+
+## [opus-worker] 2026-12-08 20:11 UTC
+Evidence from dcf2fb (opus-worker, 2026-12-08) for this story's question: should a playing stream be re-buffered before the first lock? dcf2fb's pre-lock refill re-buffers only from Concealing. After one re-buffer the target covers the hold that caused it. A later, longer hold that raises the target again without draining the ring is still followed at the acquisition clamp (2 ms/s).
+
+`clock_sim` `full_prelock_hold`, case H3: holds of 20, 30 and 40 ms at 0.9, 2.4 and 3.9 s after the first Primed block; 48k +100 ppm, 480/480, unseeded; 20 seeds. In 6 seeds the last rise (3.94 s, the 40 ms hold) comes in Streaming after the last pre-lock re-prime, with no underrun after it:
+- seeds 10, 14, 17, 18, 19: one re-buffer (re-prime 2.45 s); `δ` at the clamp 5.95–5.96 s (0.00–0.01 s without holds; 17.5–17.7 s without the rule); first lock 11.04–11.05 s (8.6 s after the re-prime).
+- seed 13: one re-buffer (re-prime 0.94 s; the 30 and 40 ms holds both rose in Streaming); 9.50 s at the clamp (0.23 s without holds); first lock 14.28 s, 0.72 s inside TH-6.
+
+The other 14 seeds re-buffer twice: about 1.44 s at the clamp, lock about 7.0 s. H5 (one 15 ms hold, printed only) is the pure form of this regime: 17 of 20 seeds do not underrun and keep `δ` at the clamp for 4.5–4.7 s, with or without the rule.
+
+dcf2fb asserts that any H3 seed over the +2.0 s clamp allowance is exactly this regime (orchestrator decision on dcf2fb's question). A rule here would turn those seeds' clamp time into a break of about the rise. Logs: scratchpad\hw-dcf2fb\sims\final2-prelock.log ("Pre-lock hold residual").

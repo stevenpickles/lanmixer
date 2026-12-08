@@ -503,7 +503,7 @@ pub fn check(case: &Case, tr: &Trace, off: Option<&Trace>, base: &Base) -> PreLo
         )
     });
     if let Some((on, off)) = hold.as_ref().filter(|_| m.judged) {
-        c.extend(crate::prelock_hold::hold_checks(on, off, base));
+        c.extend(crate::prelock_hold::hold_checks(on, off, base, false));
     } else if case.asserted && m.judged {
         c.push(Check::le(
             "(a) TH-6 lock (s)",

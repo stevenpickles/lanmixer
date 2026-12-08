@@ -27,7 +27,12 @@
 //! * no underrun later than 1 s after the last rise of the applied target;
 //! * the first lock at most 15 s after the first Primed block (TH-6);
 //! * `δ` at the acquisition clamp for at most 2.0 s more than the run
-//!   without holds;
+//!   without holds, except in H3 (orchestrator decision on the story's
+//!   question): there a seed over the allowance must be the residual
+//!   that the story leaves to d0e2a9, a rise of the target in Streaming
+//!   with no underrun after the last pre-lock re-prime (followed at the
+//!   clamp, §5.6.4); its time at the clamp is printed, and such seeds are
+//!   listed as residual rows;
 //! * `reacquires == 0`; TH-9;
 //! * `target_ms` at the end within 0.25 ms of the run without the rule
 //!   (same holds).
@@ -68,6 +73,8 @@ pub struct Case {
     /// The bounds of H1 to H4 are asserted (H5: TH-9 and `rebuffers ≤
     /// underrun` only).
     pub asserted: bool,
+    /// H3: the clamp bound admits the d0e2a9 residual ([`hold_checks`]).
+    pub residual: bool,
 }
 
 impl Case {
@@ -96,6 +103,7 @@ fn case(tag: &'static str, drift: Drift, render: u32, holds: &[(f64, f64)]) -> C
         render,
         holds: holds.to_vec(),
         asserted: true,
+        residual: false,
     }
 }
 
@@ -108,15 +116,17 @@ pub fn reference() -> Case {
 pub fn cases() -> Vec<Case> {
     let mut h5 = case("H5", Drift::Plus100, 480, &[(1.0, 15.0)]);
     h5.asserted = false;
+    let mut h3 = case(
+        "H3",
+        Drift::Plus100,
+        480,
+        &[(0.9, 20.0), (2.4, 30.0), (3.9, 40.0)],
+    );
+    h3.residual = true;
     vec![
         case("H1", Drift::Plus100, 480, &[(1.0, 40.0)]),
         reference(),
-        case(
-            "H3",
-            Drift::Plus100,
-            480,
-            &[(0.9, 20.0), (2.4, 30.0), (3.9, 40.0)],
-        ),
+        h3,
         case("H4", Drift::Minus100, 480, &H2),
         case("H4", Drift::In44k1, 480, &H2),
         case("H4", Drift::Plus100, 128, &H2),
@@ -178,6 +188,14 @@ pub struct Measured {
     /// The largest `fill − target` after a pre-lock re-prime, ms (R3);
     /// `None` without one.
     pub overshoot_ms: Option<f64>,
+    /// The Primed block after the last pre-lock re-buffer, s after the
+    /// first Primed block; `None` without one.
+    pub last_reprime_s: Option<f64>,
+    /// The last rise of the applied target came in a block that started
+    /// in Streaming, after the last pre-lock re-prime, with no underrun
+    /// from that re-prime to the end of the run: the residual the story
+    /// leaves to d0e2a9 (a rise in Streaming, followed at the clamp).
+    pub streaming_rise_residual: bool,
 }
 
 pub fn measure(tr: &Trace) -> (Stats, Measured) {
@@ -192,13 +210,31 @@ pub fn measure(tr: &Trace) -> (Stats, Measured) {
             .rposition(|x| x.cause == Some(Cause::Primed))
             .map(|p| secs(b[l].t_ns) - secs(b[p].t_ns))
     });
-    let last_rise = b
+    let rise = b
         .windows(2)
         .rev()
         .find(|w| w[1].target_frames > w[0].target_frames && w[1].fs_in == w[0].fs_in)
-        .map(|w| w[1].t_ns);
+        .map(|w| w[1]);
+    let last_rise = rise.map(|x| x.t_ns);
+    let last_reprime = b
+        .iter()
+        .rposition(|x| x.rebuffered && !x.locked_once)
+        .and_then(|i| {
+            b[i..]
+                .iter()
+                .find(|y| y.cause == Some(Cause::Primed))
+                .map(|y| y.t_ns)
+        });
     let last_ur = b.iter().rev().find(|x| x.underrun).map(|x| x.t_ns);
     let late_underrun_s = last_ur.map(|u| secs(u) - last_rise.map_or(0.0, secs));
+    let streaming_rise_residual = match (rise, last_reprime) {
+        (Some(r), Some(p)) => {
+            r.before == lanmixer_dsp::plc::StreamState::Streaming
+                && r.t_ns > p
+                && last_ur.is_none_or(|u| u < p)
+        }
+        _ => false,
+    };
     // R3: the overshoot after each pre-lock re-prime.
     let mut overshoot_ms: Option<f64> = None;
     for (i, x) in b.iter().enumerate() {
@@ -241,13 +277,32 @@ pub fn measure(tr: &Trace) -> (Stats, Measured) {
             .copied()
             .fold(f64::NAN, f64::max),
         overshoot_ms,
+        last_reprime_s: last_reprime.map(|p| secs(p) - secs(t0)),
+        streaming_rise_residual,
     };
     (s, m)
 }
 
+/// Over the clamp allowance of [`hold_checks`].
+pub fn over_allowance(on: &Measured, base: &Base) -> bool {
+    on.at_clamp_s - base.at_clamp_s > CLAMP_EXTRA_S
+}
+
 /// The bounds of H1 to H4 on the run with the rule (`on`), given the run
-/// without the rule (`off`) and the run without holds (`base`).
-pub fn hold_checks(on: &Measured, off: &Measured, base: &Base) -> Vec<Check> {
+/// without the rule (`off`) and the run without holds (`base`). With
+/// `residual` (H3) the clamp time is printed, not bounded, and a run over
+/// the allowance must be the d0e2a9 residual
+/// ([`Measured::streaming_rise_residual`]).
+pub fn hold_checks(on: &Measured, off: &Measured, base: &Base, residual: bool) -> Vec<Check> {
+    let clamp = on.at_clamp_s - base.at_clamp_s;
+    let clamp_check = if residual {
+        Check::yes(
+            "over the clamp allowance only by a rise in Streaming after the last re-prime (d0e2a9)",
+            !over_allowance(on, base) || on.streaming_rise_residual,
+        )
+    } else {
+        Check::le("at acq clamp - no holds (s)", clamp, CLAMP_EXTRA_S)
+    };
     vec![
         Check::ge("rebuffers", f64::from(on.rebuffers), 1.0),
         Check::le(
@@ -267,11 +322,7 @@ pub fn hold_checks(on: &Measured, off: &Measured, base: &Base) -> Vec<Check> {
             on.lock_s.unwrap_or(f64::INFINITY),
             LOCK_BOUND_S,
         ),
-        Check::le(
-            "at acq clamp - no holds (s)",
-            on.at_clamp_s - base.at_clamp_s,
-            CLAMP_EXTRA_S,
-        ),
+        clamp_check,
         Check::eq("reacquires", on.reacquires as f64, 0.0),
         Check::le("TH-9 |delta|/clamp", on.th9, 1.0).no_margin(),
         Check::le(
@@ -353,7 +404,7 @@ pub fn run(case: &Case, base: &Base) -> HoldRun {
     let first_at = base.primed_s + case.holds.first().map_or(0.0, |h| h.0);
     let judged = base.lock_at_s.is_none_or(|l| l >= first_at);
     let c = if case.asserted && judged {
-        hold_checks(&on, &off, base)
+        hold_checks(&on, &off, base, case.residual)
     } else {
         vec![
             Check::le(
@@ -454,4 +505,65 @@ pub fn summary(all: &[(Case, Vec<HoldRun>)], out: &mut String) {
         ]);
     }
     t.render(out);
+    residual(all, out);
+}
+
+/// The residual rows: every run of an asserted case over the clamp
+/// allowance (H3 only may pass so), with the figures that show the cause.
+/// H5 (printed only) has no re-prime in most seeds: its rise in Streaming
+/// is in its own table.
+fn residual(all: &[(Case, Vec<HoldRun>)], out: &mut String) {
+    let _ = writeln!(
+        out,
+        "
+## Pre-lock hold residual (over the clamp allowance; a rise in Streaming after the last re-prime is d0e2a9)
+"
+    );
+    let mut t = Table::new(&[
+        "case",
+        "seed",
+        "at clamp on s",
+        "no-hold s",
+        "lock on s",
+        "lock from SoS s",
+        "pre-lock rebuf",
+        "underruns",
+        "last re-prime s",
+        "last rise s",
+        "last UR - rise s",
+        "rise in Streaming after re-prime",
+    ]);
+    let mut any = false;
+    for (c, hs) in all.iter().filter(|(c, _)| c.asserted) {
+        for h in hs
+            .iter()
+            .filter(|h| h.on.at_clamp_s - h.base_at_clamp_s > CLAMP_EXTRA_S)
+        {
+            any = true;
+            t.row(vec![
+                c.name(),
+                h.r.seed.to_string(),
+                f(h.on.at_clamp_s, 2),
+                f(h.base_at_clamp_s, 2),
+                fmt_opt(h.on.lock_s, 2),
+                fmt_opt(h.on.lock_sos_s, 2),
+                h.on.prelock_rebuffers.to_string(),
+                h.on.underruns.to_string(),
+                fmt_opt(h.on.last_reprime_s, 2),
+                fmt_opt(h.on.last_rise_s, 2),
+                h.on.late_underrun_s.map_or("none".into(), |x| f(x, 2)),
+                if h.on.streaming_rise_residual {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .into(),
+            ]);
+        }
+    }
+    if any {
+        t.render(out);
+    } else {
+        let _ = writeln!(out, "none");
+    }
 }
