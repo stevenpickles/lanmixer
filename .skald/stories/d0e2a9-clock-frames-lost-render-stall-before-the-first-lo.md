@@ -3,9 +3,9 @@ title: "Clock: frames-lost render stall before the first lock (backlog at the ac
 status: "ready"
 rank: 770
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
-blocked_by: ["709261"]
+blocked_by: ["709261", "dcf2fb"]
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-08T12:59:36Z"
+updated_at: "2026-12-08T17:43:13Z"
 ---
 ## Requirements
 

@@ -1,11 +1,12 @@
 ---
 title: "Hold before the first lock on an unseeded session: underrun and 2000 ppm excursion"
-status: "ready"
-rank: 760
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "7fd335"]
+assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-08T14:07:59Z"
+updated_at: "2026-12-08T17:43:34Z"
 ---
 ## Requirements
 
