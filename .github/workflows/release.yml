@@ -16,11 +16,10 @@ name: Release
 # both with `gh attestation verify`; release needs it, so nothing is published
 # without a verified attestation.
 #
-# workflow_dispatch is a dry run: it runs plan, ci, notices, build and attest
-# and never publishes (the release job only runs for a push). A dry run
-# dispatched on a branch names that branch ref in its attestation, so the
-# documented verify command (which requires the tag ref) rejects it; do not
-# dispatch dry runs on a tag ref. In a dry run the
+# workflow_dispatch is a dry run: it runs plan, ci, notices and build, skips
+# attest and never publishes (attest and release run only for a push), so a
+# dry run creates no public attestation (story dd3eb7 Q1, answered no). In a
+# dry run the
 # repository-state checks (main ancestry, Cargo version, CHANGELOG section)
 # only warn, because the dispatched ref is not a release commit.
 # A job that calls a reusable workflow (ci) cannot carry timeout-minutes; the
@@ -330,12 +329,12 @@ jobs:
 
   # Own job so that only this job gets an OIDC token (build runs cargo, build
   # scripts and proc macros; release has contents: write). No checkout, no
-  # cargo. Runs in a dry run too (story dd3eb7 Q1). To attest on tag pushes
-  # only, add `github.event_name == 'push' &&` to this `if`.
+  # cargo. Tag pushes only: a dry run creates no public attestation (story
+  # dd3eb7 Q1, answered no).
   attest:
     name: attest
     needs: [plan, build]
-    if: needs.plan.outputs.build == 'true'
+    if: needs.plan.outputs.build == 'true' && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

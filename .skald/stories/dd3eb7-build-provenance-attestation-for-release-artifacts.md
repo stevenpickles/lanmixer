@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "agent"
 created_at: "2026-12-02T03:10:57Z"
-updated_at: "2026-12-07T10:03:26Z"
+updated_at: "2026-12-08T04:34:26Z"
 ---
 ## Requirements
 
@@ -87,3 +87,6 @@ Checks: cargo fmt --all --check OK; cargo clippy --workspace --all-targets --loc
 
 ## [fable] 2026-12-07 10:03 UTC · review
 Gate 2 (Fable, fresh reviewer), PR #126 head 801cbe0: APPROVE, conditional on the release dry run (acceptance 3/4, or 5 if Q1 is no). No blocking findings. Checked by reading (no actionlint or YAML parser available; the dry run will be the first real parse): permissions least-privilege (id-token and attestations write only in `attest`); the SHA pin matches the v4.2.2 tag (commit); the action with only `subject-path` makes SLSA build provenance; `if` logic for tag push v0.2.0+, attest failure, earlier failures, v0.1.* tags and workflow_dispatch; the tag-only switch comment; the verify step cannot pass vacuously (exactly one zip, both files, fails after 5 attempts, env-passed values); `\` continuations; docs claim no attestation for v0.2.0. PR CI green on all 10 checks. Findings fixed by the orchestrator: (1) CONTRIBUTING said unpublished builds are rejected by the verify command; only branch-ref dry runs are, an earlier unpublished build of the same tag passes (harmless, genuine build); (2) a dry run dispatched on a tag ref would also pass: docs and the workflow header now say to dispatch dry runs on a branch; (3) the verify loop no longer prints "retrying" and sleeps after the last attempt. For the dry run: check the attest log for any permission or `artifact-metadata` warning.
+
+## [orchestrator] 2026-12-08 04:34 UTC · decision
+Human answer to Q1 (2026-12-07): No. Release dry runs must not create public attestations; attest on push only. Done: job `attest` now has `if: needs.plan.outputs.build == 'true' && github.event_name == 'push'`; the release.yml header and CONTRIBUTING (dry-run list, the re-run bullet) say a dry run skips `attest` and creates no attestation, and that the first proof of `attest` is the v0.2.1 release run (its in-workflow verify step stops the release before the draft is created if it fails). Acceptance items 3 and 4 (the attested dry run and the from-A verify) no longer apply; item 5 applies.

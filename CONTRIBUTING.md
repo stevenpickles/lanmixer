@@ -371,7 +371,10 @@ on that branch (never publishes):
 gh workflow run release.yml --ref <branch> -f version=X.Y.Z
 ```
 
-`plan`, `ci`, `notices`, `build` and `attest` run and `release` is skipped. The
+`plan`, `ci`, `notices` and `build` run; `attest` and `release` are skipped,
+so a dry run creates no public attestation. The `attest` job is first proved by
+the real release run, whose in-workflow verify step stops the release before
+the draft is created if it fails. The
 repository-state checks (main ancestry, Cargo version, CHANGELOG section) only
 warn, because the ref is not a release commit. The run uploads the `notices`
 artifact (`THIRD-PARTY-NOTICES.txt`) and the `dist` artifact (the zip and
@@ -416,10 +419,7 @@ fails part-way, a draft release may be left behind; nothing is public.
   bad tag and push a new one (a new patch version if the old one was ever
   public), after fixing what moved it.
 - A re-run that rebuilds makes a new zip with a new digest and a new
-  attestation. Attestations of dry runs exist and are harmless: a dry run
-  dispatched on a branch names that branch ref, so the verify command above
-  rejects it. Dispatch dry runs on a branch, not on a tag ref (a dry run on
-  a tag would name the tag ref and pass the command). An earlier build of
+  attestation. Dry runs make no attestation. An earlier build of
   the same tag that was never published (for example before a re-run) also
   passes: it is a genuine build of that tag whose file was simply not
   released.
