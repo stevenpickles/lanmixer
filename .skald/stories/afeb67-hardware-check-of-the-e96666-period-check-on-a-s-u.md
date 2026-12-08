@@ -5,7 +5,7 @@ rank: 790
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet"]
 blocked_by: ["e96666"]
 created_at: "2026-12-08T20:34:24Z"
-updated_at: "2026-12-08T20:34:24Z"
+updated_at: "2026-12-08T20:58:49Z"
 ---
 ## Found by
 
@@ -28,3 +28,6 @@ Hardware run only; no code change expected.
 - [ ] The 60 s server run has `underrun`, `rebuffers`, `reacquires` and `render_faults` 0, `state=streaming` and `|fill_ms − target_ms|` ≤ 1.0 from 15 s on.
 - [ ] SPEC §6.1's measured notes get the DAC's check result (the measured rate at 336) and open duration.
 - [ ] C: one open line recorded, period 480, no check (may be ticked at the next C session; does not block anything).
+
+## [orchestrator] 2026-12-08 20:58 UTC · decision
+From e96666's Gate 2 (finding 5): if another client holds the engine at the small period, the fallback `IAudioClient::Initialize` stream may also run fast, giving `DeviceRate` on every 1 s retry until that client leaves. It is unmeasured; check it here if a device and a holding client are available.

@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-08T17:40:55Z"
-updated_at: "2026-12-08T20:58:15Z"
+updated_at: "2026-12-08T20:58:49Z"
 ---
 ## Found by
 
@@ -158,3 +158,28 @@ Gate 2 follow-ups (non-blocking findings on PR #152, head 824fa5d):
 4. Removed the empty duplicate `## Requirements` heading from 36d3c4 and afeb67.
 
 Checks on A (no hardware, no workspace test while 3c5627 runs): fmt, clippy with `-D warnings` and doc with `-D warnings` pass; `cargo test -p lanmixer-audio --lib` 71 passed, 7 ignored. The H1 to H4 runs were not repeated. The change adds two `ResetEvent` calls at open and nothing in the render loop.
+
+## [fable] 2026-12-08 20:58 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #152, head 824fa5d: APPROVE, conditional on CI. No blocking findings.
+
+**What the reviewer re-checked:**
+- **Tests:** the 9 period-check tests pass; clippy and fmt are clean.
+- **Hardware logs:** `w-check.py` re-run over H2 and H4 matches the handoff.
+
+**Checked and sound:**
+- **Measurement:** `monotonic_ns` after each wait, topped-to-full writes, first wake excluded, one-sided strict bound.
+- **Open order and lifetimes:** the refused stream is dropped before `open_default`, the drop order is right, and error paths `Stop` and release. No `IAudioClient` leak.
+- **Real-time path:** `render_wake` and `run_render_loop` are untouched.
+- **Reopen:** opens are asynchronous, so the extra 0.2 to 0.4 s does not interact with `NOTIFY_REOPEN_GAP` or the 1 s poll.
+- **API:** the new types are `#[non_exhaustive]`, and SPEC §6.1, B.1 (PROVISIONAL) and OI-2 match the code.
+- **Linux/macOS:** unaffected.
+
+**Non-blocking findings:**
+1. **Stale event:** both streams share one auto-reset event. A signal left by the refused stream could make the fallback check read one period high. Fixed in 3a7416d: `Event::reset()` (`ResetEvent`) runs before each period-check `Start` and after its `Stop`, with the test `event_reset_clears_a_pending_signal`. The orchestrator reviewed the diff.
+2. **B.1 basis text:** now states the ±1 period quantization (3a7416d).
+3. **H3/H4 open times:** they cannot be re-derived from the saved files, because process start times were not saved. Recorded only.
+4. **MMCSS and FTZ/DAZ now come before the open,** so every failed attempt registers and reverts MMCSS. Harmless and documented. Recorded only.
+5. **A third party holding the engine at the small period** could give `DeviceRate` every second. This is within R3 but unmeasured; noted on afeb67.
+6. **Test for a failed measurement:** added in 3a7416d (`a_failed_measurement_releases_the_stream_and_fails_the_open`).
+7. **H4's "from 30 s" bounds** cover only 3 telemetry lines. Recorded only.
+8. **Duplicate headings** in 36d3c4 and afeb67: fixed in 3a7416d.
