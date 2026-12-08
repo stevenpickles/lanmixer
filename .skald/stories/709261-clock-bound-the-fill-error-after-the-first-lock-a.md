@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "hw:win-a", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["a00397"]
 assignee: "opus-worker"
 created_at: "2026-12-07T01:44:57Z"
-updated_at: "2026-12-08T13:42:29Z"
+updated_at: "2026-12-08T13:48:51Z"
 ---
 ## Requirements
 
@@ -68,7 +68,7 @@ Limits to state in §5.6.3, with numbers: a step between 10 and 12 ms may or may
 
 ## Acceptance
 
-- [ ] Base measurement (before the rule) in a note: the largest `|e_f|` after the first lock per scenario family over the full `clock_sim` set and the `pipeline_sim` release set; every asserted run ≤ 5 ms; and for the frames-lost cases 0.15, 0.3, 0.5 and 1 s the fill error 5 s after the stall, the largest `|δ|` and the time at the clamp
+- [x] Base measurement (before the rule) in a note: the largest `|e_f|` after the first lock per scenario family over the full `clock_sim` set and the `pipeline_sim` release set; no asserted run holds `|e_f|` > 10 ms for more than 0.05 s of loop updates (reworded at Gate 2 from "every asserted run ≤ 5 ms"; the one-block peaks are listed in the Gate 2 note); and for the frames-lost cases 0.15, 0.3, 0.5 and 1 s the fill error 5 s after the stall, the largest `|δ|` and the time at the clamp
 - [x] The rule is specified in SPEC §5.6.3 with `FILL_BOUND_MS` = 10, `FILL_BOUND_HOLD_S` = 0.5 s and `FILL_REPRIME_SPACING_S` = 10 s (or the worker's measured deviation, as a decision note); Q1 is closed with the human's answer
 - [x] Unit test `fill_bound_small_steps_are_left_to_the_loop`: fill steps of ±0.93, ±5 and ±9 ms after the first lock, 60 s each: no request, `rebuffers` stays 0
 - [x] Unit test `fill_bound_large_steps_request_a_reprime`: steps of ±12, ±20, ±150, ±300 and +1000 ms: the first request at most 3.0 s after the step (at most 1.0 s for 50 ms and more) and not before 0.5 s; after the Primed block the setpoint is the target, the mode is tracking, `δ = I` = the last locked trim, `e_f = 0` and `over = 0`
@@ -191,3 +191,17 @@ Unmet / open:
 - Items 9 and 13: everything local is met; CI (clock-sim, pipeline-sim, check) not run yet (orchestrator pushes), so left unticked.
 - The 36c322 confound did not occur in any A run.
 - `scratchpad\wt\709261-base` (a detached worktree at ca6d426 used for the base runs) has been removed.
+
+## [fable] 2026-12-08 13:48 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #146, head 47f089c: APPROVE, conditional on CI. No blocking findings.
+
+Decision on acceptance item 1 (the worker's question): met, judged on duration; no human needed. The reviewer's own probe (all 12 irregular `clock_sim` cases, seeds 1 to 20, with the rule) found the five cases over 5 ms each have exactly one block above 5 ms: 5000 µs 8.93 ms, 4900 µs 8.23 ms, 8000 µs 68.32 ms, with one 70 ms pause 71.32 ms, with two 74.43 ms (the last three have one block above 10 ms). The block is the Primed block itself: the loop updates once with a stale fill of 0.82 to 7.5 s, which the 1 s low-pass turns into about X/100, and the next block is a `Reset` to Priming with no loop update. `over` reaches at most 0.01 s against the 0.5 s hold, so the rule cannot fire; base and final logs of every irregular section are byte-identical and `rebuffers == 0` is asserted. The other seven irregular cases peak at 0.037 ms or less. The 5 ms figure was Gate 1's proxy for "no asserted run comes near firing"; item 1 is reworded to the duration form and ticked. The stale-fill Primed block belongs with 3c5627 (note added there) and SPEC §5.6.3 limit (2).
+
+Checked and sound: real-time safety (two f64 and one bool per slot, O(1), no allocation, lock or logging; `render_fill_bound_under_no_alloc` passes); state across Start of Streaming, new generation, device open, first lock, frozen blocks, Priming and Idle, NaN, re-phase steps and the setpoint ramp; the five unit tests and the changed `a_fall_ramps_the_setpoint_down_in_tracking` (assertions unchanged); the sim logs (only the seven frames-lost-within-ring sections differ); `ci.yml` (7 passed); SPEC sections and B.1 rows; trailers.
+
+Non-blocking findings, filed as a triage story:
+1. `clock.rs:2299`: with B < F the latched fade can complete after `e_f` dips below the bound, so `rebuffered` arrives with `fill_bound` false and the 10 s spacing is not armed for that re-prime. Fix: latch an outstanding fill-bound request until `rebuffered` or Start of Streaming; add a unit row.
+2. `clock.rs:2130` (`on_device_open`): `reprimed` and `since_reprime_s` survive a device reopen. This matches SPEC ("in the generation") but nothing pins it; reset or assert.
+3. `fill_bound_requests_are_spaced` covers only a held error; add a row where the error clears and returns within 10 s.
+4. Process: the worker raised item 1 as a question but finished the rest; nothing merged on that basis. Recorded only.
+5. SPEC §5.6.3 limit (2) could name the stale-fill Primed-block peak (up to about 75 ms, hold 0.01 s).

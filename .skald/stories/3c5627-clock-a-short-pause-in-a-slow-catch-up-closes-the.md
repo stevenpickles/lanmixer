@@ -5,7 +5,7 @@ rank: 730
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["2dab45", "709261", "7e8817"]
 created_at: "2026-12-07T16:20:38Z"
-updated_at: "2026-12-08T13:00:28Z"
+updated_at: "2026-12-08T13:48:52Z"
 ---
 ## Requirements
 
@@ -57,3 +57,6 @@ Filed by Gate 1 of 7e8817 (Fable). The rule in the body is a proposal derived by
 
 ## [fable] 2026-12-08 13:00 UTC
 From 709261 Gate 1 (Fable, 2026-12-08): now also blocked by 709261 (decision 9 there: same files, case counts and CI grep numbers, and both prove identical sim logs against a base; 709261 goes first). PR #145 edits this story's blocked_by line too; the merged value is 2dab45, 709261, 7e8817. For this story's own Gate 1: 709261 adds a fill bound that re-primes a stream whose filtered fill error stays above 10 ms for 0.5 s (at most once per 10 s). The residual rows here leave the render estimate hundreds of ms off, so with 709261 they cost re-primes; the new irregular sim case should assert rebuffers == 0, and the residual rows should say how many fill-bound re-primes they would cost.
+
+## [orchestrator] 2026-12-08 13:48 UTC · decision
+Context from 709261's Gate 2: five slow catch-up cases (2 s stall at 4900, 5000 and 8000 µs, the last also with one and two 70 ms pauses) have a one-block `|e_f|` peak of 8.2 to 74.4 ms. It is the Primed block before a `Reset`: the loop updates once with a stale fill of 0.82 to 7.5 s. 709261's hold (0.5 s) never sees it, but if 3c5627 changes when that block takes a point, re-check the fill-bound hold on these five cases and assert `rebuffers == 0` there.
