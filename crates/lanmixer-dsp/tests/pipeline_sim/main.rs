@@ -52,6 +52,7 @@ mod sim;
 
 mod checks;
 mod harness;
+mod restart_gap;
 mod tables;
 
 use checks::{ControlResult, ImpairResult, ToneResult};
@@ -320,6 +321,37 @@ fn holds_no_output_gap() {
     report::failures_and_margins(&[&r], &mut out);
     println!("{out}");
     assert_passed(&[&r]);
+}
+
+/// Story 7fd335: the silence of each hold case is within the tone test's
+/// priming bound for its own `n`, `T`, `U` and hold length, and gains
+/// exactly the case's `underrun`, `restarts` and `rebuffers`.
+#[test]
+fn restart_gap_is_within_the_priming_bound() {
+    let ms = restart_gap::run_cases();
+    let mut out = String::new();
+    restart_gap::table(&ms, &mut out);
+    println!("{out}");
+    for (m, c) in ms.iter().zip(&restart_gap::CASES) {
+        assert!(m.locked, "{}: no lock before the hold", m.name);
+        assert!(
+            m.silence_ms <= m.bound_ms,
+            "{}: {} ms of silence over the bound of {:.1} ms{out}",
+            m.name,
+            m.silence_ms,
+            m.bound_ms
+        );
+        let gained = (
+            m.after.underrun - m.before.underrun,
+            m.after.restarts - m.before.restarts,
+            m.after.rebuffers - m.before.rebuffers,
+        );
+        assert_eq!(
+            gained, c.gained,
+            "{}: (underrun, restarts, rebuffers) gained{out}",
+            m.name
+        );
+    }
 }
 
 fn determinism_report() -> String {

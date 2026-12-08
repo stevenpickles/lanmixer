@@ -57,11 +57,11 @@ use lanmixer_protocol::packet::{Header, encode};
 mod common;
 use common::parts::{SampleSource, until_parts};
 use common::{
-    BREAKING_STALL, FS, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch, Overshoots, Pauses,
-    ReopenRecord, ReopenSample, ReopenWatch, SENDER_STALL, STALL, SetOnDrop, ToneCounts, WIN,
-    after_reopen, driver_text, evidence_bounds, host_stall_or_sender, ingest_verdict, levels,
-    monitor_stalls, print_reopen, print_stalls, read_wav, reopen_line, rms, scratch, stall_events,
-    stop_server, test_label, wait_for,
+    BREAKING_STALL, FS, GapKind, GapPath, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch,
+    Overshoots, Pauses, ReopenRecord, ReopenSample, ReopenWatch, SENDER_STALL, STALL, SetOnDrop,
+    ToneCounts, WIN, after_reopen, driver_text, evidence_bounds, host_stall_or_sender,
+    ingest_verdict, levels, monitor_stalls, print_reopen, print_stalls, read_wav, reopen_line, rms,
+    scratch, stall_events, stop_server, test_label, wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -325,12 +325,77 @@ fn send_tone_with(
     Sent { ms: seq, pauses }
 }
 
-/// The longest silence allowed in the tone's WAV: the cause's length (the
-/// 50 ms after which a stream that gets no audio ends its timeline, or the
-/// worst stall that the 2 ms monitor or the sender saw, whichever is
-/// longest) plus 30 ms to prime again. With no stall observed it is 80 ms.
-fn tone_gap_limit(monitor: Duration, sender: Duration) -> Duration {
-    monitor.max(sender).max(Duration::from_millis(50)) + Duration::from_millis(30)
+/// The WAV sink's block (`P`) and the level window (`W`) of
+/// [`tone_gap_limit`]'s priming term, ms.
+const PRIMING_BLOCK_MS: f64 = 10.0;
+const LEVEL_WINDOW_MS: f64 = 10.0;
+
+/// The longest silence allowed in the tone's WAV (story 7fd335).
+///
+/// The cause is the 50 ms after which a stream that gets no audio ends its
+/// timeline, or the worst stall that the 2 ms monitor or the sender saw,
+/// whichever is longest. `n` is the `restarts + rebuffers` that the
+/// longest gap's bracket gained, and `T` and `U` its larger `target_ms` and
+/// `burst_ms` ([`common::gap_path`]):
+///
+/// ```text
+/// priming(T, U) = P + U + T + P + 2·W        P = W = 10 ms
+/// limit = cause + 30 ms                               n = 0
+/// limit = cause + (n − 1)·50 ms + n·priming(T, U)     n ≥ 1
+/// ```
+///
+/// `n` counts the two paths that count a restart or re-buffer and end in a
+/// Priming to the applied target:
+///
+/// * a **restart** in Streaming (`restarts`): the 50 ms inter-arrival
+///   timer ended the timeline while audio was still buffered, so the
+///   `Reset` reaches the stream in Streaming; the buffered audio plays to
+///   the `Reset`'s `at`, fades out, and the stream primes to `T` (SPEC
+///   §5.3.4, §5.5.3);
+/// * a **re-buffer** from Concealing (`rebuffers`, §5.5.2): after the first
+///   lock, with the target at least 1 ms above the setpoint, the stream
+///   leaves Concealing for Priming and fills to `T`.
+///
+/// The terms: `P`, the block that applies the `Reset` or the re-buffer;
+/// `U`, the wait for the next burst of the sender (the server's largest
+/// measured arrival interval, §5.6.4); `T`, the fill to the applied target
+/// before Priming ends (§5.3.4, §5.6.4); `P`, the aligned start at the
+/// next block (§5.6.3); `2·W`, the two edge windows of the level
+/// measurement; 50 ms, the inter-arrival timeout before each further
+/// restart in the same gap. The limit never falls below `cause + 30 ms`,
+/// so with no counted restart and no stall it is 80 ms and the target and
+/// burst have no effect.
+///
+/// A stream that drains, conceals past 50 ms of debt, stalls and primes
+/// again on the restart `Reset` (§5.5.2 check 4) counts only `underrun`:
+/// its gap shows as `single` or `chain` with `n = 0` and keeps
+/// `cause + 30 ms` (see d89766). The three kinds of over-limit gap in
+/// be2d1b's loaded batches: a restart (the priming term above); a chain of
+/// underruns before the first lock under a starved sender, which keeps the
+/// limit (it fails the attempt on a host under all-core load until dcf2fb
+/// changes the server's pre-lock rule); and a single underrun at the start,
+/// which keeps the limit too (d89766).
+///
+/// Known limit: telemetry is 1 Hz, so a restart counted anywhere in the
+/// bracket (up to about 2 s wide under load) is credited to the gap.
+fn tone_gap_limit(monitor: Duration, sender: Duration, path: &GapPath) -> Duration {
+    let cause = monitor.max(sender).max(Duration::from_millis(50));
+    let floor = cause + Duration::from_millis(30);
+    if path.n == 0 {
+        return floor;
+    }
+    let ns = |ms: f64| Duration::from_nanos((ms * 1e6).round() as u64);
+    let priming = ns(2.0 * PRIMING_BLOCK_MS
+        + path.burst_ms.max(0.0)
+        + path.target_ms.max(0.0)
+        + 2.0 * LEVEL_WINDOW_MS);
+    // An absurd n saturates instead of overflowing.
+    let n = u32::try_from(path.n).unwrap_or(u32::MAX);
+    let further = Duration::from_millis(50).saturating_mul(n - 1);
+    cause
+        .saturating_add(further)
+        .saturating_add(priming.saturating_mul(n))
+        .max(floor)
 }
 
 /// Consecutive clean 1 Hz sample pairs that count as "steady".
@@ -774,7 +839,8 @@ impl ToneMiss {
 /// measured one: the 2 ms monitor ([`monitor_stalls`]) and the tone
 /// sender's record of its own pauses ([`send_tone_with`]), both test
 /// threads that observe nothing of the server. A gap longer than
-/// [`tone_gap_limit`] of those fails, and so do more gaps than the counted
+/// [`tone_gap_limit`] of those (and of the restarts counted across the
+/// gap, story 7fd335) fails, and so do more gaps than the counted
 /// breaks plus the distinct stall events of [`STALL`] or more that they
 /// saw ([`stall_events`]: a monitor overshoot and a sender pause that
 /// overlap are one event). A silence that telemetry does not count needs
@@ -927,8 +993,11 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
     // event of 20 ms or more that the monitor or the sender saw (a sender gap
     // of 50 ms restarts the timeline: `underrun` if the ring drained first,
     // else `restarts`; [`stall_events`]). And it is
-    // no longer than its cause: 50 ms, or the worst stall, plus 30 ms to
-    // prime again ([`tone_gap_limit`]).
+    // no longer than its cause: 50 ms, or the worst stall, plus 30 ms, or
+    // plus the priming to the target for each restart in Streaming or
+    // re-buffer counted across the gap; a stall after an underrun counts
+    // only the underrun and keeps the 30 ms ([`tone_gap_limit`], story
+    // 7fd335).
     let gaps: Vec<u32> = levels[first..end]
         .split(|l| *l > LOUD)
         .filter(|g| !g.is_empty())
@@ -999,17 +1068,19 @@ fn tone_session(name: &str, drive: Drive) -> Result<(), ToneMiss> {
                 .map(|s| near(s, to));
             (before, after, error)
         });
-    let limit = tone_gap_limit(worst, pause);
-    let counts = ToneCounts {
+    let mut counts = ToneCounts {
         events,
         gaps: gaps.len(),
         breaks,
         longest: (longest, at),
-        limit,
+        limit: Duration::ZERO,
         target,
         counters: (r.underrun, r.rebuffers, r.restarts),
         bracket,
     };
+    // Story 7fd335: a restart across the gap's bracket adds the priming.
+    let limit = tone_gap_limit(worst, pause, &counts.path());
+    counts.limit = limit;
     print_stalls(name, &monitor, Some(&sent.pauses), driver, Some(counts));
     if overrun {
         // The WAV checks do not model the hole of an overrun: this attempt
@@ -1279,16 +1350,224 @@ fn ingest_overrun_needs_a_stall() {
     }
 }
 
+/// A [`GapPath`] with `n` restarts, target `t` and burst `u` (ms).
+fn restarted(n: u64, t: f64, u: f64) -> GapPath {
+    GapPath {
+        kind: if n == 0 {
+            GapKind::Uncounted
+        } else {
+            GapKind::Restart(n)
+        },
+        n,
+        target_ms: t,
+        burst_ms: u,
+    }
+}
+
 /// Story e00bda: the gap limit grows only with a stall that the monitor or
-/// the sender saw.
+/// the sender saw; story 7fd335: or with a restart counted across the gap,
+/// by the priming to the target.
 #[test]
 fn tone_gap_limit_needs_a_stall() {
     let ms = Duration::from_millis;
-    assert_eq!(tone_gap_limit(Duration::ZERO, Duration::ZERO), ms(80));
-    assert_eq!(tone_gap_limit(Duration::ZERO, ms(9)), ms(80));
-    assert_eq!(tone_gap_limit(ms(9), Duration::ZERO), ms(80));
+    let none = restarted(0, 0.0, 0.0);
+    let z = Duration::ZERO;
+    assert_eq!(tone_gap_limit(z, z, &none), ms(80));
+    assert_eq!(tone_gap_limit(z, ms(9), &none), ms(80));
+    assert_eq!(tone_gap_limit(ms(9), z, &none), ms(80));
     // The failure of story e00bda: a 930 ms gap, 214 ms on the monitor.
-    assert_eq!(tone_gap_limit(ms(214), ms(930)), ms(960));
+    assert_eq!(tone_gap_limit(ms(214), ms(930), &none), ms(960));
+    // R2: without a restart the target and the burst change nothing, and
+    // stalls below 50 ms leave the cause at 50 ms.
+    let high = restarted(0, 73.0, 50.0);
+    assert_eq!(tone_gap_limit(z, z, &high), ms(80));
+    assert_eq!(tone_gap_limit(ms(49), ms(49), &high), ms(80));
+    assert_eq!(tone_gap_limit(ms(49), ms(49), &none), ms(80));
+    assert_eq!(tone_gap_limit(ms(214), ms(930), &high), ms(960));
+    for kind in [GapKind::Chain(20), GapKind::Single, GapKind::Unknown] {
+        let p = GapPath { kind, ..high };
+        assert_eq!(tone_gap_limit(z, z, &p), ms(80), "{kind:?}");
+    }
+    // One restart at the idle target: 50 + 10 + 3 + 22 + 10 + 20 ms.
+    let idle = restarted(1, 22.0, 3.0);
+    assert_eq!(tone_gap_limit(z, z, &idle), ms(115));
+    assert_eq!(tone_gap_limit(ms(49), ms(49), &idle), ms(115));
+    // Batch run 241 of be2d1b: cause 69.7 ms, one restart, target 71.7 ms,
+    // burst 48.0 ms: 229.4 ms. Its 130 ms gap passes; 250 ms would fail.
+    let run241 = restarted(1, 71.7, 48.0);
+    let limit = tone_gap_limit(Duration::from_micros(69_700), z, &run241);
+    assert_eq!(limit, Duration::from_micros(229_400));
+    assert!(ms(130) <= limit && ms(250) > limit);
+    // A second restart adds 50 ms of debt and one more priming.
+    let two = tone_gap_limit(z, z, &restarted(2, 22.0, 3.0));
+    assert_eq!(two, ms(115) + ms(50) + ms(65));
+    // No sample after the gap: n = 0.
+    let after_none = common::gap_path(Some(&RenderSample::default()), None);
+    assert_eq!(after_none.n, 0);
+    assert_eq!(tone_gap_limit(z, z, &after_none), ms(80));
+}
+
+/// Story 7fd335: the gap's kind follows the counters of its bracket.
+#[test]
+fn gap_kind_follows_the_counters() {
+    let s = |underrun, rebuffers, restarts, t, u| RenderSample {
+        underrun,
+        rebuffers,
+        restarts,
+        target_ms: t,
+        burst_ms: u,
+        ..RenderSample::default()
+    };
+    let kind =
+        |b: Option<RenderSample>, a: Option<RenderSample>| common::gap_path(b.as_ref(), a.as_ref());
+    let before = s(3, 1, 2, 57.0, 33.3);
+    // Restart: 2 restarts and 1 re-buffer gained; T and U the larger.
+    let p = kind(Some(before), Some(s(8, 2, 4, 73.5, 30.0)));
+    assert_eq!(
+        p,
+        GapPath {
+            kind: GapKind::Restart(3),
+            n: 3,
+            target_ms: 73.5,
+            burst_ms: 33.3
+        }
+    );
+    // A re-buffer alone is a restart too.
+    assert_eq!(
+        kind(Some(before), Some(s(4, 2, 2, 57.0, 33.3))).kind,
+        GapKind::Restart(1)
+    );
+    // Chain: 2 or more underruns, nothing else.
+    assert_eq!(
+        kind(Some(before), Some(s(5, 1, 2, 57.0, 33.3))).kind,
+        GapKind::Chain(2)
+    );
+    // Single, uncounted.
+    assert_eq!(
+        kind(Some(before), Some(s(4, 1, 2, 57.0, 33.3))).kind,
+        GapKind::Single
+    );
+    let same = kind(Some(before), Some(before));
+    assert_eq!((same.kind, same.n), (GapKind::Uncounted, 0));
+    // No sample before: from 0, and T and U from the sample after.
+    let p = kind(None, Some(s(1, 0, 0, 22.5, 2.7)));
+    assert_eq!(
+        (p.kind, p.n, p.target_ms, p.burst_ms),
+        (GapKind::Single, 0, 22.5, 2.7)
+    );
+    let p = kind(None, Some(s(0, 0, 1, 22.5, 2.7)));
+    assert_eq!((p.kind, p.n), (GapKind::Restart(1), 1));
+    // No sample after: unknown, n = 0.
+    assert_eq!(kind(Some(before), None), GapPath::UNKNOWN);
+    assert_eq!(kind(None, None), GapPath::UNKNOWN);
+}
+
+/// One longest gap over its limit from be2d1b's two loaded batches (story
+/// 7fd335's table): the gap and the old limit (ms), the `underrun` and
+/// `restarts + rebuffers` gained, `(target_ms, burst_ms)` before the gap
+/// (`None`: no sample) and after it, the kind, and the new limit (ms) as
+/// the table prints it.
+struct Be2d1bGap {
+    run: &'static str,
+    gap: u64,
+    old: f64,
+    u: u64,
+    n: u64,
+    before: Option<(f64, f64)>,
+    after: (f64, f64),
+    kind: GapKind,
+    new: f64,
+}
+
+#[rustfmt::skip]
+const BE2D1B_GAPS: [Be2d1bGap; 22] = {
+    use GapKind::{Chain as C, Restart as R, Single as S};
+    #[allow(clippy::too_many_arguments)]
+    const fn g(
+        run: &'static str, gap: u64, old: f64, u: u64, n: u64,
+        before: Option<(f64, f64)>, after: (f64, f64), kind: GapKind, new: f64,
+    ) -> Be2d1bGap {
+        Be2d1bGap { run, gap, old, u, n, before, after, kind, new }
+    }
+    [
+        g("batch 29", 110, 80.0, 10, 0, Some((61.8, 38.0)), (66.4, 42.7), C(10), 80.0),
+        g("batch 129", 110, 83.1, 13, 0, Some((22.5, 2.8)), (63.9, 40.1), C(13), 83.1),
+        g("batch 207", 1650, 80.0, 0, 1, Some((58.9, 35.2)), (58.9, 35.2), R(1), 184.1),
+        g("batch 207 retry", 90, 80.0, 1, 0, None, (22.5, 2.7), S, 80.0),
+        g("batch 213", 90, 80.0, 3, 0, None, (22.0, 2.7), C(3), 80.0),
+        g("batch 220", 90, 80.8, 2, 0, None, (22.5, 2.7), C(2), 80.8),
+        g("batch 241", 130, 99.7, 0, 1, Some((71.7, 48.0)), (71.7, 48.0), R(1), 229.4),
+        g("batch 261", 120, 80.0, 6, 0, None, (56.5, 32.8), C(6), 80.0),
+        g("batch 271", 100, 84.5, 20, 0, Some((57.7, 33.9)), (71.1, 47.4), C(20), 84.5),
+        g("reg 9", 230, 101.7, 5, 2, Some((57.0, 33.3)), (73.5, 49.8), R(2), 448.3),
+        g("reg 20 retry", 90, 80.0, 1, 0, None, (22.5, 2.6), S, 80.0),
+        g("reg 25", 110, 99.6, 23, 1, Some((22.5, 2.7)), (69.8, 46.1), R(1), 225.5),
+        g("reg 26", 100, 88.6, 4, 0, Some((57.6, 33.8)), (57.6, 33.8), C(4), 88.6),
+        g("reg 66", 130, 91.4, 0, 3, Some((73.4, 49.7)), (73.6, 49.9), R(3), 651.9),
+        g("reg 129", 110, 82.4, 9, 0, Some((61.3, 37.6)), (68.3, 44.5), C(9), 82.4),
+        g("reg 141", 90, 80.0, 1, 0, None, (22.5, 2.7), S, 80.0),
+        g("reg 155", 100, 97.6, 11, 3, Some((63.6, 39.8)), (73.1, 49.4), R(3), 655.1),
+        g("reg 184", 140, 80.0, 18, 0, Some((63.8, 40.0)), (73.4, 49.7), C(18), 80.0),
+        g("reg 215", 200, 101.3, 11, 2, Some((22.5, 2.7)), (72.2, 48.5), R(2), 442.7),
+        g("reg 230", 170, 114.7, 0, 1, Some((59.4, 35.7)), (72.1, 48.4), R(1), 245.2),
+        g("reg 233", 90, 86.3, 1, 1, Some((66.4, 42.7)), (70.7, 46.9), R(1), 213.9),
+        g("reg 247", 110, 96.6, 17, 0, Some((57.3, 33.6)), (71.5, 47.8), C(17), 96.6),
+    ]
+};
+
+/// Story 7fd335: be2d1b's 22 over-limit gaps through [`common::gap_path`]
+/// and [`tone_gap_limit`]. The cause is the old limit less 30 ms (all were
+/// `cause + 30 ms`). Eight of the nine restarts are within the new limit
+/// (the smallest margin is reg 230's); batch run 207's first attempt is over
+/// it (an `OVERRUN tone` miss, which the gap check never judges); the chains
+/// and the singles keep their old limit and stay over it.
+#[test]
+fn be2d1b_gaps_against_the_limit() {
+    let mut within = Vec::new();
+    for r in &BE2D1B_GAPS {
+        // The counters: from 0 before, `restarts` carries `n` after.
+        let sample = |(t, u): (f64, f64), underrun, restarts| RenderSample {
+            underrun,
+            restarts,
+            target_ms: t,
+            burst_ms: u,
+            ..RenderSample::default()
+        };
+        let before = r.before.map(|b| sample(b, 0, 0));
+        let after = sample(r.after, r.u, r.n);
+        let path = common::gap_path(before.as_ref(), Some(&after));
+        assert_eq!(path.kind, r.kind, "{}", r.run);
+        let cause = Duration::from_secs_f64((r.old - 30.0) / 1e3);
+        let limit = tone_gap_limit(cause, Duration::ZERO, &path);
+        let limit_ms = limit.as_secs_f64() * 1e3;
+        assert!(
+            (limit_ms - r.new).abs() < 0.06,
+            "{}: limit {limit_ms:.2} ms, the table has {} ms",
+            r.run,
+            r.new
+        );
+        let gap = Duration::from_millis(r.gap);
+        match r.kind {
+            GapKind::Restart(_) if r.run == "batch 207" => {
+                assert!(gap > limit, "{}", r.run);
+            }
+            GapKind::Restart(_) => {
+                assert!(gap <= limit, "{}: {gap:?} over {limit:?}", r.run);
+                within.push((limit_ms - r.gap as f64, r.run));
+            }
+            _ => {
+                assert!((limit_ms - r.old).abs() < 0.06, "{}", r.run);
+                assert!(gap > limit, "{}", r.run);
+            }
+        }
+    }
+    assert_eq!(within.len(), 8);
+    let (margin, run) = within
+        .iter()
+        .copied()
+        .fold((f64::INFINITY, ""), |a, b| if b.0 < a.0 { b } else { a });
+    assert_eq!(run, "reg 230");
+    assert!((margin - 75.2).abs() < 0.06, "{margin}");
 }
 
 /// Stories e00bda and 326842: a sender pause of [`SENDER_STALL`] (50 ms) is
@@ -1668,6 +1947,8 @@ fn stalls_line_carries_the_tone_counts() {
             fill_ms: Some(22.23),
             target_ms: 34.42,
             burst_ms: 10.67,
+            delta_ppm: -2000.0,
+            setpoint_ms: 24.46,
             ..RenderSample::default()
         },
         offset_s: 0.43,
@@ -1687,11 +1968,15 @@ fn stalls_line_carries_the_tone_counts() {
         "{base}; 2 stall events, 3 gaps, 1 breaks; longest gap 90 ms at 1230 ms (limit 80.3 \
          ms); target 22.0..43.6 ms, burst 19.9 ms; underrun 7, rebuffers 0, restarts 1"
     );
-    let after_text = "[+0.4 s, Streaming, target 34.4 ms, burst 10.7 ms, fill 22.2 ms, underrun \
-                      1, rebuffers 0, restarts 0]";
+    let after_text = "[+0.4 s, Streaming, target 34.4 ms, burst 10.7 ms, fill 22.2 ms, delta \
+                      -2000.0 ppm, setpoint 24.5 ms, underrun 1, rebuffers 0, restarts 0]";
+    // Story 7fd335: the gap's kind, n, T and U follow the bracket.
     assert_eq!(
         common::stalls_line("tone", &monitor, None, None, Some(counts)),
-        format!("{head}; before the gap none, after it {after_text} (mapping error 12.5 ms)")
+        format!(
+            "{head}; before the gap none, after it {after_text} (mapping error 12.5 ms); gap \
+             kind single, n 0, T 34.4 ms, U 10.7 ms"
+        )
     );
     // Both samples: one with the gate off and no fill, and the sample read
     // after the tone.
@@ -1721,10 +2006,48 @@ fn stalls_line_carries_the_tone_counts() {
         common::stalls_line("tone", &monitor, None, None, Some(both)),
         format!(
             "{head}; before the gap [-1.2 s, gate off, target 34.4 ms, burst 10.7 ms, fill none, \
-             underrun 1, rebuffers 0, restarts 0], after it [+1.0 s, after the tone, Stalled, \
-             target 34.4 ms, burst 10.7 ms, fill 1003.0 ms, underrun 1, rebuffers 0, restarts \
-             0] (mapping error 11.0 ms)"
+             delta -2000.0 ppm, setpoint 24.5 ms, underrun 1, rebuffers 0, restarts 0], after it \
+             [+1.0 s, after the tone, Stalled, target 34.4 ms, burst 10.7 ms, fill 1003.0 ms, \
+             delta -2000.0 ppm, setpoint 24.5 ms, underrun 1, rebuffers 0, restarts 0] (mapping \
+             error 11.0 ms); gap kind uncounted, n 0, T 34.4 ms, U 10.7 ms"
         )
+    );
+    // A restart across the gap: the kind with n, and the larger T and U.
+    let restart = GapSample {
+        render: RenderSample {
+            underrun: 6,
+            restarts: 2,
+            target_ms: 71.7,
+            burst_ms: 48.0,
+            ..post.render
+        },
+        ..post
+    };
+    let with_restart = ToneCounts {
+        bracket: Some((Some(before), Some(restart), ms(11))),
+        ..counts
+    };
+    let line = common::stalls_line("tone", &monitor, None, None, Some(with_restart));
+    assert!(
+        line.ends_with("(mapping error 11.0 ms); gap kind restart (2), n 2, T 71.7 ms, U 48.0 ms"),
+        "{line}"
+    );
+    // A chain of underruns.
+    let chain = GapSample {
+        render: RenderSample {
+            underrun: 4,
+            ..post.render
+        },
+        ..post
+    };
+    let with_chain = ToneCounts {
+        bracket: Some((Some(before), Some(chain), ms(11))),
+        ..counts
+    };
+    let line = common::stalls_line("tone", &monitor, None, None, Some(with_chain));
+    assert!(
+        line.ends_with("; gap kind chain (3 underruns), n 0, T 34.4 ms, U 10.7 ms"),
+        "{line}"
     );
     // A gap without the stop record.
     let unmapped = ToneCounts {
@@ -1733,7 +2056,7 @@ fn stalls_line_carries_the_tone_counts() {
     };
     assert_eq!(
         common::stalls_line("tone", &monitor, None, None, Some(unmapped)),
-        format!("{head}; no bracket (no stop record)")
+        format!("{head}; no bracket (no stop record); gap kind unknown, n 0, T 0.0 ms, U 0.0 ms")
     );
     // No gap, and a log without a render part: no bracket.
     let none = ToneCounts {

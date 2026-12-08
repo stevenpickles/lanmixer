@@ -7,8 +7,6 @@ blocked_by: []
 created_at: "2026-12-08T12:35:31Z"
 updated_at: "2026-12-08T13:09:22Z"
 ---
-## Requirements
-
 ## Found by
 
 Gate 2 of be2d1b (PR #143), finding 7. Two loaded runs on A missed the 1 s shutdown bound with no slow device stop:

@@ -189,8 +189,8 @@ pushes to `dev` and `main`:
   For a gap it then gives the render samples that bracket it on the telemetry
   clock: the last at least the mapping error before the gap and the first at
   least that after it (`none` if there is none), each with its time from the
-  gap's start or end, its stream state, `target_ms`, `burst_ms`, `fill_ms` and
-  the three counters. A sample marked `after the tone` is the one read after
+  gap's start or end, its stream state, `target_ms`, `burst_ms`, `fill_ms`,
+  `delta_ppm`, `setpoint_ms` and the three counters. A sample marked `after the tone` is the one read after
   the tone ended: its state and fill are those of the ended stream and its
   counters include the tone's end. The whole-log target range is not the
   target the stream primed to at the gap; the after-sample's `fill_ms` bounds
@@ -199,7 +199,27 @@ pushes to `dev` and `main`:
   last block's start in the sink's stop record. The printed mapping error (the
   driver's worst wake plus its longest callback and write, plus one 10 ms
   level window) approximately bounds it: several overrunning blocks in a row,
-  or the driver's unrecorded lock wait, can exceed it (story 5286d5). The two
+  or the driver's unrecorded lock wait, can exceed it (story 5286d5). The line
+  ends with the gap's kind, named from the counter changes across the bracket
+  (from 0 without a sample before it), and the `n`, `T` and `U` the limit used
+  (story 7fd335): `restart (n)` when `restarts + rebuffers` rose by `n`,
+  `chain` when only `underrun` rose, by 2 or more, `single` when it rose by 1,
+  `uncounted` when nothing changed and `unknown` without a sample after the
+  gap. The gap limit is the cause (50 ms, or the worst monitor overshoot or
+  sender pause if longer) plus 30 ms; for a restart kind it is the cause plus
+  `(n − 1)·50 ms + n·(P + U + T + P + 2·W)` instead, with `P = W = 10 ms` and
+  `T` and `U` the larger `target_ms` and `burst_ms` of the two samples: a
+  restart in Streaming (the buffered audio plays to the `Reset`, then the
+  stream primes) and a re-buffer from Concealing each prime to the applied
+  target. Telemetry is 1 Hz, so a restart anywhere in the bracket is
+  credited to the gap. A drained stream that stalls on 50 ms of debt and
+  primes again counts only `underrun`, so it shows as `single` or `chain`
+  with `n = 0` and keeps the 30 ms (see d89766). A chain or a single
+  underrun keeps the 30 ms: a chain of underruns before the first lock, under
+  a sender that a host under all-core load starves into 17 ms bursts, fails
+  the attempt (2 of 200 loaded runs in be2d1b's batch; the server's pre-lock
+  rule is story dcf2fb), and a single 90 ms gap at the tone's start is story
+  d89766. The two
   device-loss tests of `server_runtime` each build one `REOPEN` line (story
   3148b6): the time to Streaming again (session test) or to the reopen, then,
   from the `report_device_lost()` call, the first read of the closed device,
