@@ -7,6 +7,62 @@ use std::time::{Duration, Instant};
 /// (SPEC §6.1; `server::runtime` module docs, "Output device").
 pub const REOPEN_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
+/// The least time between the begin of an attempt and the begin of one
+/// that a device notification starts early (SPEC §6.1, §6.2, Appendix B.1:
+/// provisional): the server's output device reopens and the client's
+/// capture reopens. It keeps a burst of notifications from storming
+/// reopens.
+pub const NOTIFY_REOPEN_GAP: Duration = Duration::from_millis(100);
+
+/// What began a reopen attempt: the `trigger` field of the server's
+/// "output device reopened" line and of the client's "capture reopened"
+/// line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReopenTrigger {
+    /// A device notification while no device was open (begun early,
+    /// [`NOTIFY_REOPEN_GAP`]).
+    Notification,
+    /// The timed schedule: the server's 1 s poll; on the client every
+    /// other attempt, the at-once attempt after a fault included.
+    Poll,
+    /// The default endpoint changed away from the open device
+    /// (`output_device = "default"` or `capture_device = "default"`
+    /// only).
+    Default,
+}
+
+impl ReopenTrigger {
+    /// The log field's value.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Notification => "notification",
+            Self::Poll => "poll",
+            Self::Default => "default",
+        }
+    }
+
+    /// A non-zero code, for an atomic.
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Notification => 1,
+            Self::Poll => 2,
+            Self::Default => 3,
+        }
+    }
+
+    /// The trigger of [`Self::code`]; `None` for 0 (no reopen yet).
+    pub(crate) fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Notification),
+            2 => Some(Self::Poll),
+            3 => Some(Self::Default),
+            _ => None,
+        }
+    }
+}
+
 /// The reopen log rule (SPEC §6.1 and §6.2; `server::runtime` module docs,
 /// "Output device"), used by the server's output device and the client's
 /// capture supervisor, without a clock: the caller passes the time.

@@ -12,8 +12,14 @@
 //! * **Capture thread** (`lanmixer-capture`, supervised clients only):
 //!   opens, starts, stops and drops every capture stream through the
 //!   [`CaptureOpener`], allocates each capture ring, polls for a fault
-//!   every 50 ms and re-inits the capture ([`supervisor`]). It hands each
-//!   ring to the session thread as a [`CaptureEvent`].
+//!   every 50 ms and re-inits the capture ([`supervisor`]). With a
+//!   [`CaptureWatch`] it also leaves a capture whose endpoint is no longer
+//!   the default (`capture_device = "default"`) and ends a re-open wait on
+//!   a device notification. It hands each ring to the session thread as a
+//!   [`CaptureEvent`].
+//! * **Device watch** (`lanmixer-device-watch`, inside a `DeviceWatch`;
+//!   the CLI's loopback client on Windows only): writes the
+//!   `DeviceSignal` the capture thread reads (story 95f520).
 //! * **Session thread** (`lanmixer-client-session`): TCP control session,
 //!   ping, backoff, `format_update` ([`session`]). Starts one sender per
 //!   session and per capture (epoch), and gets the ring consumer back when
@@ -34,6 +40,12 @@
 //! and a live session announces it with `format_update` before
 //! new-epoch datagrams (SPEC §4.B.5, §6.2).
 //!
+//! [`Client::start_supervised_watched`] adds a [`CaptureWatch`] (story
+//! 95f520): with `follow_default` a change of the default render endpoint
+//! re-inits the capture like a fault (one `format_update`, same session),
+//! and any device notification ends a re-open wait early. The caller runs
+//! the `DeviceWatch` that writes its signal until the client has stopped.
+//!
 //! [`Client::start`] takes an opened (not started) [`AudioCapture`]
 //! instead and does not supervise it: the stream must not fault (the
 //! mock), or the owner polls [`Client::capture_faulted`].
@@ -47,7 +59,11 @@
 //! startup an unsupported capture format is retried every 5 s without
 //! connecting; another open error, or a capture that fails to start, exits
 //! 1 naming `client.capture_device`. A capture fault while running never
-//! exits.
+//! exits. For the loopback backend it starts a `DeviceWatch` before the
+//! first capture open and passes a [`CaptureWatch`] to every start
+//! (`follow_default` when `client.capture_device = "default"`); if the
+//! watch cannot start it warns once and runs without one. An INFO line
+//! says `device_watch=ok|failed|unsupported|off` (`off`: the mock).
 
 pub mod capture;
 pub mod sender;
@@ -62,23 +78,24 @@ use std::fmt;
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use lanmixer_audio::device_watch::{DeviceSignal, DeviceWatch};
 use lanmixer_audio::mock::{MockCapture, MockCaptureParams, Pacing};
 use lanmixer_audio::thread_priority::Priority;
-use lanmixer_audio::{AudioCapture, AudioError, monotonic_ns};
+use lanmixer_audio::{AudioCapture, AudioError, DEFAULT_DEVICE, monotonic_ns};
 use lanmixer_protocol::control::{ClientHello, Os, PROTOCOL_VERSION};
 
 use crate::config::{CaptureMode, ClientConfig, Config, Network, ServerAddr};
-use crate::reopen_log::ReopenLog;
+use crate::reopen_log::{ReopenLog, ReopenTrigger};
 
 use session::{SessionConfig, run_session_thread};
 use supervisor::{
-    CaptureEvent, CaptureLink, CaptureOpener, OpenError, RetryTiming, Supervisor, spawn_supervisor,
-    start_capture,
+    CaptureEvent, CaptureLink, CaptureOpener, CaptureWatch, OpenError, RetryTiming, Supervisor,
+    spawn_supervisor, start_capture,
 };
 
 /// Client counters. All are monotonic totals since [`Client::start`]; the
@@ -112,8 +129,15 @@ pub struct ClientStats {
     pub sender_priority: AtomicU64,
     /// Capture faults seen by the capture thread (story fc1f21).
     pub capture_faults: AtomicU64,
-    /// Successful capture re-inits after a fault.
+    /// Successful capture re-inits, after a fault or a default change.
     pub capture_reopens: AtomicU64,
+    /// Captures left because the default render endpoint moved away
+    /// (`capture_device = "default"`; story 95f520). Not faults.
+    pub capture_default_follows: AtomicU64,
+    /// What began the last successful re-init: a non-zero
+    /// [`ReopenTrigger`] code (0 before the first). The `trigger` field of
+    /// the `capture reopened` line.
+    pub capture_reopen_trigger: AtomicU8,
     /// Failed capture re-init attempts (open, format or start).
     pub capture_open_failures: AtomicU64,
     /// `format_update`s sent.
@@ -149,6 +173,11 @@ pub struct ClientStatsSnapshot {
     pub capture_faults: u64,
     /// See [`ClientStats::capture_reopens`].
     pub capture_reopens: u64,
+    /// See [`ClientStats::capture_default_follows`].
+    pub capture_default_follows: u64,
+    /// See [`ClientStats::capture_reopen_trigger`]: `None` before the
+    /// first re-init.
+    pub last_capture_reopen_trigger: Option<ReopenTrigger>,
     /// See [`ClientStats::capture_open_failures`].
     pub capture_open_failures: u64,
     /// See [`ClientStats::format_updates`].
@@ -173,6 +202,10 @@ impl ClientStats {
             sender_priority: Priority::from_bits(self.sender_priority.load(Ordering::Relaxed)),
             capture_faults: r(&self.capture_faults),
             capture_reopens: r(&self.capture_reopens),
+            capture_default_follows: r(&self.capture_default_follows),
+            last_capture_reopen_trigger: ReopenTrigger::from_code(
+                self.capture_reopen_trigger.load(Ordering::Relaxed),
+            ),
             capture_open_failures: r(&self.capture_open_failures),
             format_updates: r(&self.format_updates),
         }
@@ -359,11 +392,47 @@ impl Client {
         Self::start_supervised_with(params, opener, RetryTiming::default(), sender::SAFETY_PARK)
     }
 
+    /// [`start_supervised`](Self::start_supervised) with a device watch
+    /// (story 95f520): with [`CaptureWatch::follow_default`] the capture
+    /// thread leaves a capture whose endpoint is no longer the default and
+    /// re-opens it, as after a fault; and a device notification ends a
+    /// re-open wait early ([`supervisor`] module docs). The caller keeps
+    /// the `DeviceWatch` that writes `watch.signal` running until
+    /// [`stop`](Self::stop) returns.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_supervised`](Self::start_supervised).
+    pub fn start_supervised_watched(
+        params: ClientParams,
+        opener: CaptureOpener,
+        watch: CaptureWatch,
+    ) -> Result<Self, ClientError> {
+        Self::start_supervised_full(
+            params,
+            opener,
+            Some(watch),
+            RetryTiming::default(),
+            sender::SAFETY_PARK,
+        )
+    }
+
     /// [`start_supervised`](Self::start_supervised) with a re-init schedule
     /// and the sender's safety park (tests shorten the schedule).
     pub(crate) fn start_supervised_with(
         params: ClientParams,
         opener: CaptureOpener,
+        timing: RetryTiming,
+        safety_park: Duration,
+    ) -> Result<Self, ClientError> {
+        Self::start_supervised_full(params, opener, None, timing, safety_park)
+    }
+
+    /// The supervised start with every option.
+    pub(crate) fn start_supervised_full(
+        params: ClientParams,
+        opener: CaptureOpener,
+        watch: Option<CaptureWatch>,
         timing: RetryTiming,
         safety_park: Duration,
     ) -> Result<Self, ClientError> {
@@ -377,6 +446,7 @@ impl Client {
             Arc::clone(&stats),
             events_tx,
             timing,
+            watch,
         )
         .map_err(open_error)?;
         match Self::spawn_session(params, &client_uuid, link, events, &stats, safety_park) {
@@ -610,6 +680,14 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
     if let Err(e) = ctrlc::set_handler(request_stop) {
         tracing::warn!(error = %e, "Ctrl-C handler not installed");
     }
+    // Before the first capture open; kept until the client has stopped
+    // (`run_client` returns after `Client::stop`).
+    let (_device_watch, watch) = if capture_backend(client.capture_mode) == Backend::Loopback {
+        start_capture_watch(client.capture_device == DEFAULT_DEVICE)
+    } else {
+        tracing::info!(device_watch = "off", "client device watch");
+        (None, None)
+    };
     run_client(
         params,
         &opener,
@@ -617,7 +695,42 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
         &STOP_REQUESTED,
         err,
         RetryTiming::default(),
+        watch.as_ref(),
     )
+}
+
+/// The client's device watch (story 95f520, loopback only): starts a
+/// `DeviceWatch` on a new signal and logs `device_watch=ok|failed|
+/// unsupported` at INFO. A watch that does not start is one WARN and never
+/// fatal: the client then runs without one.
+fn start_capture_watch(follow_default: bool) -> (Option<DeviceWatch>, Option<CaptureWatch>) {
+    let signal = Arc::new(DeviceSignal::new());
+    match DeviceWatch::start(Arc::clone(&signal)) {
+        Ok(w) => {
+            tracing::info!(device_watch = "ok", follow_default, "client device watch");
+            (
+                Some(w),
+                Some(CaptureWatch {
+                    signal,
+                    follow_default,
+                }),
+            )
+        }
+        Err(e) => {
+            let state = if matches!(e, AudioError::Unsupported(_)) {
+                "unsupported"
+            } else {
+                "failed"
+            };
+            tracing::warn!(
+                key = supervisor::CAPTURE_KEY,
+                error = %e,
+                "device notifications not watched; a default endpoint change is followed only after a capture fault, and capture re-opens wait for the timer only"
+            );
+            tracing::info!(device_watch = state, follow_default, "client device watch");
+            (None, None)
+        }
+    }
 }
 
 /// Starts a supervised client on `opener` and runs it until
@@ -630,7 +743,8 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
 /// without connecting, until an open succeeds or a stop is requested
 /// (exit 0). Any other open error, or a capture whose `start` fails,
 /// exits 1 with `error: <key>: ...`. A capture fault while running is
-/// handled by the capture thread and never exits.
+/// handled by the capture thread and never exits. Every start gets
+/// `watch` (story 95f520).
 fn run_client(
     params: ClientParams,
     opener: &CaptureOpener,
@@ -638,15 +752,17 @@ fn run_client(
     stop_requested: &AtomicBool,
     err: &mut dyn Write,
     timing: RetryTiming,
+    watch: Option<&CaptureWatch>,
 ) -> u8 {
     let mut log: Option<ReopenLog> = None;
     let client = loop {
         if stop_requested.load(Ordering::Acquire) {
             return 0;
         }
-        let failed = match Client::start_supervised_with(
+        let failed = match Client::start_supervised_full(
             params.clone(),
             Arc::clone(opener),
+            watch.cloned(),
             timing,
             sender::SAFETY_PARK,
         ) {
