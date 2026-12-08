@@ -1,12 +1,12 @@
 ---
 title: "IMMNotificationClient: reopen on device notifications and follow the default endpoint"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["06af49"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:20:23Z"
-updated_at: "2026-12-08T14:38:22Z"
+updated_at: "2026-12-08T17:27:56Z"
 ---
 ## Requirements
 
@@ -70,9 +70,9 @@ SPEC and docs:
 - [x] Module docs of `runtime.rs`, `win_playback.rs` and `lanmixer-audio/src/lib.rs` match; every new `unsafe` block has a `SAFETY:` comment; `## Changelog` section added
 
 Hardware on A (hw:win-a; report as a `--kind handoff` note with `docs/hw-report-template.md`; release build of the branch; mock tone client at -45 dBFS on A's LAN address; a scratch `state_dir`, so the user's burst memory file is not written; confirm first that no cargo, rustc or test process is busy):
-- [ ] H1, agent, changes nothing on the machine: server with `output_backend = "wasapi"`, `output_device = "default"`, 60 s. The `server listening` line has `device_watch=ok`; 0 underruns after lock; no WARN or ERROR line; both processes exit 0 on Ctrl-Break, and `server stopped total=` is within 100 ms of the same run on the `dev` binary. Also `LANMIXER_HW_DAC="Realtek" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture` passes, with one new ignored test `wasapi_hw_device_watch_registers` that requires `DeviceWatch::start` to be `Ok` and `default_render_id()` to equal the ID that `--list-devices` marks as default
+- [x] H1, agent, changes nothing on the machine: server with `output_backend = "wasapi"`, `output_device = "default"`, 60 s. The `server listening` line has `device_watch=ok`; 0 underruns after lock; no WARN or ERROR line; both processes exit 0 on Ctrl-Break, and `server stopped total=` is within 100 ms of the same run on the `dev` binary. Also `LANMIXER_HW_DAC="Realtek" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture` passes, with one new ignored test `wasapi_hw_device_watch_registers` that requires `DeviceWatch::start` to be `Ok` and `default_render_id()` to equal the ID that `--list-devices` marks as default
 - [ ] H2, **changes the default playback device of A for about 2 minutes; only after the human's answer to Q1** (who triggers it: an agent with a scratch script, or the human with two clicks in the Sound flyout). A has two active render endpoints today: "Speakers (Realtek(R) Audio)" (default) and "Speakers (Sonic Studio Virtual Mixer)". With `output_device = "default"` and the client streaming: the default is switched to the other endpoint and, at least 20 s later, back. Each time the log shows `default output device changed; reopening`, then "output device reopened" naming the new endpoint with `trigger=default`, less than 1 s after the switch; the session stays connected (same generation, no reconnect); the slot is Streaming and locked again within 15 s (TH-6). Then the same two switches with `output_device = "Realtek"`: no reopen, no log line, `underrun` and `rebuffers` unchanged. Afterwards `--list-devices` shows the original default again, and the note says so
-- [ ] Pre-merge hw smoke (PLAN §3 Gate 2 step 7): H1 on the final commit counts as it
+- [x] Pre-merge hw smoke (PLAN §3 Gate 2 step 7): H1 on the final commit counts as it
 
 ## Gate 1 notes for the worker
 
@@ -105,3 +105,28 @@ Rubric: every acceptance item is a named test, a command or a recorded run with 
 
 ## [fable] 2026-12-08 14:07 UTC · question
 For the human (Gate 1, Fable, 2026-12-08), needed before hardware step H2, not before the code: H2 switches the default playback device of A from "Speakers (Realtek(R) Audio)" to "Speakers (Sonic Studio Virtual Mixer)" and back, twice (about 2 minutes in total), while a quiet test tone plays. Anything else playing on A moves with the default for that time. Who does it? (a) An agent, with a scratch PowerShell script that calls the per-user IPolicyConfig interface (undocumented, no elevation; it sets the default for all three roles and restores the original afterwards, checked with `--list-devices`); or (b) you, with two clicks in the taskbar Sound flyout each time, when an agent tells you. If neither is wanted this week, H2 moves to cae983 and the PR merges on H1 and the unit tests alone.
+
+## [opus-worker] 2026-12-08 17:27 UTC · decision
+Q1 answer as relayed to opus-worker by the coordinator on 2026-12-08: option (a), "Agent does it" (an agent switches the default playback device with a scratch IPolicyConfig script and restores it). opus-worker did not run H2 on this relay: changing the default playback device of A is a machine setting change, and the only consent for it reached the worker through another agent, not from the human. H2 needs the human's answer recorded first-hand (`skald answer e89c32 --question 1 ...` by the human), or the human runs the two switches from the Sound flyout (option b), or H2 moves to cae983. No device setting was changed; Q1 stays open.
+
+## [opus-worker] 2026-12-08 17:27 UTC · handoff
+Handoff (opus-worker, 2026-12-08). Branch feature/e89c32/immnotificationclient-reopen-on-device: 84ea95d (code, docs, SPEC), 72cf345 (log fields as plain values: H1 showed device_watch="ok"), plus this story commit. Not pushed.
+
+Files: new crates/lanmixer-audio/src/device_watch.rs (DeviceSignal, DeviceWatch; all OSes, no unsafe), new crates/lanmixer-audio/src/win_notify.rs (#[implement(IMMNotificationClient)], lanmixer-device-watch thread; every unsafe block has SAFETY), lib.rs (modules, AudioError::Unsupported, DEFAULT_DEVICE public, docs incl. the callback rule), win_common.rs (device_id pub(crate)), wasapi_core.rs, win_playback.rs (docs), crates/lanmixer/src/server/runtime.rs (watch start, WatchCursor, NOTIFY_REOPEN_GAP 100 ms, default following, DeviceWatchState / ReopenTrigger, RuntimeStats fields, bind_with_device_signal / start_with_device_signal seams, module docs), render_host.rs (device_id, device_name), tests/server_runtime.rs, docs/SPEC.md (§2, §5.1, §5.3.4, §6.1, B.1), Cargo.toml + crates/lanmixer-audio/Cargo.toml (windows-core =0.101.0 direct: the #[implement] macro names ::windows_core; Cargo.lock gains only that edge, still 84 packages; cargo deny check ok).
+
+Tests added: device_watch: signal_counts_events_and_default_changes, device_watch_starts_and_stops_promptly (Windows; start 6 ms, drop 0.3 ms) / device_watch_is_unsupported_off_windows; win_notify: callbacks_through_the_com_interface_wake_the_watch (wakes [1..7,7]), callbacks_do_not_allocate, the_watch_thread_is_named_and_reports_first, wasapi_hw_device_watch_registers (ignored, hw); runtime.rs: a_notification_starts_a_reopen_at_once, notifications_neither_overlap_nor_storm_reopens, a_notification_during_a_failing_attempt_is_not_lost, a_default_change_reopens_an_open_default_device (reopen begun about 4 ms after the change), an_unchanged_or_missing_default_keeps_the_open_device, a_named_device_does_not_follow_the_default, a_default_change_during_a_pending_reopen_is_followed, a_failed_device_watch_keeps_the_1_s_poll, device_watch_labels; server_runtime.rs: a_session_follows_a_default_change (same generation Streaming again 1.99-2.00 s after the change, device_opens 2, no goodbye).
+
+Results on A: cargo fmt --check, clippy --workspace --all-targets -D warnings, cargo doc -D warnings clean; cargo test --workspace green (41 binaries, 0 failed); the six item-14 tests unchanged and passing. Linux not built locally (no target installed): CI must confirm.
+
+H1 (scratchpad hw-e89c32, -40 dBFS 997 Hz mock client, output_device = "default" = Speakers (Realtek(R) Audio)):
+- smoke on 72cf345: server listening device_watch=ok; 78 telemetry lines, 1 priming then 76 streaming, underrun 0, rebuffers 0 throughout, delta_ppm about 97.5 (client drift +100 ppm); 0 WARN/ERROR lines in the server log; server and client exit 0 on Ctrl-Break; server stopped total=31.5 ms (84ea95d run: 30.9 ms) vs dev 3f338a4 total=28.7 ms (within 100 ms).
+- The client log has two WARN lines at the end of every run, dev included (server goodbye reason=Shutdown, then control connect timed out): shutdown order, not this story.
+- LANMIXER_HW_DAC="Realtek" cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw: 7 passed; wasapi_hw_device_watch_registers start 6.1 ms, default_render_id {0.0.0.00000000}.{7aa2c978-ca3c-471a-8b14-4c737c13c8e2} = the --list-devices default (Speakers (Realtek(R) Audio)), drop 0.13 ms.
+
+Unmet: H2 (item 19) not run, no device setting changed; see the decision note: the Q1 answer reached me only through the coordinator. Item 15's CI part not ticked (no PR yet).
+
+For Gate 2 (deviations from the story text):
+1. Reopen-loop guard (WatchCursor::followed): after a reopen begun for default D, if the opened stream's ID still differs from D, the host does not leave it again for D; a different later default is followed, and any open that lands on the default, or a reopen by poll/notification, clears the guard. Without it a mismatch between the opened ID and the default would reopen every tick; the integration test needs it (the WAV sink's ID is its path).
+2. Notification drop while open: the host reads the event count every tick, also while a device is open, and drops those events (R2 "since the host last looked"). A notification seen in the same tick as the fault, or after it, begins the reopen at once; one that arrives a tick or more before the fault is noticed is lost and the 1 s poll reopens. cae983 (a returning device) is not affected: the return notification comes while no device is open.
+3. DeviceWatchState::Injected ("injected") for test seams only.
+4. a_session_follows_a_default_change asserts only the reopened part of the ReopenRecord: the reopen follows within a host tick, faster than the 5 ms watcher sees the close or the stop record.
