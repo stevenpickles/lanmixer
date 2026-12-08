@@ -14,7 +14,10 @@
 //!   (48 kHz +100 ppm, 480/480), one run of each impairment kind and one
 //!   tone run, plus the determinism check, and seed 1 of the c11f29
 //!   "no output gap" run (the "A trace" holds at +21 ppm, 600 s, a
-//!   997 Hz tone).
+//!   997 Hz tone), and (story dcf2fb) the pre-lock chain
+//!   (`prelock_chain_is_bounded`: a sender in 17 ms bursts with pauses of
+//!   30 to 45 ms, unseeded, seeds 1 to 3, asserted; pauses of 30 to 70 ms
+//!   printed with every Priming entry and its cause).
 //! * Release set (`#[ignore]`, the `pipeline-sim` CI job):
 //!   `cargo test --release --locked -p lanmixer-dsp --test pipeline_sim --
 //!   --ignored --nocapture release_set`: the control over seeds 1 to 3 and
@@ -52,6 +55,7 @@ mod sim;
 
 mod checks;
 mod harness;
+mod prelock_chain;
 mod restart_gap;
 mod tables;
 
@@ -352,6 +356,32 @@ fn restart_gap_is_within_the_priming_bound() {
             m.name
         );
     }
+}
+
+/// Story dcf2fb: an unseeded session whose sender delivers in 17 ms
+/// bursts with a pause of 30 to 45 ms every 100 to 300 ms: with the
+/// pre-lock refill, no underrun later than 1 s after the last rise of the
+/// applied target, `rebuffers <= underrun`, TH-13, TH-14 and
+/// `render_faults == 0` (seeds 1 to 3). Then the R6 cadence, pauses of 30
+/// to 70 ms, printed: every Priming entry with its cause and counters.
+#[test]
+fn prelock_chain_is_bounded() {
+    let mut out = String::new();
+    let mut asserted: Vec<RunResult> = Vec::new();
+    for cad in [prelock_chain::ASSERTED, prelock_chain::R6] {
+        let runs = prelock_chain::run(&cad);
+        let rs: Vec<RunResult> = runs.iter().map(|c| c.r.clone()).collect();
+        report::event_table(&format!("pre-lock chain: {}", cad.name), &rs, &mut out);
+        prelock_chain::entry_table(&cad, &runs, &mut out);
+        let refs: Vec<&RunResult> = rs.iter().collect();
+        report::failures_and_margins(&refs, &mut out);
+        if cad.asserted {
+            asserted = rs;
+        }
+    }
+    println!("{out}");
+    let refs: Vec<&RunResult> = asserted.iter().collect();
+    assert_passed(&refs);
 }
 
 fn determinism_report() -> String {

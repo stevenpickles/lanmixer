@@ -1258,6 +1258,51 @@ fn wall_clock_driver_smoke() {
     let _ = std::fs::remove_file(path);
 }
 
+/// Story 36c322: a wall-clock capture with `elevate: true` (the client's
+/// mock capture) delivers like one without: at least 20 blocks in 400 ms,
+/// never before a block's deadline, timestamps non-decreasing, on a thread
+/// of its own. The default stays `false`, so no other test's timing changes.
+#[test]
+fn mock_capture_elevate_flag_keeps_delivery() {
+    assert!(!MockCaptureParams::default().elevate);
+    let mut cap = MockCapture::new(
+        &MockCaptureParams {
+            elevate: true,
+            ..Default::default()
+        },
+        &Pacing::WallClock,
+    )
+    .unwrap();
+    let stamps = Arc::new(Mutex::new(Vec::new()));
+    let s = Arc::clone(&stamps);
+    let thread = Arc::new(Mutex::new(None));
+    let th = Arc::clone(&thread);
+    let started = Instant::now();
+    cap.start(Box::new(move |x, i| {
+        assert_eq!(x.len(), 960);
+        s.lock().unwrap().push(i.timestamp_ns);
+        *th.lock().unwrap() = Some(std::thread::current().id());
+    }))
+    .unwrap();
+    // 400 ms owe 40 blocks of 10 ms; half of them is the floor.
+    std::thread::sleep(Duration::from_millis(400));
+    cap.stop().unwrap();
+    let elapsed = started.elapsed();
+
+    let stamps = stamps.lock().unwrap();
+    let n = stamps.len();
+    // Same upper bound as `wall_clock_driver_smoke`: 480-frame blocks at
+    // 48 kHz are 10 ms apart and none fires before its deadline.
+    let max = elapsed.as_nanos() / 9_990_000 + 1;
+    assert!(n >= 20 && n as u128 <= max, "{n} blocks in {elapsed:?}");
+    assert!(stamps.is_sorted());
+    assert_ne!(
+        thread.lock().unwrap().unwrap(),
+        std::thread::current().id(),
+        "callbacks run on the driver thread"
+    );
+}
+
 /// Story 8e80f2: the wall-clock WAV driver times its own blocks, and a stall
 /// injected after a file write lands in `output`, while a slow render
 /// callback lands in `callback`; neither is mistaken for the other. The

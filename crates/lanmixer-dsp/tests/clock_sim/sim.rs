@@ -179,6 +179,10 @@ pub struct Config {
     /// Render-side stalls (a00397; a list since 9a7ea3), in time order;
     /// empty for none.
     pub render_stalls: Vec<RenderStall>,
+    /// The pre-lock refill request (§5.5.2; story dcf2fb) is on: `true`
+    /// everywhere except in the rule-off runs of the before/after tables
+    /// (`SlotClock::with_prelock_refill`).
+    pub prelock_refill: bool,
 }
 
 impl Config {
@@ -836,7 +840,9 @@ pub fn run(cfg: &Config) -> Trace {
         epoch: 0,
     };
     let mut render = RenderDll::new(FS_OUT);
-    let mut slot = SlotClock::new(FS_OUT, None).with_max_target_ms(cfg.max_target_ms);
+    let mut slot = SlotClock::new(FS_OUT, None)
+        .with_max_target_ms(cfg.max_target_ms)
+        .with_prelock_refill(cfg.prelock_refill);
     let mut plc = PlcCore::new(FS_OUT);
 
     let mut tr = Trace {
