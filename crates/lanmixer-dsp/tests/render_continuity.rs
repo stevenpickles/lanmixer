@@ -200,8 +200,14 @@ fn th14_dc_across_scenarios() {
             rig.run_ms(300);
             rig.lose_next = 2;
             rig.run_ms(100);
+            // The burst word is held across the stall so that the target
+            // does not rise: the stream resumes by the debt-covered rule
+            // instead of the pre-lock refill's re-buffer (story dcf2fb),
+            // and the resume fade-in stays covered.
+            rig.burst_override = Some(rig.shared.load_burst());
             rig.stall_ms(30);
             rig.run_ms(200);
+            rig.burst_override = None;
             rig.reset_stream_next();
             rig.run_ms(200);
             rig.new_session();

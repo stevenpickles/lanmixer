@@ -7,13 +7,14 @@ pub mod parts;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread::{JoinHandle, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use lanmixer::server::runtime::{ServerHandle, ShutdownTimings};
 use lanmixer_audio::mock::{DriverDelays, StopDelays, WorstDelay, wav_sink_stop_delays};
+use lanmixer_audio::monotonic_ns;
 use lanmixer_dsp::ingest::IngestCounters;
 use lanmixer_dsp::telemetry::RenderSample;
 
@@ -588,7 +589,112 @@ pub struct GapSample {
     pub post_tone: bool,
 }
 
+/// The path the longest gap took, named from the counters of the render
+/// samples that bracket it (story 7fd335): see [`gap_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapKind {
+    /// `restarts + rebuffers` rose by `n` (at least 1): a `Reset` reached
+    /// the stream in Streaming, or it re-buffered from Concealing, and it
+    /// primed to the applied target.
+    Restart(u64),
+    /// No restart or re-buffer, `underrun` rose by 2 or more (the count):
+    /// a chain of underruns with too little tone between them. An underrun
+    /// that stalls and primes again counts no restart, so it is here too.
+    Chain(u64),
+    /// No restart or re-buffer, `underrun` rose by 1. That includes a
+    /// drained stream that stalled on 50 ms of debt and primed again on the
+    /// restart `Reset` (SPEC §5.5.2 check 4; d89766).
+    Single,
+    /// No counter changed across the bracket.
+    Uncounted,
+    /// No sample after the gap.
+    Unknown,
+}
+
+/// What [`gap_path`] read from a gap's bracket: its kind, `n` (the
+/// `restarts + rebuffers` gained) and the larger `target_ms` (`T`) and
+/// `burst_ms` (`U`) of the two samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapPath {
+    pub kind: GapKind,
+    pub n: u64,
+    pub target_ms: f64,
+    pub burst_ms: f64,
+}
+
+impl GapPath {
+    /// No bracket, or no sample after the gap.
+    pub const UNKNOWN: Self = Self {
+        kind: GapKind::Unknown,
+        n: 0,
+        target_ms: 0.0,
+        burst_ms: 0.0,
+    };
+
+    /// The kind, `n`, `T` and `U`, for the `STALLS` line.
+    pub fn text(&self) -> String {
+        let kind = match self.kind {
+            GapKind::Restart(n) => format!("restart ({n})"),
+            GapKind::Chain(u) => format!("chain ({u} underruns)"),
+            GapKind::Single => "single".to_owned(),
+            GapKind::Uncounted => "uncounted".to_owned(),
+            GapKind::Unknown => "unknown".to_owned(),
+        };
+        format!(
+            "gap kind {kind}, n {}, T {:.1} ms, U {:.1} ms",
+            self.n, self.target_ms, self.burst_ms
+        )
+    }
+}
+
+/// Names the longest gap's path from the render samples that bracket it
+/// (story 7fd335). `n` is the `restarts + rebuffers` gained from `before`
+/// (from 0 without one) to `after`; the kind is [`GapKind::Restart`] for
+/// `n ≥ 1`, else [`GapKind::Chain`] for an `underrun` gain of 2 or more,
+/// [`GapKind::Single`] for 1 and [`GapKind::Uncounted`] for none;
+/// [`GapKind::Unknown`] (with `n = 0`) without `after`. `T` and `U` are
+/// the larger `target_ms` and `burst_ms` of the samples present.
+///
+/// Known limit: telemetry is 1 Hz, so a counter that changed anywhere in
+/// the bracket (up to about 2 s wide under load) is credited to the gap;
+/// and a sample read after the tone counts the tone's end as one more
+/// underrun.
+pub fn gap_path(before: Option<&RenderSample>, after: Option<&RenderSample>) -> GapPath {
+    let Some(a) = after else {
+        return GapPath::UNKNOWN;
+    };
+    let zero = RenderSample::default();
+    let b = before.unwrap_or(&zero);
+    let n = (a.restarts + a.rebuffers).saturating_sub(b.restarts + b.rebuffers);
+    let u = a.underrun.saturating_sub(b.underrun);
+    let kind = match (n, u) {
+        (1.., _) => GapKind::Restart(n),
+        (0, 2..) => GapKind::Chain(u),
+        (0, 1) => GapKind::Single,
+        (0, 0) => GapKind::Uncounted,
+    };
+    let (t, burst) = before.map_or((a.target_ms, a.burst_ms), |b| {
+        (b.target_ms.max(a.target_ms), b.burst_ms.max(a.burst_ms))
+    });
+    GapPath {
+        kind,
+        n,
+        target_ms: t,
+        burst_ms: burst,
+    }
+}
+
 impl ToneCounts {
+    /// [`gap_path`] of the bracket ([`GapPath::UNKNOWN`] without one).
+    pub fn path(&self) -> GapPath {
+        self.bracket.map_or(GapPath::UNKNOWN, |(before, after, _)| {
+            gap_path(
+                before.as_ref().map(|g| &g.render),
+                after.as_ref().map(|g| &g.render),
+            )
+        })
+    }
+
     /// The gap, target and counter figures, for the `STALLS` line and the
     /// gap assertion's message.
     pub fn gap_text(&self) -> String {
@@ -615,19 +721,27 @@ impl ToneCounts {
                     .map_or("none".to_owned(), |f| format!("{f:.1} ms"));
                 format!(
                     "[{:+.1} s{post}, {state}, target {:.1} ms, burst {:.1} ms, fill {fill}, \
-                     underrun {}, rebuffers {}, restarts {}]",
-                    g.offset_s, r.target_ms, r.burst_ms, r.underrun, r.rebuffers, r.restarts
+                     delta {:+.1} ppm, setpoint {:.1} ms, underrun {}, rebuffers {}, restarts {}]",
+                    g.offset_s,
+                    r.target_ms,
+                    r.burst_ms,
+                    r.delta_ppm,
+                    r.setpoint_ms,
+                    r.underrun,
+                    r.rebuffers,
+                    r.restarts
                 )
             })
         };
         let bracket = match (len, self.bracket) {
             (0, _) => String::new(),
-            (_, None) => "; no bracket (no stop record)".to_owned(),
+            (_, None) => format!("; no bracket (no stop record); {}", self.path().text()),
             (_, Some((before, after, error))) => format!(
-                "; before the gap {}, after it {} (mapping error {:.1} ms)",
+                "; before the gap {}, after it {} (mapping error {:.1} ms); {}",
                 sample(before),
                 sample(after),
-                ms(error)
+                ms(error),
+                self.path().text()
             ),
         };
         format!(
@@ -880,8 +994,14 @@ pub struct ReopenRecord {
     /// then.
     pub reopened: Option<(Duration, u64)>,
     /// Session test only: each telemetry sample after the request, when the
-    /// test read it and the slot's render state.
-    pub samples: Option<Vec<(Duration, String)>>,
+    /// test read it, the slot's render state and its render part.
+    pub samples: Option<Vec<ReopenSample>>,
+    /// Session test only: the tone sender's pauses from the request to the
+    /// end ([`Pauses::since`]).
+    pub sender: Option<Pauses>,
+    /// Session test only: the 2 ms monitor's overshoots over the same
+    /// window (the monitor starts just before the request).
+    pub monitor: Option<Pauses>,
     /// The poller's longest time between the starts of two passes (it
     /// asks for [`REOPEN_POLL`]): how late any of its times can be.
     pub worst_gap: Duration,
@@ -904,17 +1024,120 @@ impl ReopenRecord {
     /// its steps): the reopen period plus the new file's open, late by at
     /// most the poller's gap. Signed text.
     fn after_stop(&self) -> Option<String> {
+        Some(match self.after_stop_signed()? {
+            Ok(d) => format!("{d:?}"),
+            Err(d) => format!("-{d:?}"),
+        })
+    }
+
+    /// [`Self::after_stop`] as a duration: `Ok` when the reopen came after
+    /// the end of the stop, `Err` (by how much) when before.
+    fn after_stop_signed(&self) -> Option<Result<Duration, Duration>> {
         let (Some(requested), Some((s, _)), Some((reopened, _))) =
             (self.requested, self.stop, self.reopened)
         else {
             return None;
         };
         let stop = requested + s.join + s.lock + s.flush + s.close;
-        Some(match reopened.checked_sub(stop) {
-            Some(d) => format!("{d:?}"),
-            None => format!("-{:?}", stop - reopened),
-        })
+        Some(reopened.checked_sub(stop).ok_or_else(|| stop - reopened))
     }
+
+    /// The mean host tick while the device was away (story 123304): the
+    /// time from the end of the stop to the reopen over the service passes
+    /// then. `None` without both, with no pass, or with the reopen read
+    /// before the end of the stop.
+    pub fn mean_tick(&self) -> Option<Duration> {
+        let after = self.after_stop_signed()?.ok()?;
+        let passes = self.reopened?.1;
+        (passes > 0).then(|| Duration::from_secs_f64(after.as_secs_f64() / passes as f64))
+    }
+}
+
+/// One telemetry sample of the session test's [`ReopenRecord`]: when the
+/// test read it (from the request), the slot's render state, and its render
+/// part (`None` without a slot or a render part).
+#[derive(Debug, Clone)]
+pub struct ReopenSample {
+    pub at: Duration,
+    pub state: String,
+    pub render: Option<RenderSample>,
+}
+
+impl ReopenSample {
+    /// "T STATE (fill F, target T, burst B, trim D, underrun U, rebuffers R,
+    /// restarts S)", each `none` where absent.
+    fn text(&self) -> String {
+        let none = || "none".to_owned();
+        let r = self.render.as_ref();
+        let ms = |f: Option<f64>| f.map_or_else(none, |x| format!("{x:.1} ms"));
+        let n = |f: fn(&RenderSample) -> u64| r.map_or_else(none, |r| f(r).to_string());
+        format!(
+            "{:?} {} (fill {}, target {}, burst {}, trim {}, underrun {}, rebuffers {}, \
+             restarts {})",
+            self.at,
+            self.state,
+            ms(r.and_then(|r| r.fill_ms)),
+            ms(r.map(|r| r.target_ms)),
+            ms(r.map(|r| r.burst_ms)),
+            r.map_or_else(none, |r| format!("{:.1} ppm", r.delta_ppm)),
+            n(|r| r.underrun),
+            n(|r| r.rebuffers),
+            n(|r| r.restarts),
+        )
+    }
+}
+
+/// A summary of [`Overshoots`] over a window (story 123304): the count of
+/// [`BREAKING_STALL`] or more, the count of [`STALL`] or more, and the worst
+/// (`None`: under [`BREAKING_STALL`], the shorter ones are not listed).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Pauses {
+    pub breaking: usize,
+    pub stalls: usize,
+    pub worst: Option<Duration>,
+}
+
+impl Pauses {
+    /// The entries of `o` that end at `from` or later; `None` takes the
+    /// whole record, and then the worst is exact ([`Overshoots::worst`]).
+    pub fn since(o: &Overshoots, from: Option<Instant>) -> Self {
+        let origin = o.start.unwrap_or_else(Instant::now);
+        let kept: Vec<Duration> = o
+            .breaking
+            .iter()
+            .filter(|(end, _)| from.is_none_or(|f| origin + *end >= f))
+            .map(|(_, over)| *over)
+            .collect();
+        let worst = match from {
+            None => Some(o.worst),
+            Some(_) => kept.iter().max().copied(),
+        };
+        Self {
+            breaking: kept.len(),
+            stalls: kept.iter().filter(|d| **d >= STALL).count(),
+            worst,
+        }
+    }
+
+    /// "N >= 10ms, M >= 20ms, worst W ms" or "..., worst under 10ms".
+    fn text(&self) -> String {
+        let worst = self.worst.map_or(format!("under {BREAKING_STALL:?}"), |w| {
+            format!("{:.1} ms", w.as_secs_f64() * 1e3)
+        });
+        format!(
+            "{} >= {BREAKING_STALL:?}, {} >= {STALL:?}, worst {worst}",
+            self.breaking, self.stalls
+        )
+    }
+}
+
+/// Whether a telemetry sample stamped `at_ns` counts as produced after the
+/// reopen (story 123304): `reopen_ns` is [`ReopenWatch::reopen_ns`], the
+/// poller's `monotonic_ns()` at its first read of the reopen, 0 before. The
+/// poller reads the reopen late by at most its worst gap, so a sample stamped
+/// after it was produced after the reopen.
+pub fn after_reopen(at_ns: u64, reopen_ns: u64) -> bool {
+    reopen_ns != 0 && at_ns > reopen_ns
 }
 
 /// The `REOPEN` line of one device-loss test: `outcome` ("Streaming again
@@ -928,8 +1151,17 @@ pub fn reopen_line(test: &str, outcome: &str, r: &ReopenRecord) -> String {
         format!("{at:?}, service passes {passes}")
     });
     let after = r.after_stop().unwrap_or_else(|| "unknown".to_owned());
+    let tick = r.mean_tick().map_or("none".to_owned(), |d| {
+        format!("{:.1} ms", d.as_secs_f64() * 1e3)
+    });
+    let sender = r
+        .sender
+        .map_or(String::new(), |p| format!("; sender pauses {}", p.text()));
+    let monitor = r
+        .monitor
+        .map_or(String::new(), |p| format!("; monitor {}", p.text()));
     let samples = r.samples.as_ref().map_or(String::new(), |v| {
-        let list: Vec<String> = v.iter().map(|(at, st)| format!("{at:?} {st}")).collect();
+        let list: Vec<String> = v.iter().map(ReopenSample::text).collect();
         let list = if list.is_empty() {
             "none".to_owned()
         } else {
@@ -939,7 +1171,7 @@ pub fn reopen_line(test: &str, outcome: &str, r: &ReopenRecord) -> String {
     });
     format!(
         "REOPEN {test}: {outcome}; closed {}; stop {stop}; reopened {reopened} (after the \
-         stop {after}); poller worst gap {:?}{samples}",
+         stop {after}); mean host tick {tick}; poller worst gap {:?}{sender}{monitor}{samples}",
         opt(r.closed),
         r.worst_gap
     )
@@ -965,6 +1197,8 @@ pub fn print_reopen(line: &str, took: Duration, limit: Duration) {
 /// `report_device_lost()`; dropping it stops the thread.
 pub struct ReopenWatch<'s> {
     stop: Arc<AtomicBool>,
+    /// `monotonic_ns()` at the first read of the reopen; 0 before.
+    reopen_ns: Arc<AtomicU64>,
     thread: Option<ScopedJoinHandle<'s, Seen>>,
 }
 
@@ -977,6 +1211,8 @@ impl<'s> ReopenWatch<'s> {
     pub fn start<'e>(s: &'s Scope<'s, 'e>, h: &'e ServerHandle, wav: &'e Path) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let reopen_ns = Arc::new(AtomicU64::new(0));
+        let stamp = Arc::clone(&reopen_ns);
         let thread = s.spawn(move || {
             let (mut at, mut record, mut passes, mut gap): Seen =
                 ([None; 3], None, 0, Duration::ZERO);
@@ -998,6 +1234,7 @@ impl<'s> ReopenWatch<'s> {
                 if at[2].is_none() {
                     let st = h.stats();
                     if st.device_opens == 2 {
+                        stamp.store(monotonic_ns(), Ordering::Release);
                         at[2] = Some(now);
                         passes = st.service_passes;
                     }
@@ -1013,8 +1250,16 @@ impl<'s> ReopenWatch<'s> {
         });
         Self {
             stop,
+            reopen_ns,
             thread: Some(thread),
         }
+    }
+
+    /// `monotonic_ns()` when the watch first read the reopen
+    /// (`device_opens == 2`), 0 before: late by at most the poller's gap
+    /// (story 123304, [`after_reopen`]).
+    pub fn reopen_ns(&self) -> u64 {
+        self.reopen_ns.load(Ordering::Acquire)
     }
 
     /// Stops the watch and returns the record, as durations from `t`; `t_ns`
@@ -1035,6 +1280,8 @@ impl<'s> ReopenWatch<'s> {
             requested: stop.map(|s| Duration::from_nanos(s.requested_ns.saturating_sub(t_ns))),
             reopened: rel(2).map(|d| (d, passes)),
             samples: None,
+            sender: None,
+            monitor: None,
             worst_gap,
         }
     }

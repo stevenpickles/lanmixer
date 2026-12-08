@@ -202,8 +202,111 @@ pub fn ef_after_lock(results: &[&RunResult], out: &mut String) {
     t.render(out);
 }
 
+/// Pre-lock Concealing entries (story dcf2fb, R1): per scenario label in
+/// the order of first appearance, the runs, the runs with an entry, the
+/// entries, those whose deficit (`target − fill_last`, see
+/// `Stats::prelock_deficits_ms`) is at least 5 ms, the largest deficit
+/// with its run, and the largest time with `δ` at the acquisition clamp;
+/// then every run with an entry and its deficits in time order.
+pub fn prelock_entries(results: &[&RunResult], out: &mut String) {
+    const BOUND_MS: f64 = 5.0;
+    const LISTED: usize = 8;
+    let _ = writeln!(
+        out,
+        "
+## Pre-lock Concealing entries
+"
+    );
+    let mut labels: Vec<&str> = Vec::new();
+    for r in results {
+        if !labels.contains(&r.label.as_str()) {
+            labels.push(&r.label);
+        }
+    }
+    let mut t = Table::new(&[
+        "scenario",
+        "runs",
+        "runs with entries",
+        "entries",
+        "entries >= 5 ms",
+        "max deficit ms",
+        "C",
+        "B",
+        "seed",
+        "max at acq clamp s",
+    ]);
+    for l in labels {
+        let rs: Vec<&&RunResult> = results.iter().filter(|r| r.label == l).collect();
+        let entries: usize = rs.iter().map(|r| r.stats.prelock_deficits_ms.len()).sum();
+        let over = rs
+            .iter()
+            .flat_map(|r| r.stats.prelock_deficits_ms.iter())
+            .filter(|d| **d >= BOUND_MS)
+            .count();
+        let worst = rs
+            .iter()
+            .flat_map(|r| {
+                r.stats
+                    .prelock_deficits_ms
+                    .iter()
+                    .filter(|d| !d.is_nan())
+                    .map(move |d| (*d, r))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let clamp = rs.iter().map(|r| r.stats.acq_clamp_s).fold(0.0, f64::max);
+        let mut row = vec![
+            l.to_string(),
+            rs.len().to_string(),
+            rs.iter()
+                .filter(|r| !r.stats.prelock_deficits_ms.is_empty())
+                .count()
+                .to_string(),
+            entries.to_string(),
+            over.to_string(),
+        ];
+        match worst {
+            Some((d, r)) => row.extend([
+                f(d, 3),
+                r.capture.to_string(),
+                r.render.to_string(),
+                r.seed.to_string(),
+            ]),
+            None => row.extend(["none".into(), "-".into(), "-".into(), "-".into()]),
+        }
+        row.push(f(clamp, 2));
+        t.row(row);
+    }
+    t.render(out);
+    let with: Vec<&&RunResult> = results
+        .iter()
+        .filter(|r| !r.stats.prelock_deficits_ms.is_empty())
+        .collect();
+    if with.is_empty() {
+        return;
+    }
+    let _ = writeln!(out);
+    let mut t = Table::new(&["scenario", "C", "B", "seed", "entries", "deficits ms"]);
+    for r in with {
+        let ds = &r.stats.prelock_deficits_ms;
+        let mut list: Vec<String> = ds.iter().take(LISTED).map(|d| f(*d, 2)).collect();
+        if ds.len() > LISTED {
+            list.push("...".into());
+        }
+        t.row(vec![
+            r.label.clone(),
+            r.capture.to_string(),
+            r.render.to_string(),
+            r.seed.to_string(),
+            ds.len().to_string(),
+            list.join(" "),
+        ]);
+    }
+    t.render(out);
+}
+
 /// Every failing check, then the five thinnest passing margins, then the
-/// largest `|e_f|` after the first lock ([`ef_after_lock`]).
+/// largest `|e_f|` after the first lock ([`ef_after_lock`]) and the
+/// pre-lock Concealing entries ([`prelock_entries`]).
 pub fn failures_and_margins(results: &[&RunResult], out: &mut String) {
     let _ = writeln!(out, "\n## Failures\n");
     let mut t = Table::new(&["scenario", "C", "B", "seed", "TH", "measured", "limit"]);
@@ -252,6 +355,7 @@ pub fn failures_and_margins(results: &[&RunResult], out: &mut String) {
     }
     t.render(out);
     ef_after_lock(results, out);
+    prelock_entries(results, out);
 }
 
 /// One event run kind: a row per seed with its report values.

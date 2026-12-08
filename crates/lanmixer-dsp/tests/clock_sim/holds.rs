@@ -125,6 +125,7 @@ fn base(name: String, seed: u64, drift_ppm: f64, duration_s: f64) -> Config {
         burst_seed_ns: 0,
         max_target_ms: None,
         render_stalls: Vec::new(),
+        prelock_refill: true,
     }
 }
 

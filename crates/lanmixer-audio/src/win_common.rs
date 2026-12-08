@@ -342,7 +342,8 @@ pub(crate) fn device_enumerator() -> Result<IMMDeviceEnumerator, OsError> {
         .ctx("CoCreateInstance(MMDeviceEnumerator)")
 }
 
-fn device_id(device: &IMMDevice) -> Result<String, OsError> {
+/// `IMMDevice::GetId`.
+pub(crate) fn device_id(device: &IMMDevice) -> Result<String, OsError> {
     // SAFETY: `device` is a live interface; GetId returns a task-allocated
     // string that `take_pwstr` frees.
     let p = unsafe { device.GetId() }.ctx("IMMDevice::GetId")?;

@@ -65,7 +65,11 @@
 //!   The setpoint moves before the PI update of a block that updates.
 //! * The clock requests a re-buffer only in Concealing, from the state
 //!   (`target_frames - setpoint_frames ≥ 1 ms`), never in Streaming
-//!   (c11f29 D4).
+//!   (c11f29 D4), except for the §5.6.3 fill bound after the first lock
+//!   (709261). Before the first lock the setpoint is the target, so the
+//!   pre-lock refill compares the target with the fill of the loop's last
+//!   update instead (`≥` [`PRELOCK_REFILL_MS`], in Concealing only;
+//!   dcf2fb).
 //! * An `fs_in` change within a generation clears the target state at the
 //!   first target update whose `fs_in` differs from the previous update's;
 //!   the lock is kept (§5.6.4, 8cf6ce).
@@ -224,6 +228,12 @@ pub const FILL_BOUND_HOLD_S: f64 = 0.5;
 /// the rule may request the next one in the same generation, s (§5.6.3;
 /// *provisional*).
 pub const FILL_REPRIME_SPACING_S: f64 = 10.0;
+/// Pre-lock refill: before the first lock, in Concealing, the clock
+/// requests a re-buffer when the applied target is at least
+/// `round(PRELOCK_REFILL_MS × fs_in / 1000)` frames above the fill of the
+/// last block in which the loop updated, ms (§5.5.2 "Re-buffer", §5.6.3;
+/// *provisional*, Appendix B.1; story dcf2fb).
+pub const PRELOCK_REFILL_MS: f64 = 5.0;
 /// Seqlock reader retries after the first attempt (a24577 decision 4).
 pub const SEQLOCK_RETRIES: usize = 4;
 
@@ -1807,15 +1817,20 @@ pub struct PreBlock {
     pub fill_frames: Option<f64>,
     /// Both DLLs have a point (`BlockInput::clocks_ready`).
     pub clocks_ready: bool,
-    /// The clock's §5.5.2 re-buffer request (`BlockInput::rebuffer`), only
-    /// after the first lock in the bound generation, for either of two
-    /// causes: in Concealing with `target_frames − setpoint_frames ≥
+    /// The clock's §5.5.2 re-buffer request (`BlockInput::rebuffer`), for
+    /// any of three causes. After the first lock in the bound generation:
+    /// in Concealing with `target_frames − setpoint_frames ≥
     /// round(fs_in / 1000)` (c11f29 D4); or the §5.6.3 fill bound, in
     /// Streaming or Concealing, when `|e_f|` has stayed above
     /// [`FILL_BOUND_MS`] for [`FILL_BOUND_HOLD_S`] of loop updates and no
     /// fill-bound re-prime was applied in the last
-    /// [`FILL_REPRIME_SPACING_S`] of render time (story 709261). The
-    /// pending-list and entry-block conditions are checked by `PlcCore`.
+    /// [`FILL_REPRIME_SPACING_S`] of render time (story 709261). Before
+    /// the first lock: in Concealing, when the loop has updated since the
+    /// last Start of Streaming and `target_frames` is at least
+    /// `round(PRELOCK_REFILL_MS × fs_in / 1000)` frames above the fill of
+    /// the last block in which it updated (the pre-lock refill,
+    /// [`PRELOCK_REFILL_MS`]; story dcf2fb). The pending-list and
+    /// entry-block conditions are checked by `PlcCore`.
     pub rebuffer: bool,
     /// The ratio this block renders with (`BlockInput::rho`):
     /// `ρ_nom·(1 + δ_prev)` with `ρ_nom = fs_in / fs_out` from this block's
@@ -1859,9 +1874,10 @@ struct Scratch {
 }
 
 /// The render-thread side of one slot's clock recovery: target (with the
-/// `max_target_ms` cap), setpoint, fill, re-buffer request (with the
-/// §5.6.3 fill bound after the first lock) and the PI loop with its freeze
-/// and start rules (§5.5, §5.6.3, §5.6.4).
+/// `max_target_ms` cap), setpoint, fill, re-buffer request (the pre-lock
+/// refill before the first lock, the c11f29 refill and the §5.6.3 fill
+/// bound after it) and the PI loop with its freeze and start rules (§5.5,
+/// §5.6.3, §5.6.4).
 #[derive(Debug, Clone)]
 pub struct SlotClock {
     fs_out: u32,
@@ -1904,6 +1920,15 @@ pub struct SlotClock {
     since_reprime_s: f64,
     /// A fill-bound re-prime was applied in the bound generation.
     reprimed: bool,
+    /// The fill of the last block in which the loop updated, input frames
+    /// (at the position that block rendered from); `None` from every
+    /// Start of Streaming, new generation, `fs_in` change and device
+    /// (re)open until the loop's next update. The pre-lock refill
+    /// compares the target with it (story dcf2fb).
+    fill_last: Option<f64>,
+    /// The pre-lock refill request is on (always, except in the
+    /// simulations' rule-off runs: [`Self::with_prelock_refill`]).
+    prelock_refill: bool,
 }
 
 /// `ρ = (fs_in / fs_out)·(1 + δ)`, or the nominal ratio when that is not
@@ -1973,6 +1998,8 @@ impl SlotClock {
             over_s: 0.0,
             since_reprime_s: 0.0,
             reprimed: false,
+            fill_last: None,
+            prelock_refill: true,
         }
     }
 
@@ -1981,6 +2008,17 @@ impl SlotClock {
     #[must_use]
     pub fn with_max_target_ms(mut self, max_target_ms: Option<f64>) -> Self {
         self.max_target_ns = ms_to_ns(max_target_ms);
+        self
+    }
+
+    /// The same clock with the pre-lock refill request on (`true`, the
+    /// default and the only setting the server uses) or off. Off is the
+    /// behaviour before story dcf2fb. This is a test seam: only the
+    /// closed-loop simulation calls it, for the rule-off run its
+    /// before/after tables compare with; the server never turns it off.
+    #[must_use]
+    pub fn with_prelock_refill(mut self, on: bool) -> Self {
+        self.prelock_refill = on;
         self
     }
 
@@ -2124,12 +2162,14 @@ impl SlotClock {
     /// "not yet locked", and its next Start of Streaming is a first one,
     /// whatever its state. `target_frames` is kept (the pre-lock rule
     /// rebuilds it from the next block, and the setpoint follows it). The
-    /// fill-bound hold restarts from 0. The re-prime of a Streaming or
-    /// Concealing slot is the consumer's: call `PlcCore::on_device_open`.
+    /// fill-bound hold restarts from 0, and the pre-lock refill waits for
+    /// the loop's next update. The re-prime of a Streaming or Concealing
+    /// slot is the consumer's: call `PlcCore::on_device_open`.
     pub fn on_device_open(&mut self, fs_out: u32) {
         self.fs_out = fs_out;
         self.pi = PiLoop::new();
         self.over_s = 0.0;
+        self.fill_last = None;
         self.locked_once = false;
         self.last_locked = None;
         self.streamed = false;
@@ -2152,6 +2192,7 @@ impl SlotClock {
         self.over_s = 0.0;
         self.since_reprime_s = 0.0;
         self.reprimed = false;
+        self.fill_last = None;
     }
 
     /// §5.5 steps 3-5 for one slot, after the render DLL point, the `W`
@@ -2193,6 +2234,8 @@ impl SlotClock {
             if rate_change {
                 self.target = Target::default();
                 self.cap_floor = 0;
+                // In frames of the old rate.
+                self.fill_last = None;
             }
             self.target_fs_in = fs_in;
             let req = |burst: u32| {
@@ -2246,12 +2289,15 @@ impl SlotClock {
         };
         self.fill = fill;
 
-        // Step 5: re-buffer request (§5.5.2), after the first lock. (1)
+        // Step 5: re-buffer request (§5.5.2). After the first lock: (1)
         // c11f29 D4: in Concealing, when the setpoint is at least 1 ms
         // below the target. (2) The fill bound (§5.6.3; 709261): in
         // Streaming or Concealing, when |e_f| has been above the bound for
         // the hold and the last fill-bound re-prime is at least the
         // spacing of render time back. Every block counts for the spacing.
+        // Before it: (3) the pre-lock refill (dcf2fb): in Concealing, when
+        // the target is at least PRELOCK_REFILL_MS above the fill of the
+        // loop's last update since the last Start of Streaming.
         let tb_s = f64::from(inp.b) / f64::from(self.fs_out);
         self.since_reprime_s += tb_s;
         let refill_frames =
@@ -2263,7 +2309,14 @@ impl SlotClock {
             && matches!(inp.state, StreamState::Streaming | StreamState::Concealing)
             && self.over_s >= FILL_BOUND_HOLD_S
             && (!self.reprimed || self.since_reprime_s >= FILL_REPRIME_SPACING_S);
-        let rebuffer = refill || fill_bound;
+        let prelock_frames = (PRELOCK_REFILL_MS * f64::from(fs_in) / 1000.0).round();
+        let prelock = self.prelock_refill
+            && !self.locked_once
+            && inp.state == StreamState::Concealing
+            && self
+                .fill_last
+                .is_some_and(|f| self.applied as f64 - f >= prelock_frames);
+        let rebuffer = refill || fill_bound || prelock;
 
         let r_y = render.rate();
         let d_hat = (self.snap.r / f64::from(fs_in)) / (r_y / f64::from(self.fs_out)) - 1.0;
@@ -2338,6 +2391,7 @@ impl SlotClock {
             if self.pi.update(e, blk.tb_s, blk.d_hat, blk.sigma) {
                 self.locked_once = true;
             }
+            self.fill_last = Some(f);
             // Fill-bound hold (§5.6.3): blocks with a loop update after the
             // first lock only; a frozen block leaves it unchanged.
             if self.locked_once {
@@ -2357,6 +2411,7 @@ impl SlotClock {
     fn start_streaming(&mut self) {
         self.setpoint = self.applied as f64;
         self.over_s = 0.0;
+        self.fill_last = None;
         if !self.streamed {
             self.streamed = true;
             self.pi.start(Mode::Acquisition, 0.0);
