@@ -268,9 +268,10 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// Story 11a734: the timed finalize reports its three steps and writes
-    /// the bytes the format requires: the header as `create` wrote it with
-    /// the three sizes patched, then the samples.
+    /// Story 11a734: the timed finalize reports its steps (flush and close;
+    /// be2d1b removed the sync step) and writes the bytes the format
+    /// requires: the header as `create` wrote it with the three sizes
+    /// patched, then the samples.
     #[test]
     fn timed_finalize_reports_its_steps_and_writes_the_same_file() {
         let dir = std::env::temp_dir().join("lanmixer-audio-tests");

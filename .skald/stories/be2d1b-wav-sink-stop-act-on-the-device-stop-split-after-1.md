@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["11a734", "3148b6", "5286d5"]
 assignee: "opus-worker"
 created_at: "2026-12-07T14:52:10Z"
-updated_at: "2026-12-08T12:29:32Z"
+updated_at: "2026-12-08T12:35:30Z"
 ---
 ## Requirements
 
@@ -224,3 +224,16 @@ Regression runs with a gap over 60 ms: 9, 20, 25, 26, 39, 59, 66, 121, 123, 129,
 The regression batch had 63 failures under its heavier load, in the same tests plus `device_loss_runs_service_passes_and_reopens_after_1_s` (4) and `oversized_datagrams_do_not_throttle_the_loop` (1, a 1.052 s shutdown); they are listed in `be2d1b-reg/analysis.txt`.
 
 **Unmet:** acceptance 9's CI item (both OSes green) waits for a push. Item 7 (branches F, C, W) is not ticked: the W note on 498115 exists, but this story also took branch S, so files under `crates/` changed. Item 8 (branch N) does not apply. The logs are in the session scratchpad (`be2d1b-batch/`, `be2d1b-reg/`, `be2d1b-ci/`) and may be cleared.
+
+## [fable] 2026-12-08 12:35 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #143, head a7e3215: APPROVE, conditional on CI. No blocking findings. The reviewer recomputed the batch, CI and regression figures from the raw logs with its own parser and confirmed S under R4/R5: one shutdown stop of 500 ms or more in the batch (run 147, `sync` 1891.8 ms), one in CI (run 47927443080, Ubuntu, a non-injected sink, `sync` 560.7 ms), and none in the regression batch. The `sync` removal is complete: no `sync_all` under `crates/`, no stale step in `FinalizeTimes`, `StopDelays`, Display, the REOPEN sum or the test sums. No bound changed and no RT code changed.
+
+Non-blocking findings and what was done with them:
+1. Stale comment at `mock/wav.rs:271` ("three steps"): fixed by the orchestrator in this branch.
+2. Item 7 bundles "no `crates/` change" with the W note, so it stays unticked as written. Its W half is met: the note on 498115 exists and cites the records.
+3. Item 8 (branch N) does not apply. Item 9 waits for CI.
+4. Items 4 and 6 mean shutdown device stops. Loss-path stops of 500 ms or more: 10 of 600 in the batch and 18 of 500 in the regression batch, none with a large file step. In regression runs 82, 130 and 184 the largest part is `driver exit` (312 to 505 ms), not `join after exit` as the handoff says.
+5. W is a reading, not a measurement: `join after exit` of 100 to 400 ms in 223 of 300 runs of `device_loss_runs_service_passes_and_reopens_after_1_s`, against under 50 ms in the sibling test, is systematic to that path. Noted on 123304.
+6. Host file I/O outside the stop: batch run 207 (a 2423 ms block write in the tone test's own sink), the 460 ms CI write (359f19) and the 180 ms regression flush. Run 207 is noted on 7fd335.
+7. Shutdown-bound failures with no device-stop cause (batch run 300, `net_thread_priority_is_reported`, 1.0009 s, with control join 495 ms and network stop 260 ms; regression `oversized_datagrams_do_not_throttle_the_loop`, 1.052 s): filed as a triage story.
+8. Block 3 and the regression batch ran 1.6 to 1.9 times slower per run, and the sampler skipped bash, cargo, rustc and the test binary. The data handed to 123304 and 7fd335 from those blocks is under heavier-than-specified load. This does not affect S.
