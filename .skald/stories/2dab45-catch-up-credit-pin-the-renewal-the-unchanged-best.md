@@ -1,12 +1,12 @@
 ---
 title: "Catch-up credit: pin the renewal, the unchanged best point and the limit of 1 in unit tests (7e8817 Gate 2)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-07T20:20:36Z"
-updated_at: "2026-12-08T12:30:59Z"
+updated_at: "2026-12-08T12:44:15Z"
 ---
 ## Background
 
@@ -44,13 +44,13 @@ Tests and comments only, plus the removal of one unreachable arm. No change of b
 
 ## Acceptance
 - [x] Gate 1 decision
-- [ ] `pause_credit_is_renewed_only_by_a_gain_re_base` exists with the four assertions of R1/R2 and passes
-- [ ] `third_close_pause_gets_no_second_credit` exists (R3) and passes on both rows
-- [ ] Mutation (a) applied alone makes `pause_credit_is_renewed_only_by_a_gain_re_base` fail; (b) alone makes it fail at assertion 2; (c) alone makes `third_close_pause_gets_no_second_credit` fail. Each was run (`cargo test -p lanmixer-dsp --lib clock`), reverted, and the failing test and assertion are named in the handoff
-- [ ] R4: the unreachable arm is gone, the invariant is in a comment
-- [ ] R5: the two margin rows are printed with their measured values, the doc comments carry the note, and SPEC §5.6.2 is corrected or the handoff says why not
-- [ ] `cargo test -p lanmixer-dsp --lib clock -- --nocapture` before and after: every row that existed before prints the same values (diff of the two logs shows additions only: the two margin rows and the new tests)
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` and `cargo test --workspace --locked` pass on A, run after be2d1b's batch has ended
+- [x] `pause_credit_is_renewed_only_by_a_gain_re_base` exists with the four assertions of R1/R2 and passes
+- [x] `third_close_pause_gets_no_second_credit` exists (R3) and passes on both rows
+- [x] Mutation (a) applied alone makes `pause_credit_is_renewed_only_by_a_gain_re_base` fail; (b) alone makes it fail at assertion 2; (c) alone makes `third_close_pause_gets_no_second_credit` fail. Each was run (`cargo test -p lanmixer-dsp --lib clock`), reverted, and the failing test and assertion are named in the handoff
+- [x] R4: the unreachable arm is gone, the invariant is in a comment
+- [x] R5: the two margin rows are printed with their measured values, the doc comments carry the note, and SPEC §5.6.2 is corrected or the handoff says why not
+- [x] `cargo test -p lanmixer-dsp --lib clock -- --nocapture` before and after: every row that existed before prints the same values (diff of the two logs shows additions only: the two margin rows and the new tests)
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` and `cargo test --workspace --locked` pass on A, run after be2d1b's batch has ended
 - [ ] CI green on Ubuntu and Windows
 
 ## [fable] 2026-12-07 22:06 UTC · decision
@@ -65,3 +65,24 @@ Decisions:
 * D6, builds wait for the end of be2d1b's batch; it is a requirement line and an acceptance condition.
 
 No question for the human.
+
+## [sonnet-worker] 2026-12-08 12:43 UTC · handoff
+Files: crates/lanmixer-dsp/src/clock.rs (R4: dead on_credit arm removed, invariant in a comment), crates/lanmixer-dsp/src/clock/tests.rs (two new tests, two margin rows, doc comments), docs/SPEC.md (5.6.2 Credit sentence).
+
+Tests added: `pause_credit_is_renewed_only_by_a_gain_re_base` and `third_close_pause_gets_no_second_credit`. clock unit tests 79 -> 81 (filter `clock`), all pass; `cargo test --workspace --locked`, fmt --check, clippy -D warnings, doc -D warnings all green on A.
+
+Deviations from the Gate 1 text, with reasons:
+1. R1 generator. The specified one (50 ms after 200, 210, k3=260) cannot kill mutation (b): at the credit block the best point is exactly pb0 (the backlog of a 50 ms pause is won back at about block 221, so best does not move before the second pause), so (b) is equivalent there. I searched 7 block/spacing pairs x 4 pause lengths x 4 first-pause points x second-pause offsets 1..59 and used 128 frames, 300 us, 70 ms after 200, 230 and 270: the second pause comes just before the first is won back and best has moved by less than half a period (the test asserts best != pb0 as a precondition). k3=260 passes, 255 fails; 270 used for margin. Each 70 ms pause costs about 30 overdue blocks, not 21.
+2. R3. At the third pause the 128-frame row closes the window on a late point (phase leaves CatchUp, which clears credit_used to 0), so "credit_used is literal 1 after" is impossible there. The test asserts credit_used == 1 before the block, catch_up_ref is not the block's point, and after: still 1 (480 row, window stays open) or window closed with 0 (128 row). Under (c) the count would be 2 and the window open.
+3. Mutation (c) as I applied it (removing the `catch_up_credit_used < CATCH_UP_PAUSE_CREDIT` term) also fails `mixed_bursts_leave_the_catch_up`; irrelevant to this story.
+
+Mutations (each run with `cargo test -p lanmixer-dsp --lib clock::tests::`, reverted):
+(a) draining restart zeroes credit_used: `pause_credit_is_renewed_only_by_a_gain_re_base` fails at "the credit stays spent until then" (between the second and third pause); also `third_close_pause_gets_no_second_credit` fails ("the count is the literal 1") and `mixed_bursts_leave_the_catch_up`.
+(b) re-base on credit also moves catch_up_pause_best: only `pause_credit_is_renewed_only_by_a_gain_re_base` fails, at assertion 2 ("a re-base on credit keeps the point").
+(c) no credit limit: `third_close_pause_gets_no_second_credit` fails ("no re-base" on the 128 row) and `mixed_bursts_leave_the_catch_up`.
+
+R5 measured with `mixed_burst_run` (this branch equals dev in behaviour): `[16, 13, 8]` 256 frames 5 ms: 0.5939 s (log: base 0.2697 s, branch 0.5939 s); `[21, 7, 16, 17]` 128 frames 5 ms: 0.6335 s (log: same on base). Both agree with the saved probe logs. Printed as two margin rows after the 40 (not asserted, not counted); doc comments of the test and MIXED_BURST_AGAIN_S carry the values and the 3c5627 re-check note. SPEC 5.6.2 Credit corrected: latest at jitter up to 5 ms is 0.634 s (same before 7e8817, over the 0.6 s unit bound, which holds for the 40 rows only), largest slowdown +0.33 s ([16, 13, 8], 0.27 -> 0.594 s). Note: I could not rerun pre-7e8817 code; the "before" figures come from the saved Gate 2 logs.
+
+Diff of `cargo test -p lanmixer-dsp --lib clock -- --nocapture --test-threads=1` before/after (logs in the orchestrator scratchpad 2dab45-before.log, 2dab45-after.log): additions only, the two margin rows.
+
+Unmet: CI green (orchestrator).

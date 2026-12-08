@@ -2443,10 +2443,16 @@ and makes the loop warble.
       best point gain, which renews the credit, so the cost can be several
       patterns: in a Gate 2 probe of about 3,800 random burst patterns (1
       to 4 bursts of 1 to 24 callbacks, 64 to 960 frames, jitter 0 to
-      20 ms) every pattern got a point again, the latest 0.594 s after the
-      gap block at jitter up to 5 ms (+0.33 s at most), and above 5 ms the
+      20 ms) every pattern got a point again, the latest 0.634 s after the
+      gap block at jitter up to 5 ms (`[21, 7, 16, 17]` at 128 frames and
+      5 ms, the same 0.634 s before `7e8817`, so over the 0.6 s of the unit
+      table `mixed_bursts_leave_the_catch_up`, which holds for its 40 rows
+      only) and the largest slowdown there +0.33 s (`[16, 13, 8]` at 256
+      frames and 5 ms, 0.27 s before and 0.594 s after); above 5 ms the
       latest 0.73 s (at 20 ms) and the largest slowdown +0.42 s (at 12 ms);
-      none was faster than before `7e8817`.
+      none was faster than before `7e8817`. Both 5 ms patterns are printed
+      as margin rows of that test (2dab45), not asserted; a later re-base
+      path (3c5627) re-checks them.
       Three stored points and a count, O(1).
     * When the window closes (`min(16·S, 0.1 s)` after its last start),
       the best point of all points collected since the gap (the largest
