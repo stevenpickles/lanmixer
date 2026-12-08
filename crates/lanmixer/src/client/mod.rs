@@ -725,7 +725,7 @@ fn start_capture_watch(follow_default: bool) -> (Option<DeviceWatch>, Option<Cap
             tracing::warn!(
                 key = supervisor::CAPTURE_KEY,
                 error = %e,
-                "device notifications not watched; a default endpoint change is followed only                  after a capture fault, and capture re-opens wait for the timer only"
+                "device notifications not watched; a default endpoint change is followed only after a capture fault, and capture re-opens wait for the timer only"
             );
             tracing::info!(device_watch = state, follow_default, "client device watch");
             (None, None)

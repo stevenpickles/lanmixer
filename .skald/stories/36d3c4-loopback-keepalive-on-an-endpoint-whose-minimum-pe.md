@@ -5,7 +5,7 @@ rank: 780
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e96666"]
 created_at: "2026-12-08T20:34:23Z"
-updated_at: "2026-12-08T21:45:55Z"
+updated_at: "2026-12-08T21:51:37Z"
 ---
 ## Found by
 
@@ -35,3 +35,6 @@ Measured during 95f520 H1 (hw:win-a, 2026-12-08, commit d41cada, release; orches
 * Server slot (one row per second): fill rose 44.5 -> 98.8 -> 150 -> 422 -> 686 -> 912 ms in the first 5 s, then swung between -1334 and +912 ms for the rest of the leg; lost 0 -> 79 -> 847 -> ... -> 4858 at the end; late 0; underrun 0; delta_ppm -23 .. +32 (the loop cannot absorb +33 %).
 * Back on Realtek (480 frames) the slot was Streaming at 44.5 ms within 1.3 s, no underrun in the last 15 s.
 Logs: session scratchpad `hw-95f520/h1a-client.log`, `h1a-server.log`.
+
+## [orchestrator] 2026-12-08 21:51 UTC · decision
+From 95f520's Gate 2 (finding 6): the 63,800 frames/s estimate for the loopback on Sonic Studio at 128 frames assumes 3 datagrams per 128-frame block (48+48+32). With plain 48-frame datagrams the same count (about 1,496/s) would be about 71,800 frames/s. Measure the capture rate directly here. Also during that leg the server counted rebuffers 0 to 3 and restarts 0 to 5 (h1a-server.log).

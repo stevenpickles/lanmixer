@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e89c32", "fc1f21"]
 assignee: "opus-worker"
 created_at: "2026-12-06T23:36:38Z"
-updated_at: "2026-12-08T21:46:17Z"
+updated_at: "2026-12-08T21:51:36Z"
 ---
 ## Requirements
 
@@ -180,3 +180,31 @@ Handoff (opus-worker): code, docs and H1 done; to review. Only item 13's CI part
 H1 (orchestrator-run under Q1, worker-verified logs; report note above): arm a followed both switches (three client lines +0.700 to +0.730 s after the switch script's start, which itself returns at +0.69 to +0.70 s; format_update epochs 1 and 2 on conn 0; one admission, no goodbye, connect_attempts 1; Streaming +1.28 s after the return, underrun 0 -> 0 in the last 15 s). Arm b: no open, no format_update. Defaults Realtek before and after for roles 0, 1, 2; scratch state_dir; no process left. Sonic Studio leg figures (about 63,800 frames/s at 128-frame blocks, lost 4858 in 25 s) are a note on 36d3c4.
 
 For the reviewer: (1) the follow guard mirrors the server's rule as the story text states it (cleared only when an open lands on the default), not the server's extra clear after a non-default reopen; (2) test 5's "lands on A" case asserts 1 or 2 format_updates because fc1f21's session may coalesce two re-inits within one tick, and checks the capture counters; (3) `NOTIFY_REOPEN_GAP` and `ReopenTrigger` moved to `reopen_log.rs`, re-exported by `server::runtime`. Earlier handoff note has the file list and unit-test timings.
+
+## [fable] 2026-12-08 21:51 UTC · review
+Gate 2 (Fable, fresh reviewer) on PR #154, head 5b615c0: APPROVE, conditional on CI. No blocking findings.
+
+**Checks the reviewer ran in the worktree:** fmt, clippy, doc and `cargo test -p lanmixer` all pass (lib 202; the 10 named tests and `default_follow_guard` exist and pass).
+
+**Checked and sound:**
+- **Follow logic:** fault first, then stop, then default. The compare runs on every entry and on every `default_changes()` move, and the ID is stored before the counter.
+- **Loop guard difference from the server:** not a bug. The client clears the guard only on an open that lands on the default. It matches R3 and SPEC §6.2, and every recovery path works.
+- **Retry wait and `NOTIFY_REOPEN_GAP`:** correct.
+- **Session and wire sequence:** fc1f21's, unchanged (`session.rs`, `capture.rs` and `sender.rs` have no diff).
+- **Test 5 accepting 1 or 2 `format_update`s:** acceptable. The session coalesces re-inits within one tick, which is fc1f21 behaviour.
+- **The move to `reopen_log.rs`:** a pure move.
+- **Watch lifetime:** correct.
+- **Audio threads:** no change.
+- **SPEC:** matches the code.
+- **H1 note:** checked against the logs line by line.
+
+**Corrections to the H1 report table** (findings 2 and 3; the judged items stand):
+- Re-buffers and re-acquires were 0 / 0 on the Realtek legs and in arm b. During arm a's Sonic Studio leg (not judged), the server counted `rebuffers` 0 → 3 and `restarts` 0 → 5.
+- The trim of "Realtek 2 .. 9 ppm" is for the settled rows. The first seconds of each arm show −75 to +37 ppm (arm a) and −109 ppm (arm b).
+
+**Non-blocking findings:**
+1. The WARN string at `client/mod.rs:728` had about 18 literal spaces from a lost line continuation. Fixed by the orchestrator (one line).
+4. The `supervisor.rs` docs said the server's guard rule is "mirrored". The orchestrator reworded both places to state the difference. SPEC §6.2 is in the triage story.
+5. The `session ended` line does not print `capture_default_follows`. Triage story.
+6. The 36d3c4 figure of 63,800 frames/s assumes 3 datagrams per 128-frame block; with plain 48-frame datagrams it would be about 71,800. Noted on 36d3c4; that story should measure it directly.
+7. Item 13 waits for CI. The hardware ran on d41cada, and the head since adds only story commits, a dev merge and the orchestrator's string and doc fixes.

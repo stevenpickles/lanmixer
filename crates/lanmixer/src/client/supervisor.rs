@@ -34,7 +34,9 @@
 //!    the same ID, keeps the capture. A different one leaves it, unless it
 //!    is the default the thread last left a capture for with no open
 //!    landing on the default since (`DefaultFollow`, the server's
-//!    `WatchCursor::followed` rule, mirrored): so an open of `"default"`
+//!    `WatchCursor::followed` rule, except that the server also clears
+//!    it after any reopen a default change did not begin; here only an
+//!    open landing on the default clears it): so an open of `"default"`
 //!    that lands on another endpoint is not left again for the same
 //!    default, and a later default is followed. Leaving stops and drops
 //!    the capture as on a fault (a stop error is a WARN, not a fault),
@@ -118,7 +120,9 @@ pub struct CaptureWatch {
 }
 
 /// The reopen-loop guard (module docs, step 2; the server's
-/// `WatchCursor::followed` rule, mirrored): the default endpoint ID the
+/// `WatchCursor::followed` rule, but cleared only by an open landing on
+/// the default, not by any other reopen as on the server): the default
+/// endpoint ID the
 /// capture thread last left a capture for, while no open has landed on the
 /// default since.
 #[derive(Debug, Default)]
