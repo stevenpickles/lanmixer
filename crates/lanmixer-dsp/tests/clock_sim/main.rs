@@ -592,6 +592,7 @@ fn long_outage_probe() {
     }
     report::outage_summary(&all, &mut out);
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::ef_after_lock(&refs, &mut out);
     println!("{out}");
     assert_passed(&refs);
 }

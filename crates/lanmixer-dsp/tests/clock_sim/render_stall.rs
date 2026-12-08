@@ -223,18 +223,28 @@ pub fn catch_up_cases() -> Vec<Case> {
     out
 }
 
-/// The frames-lost cases: 0.5 and 2 s, 48 kHz +100 ppm, 480/480.
+fn frames_lost(drift: Drift, render: u32, len_s: f64) -> Case {
+    Case {
+        drift,
+        render,
+        len_s,
+        pattern: StallPattern::FramesLost,
+        irregular: false,
+    }
+}
+
+/// The frames-lost cases: 0.15, 0.3, 0.5, 1 and 2 s, 48 kHz +100 ppm,
+/// 480/480; and the 0.3 s case for 44.1 kHz and for render blocks 128 and
+/// 1024 (story 709261).
 pub fn frames_lost_cases() -> Vec<Case> {
-    [0.5, 2.0]
+    let mut out: Vec<Case> = [0.15, 0.3, 0.5, 1.0, 2.0]
         .iter()
-        .map(|&len_s| Case {
-            drift: Drift::Plus100,
-            render: 480,
-            len_s,
-            pattern: StallPattern::FramesLost,
-            irregular: false,
-        })
-        .collect()
+        .map(|&len_s| frames_lost(Drift::Plus100, 480, len_s))
+        .collect();
+    out.push(frames_lost(Drift::In44k1, 480, 0.3));
+    out.push(frames_lost(Drift::Plus100, 128, 0.3));
+    out.push(frames_lost(Drift::Plus100, 1024, 0.3));
+    out
 }
 
 /// The config of `case` for `seed` (its name seeds the RNG).
@@ -485,10 +495,17 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         .count() as f64
         * tr.cfg.tb_s();
     let deficit = m.streaming.and_then(|i| true_fill_err_ms(tr, i));
+    let true_5s = (0..tr.blocks.len())
+        .find(|&i| tr.blocks[i].t_ns >= t_end + ns(EF_FROM_S))
+        .and_then(|i| true_fill_err_ms(tr, i));
     let true_end = (0..tr.blocks.len())
         .rev()
         .find_map(|i| true_fill_err_ms(tr, i));
     let ef_s = t_stream.and_then(|t0| ef_back(tr, t0));
+    // The first re-buffer after the gap (a fill-bound re-prime, 709261).
+    let rebuf_s = (m.gap..tr.blocks.len())
+        .find(|&i| tr.blocks[i].rebuffered)
+        .map(|i| secs(tr.blocks[i].t_ns) - secs(t_end));
     // The restarts after the gap: Primed blocks (the aligned exit).
     let primed: Vec<usize> = (m.gap..tr.blocks.len())
         .filter(|&i| tr.blocks[i].cause == Some(lanmixer_dsp::plc::Cause::Primed))
@@ -563,6 +580,7 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
         "true fill err at it (ms)",
         fmt_opt(restart.and_then(|r| r.1), 2),
     ));
+    info.push(("true fill err +5 s (ms)", fmt_opt(true_5s, 3)));
     info.push(("true fill err at end (ms)", fmt_opt(true_end, 3)));
     info.push(("e_f back within 0.5 ms (s)", fmt_opt(ef_s, 2)));
     info.push(("max |e_f| from +5 s (ms)", format!("{ef_max:.4}")));
@@ -570,6 +588,7 @@ pub fn check(case: &Case, tr: &Trace) -> RunResult {
     info.push(("at clamp (s)", format!("{at_clamp_s:.2}")));
     info.push(("|delta-d| from +15 s (ppm)", format!("{trim_after:.2}")));
     info.push(("late Concealing", late_conceal.len().to_string()));
+    info.push(("re-buffer after end (s)", fmt_opt(rebuf_s, 3)));
     info.push((
         "UR/rebuf/reacq",
         format!("{}/{}/{}", s.underruns, s.rebuffers, s.reacquires),
