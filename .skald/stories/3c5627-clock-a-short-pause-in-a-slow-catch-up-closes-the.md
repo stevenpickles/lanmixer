@@ -1,12 +1,12 @@
 ---
 title: "Clock: a short pause in a slow catch-up closes the post-catch-up window on a late point"
-status: "review"
-rank: 10
+status: "done"
+rank: 350
 tags: ["epic:m1-core", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["2dab45", "709261", "7e8817", "dcf2fb"]
 assignee: "opus-worker"
 created_at: "2026-12-07T16:20:38Z"
-updated_at: "2026-12-08T21:19:06Z"
+updated_at: "2026-12-08T21:28:36Z"
 ---
 ## Requirements
 
@@ -85,7 +85,7 @@ Runs: machine A only, agent-run, no human step, no machine C; the full sim sets 
 - [x] `clock_sim` default and full sets and the `pipeline_sim` release set: logs identical to the base apart from the two new cases, which pass bounds (a) to (e) with `rebuffers == 0`, TH-9 and TH-11 for seeds 1 to 20. The five slow cases named by 709261's Gate 2 (2 s at 4900, 5000 and 8000 µs, the last also with one and two 70 ms pauses) have `rebuffers == 0` and the same one-block `|e_f|` peaks as the base
 - [x] G1, G2 and G3 are printed as residual rows and stated in SPEC §5.6.2 with their numbers and their cost in underruns and fill-bound re-primes; §7 M1 item 5 (fourteen cases, 280 runs) and B.1 updated
 - [x] `offer_catch_up` stays O(1) with no allocation, lock or blocking; `catch_up_drop` is cleared with the other catch-up state
-- [ ] fmt, clippy `-D warnings`, `cargo doc` `-D warnings`, `cargo test --workspace` pass on A; CI green
+- [x] fmt, clippy `-D warnings`, `cargo doc` `-D warnings`, `cargo test --workspace` pass on A; CI green
 
 ## Changelog
 
@@ -240,3 +240,6 @@ Gate 2 (Fable, fresh reviewer) on PR #153: APPROVE, conditional on CI. No blocki
 7. `render_stall.rs:29` and some edited SPEC lines are overlong.
 
 The reviewer's logs are in the orchestrator's scratchpad `g2-3c5627`.
+
+## [orchestrator] 2026-12-08 21:28 UTC · decision
+CI green on Ubuntu and Windows for 2b43e58 (PR #153): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok.
