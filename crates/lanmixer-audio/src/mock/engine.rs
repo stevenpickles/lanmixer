@@ -784,6 +784,8 @@ enum Driver {
 pub(super) struct Stream {
     device: Arc<Device>,
     driver: Driver,
+    /// Wall clock only: the driver thread elevates itself (story 36c322).
+    elevate: bool,
 }
 
 impl Stream {
@@ -823,13 +825,23 @@ impl Stream {
                 Self {
                     device,
                     driver: Driver::Virtual(clock.clone()),
+                    elevate: false,
                 }
             }
             None => Self {
                 device: make(0),
                 driver: Driver::Wall(None),
+                elevate: false,
             },
         }
+    }
+
+    /// With `true`, a wall-clock driver thread raises its own priority
+    /// ([`crate::thread_priority::elevate_current_thread`]) before its loop
+    /// and keeps it until the thread ends; a failure is not fatal. The
+    /// virtual driver has no thread and ignores it.
+    pub(super) fn set_elevate(&mut self, elevate: bool) {
+        self.elevate = elevate;
     }
 
     /// Panics if the current thread is running this stream's own callback
@@ -862,10 +874,16 @@ impl Stream {
 
         if let Driver::Wall(thread) = &mut self.driver {
             let device = Arc::clone(&self.device);
+            let elevate = self.elevate;
             match thread::Builder::new()
                 .name("lanmixer-mock-audio".into())
-                .spawn(move || wall_thread(&device))
-            {
+                .spawn(move || {
+                    // Before the loop (the call may allocate); the guard
+                    // reverts the elevation when this thread ends. The
+                    // outcome is not reported: this thread does not log.
+                    let _priority = elevate.then(crate::thread_priority::elevate_current_thread);
+                    wall_thread(&device);
+                }) {
                 Ok(handle) => *thread = Some(handle),
                 Err(e) => {
                     let old = mem::replace(&mut lock(&self.device.state).phase, Phase::Idle);
