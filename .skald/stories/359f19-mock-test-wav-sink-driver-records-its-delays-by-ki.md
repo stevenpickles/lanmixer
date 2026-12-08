@@ -1,11 +1,12 @@
 ---
 title: "Mock test wav_sink_driver_records_its_delays_by_kind failed on Windows CI after a 460 ms host file write"
-status: "ready"
-rank: 750
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-07T21:41:11Z"
-updated_at: "2026-12-07T22:06:20Z"
+updated_at: "2026-12-08T12:31:18Z"
 ---
 ## Found by
 
