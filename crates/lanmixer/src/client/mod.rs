@@ -3,7 +3,8 @@
 //! # Threads (Gate 1 decision 2; story fc1f21)
 //!
 //! * **Capture driver**: the [`AudioCapture`] stream's own thread (for
-//!   `capture_mode = "mock"`, the wall-clock mock driver; for `"loopback"`,
+//!   `capture_mode = "mock"`, the wall-clock mock driver, elevated like a
+//!   real capture thread (story 36c322); for `"loopback"`,
 //!   and `"auto"` on Windows, the WASAPI loopback event loop, which also
 //!   runs a silent keepalive render thread). Its callback is
 //!   [`CaptureProducer::push_block`](capture::CaptureProducer::push_block):
@@ -580,6 +581,9 @@ pub fn run_role(cfg: &Config, err: &mut dyn Write) -> u8 {
                 level_dbfs: mock.level_dbfs,
                 drift_ppm: mock.drift_ppm,
                 block_frames: mock.block_frames,
+                // Story 36c322: on a busy host a normal-priority driver is
+                // the late thread; a mock client stands in for a real one.
+                elevate: true,
                 ..MockCaptureParams::default()
             };
             let opener: CaptureOpener = Arc::new(move || {

@@ -1,12 +1,12 @@
 ---
 title: "Arrival holds with the mock client on a busy A (one underrun and re-buffer per run): find the late thread, elevate the mock capture driver if it is the one"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T21:11:00Z"
-updated_at: "2026-12-08T17:43:56Z"
+updated_at: "2026-12-08T19:38:53Z"
 ---
 ## Requirements
 
@@ -43,10 +43,10 @@ Out of scope: any change to the jitter-buffer, target or re-buffer rules; the pr
 
 ## Acceptance
 
-- [ ] M1 numbers recorded in a note with `docs/hw-report-template.md`: idle arm (2 runs of 10 min), loaded arm (3 runs of 5 min), and the attribution arm if it ran; the logs kept in the scratchpad and named in the note
-- [ ] The M2 case (a, b, c or d) recorded as a decision note with the numbers that select it; in case (b) or (d) the follow-up story's id is in the note
-- [ ] Case (c) only: `mock_capture_elevate_flag_keeps_delivery` (`crates/lanmixer-audio/tests/mock.rs`): a wall-clock `MockCapture` with `elevate: true` delivers at least 20 blocks in 400 ms with the same timestamps rule as without; the default stays `false` (asserted)
-- [ ] Case (c) only: the loaded arm with the change, 3 runs of 5 min: no hold in at least 2 of 3 runs, and fewer holds in total than the loaded arm without it; `underrun` and `rebuffers` reported
+- [x] M1 numbers recorded in a note with `docs/hw-report-template.md`: idle arm (2 runs of 10 min), loaded arm (3 runs of 5 min), and the attribution arm if it ran; the logs kept in the scratchpad and named in the note
+- [x] The M2 case (a, b, c or d) recorded as a decision note with the numbers that select it; in case (b) or (d) the follow-up story's id is in the note
+- [x] Case (c) only: `mock_capture_elevate_flag_keeps_delivery` (`crates/lanmixer-audio/tests/mock.rs`): a wall-clock `MockCapture` with `elevate: true` delivers at least 20 blocks in 400 ms with the same timestamps rule as without; the default stays `false` (asserted)
+- [x] Case (c) only: the loaded arm with the change, 3 runs of 5 min: no hold in at least 2 of 3 runs, and fewer holds in total than the loaded arm without it; `underrun` and `rebuffers` reported
 - [ ] Case (c) only: SPEC §3.6 and the module docs updated; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on A; CI green on the PR
 - [ ] Cases (a), (b), (d): no code change; the PR carries only this story's notes (and the new story, if any)
 
@@ -117,3 +117,116 @@ Rubric: every acceptance item is a recorded run with a stated bound, a named tes
 
 ## [orchestrator] 2026-12-08 17:43 UTC · decision
 Human answer (orchestrator session, 2026-12-08): run the 45 min check ("Run the 45 min check (Recommended)").
+
+## [opus-worker] 2026-12-08 19:38 UTC · context
+M1 measurements (opus-worker, 2026-12-08, 17:53-19:33 UTC on A)
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro 10.0.26300.9974
+Audio device:           Speakers (Realtek(R) Audio), WASAPI shared mode
+Audio format:           48000 Hz, 2 ch, 32-bit float, period 480 frames, buffer 1056
+lanmixer commit:        2220310 (dev 966295c + story commits), release build (lm36.exe); fixed arm: same tree + R1 (lm36e.exe)
+Commands run:           lm36.exe --config <tag>-server.toml / client.toml, via run.ps1 <tag> <secs> <load> <prio> and driver.ps1 <arm>
+Duration:               idle 2 x 10 min; loaded 3 x 5 min; attribution 6 x 5 min; fixed 3 x 5 min
+
+Telemetry
+  Underruns:            idle 0/0; loaded 3/3/1; client High 0/0/0; server High 2/1/4; fixed 0/0/0
+  Overruns:             0 in every run
+  Buffer fill:          idle 26.25-28.17 ms; loaded up to 61.27 ms after the hold; fixed 25.75-27.47 ms
+  Target and holds:     see the table; target_capped not seen
+  Re-buffers/re-acq.:   rebuffers as underruns except s3 (3); reacquires 0
+  Restarts:             0 in every run
+  Trim (ppm):           not used for this story
+  Added latency:        not measured (not in scope)
+
+Verdict:                PASS (measurement complete; case (c), see the decision note)
+```
+
+Setup differences from the story text, both from the orchestrator:
+- Mock tone at -40 dBFS (story said -60). It does not affect arrival timing.
+- `server.state_dir` is a fresh, empty scratch dir per run
+  (`36c322-hw\state\<tag>`) instead of `"none"`: unseeded like `"none"`, and the
+  user profile `%LOCALAPPDATA%\lanmixer` is never used. Every run's server log
+  says `no burst memory state file; starting empty path=...\36c322-hw\state\<tag>\burst-memory.toml`.
+  No run used the profile path; its `burst-memory.toml` kept its 17:35:59Z mtime
+  (from before this work) throughout.
+
+Load: 32 `bash -c 'while :; do :; done'` loops (Git usr\bin\bash), started 20-25 s
+after the stream starts and stopped at the end; 0 left after every run. CPU 93-95 %
+average in loaded runs, 10-11 % in idle runs. Before each run: 60 s with no
+cargo/rustc/link/test binary seen (CPU 8-14 % at that point). Sampling every 10 s
+saw no such process during any run, so no run was repeated. A pre-existing
+foreign `bash` loop (pid 30544, `until grep -q "" /dev/null; do :; done`, running
+since 07:36 local, about 0.16 core) was present throughout; not mine, not touched.
+
+A hold = telemetry row with burst_ms > 5 ms above the previous row.
+
+| run | arm | prio | dur s | burst first/max ms | holds (s into stream: before->after ms) | underrun | rebuffers | lost | late |
+|---|---|---|---|---|---|---|---|---|---|
+| i1 | idle | - | 599 | 10.59 / 12.57 | none | 0 | 0 | 0 | 0 |
+| i2 | idle | - | 606 | 10.63 / 12.66 | none | 0 | 0 | 0 | 0 |
+| l1 | loaded | - | 303 | 10.64 / 35.37 | 21: 10.74->23.47; 22: 23.47->31.33 | 3 | 3 | 0 | 0 |
+| l2 | loaded | - | 304 | 10.71 / 37.65 | 21: 11.45->35.03 | 3 | 3 | 0 | 0 |
+| l3 | loaded | - | 307 | 10.11 / 37.10 | 22: 12.33->34.83 | 1 | 1 | 0 | 0 |
+| c1 | attr | client High | 303 | 10.59 / 11.66 | none | 0 | 0 | 0 | 0 |
+| c2 | attr | client High | 306 | 10.74 / 12.59 | none | 0 | 0 | 0 | 0 |
+| c3 | attr | client High | 302 | 10.67 / 11.70 | none | 0 | 0 | 0 | 0 |
+| s1 | attr | server High | 302 | 10.54 / 33.15 | 21: 11.89->22.07; 22: 22.07->32.17 | 2 | 2 | 0 | 0 |
+| s2 | attr | server High | 301 | 10.50 / 23.97 | 21: 11.12->22.68 | 1 | 1 | 0 | 0 |
+| s3 | attr | server High | 305 | 11.79 / 37.87 | 21: 11.79->25.07; 22: 25.07->33.35 | 4 | 3 | 0 | 0 |
+| e1 | fixed (R1) | - | 301 | 10.15 / 11.63 | none | 0 | 0 | 0 | 0 |
+| e2 | fixed (R1) | - | 303 | 10.62 / 11.59 | none | 0 | 0 | 0 | 0 |
+| e3 | fixed (R1) | - | 303 | 10.95 / 13.68 | none | 0 | 0 | 0 | 0 |
+
+Every run: dropped_frames=0, send_errors=0, capture_faults=0, restarts=0,
+reacquires=0; no cargo/rustc/test process seen.
+
+Observation: every hold under load is at the moment the 32 loops start (21-22 s);
+none later in the 4.5 min of steady 93 % load. The scheduler shake-up when 32
+runnable threads appear is what keeps a normal-priority thread off a core for
+tens of ms.
+
+Logs (all in the scratchpad, `...\scratchpad\36c322-hw\`): `<tag>-server.log`,
+`<tag>-client.log`, `<tag>-busy.txt` (10 s CPU and process samples, priority and
+load start/stop lines, state path check), `driver.log` (idle waits), scripts
+`run.ps1`, `driver.ps1`, `waitidle.ps1`, `ana.py`, configs `server.toml`,
+`client.toml`, `<tag>-server.toml`. Tags: i1 i2 l1 l2 l3 c1 c2 c3 s1 s2 s3 e1 e2 e3
+(smoke, smoke2: 30-45 s script checks, not counted).
+
+## [opus-worker] 2026-12-08 19:38 UTC · decision
+M2 decision (opus-worker): case (c). Do R1.
+
+- Idle arm: 0 holds in 2 x 10 min (burst_ms max 12.57, 12.66). Not (b).
+- Loaded arm: a hold in 3 of 3 runs (4 holds; underrun 3/3/1, rebuffers 3/3/1), so the attribution arm ran. Not (a).
+- Client process at High: 0 holds in 3 runs (burst_ms max 11.66, 12.59, 11.70; underrun 0).
+- Server process at High: holds in 3 of 3 runs (5 holds; underrun 2/1/4, rebuffers 2/1/3).
+- Rule (c): at most 1 hold with the client at High (0) and fewer than with the server at High (0 < 5). The client side is late; its sender already runs at MMCSS, so the late thread is the normal-priority mock capture driver (`lanmixer-mock-audio`). The rig, not lanmixer, made these holds.
+- R1 confirmation (loaded arm with the change, 3 x 5 min): 0 holds, underrun 0, rebuffers 0 in every run (burst_ms max 11.63, 11.59, 13.68), against 4 holds in the loaded arm without it.
+
+Numbers and logs: the M1 handoff note.
+
+## [opus-worker] 2026-12-08 19:38 UTC · handoff
+Handoff (opus-worker): M1 done, case (c), R1 implemented and confirmed on A.
+
+Results (full table and setup in the M1 context note; decision in the M2 decision note; that note's "M1 handoff note" means the M1 context note in the hw-report-template form):
+- Idle 2 x 10 min: 0 holds. Loaded 3 x 5 min (32 busy loops): 4 holds, in 3 of 3 runs, all at the instant the load starts; underrun 3/3/1, rebuffers 3/3/1.
+- Client process at High: 0 holds in 3 runs. Server process at High: 5 holds in 3 of 3 runs. So case (c): the mock capture driver is the late thread.
+- R1, loaded arm again: 0 holds, underrun 0, rebuffers 0, in 3 of 3 runs. lost=0 late=0 everywhere.
+
+Files changed:
+- `crates/lanmixer-audio/src/mock.rs`: `MockCaptureParams::elevate: bool` (default `false`), doc; `MockCapture::new` passes it to the stream; module docs.
+- `crates/lanmixer-audio/src/mock/engine.rs`: `Stream::elevate` + `set_elevate`; the wall-clock driver thread calls `thread_priority::elevate_current_thread()` before `wall_thread` when set and keeps the guard until the thread ends; the outcome is not reported (the driver thread does not log; failure is not fatal). Virtual pacing has no thread, so the flag is ignored there. The WAV sink and mock playback never set it.
+- `crates/lanmixer/src/client/mod.rs`: the `capture_mode = "mock"` opener sets `elevate: true`; module docs.
+- `crates/lanmixer/tests/skeleton.rs`: its full `MockCaptureParams` literal gets `elevate: false` (no timing change).
+- `docs/SPEC.md` §3.6: one sentence on the elevated client mock capture driver.
+
+Test added: `mock_capture_elevate_flag_keeps_delivery` (`crates/lanmixer-audio/tests/mock.rs`): default is `false`; with `elevate: true` a wall-clock capture delivers >= 20 blocks in 400 ms, none early (count <= elapsed / 9.99 ms + 1), timestamps sorted, on its own thread.
+
+Checks on A (worktree, after the hardware runs): `cargo fmt --all --check` OK, `cargo clippy --workspace --all-targets -- -D warnings` OK, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` OK, `cargo test --workspace` all passed (0 failed).
+
+Unmet / for others:
+- Acceptance 5: CI green on the PR is not ticked (no PR opened by me). Acceptance 6 does not apply (case c).
+- Deviations, both from the orchestrator: tone at -40 dBFS (story said -60); `state_dir` a fresh empty scratch dir per run instead of `"none"` (same unseeded start). No run touched `%LOCALAPPDATA%\lanmixer`.
+- Seen on A, not mine and not touched: a spinning `bash` (pid 30544, `until grep -q "" /dev/null; do :; done`, since 07:36 local, from a Claude shell snapshot in this session's tasks dir) using about 0.16 core all day. It never exits; someone should stop it.
+- Caveat on the attribution: the High priority class raises every client thread, not only the mock driver; with the sender already at MMCSS the driver is the remaining candidate, and the R1 runs (only the driver elevated, client otherwise normal) remove the holds, which confirms it.
