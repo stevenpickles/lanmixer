@@ -1,12 +1,12 @@
 ---
 title: "Triage: the underrun chain after a fill-bound re-prime on a wrong fill reading, reproduced in clock_sim or not (a71b96 runs 2, 124)"
-status: "in_progress"
+status: "review"
 rank: 10
-tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
+tags: ["epic:m1-core", "model:opus"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-09T00:50:21Z"
-updated_at: "2026-12-09T01:21:56Z"
+updated_at: "2026-12-09T01:38:14Z"
 ---
 ## Requirements
 
@@ -72,16 +72,16 @@ Fix candidates for the consequence, named for whoever takes it, not decided here
 
 ## Acceptance
 
-- [ ] `crates/lanmixer-dsp/tests/clock_sim/rebuffer_chain.rs` exists with the R1 cases (29 cells) and the R2 case, each named; no file outside `crates/lanmixer-dsp/tests/clock_sim/` changes unless a fix is made
-- [ ] Default run: `cargo test --locked -p lanmixer-dsp --test clock_sim rebuffer_chain` runs seed 1 of the base case with the hold at 0 s (test `rebuffer_chain_50ms_stall_16ms_hold`) and prints its row; it asserts `locked_once` at 30 s and the healthy bounds of R3, or, if that cell reproduces and is not fixed here, it is printed only and the follow-up's id is in its doc comment
-- [ ] Full set: `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture full_rebuffer_chain` runs seeds 1 to 20 of all 29 cells and of R2 and prints the table with the columns of R1 (`u_pre`, `u_chain`, `rb` with cause and `rb_gap`, `yhat`, `read_err`, `clip`, `ring`); the `clock-sim` CI job picks it up (it runs every ignored test of the target)
-- [ ] Every cell that meets the healthy bounds in all 20 seeds asserts them: `u_chain ≤ 2`, `yhat ≤ 0.25 ms`, no fill-bound re-prime, `read_err` within ±1 ms
-- [ ] A decision note (`--kind decision`) gives the outcome as one of the three branches of R3, with the full table pasted, the worst cell and seed, and for R2 the four answers (skip clipped, ring at `W_low`, underruns per second, end at the next fill-bound re-prime)
+- [x] `crates/lanmixer-dsp/tests/clock_sim/rebuffer_chain.rs` exists with the R1 cases (29 cells) and the R2 case, each named; no file outside `crates/lanmixer-dsp/tests/clock_sim/` changes unless a fix is made
+- [x] Default run: `cargo test --locked -p lanmixer-dsp --test clock_sim rebuffer_chain` runs seed 1 of the base case with the hold at 0 s (test `rebuffer_chain_50ms_stall_16ms_hold`) and prints its row; it asserts `locked_once` at 30 s and the healthy bounds of R3, or, if that cell reproduces and is not fixed here, it is printed only and the follow-up's id is in its doc comment
+- [x] Full set: `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture full_rebuffer_chain` runs seeds 1 to 20 of all 29 cells and of R2 and prints the table with the columns of R1 (`u_pre`, `u_chain`, `rb` with cause and `rb_gap`, `yhat`, `read_err`, `clip`, `ring`); the `clock-sim` CI job picks it up (it runs every ignored test of the target)
+- [x] Every cell that meets the healthy bounds in all 20 seeds asserts them: `u_chain ≤ 2`, `yhat ≤ 0.25 ms`, no fill-bound re-prime, `read_err` within ±1 ms
+- [x] A decision note (`--kind decision`) gives the outcome as one of the three branches of R3, with the full table pasted, the worst cell and seed, and for R2 the four answers (skip clipped, ring at `W_low`, underruns per second, end at the next fill-bound re-prime)
 - [ ] If reproduced in R1: the origin is named down to the rule and block, and either the fix is in this PR (within R3's size limit, the reproducing cells then assert the healthy bounds, a before/after table is in the note, and `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored` and the `pipeline-sim` job pass with no asserted case changed) or a fix story tagged `release:0.2.1` is filed with the failing cells and this story is noted as blocking the release
-- [ ] If not reproduced in R1: this story's `release:0.2.1` tag is removed, the follow-up of R3 is filed (not tagged `release:0.2.1`) and its id is in the closing note
-- [ ] SPEC and the `clock_sim/main.rs` doc are updated as R4 says for the branch taken; SPEC Limits (2) carries the measured cost in every branch where R2 shows the chain
-- [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass; no production code change in the two "not reproduced" branches
-- [ ] No hardware step: nothing in this story runs on a device or needs machine C or a human
+- [x] If not reproduced in R1: this story's `release:0.2.1` tag is removed, the follow-up of R3 is filed (not tagged `release:0.2.1`) and its id is in the closing note
+- [x] SPEC and the `clock_sim/main.rs` doc are updated as R4 says for the branch taken; SPEC Limits (2) carries the measured cost in every branch where R2 shows the chain
+- [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass; no production code change in the two "not reproduced" branches
+- [x] No hardware step: nothing in this story runs on a device or needs machine C or a human
 
 ## Records (a71b96 loaded batch; the story as filed)
 
@@ -159,3 +159,212 @@ Decisions:
 7. **Model.** `model:opus` stays (clock and DLL reasoning). 06ffc0 is tagged `model:opus` as well: its bounds need judgement from batch records, as e00bda's did.
 
 For the orchestrator (not a question for the human yet): if R1 does not reproduce and R2 confirms the chain, the story's own rule takes (a) out of 0.2.1, but the limit was hit twice in 300 loaded runs and cost 10 s of about 25 underruns a second each time. Whether 0.2.1 ships with that documented limit is then a release decision with a measured cost.
+
+## [opus-worker] 2026-12-09 01:37 UTC · decision
+**Outcome (R3): not reproduced in R1; R2 confirms the chain.** Part (a) leaves 0.2.1: the `release:0.2.1` tag is removed, and the follow-up is e4d313 (not tagged for 0.2.1, for a Gate 1 of its own). There is no production code change.
+
+**R1.** All 29 cells × 20 seeds (580 runs) are healthy and asserted:
+* 0 fill-bound re-primes.
+* `u_chain` 0 in every run (`u_pre` at most 1).
+* `yhat` ≤ 0.0119 ms (worst: gap 115 ms, 49 ms pause after 2).
+* `|dev|` ≤ 0.676 ms (worst: gap 100 ms, 45 ms pause after 1).
+
+The only re-buffers are one refill per run, never clipped (ring 22 to 27 ms above `W_low`). They occur in "base, 16 ms hold +0.3 s" and in the run 124 pattern. No cell finds a late close. So the plain 50 ms stall, the sweep across `RENDER_GAP_NS`, both records' delay patterns, and short pauses in a fast catch-up after a gap all keep `Ŷ` on the device line. The origin of the wrong reading lies outside what the sim models: the WAV driver's unrecorded window, or the runtime around the DSP.
+
+**read_err (accepted deviation, for Gate 2).** As defined, read_err is the minimum over each 0.1 s of the DLL fill minus `W − (R + φ)`. It is not centred on 0: at 1 ms datagrams the minimum of 10 samples of the arrival sawtooth is +0.44 to +0.50 ms on average over 10 to 30 s and reaches about +1.0 ms in undisturbed runs. An absolute ±1 ms bound would fail an undisturbed run (seed 1 of the base cell: 1.009 ms against a pre-disturbance max of 0.989 ms). So the bound judges `dev`, the read_err after the last catch-up minus the run's own 10 to 30 s mean. Both raw and dev are printed (columns `read_err ms`, `base ms`, `dev ms`). The orchestrator accepted this.
+
+**R2, the four answers** (G2: 0.4 s stall, 9400 µs, 45 ms pause after 26; capture 48, render 480):
+1. *Skip clipped:* the first fill-bound re-prime comes 6.0 s before the catch-up ends. It skips an honest backlog of about 390 ms and is not clipped. The re-prime after the end, 3.6 to 8.7 s after it, reads 29 to 98 ms above the ring (read_err at the Primed block). Its skip is clipped to `W_low` in 20 of 20 seeds (`f−T` 32 to 102 ms against `av−Wl` 7.9 to 8.9 ms).
+2. *Ring at `W_low`:* yes. The ring at the next Streaming block is −1.02 to +0.99 ms from `W_low`.
+3. *Underruns per second:* 74 to 143 after the catch-up, at 4.3 to 7.4 a second, the last one 14.2 to 22.6 s after it. There are 22 to 81 in the 10 s after the clipped re-prime.
+4. *End at the next fill-bound re-prime:* no. In plain G2 no third re-prime comes, because the deficit left at the end is below 10 ms. The chain ends when one of the debt-limit restarts' Primed blocks sees a reading error below its room.
+
+The cycle differs from the story's reading of the records. Each underrun at `W_low` is a Concealing whose debt is never covered (arrivals equal consumption), so it runs into the debt limit (50 ms, Stalled), restarts the timeline, and the restart's ordinary Primed block clips its skip on the same reading again. There are 77 to 103 such restarts per run, and `restarts` does not count them, which is consistent with the records' "restarts 0". A resume does not re-prime, but a debt-limit restart does.
+
+A printed variant, "R2 G2 after a 16 ms hold at 20 s", raises the target to about 40 ms as in the records:
+* The clipped second re-prime appears in 18 of 20 seeds.
+* 50 to 104 underruns after the catch-up at 4.7 to 8.8 a second, the last 9.1 to 14.1 s after it.
+* The third fill-bound re-prime (13.6 to 22.5 s after) is never clipped, has 0 underruns after it, and comes after the chain has already ended.
+
+The records' about 25 a second ending exactly at the second re-prime are not reproduced. The sim's arrivals are steadier, so a break at `W_low` never resumes; in the real runs it probably does.
+
+For the release decision (the orchestrator's to take to the human): SPEC Limits (2), when hit, costs about 4 to 9 underruns a second for 9 to 23 s in the sim, and about 25 a second for 10 s in the two loaded records (2 hits in 300 loaded runs). The origin of the wrong reading is unknown.
+
+**Summary table (20 seeds per cell):**
+|                                                case | seeds | healthy | finding | repro | u_pre max | u_chain max | F rb | R rb | yhat max ms | |read_err| max ms | base range ms | |dev| max ms |
+|-----------------------------------------------------|-------|---------|---------|-------|-----------|-------------|------|------|-------------|-------------------|---------------|--------------|
+|                            base 50ms stall, no hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0030 |             1.034 |  0.454..0.489 |        0.614 |
+|                    base 50ms stall, 16ms hold -0.2s |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0035 |             1.018 |  0.457..0.478 |        0.577 |
+|                    base 50ms stall, 16ms hold +0.0s |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0030 |             1.029 |  0.451..0.488 |        0.627 |
+|                    base 50ms stall, 16ms hold +0.3s |    20 |      20 |       0 |     0 |         1 |           0 |    0 |   20 |      0.0031 |             1.023 |  0.464..0.490 |        0.589 |
+|                   sweep 30ms stall, 16ms hold +0.0s |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0029 |             1.023 |  0.452..0.484 |        0.589 |
+|                   sweep 60ms stall, 16ms hold +0.0s |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0037 |             1.013 |  0.455..0.486 |        0.576 |
+|                   sweep 99ms stall, 16ms hold +0.0s |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0031 |             1.019 |  0.456..0.489 |        0.582 |
+|                  sweep 100ms stall, 16ms hold +0.0s |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0088 |             1.018 |  0.452..0.489 |        0.640 |
+|                  sweep 115ms stall, 16ms hold +0.0s |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0053 |             1.029 |  0.455..0.478 |        0.595 |
+|             run 2: 44ms, 49ms 82ms later, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0032 |             1.032 |  0.453..0.482 |        0.589 |
+| run 124: 37ms, 57ms+27ms pause 0.74s later, 4 holds |    20 |      20 |       0 |     0 |         1 |           0 |    0 |   20 |      0.0029 |             1.021 |  0.459..0.489 |        0.624 |
+|            gap 100ms, 27ms pause after 1, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0043 |             1.056 |  0.454..0.485 |        0.589 |
+|            gap 100ms, 27ms pause after 2, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0069 |             1.024 |  0.453..0.488 |        0.628 |
+|            gap 100ms, 27ms pause after 5, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0057 |             1.042 |  0.448..0.480 |        0.574 |
+|            gap 100ms, 45ms pause after 1, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0085 |             1.007 |  0.454..0.492 |        0.676 |
+|            gap 100ms, 45ms pause after 2, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0093 |             1.013 |  0.454..0.487 |        0.590 |
+|            gap 100ms, 45ms pause after 5, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0086 |             1.024 |  0.445..0.492 |        0.580 |
+|            gap 100ms, 49ms pause after 1, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0099 |             1.021 |  0.457..0.487 |        0.590 |
+|            gap 100ms, 49ms pause after 2, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0030 |             1.020 |  0.456..0.478 |        0.600 |
+|            gap 100ms, 49ms pause after 5, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0033 |             1.012 |  0.458..0.485 |        0.582 |
+|            gap 115ms, 27ms pause after 1, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0069 |             1.024 |  0.455..0.484 |        0.625 |
+|            gap 115ms, 27ms pause after 2, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0059 |             1.035 |  0.451..0.490 |        0.603 |
+|            gap 115ms, 27ms pause after 5, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0059 |             1.032 |  0.449..0.480 |        0.567 |
+|            gap 115ms, 45ms pause after 1, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0094 |             1.019 |  0.459..0.484 |        0.591 |
+|            gap 115ms, 45ms pause after 2, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0039 |             1.011 |  0.458..0.484 |        0.617 |
+|            gap 115ms, 45ms pause after 5, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0071 |             1.032 |  0.448..0.496 |        0.582 |
+|            gap 115ms, 49ms pause after 1, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0090 |             1.029 |  0.455..0.485 |        0.607 |
+|            gap 115ms, 49ms pause after 2, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0119 |             1.025 |  0.456..0.479 |        0.569 |
+|            gap 115ms, 49ms pause after 5, 16ms hold |    20 |      20 |       0 |     0 |         0 |           0 |    0 |    0 |      0.0065 |             1.009 |  0.449..0.486 |        0.578 |
+|     R2 G2: 400ms stall, 9400us, 45ms pause after 26 |    20 |       0 |       0 |    20 |         0 |         122 |   40 |    0 |    206.1677 |           212.851 |  0.462..0.484 |      212.382 |
+|                      R2 G2 after a 16ms hold at 20s |    20 |       0 |       7 |    13 |         0 |         110 |   58 |    0 |    206.0027 |           213.534 |  0.455..0.488 |      213.070 |
+
+**R2 answers (`full_rebuffer_chain`):**
+
+R2 G2: 400ms stall, 9400us, 45ms pause after 26: the consequence of a known estimator error
+| seed | rb |      cause | t - end s | primed f-T/av-Wl/clip ms | read_err@P ms | ring ms | u 10 s after | u after end | last UR - end s | UR/s after end | debt-limit restarts |
+|------|----|------------|-----------|--------------------------|---------------|---------|--------------|-------------|-----------------|----------------|---------------------|
+|    1 |  1 | fill bound |     -5.96 |            386.2/392.9/n |         -1.12 |    5.70 |           71 |         111 |           21.49 |            5.2 |                  79 |
+|    1 |  2 | fill bound |      3.67 |               96.6/8.7/y |         93.48 |   -0.02 |           73 |             |                 |                |                     |
+|    2 |  1 | fill bound |     -6.02 |            389.9/395.3/n |         -0.49 |    4.39 |           81 |          89 |           16.67 |            5.3 |                  95 |
+|    2 |  2 | fill bound |      8.55 |               33.5/8.9/y |         29.52 |   -1.02 |           31 |             |                 |                |                     |
+|    3 |  1 | fill bound |     -6.03 |            391.3/397.5/n |         -1.23 |    5.23 |          102 |         111 |           17.51 |            6.3 |                  90 |
+|    3 |  2 | fill bound |      3.59 |               99.1/8.6/y |         95.49 |   -0.00 |           72 |             |                 |                |                     |
+|    4 |  1 | fill bound |     -5.99 |            388.2/394.0/n |         -0.20 |    5.81 |           81 |          79 |           16.69 |            4.7 |                  94 |
+|    4 |  2 | fill bound |      8.65 |               32.3/8.9/y |         29.08 |   -0.01 |           22 |             |                 |                |                     |
+|    5 |  1 | fill bound |     -6.00 |            388.6/394.0/n |         -0.31 |    5.39 |           96 |         118 |           17.75 |            6.6 |                  79 |
+|    5 |  2 | fill bound |      3.63 |               98.9/8.9/y |         95.08 |   -0.00 |           49 |             |                 |                |                     |
+|    6 |  1 | fill bound |     -6.08 |            394.3/399.5/n |         -0.11 |    5.23 |           80 |          87 |           16.36 |            5.3 |                  92 |
+|    6 |  2 | fill bound |      8.55 |               33.4/7.9/y |         30.71 |    0.98 |           32 |             |                 |                |                     |
+|    7 |  1 | fill bound |     -6.02 |            389.6/395.1/n |         -0.43 |    5.53 |           87 |         135 |           19.65 |            6.9 |                  83 |
+|    7 |  2 | fill bound |      4.88 |               75.1/8.9/y |         71.27 |   -0.01 |           63 |             |                 |                |                     |
+|    8 |  1 | fill bound |     -6.03 |            390.6/397.1/n |         -1.26 |    5.49 |           91 |         107 |           17.73 |            6.0 |                  83 |
+|    8 |  2 | fill bound |      3.79 |               94.5/8.9/y |         90.83 |   -1.00 |           51 |             |                 |                |                     |
+|    9 |  1 | fill bound |     -6.09 |            394.4/400.4/n |         -1.14 |    5.03 |           88 |         105 |           16.69 |            6.3 |                 103 |
+|    9 |  2 | fill bound |      5.57 |               64.9/8.9/y |         60.88 |   -0.01 |           78 |             |                 |                |                     |
+|   10 |  1 | fill bound |     -5.97 |            387.0/392.7/n |         -0.69 |    5.65 |          122 |         143 |           19.40 |            7.4 |                  97 |
+|   10 |  2 | fill bound |      3.66 |               97.3/8.7/y |         93.57 |   -0.01 |           74 |             |                 |                |                     |
+|   11 |  1 | fill bound |     -6.06 |            392.9/398.4/n |         -0.54 |    5.47 |           82 |          92 |           16.48 |            5.6 |                  97 |
+|   11 |  2 | fill bound |      3.56 |              100.9/8.9/y |         96.96 |   -0.02 |           76 |             |                 |                |                     |
+|   12 |  1 | fill bound |     -6.07 |            393.4/399.0/n |         -0.39 |    5.57 |          112 |         117 |           21.04 |            5.6 |                  77 |
+|   12 |  2 | fill bound |      3.55 |              102.1/8.8/y |         98.47 |   -0.01 |           52 |             |                 |                |                     |
+|   13 |  1 | fill bound |     -6.03 |            391.3/397.2/n |         -0.64 |    4.93 |           89 |         129 |           18.35 |            7.0 |                  83 |
+|   13 |  2 | fill bound |      4.32 |               85.4/7.9/y |         82.78 |   -0.01 |           67 |             |                 |                |                     |
+|   14 |  1 | fill bound |     -5.97 |            386.9/392.5/n |         -0.60 |    4.68 |           87 |          94 |           17.20 |            5.5 |                  89 |
+|   14 |  2 | fill bound |      3.66 |               97.8/8.7/y |         94.16 |   -0.01 |           71 |             |                 |                |                     |
+|   15 |  1 | fill bound |     -6.08 |            394.0/401.9/n |         -1.06 |    6.91 |           77 |          74 |           14.17 |            5.2 |                  82 |
+|   15 |  2 | fill bound |      5.38 |               66.1/7.9/y |         65.05 |    0.98 |           39 |             |                 |                |                     |
+|   16 |  1 | fill bound |     -6.03 |            391.2/396.8/n |         -0.03 |    5.61 |           72 |          97 |           22.64 |            4.3 |                  79 |
+|   16 |  2 | fill bound |      3.59 |               99.1/8.7/y |         95.97 |   -0.01 |           63 |             |                 |                |                     |
+|   17 |  1 | fill bound |     -6.00 |            388.8/395.1/n |         -1.20 |    5.26 |           81 |         138 |           20.03 |            6.9 |                  83 |
+|   17 |  2 | fill bound |      4.98 |               73.8/7.9/y |         71.00 |    0.99 |           57 |             |                 |                |                     |
+|   18 |  1 | fill bound |     -6.05 |            392.2/398.4/n |         -1.05 |    5.24 |           79 |          94 |           20.68 |            4.5 |                  89 |
+|   18 |  2 | fill bound |      6.98 |               47.0/7.9/y |         44.30 |    0.99 |           33 |             |                 |                |                     |
+|   19 |  1 | fill bound |     -6.03 |            390.4/396.5/n |         -1.17 |    5.07 |          102 |         120 |           17.64 |            6.8 |                  87 |
+|   19 |  2 | fill bound |      3.60 |               98.5/8.6/y |         94.81 |   -0.01 |           81 |             |                 |                |                     |
+|   20 |  1 | fill bound |     -6.03 |            390.8/397.2/n |         -1.18 |    5.40 |           88 |         118 |           20.82 |            5.7 |                  82 |
+|   20 |  2 | fill bound |      4.26 |               85.7/7.9/y |         82.98 |   -0.02 |           58 |             |                 |                |                     |
+R2 G2 after a 16ms hold at 20s: the consequence of a known estimator error
+| seed | rb |      cause | t - end s | primed f-T/av-Wl/clip ms | read_err@P ms | ring ms | u 10 s after | u after end | last UR - end s | UR/s after end | debt-limit restarts |
+|------|----|------------|-----------|--------------------------|---------------|---------|--------------|-------------|-----------------|----------------|---------------------|
+|    1 |  1 | fill bound |     -6.03 |            391.2/419.2/n |         -1.00 |   27.00 |           61 |          74 |           13.85 |            5.3 |                  71 |
+|    1 |  2 | fill bound |      7.21 |              42.9/28.9/y |         41.05 |   -0.00 |           20 |             |                 |                |                     |
+|    1 |  3 | fill bound |     17.22 |               2.8/29.2/n |          0.63 |   26.37 |            0 |             |                 |                |                     |
+|    2 |  1 | fill bound |     -6.00 |            388.5/416.3/n |         -0.83 |   26.83 |           61 |          81 |           11.17 |            7.3 |                  70 |
+|    2 |  2 | fill bound |     12.45 |              11.9/28.5/n |         10.43 |   16.57 |            0 |             |                 |                |                     |
+|    2 |  3 | fill bound |     22.46 |               5.8/35.0/n |         -2.17 |   28.17 |            0 |             |                 |                |                     |
+|    3 |  1 | fill bound |     -5.97 |            387.0/414.9/n |         -0.88 |   26.88 |           67 |          50 |            9.20 |            5.4 |                  84 |
+|    3 |  2 | fill bound |      4.49 |              79.0/28.9/y |         77.11 |   -0.01 |           22 |             |                 |                |                     |
+|    3 |  3 | fill bound |     14.50 |               8.3/29.6/n |          5.78 |   21.22 |            0 |             |                 |                |                     |
+|    4 |  1 | fill bound |     -6.02 |            389.6/417.1/n |         -0.49 |   27.49 |           60 |          52 |           11.06 |            4.7 |                  72 |
+|    4 |  2 | fill bound |     12.47 |              11.8/28.3/n |         10.46 |   16.53 |            0 |             |                 |                |                     |
+|    4 |  3 | fill bound |     22.48 |               5.9/34.9/n |         -2.00 |   29.00 |            0 |             |                 |                |                     |
+|    5 |  1 | fill bound |     -5.96 |            386.2/413.6/n |         -0.44 |   27.44 |          102 |          71 |            9.08 |            7.8 |                  67 |
+|    5 |  2 | fill bound |      3.67 |              94.6/28.6/y |         93.04 |   -0.00 |           19 |             |                 |                |                     |
+|    5 |  3 | fill bound |     13.68 |               9.5/29.8/n |          6.79 |   20.21 |            0 |             |                 |                |                     |
+|    6 |  1 | fill bound |     -6.03 |            391.1/418.8/n |         -0.67 |   26.67 |           93 |          67 |            9.13 |            7.3 |                  77 |
+|    6 |  2 | fill bound |      3.59 |              95.7/28.8/y |         93.87 |   -0.02 |           24 |             |                 |                |                     |
+|    6 |  3 | fill bound |     13.60 |               9.9/29.2/n |          7.77 |   20.23 |            0 |             |                 |                |                     |
+|    7 |  1 | fill bound |     -5.97 |            386.9/415.0/n |         -1.14 |   27.14 |           63 |          70 |           14.07 |            5.0 |                  63 |
+|    7 |  2 | fill bound |      5.25 |              66.6/28.9/y |         64.75 |   -0.02 |           28 |             |                 |                |                     |
+|    8 |  1 | fill bound |     -5.98 |            387.4/414.6/n |         -0.19 |   27.19 |           85 |          54 |            9.17 |            5.9 |                  67 |
+|    8 |  2 | fill bound |      3.65 |              96.2/28.6/y |         94.62 |   -0.01 |           19 |             |                 |                |                     |
+|    8 |  3 | fill bound |     13.66 |               9.9/30.0/n |          6.90 |   20.10 |            0 |             |                 |                |                     |
+|    9 |  1 | fill bound |     -6.04 |            391.8/419.6/n |         -0.84 |   26.84 |          110 |          81 |            9.25 |            8.8 |                  69 |
+|    9 |  2 | fill bound |      3.58 |              97.4/28.6/y |         95.81 |   -0.02 |           21 |             |                 |                |                     |
+|    9 |  3 | fill bound |     13.59 |              10.8/30.7/n |          7.11 |   19.89 |            0 |             |                 |                |                     |
+|   10 |  1 | fill bound |     -5.95 |            385.6/413.2/n |         -0.58 |   26.57 |           61 |          67 |           10.15 |            6.6 |                  75 |
+|   10 |  2 | fill bound |      7.92 |              35.9/28.8/y |         34.07 |   -0.01 |           11 |             |                 |                |                     |
+|   10 |  3 | fill bound |     17.93 |               8.9/36.0/n |         -0.08 |   27.08 |            0 |             |                 |                |                     |
+|   11 |  1 | fill bound |     -5.97 |            386.8/415.0/n |         -1.16 |   27.16 |           68 |          66 |           12.90 |            5.1 |                  59 |
+|   11 |  2 | fill bound |      4.62 |              76.4/27.9/y |         75.48 |   -0.01 |           32 |             |                 |                |                     |
+|   11 |  3 | fill bound |     21.71 |               7.3/36.1/n |         -1.78 |   28.78 |            0 |             |                 |                |                     |
+|   12 |  1 | fill bound |     -6.00 |            388.5/416.1/n |         -0.64 |   26.64 |           61 |          68 |           12.27 |            5.5 |                  68 |
+|   12 |  2 | fill bound |      6.46 |              50.4/28.9/y |         48.47 |   -0.01 |           29 |             |                 |                |                     |
+|   12 |  3 | fill bound |     16.47 |               3.5/28.0/n |          2.55 |   25.45 |            0 |             |                 |                |                     |
+|   13 |  1 | fill bound |     -5.95 |            385.5/412.8/n |         -0.34 |   26.34 |          103 |          75 |            9.16 |            8.2 |                  74 |
+|   13 |  2 | fill bound |      3.68 |              95.2/28.8/y |         93.43 |   -0.02 |           22 |             |                 |                |                     |
+|   13 |  3 | fill bound |     13.69 |               9.9/30.3/n |          6.59 |   20.41 |            0 |             |                 |                |                     |
+|   14 |  1 | fill bound |     -6.09 |            394.9/422.2/n |         -0.38 |   26.38 |           61 |          70 |            9.21 |            7.6 |                  80 |
+|   14 |  2 | fill bound |      7.34 |              41.9/28.9/y |         40.09 |   -0.01 |           12 |             |                 |                |                     |
+|   14 |  3 | fill bound |     17.35 |               4.4/30.9/n |          0.51 |   26.49 |            0 |             |                 |                |                     |
+|   15 |  1 | fill bound |     -6.07 |            393.7/421.5/n |         -0.83 |   26.83 |           70 |         104 |           13.44 |            7.7 |                  66 |
+|   15 |  2 | fill bound |      3.55 |              98.8/28.6/y |         97.19 |   -0.01 |           83 |             |                 |                |                     |
+|   15 |  3 | fill bound |     13.56 |               8.9/28.6/n |          7.31 |   19.69 |            0 |             |                 |                |                     |
+|   16 |  1 | fill bound |     -6.00 |            388.6/415.8/n |         -0.23 |   27.23 |           92 |          58 |           11.48 |            5.1 |                  55 |
+|   16 |  2 | fill bound |      3.63 |              95.5/27.9/y |         94.69 |    0.98 |           17 |             |                 |                |                     |
+|   16 |  3 | fill bound |     17.15 |               5.8/31.8/n |          1.08 |   25.92 |            0 |             |                 |                |                     |
+|   17 |  1 | fill bound |     -6.03 |            390.2/417.8/n |         -0.58 |   27.58 |           89 |          64 |           13.51 |            4.7 |                  61 |
+|   17 |  2 | fill bound |      3.60 |              95.3/28.9/y |         93.44 |   -0.02 |           26 |             |                 |                |                     |
+|   17 |  3 | fill bound |     13.61 |               8.7/28.9/n |          6.77 |   19.23 |            0 |             |                 |                |                     |
+|   18 |  1 | fill bound |     -6.05 |            392.1/419.6/n |         -0.51 |   27.51 |           95 |          66 |            9.15 |            7.2 |                  67 |
+|   18 |  2 | fill bound |      3.57 |              98.0/28.6/y |         96.41 |   -0.02 |           20 |             |                 |                |                     |
+|   18 |  3 | fill bound |     13.58 |              10.0/29.8/n |          7.15 |   19.85 |            0 |             |                 |                |                     |
+|   19 |  1 | fill bound |     -6.03 |            390.2/417.5/n |         -0.21 |   27.21 |           58 |          88 |           11.95 |            7.4 |                  70 |
+|   19 |  2 | fill bound |      3.60 |              95.8/28.8/y |         94.03 |   -0.02 |           80 |             |                 |                |                     |
+|   19 |  3 | fill bound |     13.61 |               8.6/28.5/n |          7.17 |   19.83 |            0 |             |                 |                |                     |
+|   20 |  1 | fill bound |     -6.04 |            391.9/419.0/n |         -0.18 |   27.18 |           61 |          67 |           13.78 |            4.9 |                  63 |
+|   20 |  2 | fill bound |      5.30 |              66.8/27.9/y |         65.95 |    0.98 |           33 |             |                 |                |                     |
+
+The per-run table (620 rows, all R1 rows `healthy`) is printed by `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture full_rebuffer_chain` (about 1.3 s on 32 threads).
+
+## [opus-worker] 2026-12-09 01:37 UTC · handoff
+**Handoff (opus-worker).** Outcome: **not reproduced in R1; R2 confirms the chain.** The tables are in the decision note. There is no production code change.
+
+Files changed (all under `crates/lanmixer-dsp/tests/clock_sim/` except SPEC):
+* `rebuffer_chain.rs` (new):
+  * the 29 R1 cells and the R2 cases;
+  * R2 is G2 itself plus one printed variant, "R2 G2 after a 16ms hold at 20s", which raises the target to about 40 ms as in the records so that a fill-bound re-prime can end the chain;
+  * the R1 columns, the healthy / finding / REPRODUCED verdicts, a summary table and the R2 answers table.
+* `sim.rs`:
+  * a new `run_with_readings` returns a per-block `Reading` (DLL fill, ring fill `W − (R + φ)`, the fill-bound hold as `pre_block` read it, the Primed skip's inputs and result) next to the `Trace`;
+  * `run` is unchanged in behaviour;
+  * I did not add `Blk` fields: `pipeline_sim/harness.rs` builds its own `Blk`s, and adding fields would have meant changing a file outside `clock_sim/`.
+* `main.rs`: the default test `rebuffer_chain_50ms_stall_16ms_hold`, the ignored `full_rebuffer_chain` (picked up by the `clock-sim` job), and the module doc.
+* `docs/SPEC.md`: §5.6.3 "Fill bound", Limits (2), now carries the measured cost and the debt-limit restart cycle. The run list (§7 M1 item 5) has a new "Re-buffer chain run" entry. §5.6.2 and Appendix B.1 are unchanged (no new late close, no fix).
+
+Tests:
+* Default `cargo test --locked -p lanmixer-dsp --test clock_sim rebuffer_chain` passes: seed 1 healthy, `dev` 0.535 ms.
+* `full_rebuffer_chain` (release): 620 runs in 1.2 s on 32 threads. All 29 R1 cells are asserted and pass in 20 of 20 seeds. The R2 cases are printed only. The report is byte-identical across two runs.
+* `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (all suites ok, 0 failed) and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings`: all green.
+
+Deviation (accepted by the orchestrator): the read_err healthy bound judges the change from the run's own 10 to 30 s mean, because the arrival sawtooth's minimum gives a +0.44 to +0.50 ms mean offset that reaches about 1 ms in undisturbed runs.
+
+Story bookkeeping:
+* The `release:0.2.1` tag is removed.
+* Follow-up e4d313 is filed (not tagged for 0.2.1): R2's numbers, both fix candidates, and a note that candidate (1) does not touch the debt-limit restarts' Primed skips, which feed most of the chain in the sim.
+* 21ec31 stays blocked by this story; it can be unblocked once this is done.
+
+For the orchestrator's release question: when SPEC Limits (2) is hit it costs about 4 to 9 underruns a second for 9 to 23 s in the sim, and about 25 a second for 10 s in the two loaded records (2 hits in 300 loaded runs). The origin of the wrong reading is still unknown.
+
+What the sim lacks:
+* a way for a break at `W_low` to resume (the sim's arrivals are steadier than the tone sender's), which is why the rate is 4 to 9 a second and not 25;
+* any delay pattern that produced the wrong reading: none of the 29 did.
+
+Acceptance 6 is not applicable (the reproduced branch was not taken) and is left unticked.

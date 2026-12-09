@@ -2878,8 +2878,30 @@ and makes the loop warble.
     estimate is right (measured on the short-pause cases before story
     `3c5627`; of its gaps, G1 and G2 were measured in `clock_sim` at 1 to
     3 re-primes per seed, none in the one failing 9100 µs seed, and G3
-    was not run in the sim). (3) Before the first lock the rule never
-    requests (story `d0e2a9`).
+    was not run in the sim). Measured cost (story `10ae96`, `clock_sim`
+    "re-buffer chain", G2 at capture 48 and render 480, 20 seeds): the
+    re-prime after the catch-up reads 29 to 98 ms above the ring, its
+    skip is clipped to `W_low` in 20 of 20 seeds and leaves the ring
+    within ±1 ms of `W_low`; from there every arrival gap underruns. The
+    break is not a resume: the debt is never covered, so each underrun
+    runs into the debt limit (Stalled, 50 ms of silence), and the
+    restart's Primed block clips its skip on the same reading again (55
+    to 103 such restarts per run; `restarts` does not count them, §5.12).
+    It costs 74 to 143 underruns after the catch-up, 4.3 to 7.4 a
+    second, and ends 14 to 23 s after it, when the reading has decayed
+    below the room the skip has, not at a fill-bound re-prime (the
+    deficit left is below the bound). With the target raised to about
+    40 ms first (a 16 ms network hold, as in the loaded records), 50 to
+    104 underruns at 4.7 to 8.8 a second, ending 9 to 14 s after the
+    catch-up, again before the next fill-bound re-prime (whose skip is
+    then not clipped). The loaded tone-test records with this chain
+    (story `a71b96`, runs 2 and 124) show about 25 underruns a second
+    for 10 s, ending at the second fill-bound re-prime; the sim's
+    arrivals are steadier, and how the real breaks end is not
+    reproduced. No render-stall or hold pattern of the records produced
+    the wrong reading in the sim (story `10ae96` R1); its origin is
+    open. (3) Before the first lock the rule never requests (story
+    `d0e2a9`).
 
 * **Start of Streaming.** On Priming → Streaming, the render thread
   advances the read position by
@@ -4581,6 +4603,39 @@ Exit gates are judged at Gate 3 (PLAN §3).
        per case): with the rule (without it in brackets): H1 and H2 one underrun (H2: 3) and one re-buffer per run, the first lock at most 6.81 s (21.46 and 21.39 s), at the clamp at most 0.23 s (17.92 s); H4 the same, the first lock at most 5.80, 6.33, 6.15 and 6.57 s (−100 ppm, 44.1 kHz, render 128, render 1024; 19.6 to 23.1 s without) and at the clamp at most 0.23 s; in every H1, H2 and H4 run no underrun after the last rise of the target, and the end target equal to the run without the rule. H3: one or two re-buffers, the first lock at most 14.28 s (21.35 s); 14 of 20 seeds at most 1.45 s at the clamp, and 6 seeds (10, 13, 14, 17, 18, 19) over the 2.0 s allowance, 5.95 to 5.96 s with the lock at 11.05 s and 9.50 s with the lock at 14.28 s (seed 13): the residual of §5.6.4, a rise in Streaming after the last re-prime with no underrun, which H3 asserts as the cause of any seed over the allowance (orchestrator decision; story `d0e2a9`). H5: 3 of 20 seeds underrun and re-buffer once; the other 17 do not underrun and keep `δ` at the clamp for 4.5 to 4.7 s, with or without the rule. Fill overshoot after a pre-lock re-prime at most 0.32 ms; lock from the last Start of Streaming at most 5.85 s (H1, H2, H4). Seed 1 of H2 is in the default set
        (`prelock_hold_40ms_x3`), 20 seeds of H1 to H5 in the full set
        (`full_prelock_hold`).
+     * **Re-buffer chain run** (story `10ae96`; 60 s, 48 kHz +100 ppm,
+       capture blocks 48 as the tone sender's 1 ms datagrams, render
+       blocks 480 as the WAV sink; the first disturbance at 30 s, after
+       the first lock in every seed). It asks whether short render stalls
+       caught up 100 µs apart, with network holds, leave the DLL fill
+       reading above the ring when the fill bound (§5.6.3) re-primes. 29
+       cells: one 50 ms stall with no hold or a 16 ms hold 0.2 s before,
+       at or 0.3 s after its start; stalls of 30, 60, 99, 100 and 115 ms
+       (across `RENDER_GAP`) with the hold at the start; the delay
+       patterns of two loaded tone-test records (44 ms, then 49 ms 82 ms
+       after it; 37 ms, then 0.74 s later 57 ms with a 27 ms pause after
+       one overdue block, with holds of 12, 16, 12 and 12 ms 0.2 s
+       apart); and stalls of 100 and 115 ms with one pause of 27, 45 or
+       49 ms after 1, 2 or 5 overdue blocks. Per run: underruns before
+       and in the 10 s after the first re-buffer from 30 s, each
+       re-buffer's cause (fill bound or refill), `|Ŷ − Y|` from 0.25 s
+       after the last catch-up, the reading error (DLL fill minus
+       `W − (R + φ)`, the minimum over each 0.1 s of Streaming blocks),
+       and at each Primed block after a re-buffer the skip's inputs and
+       the ring above `W_low` after it. Asserted on every cell: locked at
+       30 s, at most 2 underruns in that window, `|Ŷ − Y|` ≤ 0.25 ms, no
+       fill-bound re-prime, and the reading error within ±1 ms of the
+       run's own mean over 10 to 30 s (that mean is +0.44 to +0.50 ms:
+       the arrival sawtooth's minimum at 1 ms datagrams). **Measured**
+       (20 seeds, 580 runs, all pass): no fill-bound re-prime, 0 underruns
+       in the window, `|Ŷ − Y|` ≤ 0.012 ms, the reading error within
+       0.68 ms of its mean; one refill per run, not clipped, in the cell
+       with the hold 0.3 s after the stall and in the 37/57 ms pattern.
+       Two printed-only cases measure the consequence of a known
+       estimator error, the limit G2 of §5.6.2 (see §5.6.3 "Fill bound",
+       Limits (2)). Seed 1 of the 50 ms stall with the hold at its start
+       is in the default set (`rebuffer_chain_50ms_stall_16ms_hold`), 20
+       seeds of every case in the full set (`full_rebuffer_chain`).
      * **Pre-lock chain on the real path** (story `dcf2fb`,
        `pipeline_sim` `prelock_chain_is_bounded`, default set): the
        48 kHz +100 ppm cell with capture blocks 128 and render blocks

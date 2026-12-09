@@ -704,6 +704,39 @@ pub struct Blk {
     pub d_hat: f64,
 }
 
+/// What the fill reading of one block saw (story 10ae96), in step with
+/// `Trace::blocks`; returned by [`run_with_readings`] only, so that the
+/// `pipeline_sim` harness, which builds its own `Blk`s, is unchanged.
+#[derive(Debug, Clone, Copy)]
+pub struct Reading {
+    /// The DLL fill `PreBlock::fill_frames` of step 4 (at the block-start
+    /// position), input frames (story 10ae96); `None` while either DLL has
+    /// no point.
+    pub fill_frames: Option<f64>,
+    /// The ring fill `W − (R + φ)` at the block start, input frames (story
+    /// 10ae96): what the DLL fill estimates.
+    pub ring_frames: f64,
+    /// `SlotClock::fill_bound_hold_s()` as `pre_block` read it, s (story
+    /// 10ae96): at or above `FILL_BOUND_HOLD_S` in a block with a re-buffer
+    /// request, the request is the fill bound's.
+    pub fill_bound_hold_s: f64,
+    /// At a Primed block (story 10ae96): the start-of-Streaming skip's
+    /// inputs `fill − target_frames` and `avail − W_low` (input frames;
+    /// the second may be negative) and the skip taken.
+    pub prime: Option<PrimeSkip>,
+}
+
+/// The start-of-Streaming skip of one Primed block (story 10ae96).
+#[derive(Debug, Clone, Copy)]
+pub struct PrimeSkip {
+    /// `fill − target_frames`, input frames.
+    pub excess: f64,
+    /// `avail − W_low`, input frames.
+    pub room: f64,
+    /// The skip `prime_skip` returned, input frames.
+    pub skip: f64,
+}
+
 /// A marked datagram.
 #[derive(Debug, Clone, Copy)]
 pub struct MarkRec {
@@ -812,8 +845,13 @@ impl ArrivalSink for Probe<'_> {
 }
 
 /// Runs one scenario.
-#[allow(clippy::too_many_lines)]
 pub fn run(cfg: &Config) -> Trace {
+    run_with_readings(cfg).0
+}
+
+/// Runs one scenario and returns the per-block [`Reading`]s too.
+#[allow(clippy::too_many_lines)]
+pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
     let fs_in = f64::from(cfg.fs_in);
     let b = cfg.render;
     let tb = cfg.tb_s();
@@ -875,6 +913,7 @@ pub fn run(cfg: &Config) -> Trace {
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
     let mut next_poll = 0u64;
     let mut resume_primed = false;
+    let mut readings: Vec<Reading> = Vec::new();
     let mut j: u64 = 0;
     while let Some(t_w) = timing.wake(j) {
         // ---- network thread: every datagram that arrived by t_w, and the
@@ -1004,6 +1043,7 @@ pub fn run(cfg: &Config) -> Trace {
             },
         );
         let burst = clock.load_burst();
+        let fill_bound_hold_s = slot.fill_bound_hold_s();
         let plan = plc.block(&BlockInput {
             w,
             r: read,
@@ -1024,13 +1064,16 @@ pub fn run(cfg: &Config) -> Trace {
             read = s.to;
             phi = s.phi;
         }
+        let mut prime = None;
         if plan.cause == Some(Cause::Primed) {
             let avail = w.saturating_sub(read);
-            let skip = prime_skip(
-                pre.fill_frames.unwrap_or(0.0) - pre.target_frames as f64,
-                avail,
-                plc.w_low(b, H),
-            );
+            let excess = pre.fill_frames.unwrap_or(0.0) - pre.target_frames as f64;
+            let skip = prime_skip(excess, avail, plc.w_low(b, H));
+            prime = Some(PrimeSkip {
+                excess,
+                room: avail as f64 - plc.w_low(b, H) as f64,
+                skip,
+            });
             let s = phi + skip;
             read += s.floor() as u64;
             phi = s - s.floor();
@@ -1129,6 +1172,12 @@ pub fn run(cfg: &Config) -> Trace {
             lock_sigma: slot.lock_statistic(),
             d_hat: slot.drift_estimate(),
         });
+        readings.push(Reading {
+            fill_frames: pre.fill_frames,
+            ring_frames: w as f64 - (r0 as f64 + phi0),
+            fill_bound_hold_s,
+            prime,
+        });
         y += u64::from(b);
         j += 1;
 
@@ -1146,5 +1195,5 @@ pub fn run(cfg: &Config) -> Trace {
     tr.last_burst = clock.load_burst();
     tr.w_low = plc.w_low(b, H);
     tr.catch_up_ends.clone_from(&timing.catch_up_ends);
-    tr
+    (tr, readings)
 }
