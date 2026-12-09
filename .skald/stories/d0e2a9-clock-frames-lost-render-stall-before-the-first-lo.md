@@ -5,33 +5,91 @@ rank: 770
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "dcf2fb"]
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-08T20:11:31Z"
+updated_at: "2026-12-09T01:37:33Z"
 ---
 ## Requirements
 
-Split from 709261 at its Gate 1 (Fable, 2026-12-08). Blocked by 709261: it adds the fill bound after the first lock in `SlotClock` (`crates/lanmixer-dsp/src/clock.rs`), and this story decides whether and how the same rule applies before it. This text has had no Gate 1 of its own.
+*Gate 1 (Fable, 2026-12-08, `dev` at 01b7bb9). Split from 709261 at its Gate 1; the first text is replaced. Blockers 709261 (the fill bound after the first lock) and dcf2fb (the pre-lock refill) are merged. The decisions and their reasons are in the Gate 1 decision note; Q1 (below, in the notes) does not block this story.*
 
-### The defect
+### The defect (unchanged on `dev`)
 
-A frames-lost render stall (a WASAPI-style loop: the stalled frames stay in the slot ring as a backlog) before the first lock is worked off by the acquisition loop at its 2000 ppm clamp (2 ms/s), and the lock waits for it. Measured in `clock_sim` (`full_prelock_render_stall`, printed only; 9a7ea3 worker note on 709261; 48 kHz +100 ppm, 480/480, 60 s, seeds 1 to 20, stall 1.0 s after the first Primed block):
+A frames-lost render stall (a WASAPI-style loop: the stalled frames stay in the slot ring as a backlog) before the first lock is worked off by the acquisition loop at its 2000 ppm clamp (2 ms of fill per second), and the lock waits for it. `clock_sim` `full_prelock_render_stall`, printed only (48 kHz +100 ppm, 480/480, 60 s, seeds 1 to 20, stall 1.0 s after the first Primed block; log of dcf2fb's final run):
 
-* 115 ms: `δ` at the clamp for 54.2 to 55.0 s; first lock 57.95 to 58.91 s after the first Primed block in 19 seeds, none within 60 s in seed 2 (TH-6: 15 s).
-* 500 ms: `δ` at the clamp for 58.2 to 58.5 s; no seed locks within 60 s.
+* 115 ms: `δ` at the clamp 54.73 s (median) to 54.98 s; first lock 58.60 s (median) after the first Primed block, none within 60 s in at least one seed (TH-6: 15 s); no re-buffer.
+* 500 ms: `δ` at the clamp 58.23 to 58.47 s; no seed locks within 60 s.
 
-SPEC §5.6.3 "Render stalls before the first lock" states this limit.
+SPEC §5.6.3 states it twice: "Render stalls before the first lock" (last sentence) and "Fill bound", Limits (3).
 
-### To decide at Gate 1
+### R1. The rule: a pre-lock backlog bound in `SlotClock`
 
-* Whether the fill bound of 709261 (10 ms, 0.5 s hold, 10 s spacing, a re-buffer request) is extended to acquisition, and with which error (acquisition has no error low-pass, so `e_f = e`).
-* The pre-lock target is not held: before the first lock the setpoint is the target in every block, so a target rise of more than the bound steps `e` at once (c11f29 burst-step and hold runs before the lock; dcf2fb). The rule must not turn those into re-primes, or the choice needs the human (a break of about the rise against seconds at the acquisition clamp).
-* §5.5.2 says there is never a re-buffer before the first lock; §5.6.4's pre-lock target rules and TH-6 (counted from the start of Streaming: from which one after a re-prime) are touched.
+Add to `crates/lanmixer-dsp/src/clock.rs` (`pre_block`, `post_block`, `Scratch`, the module doc) a fourth cause of the clock's re-buffer request. It is one-sided: it acts on a surplus only, and only when the ring itself holds the surplus.
+
+* **Input.** `PreBlockInput` gains `w: u64`, the block's step 1 `W` snapshot (`crates/lanmixer-dsp/src/render.rs` has it as `w` where it builds `PreBlockInput`; the `clock_sim` and `pipeline_sim` rigs and the unit rigs pass theirs). `pre_block` keeps it in `Scratch`.
+* **Ring excess.** In `post_block`, at the position the block rendered from: `ring_excess = w − (out.r + out.phi) − target_frames`, input frames (f64, may be negative), and `ring_excess_ms` in ms of `fs_in`.
+* **Hold.** In every block in which the loop updates before the first lock (Streaming, not frozen), after the update, with `e` that update's PI error (acquisition has no low-pass, so this is the unfiltered `e`): if `e > FILL_BOUND_MS` **and** `ring_excess_ms > PRELOCK_RING_EXCESS_MS`, the slot's hold time `over` (the existing `over_s`) grows by `T_block`; otherwise `over = 0`. A frozen block leaves it unchanged. `over = 0` at every Start of Streaming, on a new generation and on an output device (re)open, as now, and also in the block in which the loop locks (the post-lock rule then starts its own hold on `e_f`, which starts from 0).
+* **Request.** Before the first lock the clock requests a re-buffer when all of these hold: the stream is in **Streaming** at the start of the block (not Concealing); `over ≥ FILL_BOUND_HOLD_S`; and the spacing of the fill bound allows it (`!reprimed || since_reprime_s ≥ FILL_REPRIME_SPACING_S`, the same per-generation state as the post-lock rule: a re-prime by either rule starts the spacing for both). It is OR-ed with the pre-lock refill. The request sets `Scratch::fill_bound`, so `post_block` starts the spacing when the PLC applies it.
+* **Constants.** `FILL_BOUND_MS` (10 ms), `FILL_BOUND_HOLD_S` (0.5 s) and `FILL_REPRIME_SPACING_S` (10 s) are reused. New: `pub const PRELOCK_RING_EXCESS_MS: f64 = 5.0` (*provisional*).
+* **Re-prime.** Nothing new: the PLC applies the request as any re-buffer (fade-out over `F`, Priming with `R` kept); the ordinary Priming exit skips the backlog down to the target (`plc::prime_skip`, unchanged); `SlotClock::start_streaming` (unchanged) resumes in acquisition with `δ = I` = the last trim (here the +2000 ppm clamp; the dcf2fb rule), the setpoint on the target. It counts `rebuffers`, not `underrun`.
+* **Not changed:** the post-lock fill bound, the c11f29 refill, the pre-lock refill, `prime_skip`, `start_streaming`, the lock criterion, the target rules, `PlcCore`. A deficit (`e < 0`: a pre-lock target rise in Streaming, dcf2fb's residual) never counts, so no existing hold or burst-step run can re-prime through this rule.
+* **Real-time rules.** Arithmetic on existing per-slot state only: no allocation, lock or blocking on the render path (PLAN §6 item 11).
+
+### R2. Base measurement first (before the rule is switched on)
+
+On the branch with the rule's code present but its request forced off (or on `dev`), over the full `clock_sim` set, `clock_sim_startup`'s default set and the `pipeline_sim` release set, report in a note:
+
+* the largest pre-lock `e` (ms) that stays above `FILL_BOUND_MS` for 0.5 s of loop updates, per test, outside the frames-lost rows, and the `ring_excess_ms` in those blocks;
+* the largest pre-lock fall of the applied target in one block (a fall is a real surplus and would count).
+
+Expected: nothing outside the frames-lost rows meets the hold. If a run does (a pre-lock target fall above the bound, a start-up transient, a catch-up stall), stop and record it in a `--kind decision` note with the run and the numbers before changing any bound; do not tune the constants to make a table pass.
+
+### R3. Tests
+
+* **Unit** (`crates/lanmixer-dsp/src/clock/tests.rs`, the closed-loop rig the 709261 tests use, loop not yet locked):
+  * `prelock_backlog_requests_after_the_hold`: a +50 ms step of both the fill and the ring: the first request comes 0.5 s (± 2 blocks) of loop updates after the step, in Streaming.
+  * `prelock_backlog_needs_the_ring`: a reading +50 ms above the target with the ring on the target (`w − r − target` within ±1 ms): no request in 10 s. This is the reading error of 21ec31 and of 10ae96's records.
+  * `prelock_backlog_ignores_a_deficit`: a −50 ms step (or a +50 ms target rise): no request from this rule in 10 s.
+  * `prelock_backlog_below_the_bound`: +9 ms in fill and ring: no request in 10 s.
+  * `prelock_backlog_not_in_concealing`, `prelock_backlog_shares_the_spacing` (a second request only 10 s of render time after the block that applied the first, also when the loop locks in between), `prelock_backlog_hold_resets_at_the_lock`.
+* **`clock_sim`** (`crates/lanmixer-dsp/tests/clock_sim/prelock_stall.rs`, `main.rs`): the frames-lost cases move from `printed_cases` to an asserted frames-lost set with their own bounds (below). `sim::Blk` gains the ring excess and which rule requested a re-buffer; if 10ae96 has merged first, reuse the fields it added (`rebuffer_chain.rs` reads the DLL fill minus the ring fill) instead of adding a second set.
+  * Asserted cases, seeds 1 to 20, 60 s, capture 480: 115 ms and 500 ms at 1.0 s (the story's two); 115 ms at 0.3 s and at 2.5 s; 300 ms at 1.0 s at −100 ppm, at 44.1 kHz → 48 kHz, and with render blocks 128 and 1024 (8 cases, 160 runs). Seed 1 of 115 ms at 1.0 s joins the default set as `prelock_frames_lost_115ms`.
+  * Bounds on judged runs (every run of an asserted case must be judged): (a) the first lock at most 15 s after the first Primed block (TH-6, judged as dcf2fb fixed it: from the session's first Primed block, a re-prime does not restart the count); (b) TH-9 over the whole run; (c) exactly one re-buffer, requested by this rule, applied at most 0.75 s after the stall ends, and `reacquires == 0`; (d) `target_ms` at the end within 0.25 ms of the run without a stall; (e) `δ` at the acquisition clamp for at most `prelock_hold::CLAMP_EXTRA_S` (2.0 s) more than the same seed's run without a stall; (f) no underrun and no Concealing entry in the whole run; (g) at the Primed block after the re-prime the skip is not limited by `W_low` (it equals `fill − target_frames − m`), and the true fill error (ring fill against the target, the sawtooth removed as 709261's check does) is within ±1.0 ms 5 s after the stall ends.
+  * Printed only, with the same columns (the report says per case how many of 20 seeds meet (a) to (g)): frames-lost stalls of 20, 50 and 99 ms at 1.0 s. Below `RENDER_GAP_NS` there is no render-gap rule, and between 10 ms and about 15 ms plus the arrival sawtooth the rule may or may not fire (Limits, R4). If all 20 seeds of a printed case meet the bounds, assert it.
+  * The 2 s catch-up stall, the PR #74 row and its holds-only row stay as they are.
+* **`pipeline_sim`** (`crates/lanmixer-dsp/tests/pipeline_sim/`): one release-set case next to `release_set_render_stall_frames_lost`, the same stall (0.3 s frames lost) placed 1.0 s after the first Primed block, seeds 1 to 3: one re-buffer, no underrun, the output below full gain for at most 600 frames at 48 kHz around it (709261 measured 574), TH-13, TH-14, `render_faults == 0`, first lock within TH-6.
+
+### R4. Text
+
+* SPEC §5.5 step 5 and §5.5.2: the request has four causes; before the first lock the backlog bound in Streaming besides the pre-lock refill in Concealing; "the clock loop resumes ... before it" covers both.
+* SPEC §5.6.3: "Render stalls before the first lock" (the frames-lost pattern is now re-primed; measured numbers); "Fill bound": a paragraph "Before the first lock" with the rule of R1, why it is one-sided and why the ring must confirm, and Limits (3) rewritten: (3a) a backlog between 10 ms and about 15 ms plus the arrival sawtooth may not fire and is worked off at the clamp (2 ms/s); (3b) a reading above the ring while the ring also holds more than 5 ms above the target can still be skipped past the target (the skip is `prime_skip`'s, limited only by `W_low`): the reading error itself is story 21ec31, the skip after a wrong reading 10ae96; (3c) a deficit before the lock is not bounded (Q1). "First lock" and "Start of Streaming": the pre-lock re-buffer is no longer only the pre-lock refill.
+* SPEC §5.6.4 "Before the first lock", Residual: the open reference to this story becomes the decision (a rise in a playing stream is not re-buffered; Q1 records the alternative).
+* SPEC §5.11 "TH-6 after a pre-lock re-buffer": names both pre-lock causes. §5.12 `rebuffers`: the fourth cause. §7 M1 item 5 "Pre-lock render-stall run" and the `pipeline_sim` list: the new asserted set, bounds and measured numbers; the line citing this story as the residual regime of the pre-lock chain stays (it is the deficit side).
+* Appendix B.1: rows "Re-buffer request" and "Fill bound" (or a new row "Pre-lock backlog bound", *provisional*), with R2's base numbers and the measured table.
+* `clock.rs` module doc and constants, `clock_sim/main.rs` and `prelock_stall.rs` docs.
+* A `## Changelog` section in this story (users hear it: a render stall in the first seconds of a stream costs one short break instead of up to minutes of raised latency and pitch).
+
+### Scope against 10ae96 and 21ec31
+
+* **10ae96** (in progress: the underrun chain after a *post-lock* fill-bound re-prime on a wrong fill reading). This story does not change the post-lock rule, `prime_skip` or the resume rules, so it neither fixes nor moves that chain. Its own rule cannot start one from a reading error alone, because the ring must hold the surplus (R1). If 10ae96 lands a fix in `clock.rs` or SPEC §5.6.3 Limits (2) first, rebase and keep both texts.
+* **21ec31** (ready, blocked by 10ae96, not on 0.2.1: a *pre-lock* fill reading above the ring that the acquisition clamp follows). Out of scope here. The ring condition keeps this rule from firing on it (unit test `prelock_backlog_needs_the_ring`); the clamp still follows the wrong reading exactly as on `dev`. For 21ec31's item 3: two rules, not one; this story leaves it the ring-excess value in `SlotClock` and in `sim::Blk`.
+* **CPU.** While a 10ae96 worker runs sim sets on machine A, agree the timing of the full `clock_sim` sets with the orchestrator; timing-sensitive hardware steps wait until no cargo, rustc or sim process has run for 30 s.
+
+### Machine A step (agent run; the code PR does not wait for it)
+
+As 709261's step, moved before the lock: server on A with the WASAPI output, one `capture_mode = "mock"` client on A (quiet tone, audible on the output for the run: tell the orchestrator first; nothing on the machine is changed). Suspend only the thread named `lanmixer-wasapi-render` (`SuspendThread` / `ResumeThread`, found by `GetThreadDescription`) for 300 ms, started within 1.5 s of the first telemetry sample that shows the slot Streaming in a new session. No human step, no machine C.
 
 ## Acceptance
 
-- [ ] Gate 1 decision (rule, bound, the pre-lock target-rise case), with a question to the human if the choice is a trade of a break against a pitch excursion
-- [ ] `clock_sim` pre-lock frames-lost cases (115 and 500 ms, seeds 1 to 20) asserted: first lock within TH-6 as Gate 1 defines it, `δ` at the clamp for a stated bound, every added break counted
-- [ ] The existing pre-lock runs (`clock_sim_startup`, the c11f29 matrices, the pre-lock catch-up stall cases) keep their counts and tables
-- [ ] SPEC §5.6.3, §5.5.2, §5.11 and Appendix B.1 updated; no allocation, lock or blocking added on the render path
+- [x] Gate 1 decision (rule, bound, the pre-lock target-rise case) recorded; the one human choice is Q1 and does not block the work
+- [ ] R2's base numbers are in a note before the rule is on: no run outside the frames-lost rows meets the hold (or a decision note names the run and stops)
+- [ ] `clock.rs`: the pre-lock backlog bound of R1 (`PreBlockInput::w`, ring excess, hold, request in Streaming only, shared spacing, `PRELOCK_RING_EXCESS_MS`); no change to `prime_skip`, `start_streaming`, `PlcCore` or the post-lock rules
+- [ ] Unit tests of R3 pass by name: `prelock_backlog_requests_after_the_hold`, `prelock_backlog_needs_the_ring`, `prelock_backlog_ignores_a_deficit`, `prelock_backlog_below_the_bound`, `prelock_backlog_not_in_concealing`, `prelock_backlog_shares_the_spacing`, `prelock_backlog_hold_resets_at_the_lock`
+- [ ] `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture full_prelock_render_stall`: the 8 asserted frames-lost cases × seeds 1 to 20 are all judged and meet (a) to (g): first lock ≤ 15 s after the first Primed block, exactly one re-buffer ≤ 0.75 s after the stall ends, `δ` at the clamp ≤ base + 2.0 s, no underrun, skip not limited by `W_low`, true fill error within ±1.0 ms 5 s after the stall; the 20, 50 and 99 ms rows are printed with the count of seeds that meet the bounds
+- [ ] Default set: `cargo test --locked -p lanmixer-dsp --test clock_sim prelock_frames_lost_115ms` passes
+- [ ] Unchanged: every other table of the full `clock_sim` set (loss-free matrix, events, `full_holds`, `full_render_stall`, `full_render_stall_irregular`, the pre-lock catch-up and Priming cases, the PR #74 row, `full_prelock_hold` H1 to H5), `clock_sim_startup`'s default set and the `pipeline_sim` release set are identical to the base (diff of the logs in the handoff note); in them no re-buffer is requested by the new rule
+- [ ] `pipeline_sim` release set: the pre-lock frames-lost case of R3 passes for seeds 1 to 3 (one re-buffer, ≤ 600 frames below full gain, TH-13, TH-14, `render_faults == 0`, lock within TH-6)
+- [ ] SPEC §5.5 step 5, §5.5.2, §5.6.3, §5.6.4, §5.11, §5.12, §7 M1 item 5 and Appendix B.1 updated as R4 says, with the measured before/after numbers; module docs updated; `## Changelog` section added
+- [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, including the `no_alloc_*` tests; nothing on the render path allocates, locks or blocks
+- [ ] Machine A (agent run, after the code is reviewable; the PR does not wait for it): 3 runs with the rule, per run `rebuffers` rises by exactly 1 within 3 s of the resume, `underrun`, `restarts`, `reacquires` and `render_faults` do not rise, and from 5 s after the resume `|δ|` is below 500 ppm with the fill within 1 ms of the target; 1 run on `dev` without the rule records how long `δ` stays at +2000 ppm (expected about 150 s for 300 ms). Numbers, and what the run does not show, in a note; a run in which the suspension came after the lock is repeated, not counted
 
 ## [opus-worker] 2026-12-08 20:11 UTC
 Evidence from dcf2fb (opus-worker, 2026-12-08) for this story's question: should a playing stream be re-buffered before the first lock? dcf2fb's pre-lock refill re-buffers only from Concealing. After one re-buffer the target covers the hold that caused it. A later, longer hold that raises the target again without draining the ring is still followed at the acquisition clamp (2 ms/s).
@@ -43,3 +101,44 @@ Evidence from dcf2fb (opus-worker, 2026-12-08) for this story's question: should
 The other 14 seeds re-buffer twice: about 1.44 s at the clamp, lock about 7.0 s. H5 (one 15 ms hold, printed only) is the pure form of this regime: 17 of 20 seeds do not underrun and keep `δ` at the clamp for 4.5–4.7 s, with or without the rule.
 
 dcf2fb asserts that any H3 seed over the +2.0 s clamp allowance is exactly this regime (orchestrator decision on dcf2fb's question). A rule here would turn those seeds' clamp time into a break of about the rise. Logs: scratchpad\hw-dcf2fb\sims\final2-prelock.log ("Pre-lock hold residual").
+
+## [fable] 2026-12-09 01:37 UTC · decision
+Gate 1 (Fable, 2026-12-08, `dev` at 01b7bb9): APPROVE for kickoff, body rewritten. One PR, model:opus. No split: the rule, its tests and the SPEC text are one result. No sims were run at this gate (a 10ae96 worker has the CPU); the numbers below are from dcf2fb's final log, the SPEC and the code.
+
+**D1. The rule is extended to acquisition, one-sided.** Before the first lock a surplus `e > FILL_BOUND_MS` held for `FILL_BOUND_HOLD_S` of loop updates requests a re-buffer in Streaming. A deficit never counts. Reasons:
+* A frames-lost backlog is a surplus; every pre-lock target rise (c11f29 burst-step and hold runs, dcf2fb H1 to H5) is a deficit, because the setpoint is the target in every block. The sign separates the two cases the story feared mixing, so the rule cannot turn a target rise into a re-prime.
+* The trade for a surplus is already decided. The human's answer to a00397 Q1 is "by size": a large fill error takes one short break. SPEC §5.6.2 (output device reopen) uses the same reasoning for the stale backlog ("about 25 s per 50 ms, with an audible pitch offset all that time, no lock within TH-6"). Here it is one break of about 12 ms below full gain (709261 measured 574 frames) against 54.7 to 55.0 s at +2000 ppm for 115 ms, and over 58 s (250 s by the rate) for 500 ms, with no lock within TH-6. I did not ask again.
+* The error is the unfiltered `e` (acquisition has no low-pass). One block at or below the bound restarts the hold, which is the wanted behaviour for a one-block spike.
+
+**D2. The ring must confirm the surplus** (`ring_excess_ms > PRELOCK_RING_EXCESS_MS` = 5 ms, with `ring_excess = W − (R + φ) − target_frames`). The post-lock rule trusts the DLL fill, and 10ae96's records show what that costs when the reading is above the ring (a re-prime whose skip leaves the ring at `W_low`, then about 25 underruns a second). The same reading error occurs before the lock (a71b96 runs 7 and 21, story 21ec31): run 21's reading stayed 10 ms or more above the target for about 3 s, run 7 had three such excursions with no audible break. Without the ring condition this rule would re-prime in each of them and make them worse. A real backlog is in the ring; a reading error is not. 5 ms is half the bound: the raw ring sits below the smoothed fill by the arrival sawtooth (0 to one packet, plus jitter), so a threshold equal to the bound would miss real backlogs, and 0 would leave no margin against an early packet. Cost: a real backlog between 10 ms and about 15 ms plus the sawtooth may not fire and is worked off at 2 ms/s (under 10 s; printed rows 20 and 50 ms show it). Provisional; the worker may propose another value with the printed rows as evidence, in a decision note.
+
+**D3. Bound, hold, spacing: the 709261 constants.** 10 ms: below it the acquisition loop clears the surplus in at most 5 s at the clamp, inside TH-6 next to a median lock of 4.2 s. 0.5 s hold: the same as the lock hold, so a surplus that would fire has also kept the loop from locking. The 10 s spacing is shared with the post-lock rule (one per-generation timer), so at most one fill-bound re-prime of either kind per 10 s.
+
+**D4. Streaming only, not Concealing.** A stream with a real surplus does not underrun. A surplus reading in Concealing is a reading error (run 21, samples 12 and 13), which is 21ec31's case.
+
+**D5. The re-prime and the resume are unchanged.** `prime_skip` and `start_streaming` stay as they are: the resume is in acquisition with `δ = I` = the last trim (dcf2fb's rule), here +2000 ppm. By the loop's model (ω = 2.88 rad/s, ζ = 0.8) that start gives a dip of about 0.3 ms 0.4 s later and no time at the clamp to speak of; dcf2fb measured 0.32 ms for the mirrored case. If the measured runs show more than acceptance bound (e) allows, report it; do not change the start rule in this story.
+
+**D6. TH-6 is judged as dcf2fb fixed it**: from the session's first Primed block; a pre-lock re-prime does not restart the count (SPEC §5.11). Expected from dcf2fb's once-re-buffered runs: lock about 5 to 9 s after the first Primed block for a stall at 1.0 s. The acceptance bound is the 15 s of TH-6.
+
+**D7. The pre-lock target-rise case stays as it is** (dcf2fb's residual, SPEC §5.6.4: a rise in a playing stream with no underrun is followed at the clamp). That closes "whether to re-buffer a playing stream is story d0e2a9" with: not in this story. The alternative is a real trade of a break against a pitch excursion and is put to the human as Q1; the story does not wait for the answer. If the human picks a symmetric rule, it is a follow-up story with its own Gate 1 (the deficit side needs the c11f29 and dcf2fb tables re-measured).
+
+**D8. §5.5.2 "never a re-buffer before the first lock"** is already gone since dcf2fb (the pre-lock refill). This story adds a second pre-lock cause; R4 lists the passages.
+
+**D9. Scope against 10ae96 and 21ec31.** Neither blocks this story and it blocks neither. 10ae96 is the post-lock chain after a re-prime on a wrong reading: untouched here. 21ec31 is the pre-lock wrong reading that the clamp follows: untouched here, and D2 keeps this rule out of it. Stated limit (R4, Limits 3b): a wrong reading together with a real ring surplus above 5 ms can still skip past the target, because the skip is limited only by `W_low`; closing that belongs to whoever takes 10ae96's fix candidate (1) (limit the skip so the ring keeps the target), not here. Run 21 of a71b96 is therefore not expected to change with this story.
+
+**D10. Hardware.** One agent-run step on A (the render thread suspended for 300 ms just after the stream starts), no human step and no machine C. The code PR does not wait for it. It needs a quiet machine, so it is run when no sim worker is active.
+
+Rubric (PLAN §5): testable acceptance (named tests, bounds, commands); one worker, one PR; RT rules respected (arithmetic on per-slot state); no security surface; SPEC sections named.
+
+## [fable] 2026-12-09 01:37 UTC · question
+For the human (Gate 1, Fable, 2026-12-08). Does not block this story: the worker builds option 1.
+
+Before the first lock (the first seconds of a stream), when a longer network hold raises the buffer target while the stream is playing and the ring does not run dry, the stream is 10 to 20 ms short of its new target. Which is preferred?
+
+Numbers from the simulation (dcf2fb, case H3: holds of 20, 30 and 40 ms in the first 4 s, 20 seeds; 6 seeds end in this state) and case H5 (one 15 ms hold, 17 of 20 seeds):
+
+1. **No break (recommended; today's behaviour).** The loop makes up the deficit at its limit of 2 ms per second: the pitch is about 3.5 cents flat for 4.5 to 4.7 s (H5), 5.95 s (five H3 seeds) or 9.5 s (one H3 seed), and the lock comes 11.0 to 14.3 s after the start instead of about 7 s (the worst is 0.72 s inside the 15 s limit TH-6). No gap in the audio.
+2. **One break when the deficit is over 10 ms.** The stream fades out, waits for the missing audio and fades in: a silence of about the deficit, 11 to 19 ms in those H3 seeds (derived from the clamp times at 2 ms/s, not measured), plus about 12 ms of fades, about 25 to 30 ms in all. The 5.5 to 9 s of flat pitch go away and the lock is expected about 7 s after the start (as in the seeds that re-buffer twice). H5's 9 ms deficit is under the bound and stays as in option 1.
+3. **One break only when the deficit is over 20 ms** (10 s or more at the limit, so the 15 s lock limit would be missed): none of the simulated seeds would break; it only guards the lock time against larger rises.
+
+Why 1: 3.5 cents for a few seconds in the first seconds of a stream is hard to hear, and a 25 ms dropout in a playing stream is not; the stream has just started and has already had one re-buffer in these runs. This story's rule handles only the opposite case (too much audio in the ring after a render stall: one 12 ms break instead of 55 s or more sharp and late), which follows your earlier answer "by size" (a00397 Q1). Option 2 or 3 would be a follow-up story.
