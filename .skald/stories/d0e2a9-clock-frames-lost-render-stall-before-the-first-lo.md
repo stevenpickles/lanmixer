@@ -1,11 +1,12 @@
 ---
 title: "Clock: frames-lost render stall before the first lock (backlog at the acquisition clamp, TH-6 missed)"
-status: "ready"
-rank: 770
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "dcf2fb"]
+assignee: "opus-worker"
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-09T01:37:33Z"
+updated_at: "2026-12-09T01:55:24Z"
 ---
 ## Requirements
 
@@ -142,3 +143,10 @@ Numbers from the simulation (dcf2fb, case H3: holds of 20, 30 and 40 ms in the f
 3. **One break only when the deficit is over 20 ms** (10 s or more at the limit, so the 15 s lock limit would be missed): none of the simulated seeds would break; it only guards the lock time against larger rises.
 
 Why 1: 3.5 cents for a few seconds in the first seconds of a stream is hard to hear, and a 25 ms dropout in a playing stream is not; the stream has just started and has already had one re-buffer in these runs. This story's rule handles only the opposite case (too much audio in the ring after a render stall: one 12 ms break instead of 55 s or more sharp and late), which follows your earlier answer "by size" (a00397 Q1). Option 2 or 3 would be a follow-up story.
+
+## [human] 2026-12-09 01:55 UTC · decision
+Answers Q1 [fable] 2026-12-09 01:37 UTC · For the human (Gate 1, Fable, 2026-12-08). Does not block this story: the worker builds option 1.
+No break (Recommended): keep today's behaviour; a pre-lock deficit is followed at the acquisition clamp.
+
+## [orchestrator] 2026-12-09 01:55 UTC · decision
+Human answer (via the orchestrator's AskUserQuestion, 2026-12-09): acceptance item 11's audible mock-tone run on A is approved: "Yes, run it (Recommended)". The agent runs it when ready; no device or setting changes.
