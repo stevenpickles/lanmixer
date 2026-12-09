@@ -1,11 +1,12 @@
 ---
 title: "Triage: the underrun chain after a fill-bound re-prime on a wrong fill reading, reproduced in clock_sim or not (a71b96 runs 2, 124)"
-status: "backlog"
-rank: 450
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-09T00:50:21Z"
-updated_at: "2026-12-09T01:21:06Z"
+updated_at: "2026-12-09T01:21:56Z"
 ---
 ## Requirements
 
