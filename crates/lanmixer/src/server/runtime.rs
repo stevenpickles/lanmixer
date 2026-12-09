@@ -189,11 +189,7 @@ pub const HOST_TICK: Duration = Duration::from_millis(10);
 /// Reopen period while no device is open (SPEC §6.1): the least time
 /// between the begin of two attempts.
 pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
-/// The least time between the begin of an attempt and the begin of one
-/// that a device notification starts early (SPEC §6.1, Appendix B.1:
-/// provisional). It keeps a burst of notifications from storming reopens.
-pub const NOTIFY_REOPEN_GAP: Duration = Duration::from_millis(100);
-pub use crate::reopen_log::REOPEN_LOG_INTERVAL;
+pub use crate::reopen_log::{NOTIFY_REOPEN_GAP, REOPEN_LOG_INTERVAL, ReopenTrigger};
 /// When the start-up wake check runs: at the first host tick at least this
 /// long after [`Server::run`] began (module docs, "Wake check").
 pub const WAKE_CHECK_AFTER: Duration = Duration::from_millis(100);
@@ -338,49 +334,6 @@ impl DeviceWatchState {
             Self::Failed => "failed",
             Self::Off => "off",
             Self::Injected => "injected",
-        }
-    }
-}
-
-/// What began a reopen attempt (the `trigger` field of "output device
-/// reopened").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ReopenTrigger {
-    /// A device notification while no device was open.
-    Notification,
-    /// The 1 s poll ([`REOPEN_PERIOD`]).
-    Poll,
-    /// The default endpoint changed away from the open device
-    /// (`output_device = "default"` only).
-    Default,
-}
-
-impl ReopenTrigger {
-    /// The log field's value.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Notification => "notification",
-            Self::Poll => "poll",
-            Self::Default => "default",
-        }
-    }
-
-    fn code(self) -> u8 {
-        match self {
-            Self::Notification => 1,
-            Self::Poll => 2,
-            Self::Default => 3,
-        }
-    }
-
-    fn from_code(code: u8) -> Option<Self> {
-        match code {
-            1 => Some(Self::Notification),
-            2 => Some(Self::Poll),
-            3 => Some(Self::Default),
-            _ => None,
         }
     }
 }
