@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:23Z"
-updated_at: "2026-12-09T01:13:40Z"
+updated_at: "2026-12-09T01:22:31Z"
 ---
 ## Found by
 
@@ -58,7 +58,8 @@ Hardware on A (agent-run; names the endpoint directly, changes no default and no
 
 - [x] H0 (before the change): requirement 1's run on the branch base; the `opened:` and `calls ...` lines and the frames per second are recorded. It fails at "About real time" (else the stop rule applies).
 - [x] H1: `LANMIXER_HW_LOOPBACK="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_loopback` passes (all three tests). In `wasapi_hw_loopback_keeps_delivering_and_reopens`: `period_frames: 480`, `keepalive.period_frames: 480`, `keepalive.refused_period` = `Some` with `period_frames: 128`, `minimum: true` and `consumed_fps` between 57,600 and 70,400; `frames` within 5 % of 960,000 (the test's own assertion).
-- [ ] H2: the same command with `LANMIXER_HW_LOOPBACK="Mesh Card"` (minimum 336 below default 480: checked, passes): all three pass, `keepalive.period_frames: 336`, `keepalive.refused_period: None`, `period_frames: 336`. And once with `LANMIXER_HW_LOOPBACK="Realtek"` (480 = default, not checked): passes with `refused_period: None`.
+- [x] H2 (Realtek half): once with `LANMIXER_HW_LOOPBACK="Realtek"` (480 = default, not checked): passes with `refused_period: None`.
+- [ ] H2 (Mesh Card half, moved to afeb67 by the Gate 2 decision; the DAC is not connected to A): the same command with `LANMIXER_HW_LOOPBACK="Mesh Card"` (minimum 336 below default 480: checked, passes): all three pass, `keepalive.period_frames: 336`, `keepalive.refused_period: None`, `period_frames: 336`. And once with `LANMIXER_HW_LOOPBACK="Realtek"` (480 = default, not checked): passes with `refused_period: None`.
 - [x] H3: 60 s end to end. Server: `output_backend = "wav"`, `bind_ip = "127.0.0.1"`, ports other than the defaults, `mdns_enabled = false`, a scratch `state_dir` (never `%LOCALAPPDATA%\lanmixer`; the `burst memory` log line shows the path). Client: `capture_mode = "loopback"`, `capture_device = "Sonic Studio"`, `packet_duration_ms = 1.0`. (`hw-95f520/server.toml` and `client-b.toml` in the session scratchpad are the model.) The client's open line has `capture_block_frames=480`, `keepalive_period_frames=480` and `keepalive_init` naming the refused 128 and its rate, followed by the WARN. In the server's telemetry rows from 15 s after the client's open line to the end: `state=streaming`, `lost`, `late`, `overrun`, `underrun`, `rebuffers`, `restarts` and `timeline_reset` do not increase, `|fill_ms − target_ms|` ≤ 0.5 ms, `|delta_ppm|` ≤ 100. Client datagrams per second over the run are 1,000 ± 1 % (the server's received count or the client's sent count over its session time).
 - [x] H4 (the shared function did not change playback): `LANMIXER_HW_DAC="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_dac_by_name_renders_silence` passes with `period_frames: 480` and `refused_period` 128, as in e96666 H1.
 - [x] H5: the time from the client's process start to its `capture opened` line on Sonic Studio is below 1.5 s (3 runs, recorded).
@@ -140,3 +141,8 @@ Unmet / for the orchestrator:
 * Acceptance 5: CI on Ubuntu and Windows not run (not pushed). Linux build not compiled locally; all changes are in cfg(windows) modules or the cfg(windows) `open_loopback`.
 * Acceptance 9: the Mesh Card leg could not run (endpoint absent on A today); the Realtek leg passes. So a keepalive whose minimum is below its default and passes the check (the 336 case) is not exercised on hardware in this story; the fake-opener unit test `period_check_passes_at_the_nominal_rate` and e96666's tests cover that branch of open_checked. Decide whether to accept or run it when the Mesh Card is connected.
 * Small text change: the prefill error call names are now the shared "IAudioRenderClient::GetBuffer(prefill)" for the keepalive too (were "(keepalive prefill)").
+
+## [orchestrator] 2026-12-09 01:22 UTC · review
+Gate 2 (Fable, PR #156 at fe3e99d): APPROVE, no blocking findings. Every H1 to H5 number matches the logs in the hardware folder; CI green on all 10 checks.
+
+Decision (orchestrator): acceptance H2 is split. The Realtek half is met. The Mesh Card half moves to afeb67 (same DAC, same session, needs the same connection); an acceptance item is added there. Orchestrator fixes from the non-blocking findings: SPEC §6.2 marks the DAC's 336-frame packet and the 0.2 s cost as not yet measured with the check (afeb67) and gives the measured 0.44 s fallback open; the `PeriodOpener` doc names the keepalive as the second real implementor. To triage: H0 had no raw log kept in the hardware folder (the figure is self-consistent with H1's refused rates; future before-runs keep their log), and SPEC §6.2 still says "an `IAudioClient3` render stream" where after the fallback it is `IAudioClient`.

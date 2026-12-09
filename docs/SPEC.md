@@ -4071,14 +4071,16 @@ counter and gauge above under its name.
   thread (MMCSS registered first) before the loopback is initialized.
   Loopback packets are one engine period long; with the keepalive
   running they follow the period the keepalive ends at, which the client
-  sends as `capture_block_frames`. On A's DAC that is 336 frames (480
-  without the keepalive; dry run); on C it is 480, where the engine
+  sends as `capture_block_frames`. On A's DAC that was 336 frames before
+  the check (480 without the keepalive; dry run; with the check not yet
+  measured, afeb67); on C it is 480, where the engine
   period is fixed and the keepalive changes nothing (§6.1). When the
   fallback is taken the client logs, after its `capture opened` line, one
   WARN with the refused period and its measured rate, at every open
   (re-opens included). Cost: the open takes about 0.2 s longer on an
-  endpoint whose minimum is below its default (A's DAC, 336) and about
-  0.4 s when the fallback is taken; re-opens and default-endpoint follows
+  endpoint whose minimum is below its default (A's DAC, 336; derived,
+  not yet measured, afeb67) and about 0.4 s when the fallback is taken
+  (measured on Sonic Studio, about 0.44 s); re-opens and default-endpoint follows
   included.
 * **Limits of the keepalive check:** it judges the keepalive's own render
   stream, not the captured rate; it runs only at open; another
