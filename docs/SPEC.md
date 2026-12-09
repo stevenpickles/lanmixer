@@ -4075,6 +4075,7 @@ counter and gauge above under its name.
     `|fill_ms − target_ms|` ≤ 0.03 ms from 15 s, `delta_ppm` 92 to 109
     for a +100 ppm client. The open, from process start to the open line,
     took 0.48 s on it (0.06 to 0.08 s on Realtek, which is not checked).
+    The loopback keepalive on this endpoint uses the same check (§6.2).
 
 ### 6.2 Windows client (C): WASAPI loopback
 
@@ -4082,12 +4083,32 @@ counter and gauge above under its name.
   selected by `capture_device`. Virtual endpoints such as VB-Cable are
   supported for speakerless use.
 * **Silent render keepalive (mandatory):** an `IAudioClient3` render
-  stream on the same endpoint, at its minimum period, always writing
-  silence. It removes the WASAPI loopback silence stall. Loopback packets
-  are one engine period long; with the keepalive running they follow the
-  endpoint's minimum period. On A's DAC that is 336 frames (480 without
-  the keepalive; dry run); on C it is 480, where the engine period is
-  fixed and the keepalive changes nothing (§6.1).
+  stream on the same endpoint, always writing silence. It removes the
+  WASAPI loopback silence stall. It opens with the §6.1 period chain and
+  consumption check (story `36d3c4`): the minimum period; the default
+  period when the minimum (or the locked current period) runs fast; when
+  the default period runs fast too, the capture open fails
+  (`DeviceRate`, with the keepalive prefix) and is retried as a capture
+  open error (capture re-init below). The check runs on the keepalive
+  thread (MMCSS registered first) before the loopback is initialized.
+  Loopback packets are one engine period long; with the keepalive
+  running they follow the period the keepalive ends at, which the client
+  sends as `capture_block_frames`. On A's DAC that was 336 frames before
+  the check (480 without the keepalive; dry run; with the check not yet
+  measured, afeb67); on C it is 480, where the engine
+  period is fixed and the keepalive changes nothing (§6.1). When the
+  fallback is taken the client logs, after its `capture opened` line, one
+  WARN with the refused period and its measured rate, at every open
+  (re-opens included). Cost: the open takes about 0.2 s longer on an
+  endpoint whose minimum is below its default (A's DAC, 336; derived,
+  not yet measured, afeb67) and about 0.4 s when the fallback is taken
+  (measured on Sonic Studio, about 0.44 s); re-opens and default-endpoint follows
+  included.
+* **Limits of the keepalive check:** it judges the keepalive's own render
+  stream, not the captured rate; it runs only at open; another
+  application's stream holding the engine at a fast period is not cured
+  by it (the default-period keepalive may then measure fast, and the open
+  fails and is retried, or may not).
 * **Measured loopback behaviour** (S1: `f69926` on hw:win-a, `9ccfe2` on
   hw:win-c; per-device measurements, not guarantees):
   * Silence stall: without the keepalive, an endpoint with nothing
@@ -4106,6 +4127,23 @@ counter and gauge above under its name.
     was not measured.
   * `client_hello.capture_block_frames` (§4.A.3) is the keepalive-on
     packet size: 480 on C.
+  * Sonic Studio Virtual Mixer on A (story `36d3c4`; its render side is in
+    §6.1). Before the keepalive check, the keepalive opened at the
+    minimum period of 128 frames and the loopback delivered one 128-frame
+    packet every 2 ms: 1,280,128 frames in 20 s, 64,006 frames/s on a
+    48 kHz stream (+33.3 %). A client streaming it (story `95f520`, H1)
+    drove the server's fill to 912 ms in 5 s and counted `lost` 4858 in
+    25.7 s, with rebuffers 0 to 3 and restarts 0 to 5. After: the keepalive
+    refuses 128 (measured 63,627 to 63,983 frames/s in five logged opens) and runs
+    at 480, and the loopback delivers one 480-frame packet every 10 ms:
+    960,480 frames in 20 s (+0.05 %, one period over). In a 60 s run (WAV
+    server, one client on this endpoint, 1 ms packets) from 15 s after
+    the open: `state=streaming`, `lost`, `late`, `overrun`, `underrun`,
+    `rebuffers`, `restarts` and `timeline_reset` all 0,
+    `|fill_ms − target_ms|` ≤ 0.04 ms, `delta_ppm` −6.2 to +5.2; the
+    client sent 999.8 datagrams/s. From process start to the client's
+    `capture opened` line: 0.48 s (three runs; the open itself about
+    0.44 s).
 * **Endpoint volume and mute.** On C (one endpoint), the loopback RMS
   stayed at −43.0 dBFS through a −16.94 dB endpoint volume change and
   through mute, so loopback there is captured before endpoint volume and
@@ -4816,8 +4854,8 @@ update.
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |
 | Loop-driven TH-2 (human decision 2026-12-02; story `2bacdb`) | With `ρ` driven by the locked clock loop, the 19 kHz THD+N limit (`thd_n_db_notch`, ±2 Hz) is −85 dB; the fixed-ratio ASRC limit stays −90 dB, and TH-1 and both close-in limits are unchanged. Measured (pipeline simulation, 20 seeds, 480/480): worst −89.12 dB at 44.1 kHz + 100 ppm → 48 kHz, seed 10. The run's `ρ` sequence equals `clock_sim`'s bit for bit; the ASRC driven alone with that `ρ` reproduces the analysis window bit for bit; the same ASRC at a fixed `ρ` gives −107.61 dB. The loss is the ASRC's response to the loop's δ wander (phase modulation) | §5.11 TH-2, §7 M1 |
 | Render period bound for the ring fit | resolved by the 57,600-frame ring: the Streaming and Priming ring fits (§5.6.4) hold at every rate for a render period ≤ 40 ms (worst Priming occupancy 49,694 frames, margin 7,906). **Closed** (story `c2fa21`): the WAV sink enforces 40 ms (§3.3), and the render host rejects a device period above `floor(0.040 × fs_out)` frames at open and stays without a device (§6.1, story `5380bb`). The mixer also splits any callback into sub-blocks of at most `MIXER_MAX_BLOCK = 7680` frames (40 ms at 192 kHz), so a longer callback never makes a render fault | §5.6.4, §6.1 |
-| Consumption check window (**PROVISIONAL**; story `e96666`) | 200 ms (`PERIOD_CHECK_WINDOW`): the check ends at the first wake at or after the reference wake plus this. It adds about 0.2 s to the open of an endpoint whose minimum period is below its default, about 0.4 s when the fallback is taken | §6.1 |
-| Consumption check bound (**PROVISIONAL**; story `e96666`) | +10 % (`PERIOD_CHECK_FAST`): a stream that consumed more than 1.10 × `fs` × the measured span runs fast. Basis: the measured fault is +33.3 %. Over the 200 ms window the bound allows 20 ms of audio above `fs` × span. The count is quantized to ±1 period: the frames written equal what the device took between the reference wake and the last wake, which a device that takes whole packets, refilled only at wakes, can put up to one period (10 ms at 480 frames, 2.7 ms at 128) away from `fs` × span. So a false "fast" needs the device to take at least 20 ms minus one period (10 ms at 480, 17.3 ms at 128) more than its nominal rate explains, and costs only the longer period. A stale event signal at the reference wake would add one more period, so the event is cleared before each check and after its `Stop`; a missed fault needs the last wake about 40 ms late, and is found at the next open | §6.1 |
+| Consumption check window (**PROVISIONAL**; stories `e96666`, `36d3c4`) | 200 ms (`PERIOD_CHECK_WINDOW`): the check ends at the first wake at or after the reference wake plus this. It adds about 0.2 s to the open of an endpoint whose minimum period is below its default, about 0.4 s when the fallback is taken. It applies to the server's render stream and to the client's loopback keepalive (story `36d3c4`) | §6.1, §6.2 |
+| Consumption check bound (**PROVISIONAL**; stories `e96666`, `36d3c4`) | +10 % (`PERIOD_CHECK_FAST`): a stream that consumed more than 1.10 × `fs` × the measured span runs fast. Basis: the measured fault is +33.3 %. Over the 200 ms window the bound allows 20 ms of audio above `fs` × span. The count is quantized to ±1 period: the frames written equal what the device took between the reference wake and the last wake, which a device that takes whole packets, refilled only at wakes, can put up to one period (10 ms at 480 frames, 2.7 ms at 128) away from `fs` × span. So a false "fast" needs the device to take at least 20 ms minus one period (10 ms at 480, 17.3 ms at 128) more than its nominal rate explains, and costs only the longer period. A stale event signal at the reference wake would add one more period, so the event is cleared before each check and after its `Stop`; a missed fault needs the last wake about 40 ms late, and is found at the next open. It applies to the loopback keepalive too (story `36d3c4`) | §6.1, §6.2 |
 | Notification reopen gap (**PROVISIONAL**; stories `e89c32`, `95f520`) | 100 ms (`NOTIFY_REOPEN_GAP`): the least time from the begin of one reopen attempt to the begin of one a device notification starts early, for the server's output device and the client's capture | §6.1, §6.2 |
 | Output device (re)open | render DLL re-initialised at the new `fs_out`, which may differ; slots in Streaming or Concealing re-prime (an ordinary Priming, not one entered by a re-buffer: `R` kept, debt dropped, not counted as a re-buffer) so the aligned priming exit drops the stale backlog; every slot's loop restarts as for a session's first Streaming and counts as not yet locked; `target_frames` is kept and follows the pre-lock rule; not simulated by S4 | §5.6.2, §5.6.3 |
 | DLL gain `k2 = K2·Δt` after a long gap (decided after story `aa635f`: no bound) | not bounded. One point after a gap of `Δt` moves the rate by `K2·Δt·(e/r)`: about 7 ppm per second of gap for a 0.3 ms error (70–200 ppm after a 10–30 s outage, review of `a24577`) and 14 ppm per second for 0.6 ms; at the 3 s stall release, about 20 ppm for a 0.3 ms error and 45 ppm for 0.6 ms. `aa635f` probed TH-15 with long outages, and none needs a bound on `Δt` in `k2` (largest rate step 25.7 ppm, TH-15 recovered within 0.03 s). **`aa635f` probe (20 seeds, no slot release):** after a shifted outage of 2.9, 10, 20 and 30 s the largest rate step was 2.1, 3.4, 11.4 and 25.7 ppm, the peak `|δ − d|` 4.7, 4.2, 9.3 and 16.2 ppm, and TH-15 recovered within 0.03 s (the stall re-primes through the aligned exit). A 30 s EOS pause re-phases instead, so it has no long-`Δt` step (peak 79 ppm from the phase overwrite, TH-15 within 3.0 s). Only the 2.9 s case is reachable with the 3 s stall release | §5.6.2, TH-15 |
