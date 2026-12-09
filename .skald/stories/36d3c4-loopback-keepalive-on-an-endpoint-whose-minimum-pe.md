@@ -1,11 +1,12 @@
 ---
 title: "Loopback keepalive on an endpoint whose minimum period over-consumes (Sonic Studio): measure, then reuse the e96666 period check"
-status: "ready"
-rank: 780
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e96666"]
+assignee: "opus-worker"
 created_at: "2026-12-08T20:34:23Z"
-updated_at: "2026-12-09T00:57:23Z"
+updated_at: "2026-12-09T00:58:12Z"
 ---
 ## Found by
 
