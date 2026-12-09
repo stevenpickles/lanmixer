@@ -1,12 +1,12 @@
 ---
 title: "Device-loss session test: loaded batch with the sample record, and the cause of Concealing after the reopen"
-status: "review"
-rank: 10
+status: "done"
+rank: 370
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["123304"]
 assignee: "opus-worker"
 created_at: "2026-12-08T13:08:46Z"
-updated_at: "2026-12-09T00:59:17Z"
+updated_at: "2026-12-09T01:00:21Z"
 ---
 ## Requirements
 
@@ -166,3 +166,6 @@ Gate 2 (Fable, PR #155): CHANGES REQUIRED on one record item, fixed here by the 
 2. R3, other processes: the sampler's "other top" column shows unrelated processes above 6 CPU s in a minute in every block (block 1 node 8.2 and docker up to 6.9; block 2 chrome 16.0, docker 13.9; block 3 docker 20.0). Against about 1,850 own CPU s per minute this is 1 % or less, and seconds per run and service passes show load no heavier than be2d1b's. The blocks are counted valid on the sampler's definition (counted process kinds); stated here for the record.
 3. R3, "stop after an invalid first block and ask": the orchestrator was not asked before block 2. The block-1 `cargo` sighting (0.1 CPU s, on a run-start second) is attributed to the batch; Gate 2 agreed blocks 1 and 3 count as valid, and the conclusions stand either way.
 4. 40a934's `release:0.2.1` tag dropped (1 in 300 host limit, no product path). 10ae96 retitled and kept on 0.2.1 for a bounded triage only (decision note there).
+
+## [orchestrator] 2026-12-09 00:59 UTC · review
+Gate 2 round 2 (Fable): APPROVE at 732791f; the last nit (2 vs 3 of 300 on dcf2fb and 64c5e5) fixed in passing. Story-file-only PR; merge waits on ci-ok.
