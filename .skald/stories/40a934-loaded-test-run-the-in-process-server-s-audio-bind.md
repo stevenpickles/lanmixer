@@ -2,7 +2,7 @@
 title: "Loaded test run: the in-process server's audio bind failed with WSAENOBUFS (10055) once in 300 runs (a71b96 run 256)"
 status: "backlog"
 rank: 460
-tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
+tags: ["epic:m1-foundation", "model:sonnet"]
 blocked_by: []
 created_at: "2026-12-09T00:50:21Z"
 updated_at: "2026-12-09T00:50:21Z"

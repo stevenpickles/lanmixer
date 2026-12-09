@@ -1,11 +1,11 @@
 ---
-title: "Tone test under load: post-lock fill jumps give an underrun chain with the fill at the target and a gate miss with no evidence (a71b96 runs 2, 7, 21)"
+title: "Tone test under load: fill jumps after a steady stretch give an underrun chain after a re-buffer, and a gate miss with no evidence (a71b96 runs 2, 7, 21, 124)"
 status: "backlog"
 rank: 450
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-09T00:50:21Z"
-updated_at: "2026-12-09T00:50:21Z"
+updated_at: "2026-12-09T00:59:16Z"
 ---
 ## Requirements
 
@@ -53,3 +53,18 @@ The trim steps to the clamp in one sample, so this looks like the pre-lock frame
 The full logs were `scratchpad/a71b96-batch/run-2.log`, `run-7.log`, `run-21.log` (session scratchpad; the quotes above are the record).
 
 To decide at Gate 1: whether the render-side fill jumps are a host effect that the evidence rule should name (the WAV driver's render callback), a server defect (an underrun chain with the fill at or above the target; a 10 s chain allowed by the fill bound's spacing), or both; and what a reproduction needs (A under 32 busy loops gave 3 in 100 runs in block 1, then 0 in 200).
+
+## [orchestrator] 2026-12-09 00:59 UTC · decision
+From a71b96's Gate 2 (Fable), findings 1 to 3; corrections to the body above.
+
+**Run 124 (block 2) is the same chain as run 2**, and passed only because its longest gap sat next to the first re-buffer and got the `restart (1)` limit:
+
+`STALLS tone: monitor 0 >= 10ms, 0 >= 20ms, worst 6.7 ms; sender 4 >= 10ms, 0 >= 20ms, worst 15.7 ms; WAV driver worst wake 37.3 ms, worst write 26.6 ms; 0 stall events, 216 gaps, 217 breaks; longest gap 100 ms at 29260 ms (limit 145.9 ms); target 22.8..38.2 ms, burst 17.7 ms; underrun 216, rebuffers 2, restarts 0; before the gap [-0.3 s, Streaming, target 38.2 ms, burst 17.7 ms, fill 54.7 ms, delta +2.1 ppm, setpoint 25.3 ms, underrun 0, rebuffers 0, restarts 0], after it [+0.6 s, Streaming, target 38.2 ms, burst 17.7 ms, fill 64.3 ms, delta +1.8 ppm, setpoint 38.2 ms, underrun 8, rebuffers 1, restarts 0] (mapping error 131.2 ms); gap kind restart (1), n 1, T 38.2 ms, U 17.7 ms`
+
+So the chain after a re-buffer occurred in 2 of 300 runs (2 and 124), in blocks 1 and 2; block 2 had no build-process sighting. The body's "3 in 100 runs in block 1, then 0 in 200" holds only for test failures. The tone test passes with 216 WAV gaps in about 10 s because it checks only the longest gap: a test-strength gap to cover here.
+
+**Implied render callbacks.** The `STALLS` mapping error is worst wake + longest callback + longest write + 10 ms, giving a longest render callback of about 49.2 ms (run 2), 58.9 ms (run 21) and 57.3 ms (run 124), next to run 7's printed 53.3 ms. Of 67 attempts with a mapping error, only 7 imply 40 ms or more (runs 2, 7, 21, 27, 97, 124 and one more). All four bad runs have a roughly 50 ms render callback that the evidence rule does not count.
+
+**Scope.** Only run 2 is clearly post-lock; runs 7 and 21 go straight to the ±2000 ppm acquisition clamp (d0e2a9's regime). Title changed accordingly. Gate 1 should split: (a) the chain after a re-buffer (runs 2, 124): a likely server state (about 25 Concealing entries a second for about 10 s, ending exactly at the second re-buffer, `FILL_REPRIME_SPACING_S`, with no stall event), possibly a 0.2.1 regression through 709261's fill bound or the re-buffer rules; (b) run 21 against d0e2a9; (c) run 7's evidence-rule gap (render callback duration).
+
+**Release decision (orchestrator):** 10ae96 keeps `release:0.2.1` for a bounded triage of (a) only, not a fix: a clock_sim or pipeline_sim case (locked stream, ~16 ms burst, ~50 ms render stall, re-buffer, count underruns over the next 10 s). If it reproduces, (a) is a release blocker; if not and the cause traces to the WAV test driver, (a) joins the evidence-gap work and leaves 0.2.1. (b) and (c) do not hold 0.2.1.

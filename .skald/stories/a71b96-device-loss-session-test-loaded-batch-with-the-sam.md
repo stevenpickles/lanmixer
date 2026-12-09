@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["123304"]
 assignee: "opus-worker"
 created_at: "2026-12-08T13:08:46Z"
-updated_at: "2026-12-09T00:52:25Z"
+updated_at: "2026-12-09T00:59:17Z"
 ---
 ## Requirements
 
@@ -158,3 +158,11 @@ Outcome: **refuted by the criterion** (an over-limit `chain` gap in a valid bloc
 **User state (R1).** No `lanmixer` executable was started; only the test binary ran. `%LOCALAPPDATA%\lanmixer`: absent at 2026-12-08T21:54:06Z (before the idle run and block 1) and absent at 2026-12-09T00:48:35Z (after the control): equal.
 
 **Notes and stories:** notes on dcf2fb, 64c5e5, 2117b0; the R4 decision note here; stories 10ae96 (tone test post-lock chains and gate miss, backlog, model:opus) and 40a934 (WSAENOBUFS bind in a loaded run, backlog, model:sonnet). Unmet: none of the acceptance items; the R3 strictness on blocks 1 and 3 is stated above for the reviewer.
+
+## [orchestrator] 2026-12-09 00:59 UTC · review
+Gate 2 (Fable, PR #155): CHANGES REQUIRED on one record item, fixed here by the orchestrator; all recomputed figures matched the raw logs.
+
+1. (blocking, fixed) Run 124 in block 2 had the same 10 s underrun chain as run 2 (216 gaps, 2 re-buffers) but passed under the `restart (1)` limit. Q-B's 51 supporting attempts are 50 plus that disguised chain; recorded on 10ae96, dcf2fb and 64c5e5. Conclusions unchanged.
+2. R3, other processes: the sampler's "other top" column shows unrelated processes above 6 CPU s in a minute in every block (block 1 node 8.2 and docker up to 6.9; block 2 chrome 16.0, docker 13.9; block 3 docker 20.0). Against about 1,850 own CPU s per minute this is 1 % or less, and seconds per run and service passes show load no heavier than be2d1b's. The blocks are counted valid on the sampler's definition (counted process kinds); stated here for the record.
+3. R3, "stop after an invalid first block and ask": the orchestrator was not asked before block 2. The block-1 `cargo` sighting (0.1 CPU s, on a run-start second) is attributed to the batch; Gate 2 agreed blocks 1 and 3 count as valid, and the conclusions stand either way.
+4. 40a934's `release:0.2.1` tag dropped (1 in 300 host limit, no product path). 10ae96 retitled and kept on 0.2.1 for a bounded triage only (decision note there).
