@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "7fd335"]
 assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-08T20:36:53Z"
+updated_at: "2026-12-09T00:51:59Z"
 ---
 ## Requirements
 
@@ -293,3 +293,22 @@ Gate 2 (Fable, fresh reviewer) on PR #151, head 647a14e: APPROVE, conditional on
 
 ## [orchestrator] 2026-12-08 20:36 UTC · decision
 CI green on Ubuntu and Windows for e11b918 (PR #151): check, clock-sim, pipeline-sim, skeleton on both OSes, deny, ci-ok. The log part of the no-regression item was verified by Gate 2.
+
+## [opus-worker] 2026-12-09 00:51 UTC
+a71b96's loaded batch on A (2026-12-08 22:04 to 2026-12-09 00:47 UTC; `dev` at f0efa7f, which contains PRs #147, #150, #151 and #153, no code difference; debug test binary `server_runtime-4384131be301c06f`, sha256 b8d97ff3b70992ce in every block; 32 busy loops, CPU 100 % with them; 300 whole-binary runs with every test on, 3 blocks of 100, 30.5 to 32.5 s per run, median service passes at the reopen 98 to 99).
+
+**Q-A (the session test after an on-time reopen): the regime did not occur, so the batch says nothing about the pre-lock refill in the real path.** No (a1) and no (a2) line: not one of the 300 `REOPEN a_session_survives_device_loss_and_reopen` lines has a sample after the reopen that is not Streaming. The stimulus was missing: the test sender paused 10 ms or more in only 6 of the 300 loss windows (worst 35.6 ms, none of 50 ms), where be2d1b's sender was starved into about 17 ms naps; the monitor overshot 10 ms or more in 6 (worst 38.1 ms). Streaming again after the loss: median 1998.5 ms, at most 2009.2 ms.
+
+| | runs | failed | 4 s or more | lines with one non-Streaming sample after the reopen | two or more | Streaming at ±2000 ppm with fill 5 ms or more below target |
+|---|---|---|---|---|---|---|
+| a71b96 block 1 | 100 | 0 | 0 | 0 | 0 | 1 (largest deficit 7.5 ms) |
+| a71b96 block 2 | 100 | 0 | 0 | 0 | 0 | 3 (12.0 ms) |
+| a71b96 block 3 | 100 | 0 | 0 | 0 | 0 | 4 (8.2 ms) |
+| be2d1b batch | 300 | 1 | - | 6 other sequences than "Priming, Streaming, Streaming" | 3 | - |
+| be2d1b regression | 250 | 4 (1 by the old sampling rule) | - | 18 other sequences | - | - |
+
+0 in 300 at be2d1b's rate of 3 chains in 300 has a probability of about 5 %, but here the reason is plain: the load no longer starves the test sender (be2d1b's blocks ran 40 to 78 s per run, these 30 to 33 s on the same 32-loop recipe). The evidence the story asked for (an (a1) line: a counted re-buffer, then Streaming) does not exist.
+
+**Q-B (the tone test, the sentences of `CONTRIBUTING.md` and `tone_gap_limit`): refuted by a71b96 R5's criterion, with a qualification.**
+* Positive evidence: 51 attempts (19, 18, 14 per block) with `rebuffers` of 1 or more under a sender pause or monitor overshoot of 10 ms or more had a gap of kind `restart (n)` (41 × n 1, 8 × n 2, 2 × n 3) within its limit: gaps 10 to 100 ms against limits 117.4 to 618.7 ms (largest ratio 0.69).
+* Against: 2 over-limit gaps of kind `chain` in block 1, with no starved sender: run 2 (`longest gap 110 ms ... (limit 80.0 ms)`, `underrun 267, rebuffers 2, restarts 0`, `gap kind chain (48 underruns), n 0`; sender worst 14.0 ms, monitor 13.9 ms) and run 21 (`longest gap 90 ms ... (limit 80.0 ms)`, `underrun 53, rebuffers 0`, `gap kind chain (18 underruns)`; sender and monitor worst 6.2 ms). Both followed a render-side fill jump after 7 to 15 s near the target; in run 2 the chain ran for about 10 s with `rebuffers` still after a first re-buffer. They are not the "chain before the first lock under a starved sender" the sentences name, but they show that over-limit chains still occur, so the sentence that lists the kinds of over-limit gap is not complete. Filed as 10ae96 with the records (also run 7, a gate miss "with no host stall" on the same fill jumps).

@@ -1,12 +1,12 @@
 ---
 title: "Device-loss session test: loaded batch with the sample record, and the cause of Concealing after the reopen"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: ["123304"]
 assignee: "opus-worker"
 created_at: "2026-12-08T13:08:46Z"
-updated_at: "2026-12-08T21:47:30Z"
+updated_at: "2026-12-09T00:52:25Z"
 ---
 ## Requirements
 
@@ -65,16 +65,16 @@ R7. **Handoff with the tables**, because the scratchpad can be cleared: the comm
 
 ## Acceptance
 
-- [ ] R1: the batch ran in the exclusive slot at a named `dev` commit that contains PRs #147, #150 and #151, with no code difference to it; every run had every test on; busy loops left after each block and after R6: 0
-- [ ] R1: no `lanmixer` executable was started (or each one had a scratch `state_dir`, named), and the listing of `%LOCALAPPDATA%\lanmixer` before block 1 equals the one after R6
-- [ ] R2: the condition that ended the batch is named, with runs done and block wall time (at most 300 runs and 4 h 30 min)
-- [ ] R3: per block, CPU before and with the loops, seconds per run, foreign process counts with their CPU, and service passes at the reopen (median, minimum) are in the handoff; each block is marked valid or not with the reason; the idle run's time and test count are given
-- [ ] R4: every session-test line with a non-Streaming sample after the reopen is quoted and classified (a1), (a2), (b) or (c) against its baseline sample; the Q-A table is in the handoff next to be2d1b's figures
-- [ ] R4: the note on dcf2fb exists and cites the lines; an (a2) or (c) result has its story (and question note where R4 asks for one); the evidence-rule decision note exists
-- [ ] R5: the tone test's failures, the attempts with a re-buffer under a starved sender by gap kind, and every over-limit gap are tabulated; the outcome (confirmed, refuted or not exercised) is a note on 64c5e5 and in the dcf2fb note
-- [ ] R6: the 30-run distributions of `join after exit`, `driver exit` and service passes are in a note on 2117b0 with the reading the rule selects
-- [ ] R7: the handoff has the tables and every other failed test by run
-- [ ] No file outside `.skald/` changed
+- [x] R1: the batch ran in the exclusive slot at a named `dev` commit that contains PRs #147, #150 and #151, with no code difference to it; every run had every test on; busy loops left after each block and after R6: 0
+- [x] R1: no `lanmixer` executable was started (or each one had a scratch `state_dir`, named), and the listing of `%LOCALAPPDATA%\lanmixer` before block 1 equals the one after R6
+- [x] R2: the condition that ended the batch is named, with runs done and block wall time (at most 300 runs and 4 h 30 min)
+- [x] R3: per block, CPU before and with the loops, seconds per run, foreign process counts with their CPU, and service passes at the reopen (median, minimum) are in the handoff; each block is marked valid or not with the reason; the idle run's time and test count are given
+- [x] R4: every session-test line with a non-Streaming sample after the reopen is quoted and classified (a1), (a2), (b) or (c) against its baseline sample; the Q-A table is in the handoff next to be2d1b's figures
+- [x] R4: the note on dcf2fb exists and cites the lines; an (a2) or (c) result has its story (and question note where R4 asks for one); the evidence-rule decision note exists
+- [x] R5: the tone test's failures, the attempts with a re-buffer under a starved sender by gap kind, and every over-limit gap are tabulated; the outcome (confirmed, refuted or not exercised) is a note on 64c5e5 and in the dcf2fb note
+- [x] R6: the 30-run distributions of `join after exit`, `driver exit` and service passes are in a note on 2117b0 with the reading the rule selects
+- [x] R7: the handoff has the tables and every other failed test by run
+- [x] No file outside `.skald/` changed
 
 ## [orchestrator] 2026-12-08 13:56 UTC · decision
 From 123304's Gate 2, for this batch:
@@ -99,3 +99,62 @@ Decisions:
 8. **User state.** The batch starts no `lanmixer` executable; the test binary's servers use `state_dir` none or a directory under `CARGO_TARGET_TMPDIR`, and the in-process `"default"` case writes nothing (`no_state_file_without_an_explicit_state_dir`). A before/after listing of `%LOCALAPPDATA%\lanmixer` is an acceptance item.
 9. **2117b0's control is confirmed** with two additions: `driver exit` and the service passes are reported with `join after exit`, next to this batch's whole-binary figures, and low service passes alone go to 498115 as a note. The 27-of-30 rule is kept.
 10. The optional idle case of 123304's Gate 2 (a hold that starts or grows after the reopen) is not added here: it needs test code, and dcf2fb's `clock_sim` H1 to H4 cover the rule on a virtual clock. If R4 ends in (a2), the story filed there asks for it.
+
+## [opus-worker] 2026-12-09 00:51 UTC · decision
+R4 decision (worker): **the session test needs no evidence rule and no elevated test sender from this batch.** R4 asks for one only if `a_session_survives_device_loss_and_reopen` failed in a valid block for class (a) or (b); it failed in none of the 300 runs (0 at 4 s or more, every line Streaming in the first sample after the reopen, at most 2009 ms after the loss). No (a2) and no (c) record, so no story and no question note under R4. The batch also did not reproduce the starved sender (pauses of 10 ms or more in 6 of 300 loss windows, worst 35.6 ms), so it neither shows the need for such a rule nor that the test would pass without it under be2d1b's heavier load; if that load returns, a71b96's scripts (`block.sh`, `procs.ps1`, `analyze.py`, quoted in the handoff) can repeat the batch. The tone test's over-limit chains (runs 2, 21) and gate miss (run 7) are filed as 10ae96, which decides there whether the evidence rule or the server changes.
+
+## [opus-worker] 2026-12-09 00:52 UTC · handoff
+Worker handoff (opus-worker). No file outside `.skald/` changed. Scripts and logs: session scratchpad `a71b96-batch/` (`block.sh`, `procs.ps1`, `analyze.py`, `load.py`, `qa.py`, `summary.txt`, `procs-<block>.log`, `run-N.log`, `control-N.log`, `analysis-all.txt`); the tables below are the record.
+
+**Build and code (R1).** Worktree branch `feature/a71b96/device-loss-session-test` at 7422aa6 (story commits only) on `dev` f0efa7f (Merge PR #153), which contains PRs #147, #150, #151 and #153. `git diff f0efa7f --stat -- . ':!.skald'`: empty before every block. `cargo test --locked --no-run -p lanmixer --test server_runtime` before each block gave the same executable `server_runtime-4384131be301c06f.exe`, sha256 b8d97ff3b70992ce (first 16 hex) in blocks 1, 2, 3 and the control. Every run: `LANMIXER_TEST_SHUTDOWN_RECORDS=1 cargo test --locked --no-fail-fast -p lanmixer --test server_runtime`, every test on (no skip arm). The orchestrator gave A exclusively; before block 1 no foreign `cargo`, `rustc` or test binary ran for 65 s (checked twice, 21:57 and 21:59 UTC).
+
+**Idle run (no loops, 21:54 UTC):** 16 s, 40 tests listed (39 passed, 1 ignored; the source has 41 `#[test]` items, one is `#[cfg(not(windows))]`).
+
+**Aborted first attempt of block 1 (worker error, reported).** At 22:00 UTC a wait loop of the worker's own (`read -t 5 < /dev/zero`, which returns at once) spun one core as bash pid 31576; the new sampler listed it as foreign (26.6 CPU s in a minute). The worker stopped it, the block script, its 32 loops, cargo and the test binary (all its own; TaskStop did not run the script's trap, so they were stopped by PID; 0 left) after 4 runs, moved those runs to `aborted1/` (not counted) and restarted block 1 at 22:04. No foreign process was involved.
+
+**Load per block (R3).**
+
+| block | wall time (UTC) | runs | CPU before loops | CPU with loops | s per run: mean, median, max | foreign `bash` sightings (largest CPU in a minute) | foreign cargo/rustc/lanmixer/test binary sightings | service passes at the reopen (both loss tests): median, min | valid |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 22:04:09 to 23:00:27 (56 min) | 100 | 61 % then (after 60 s) 3 % | 100 % | 32.5, 30, 125 | 182 (1.1 s) | 1: `cargo#59152=0.1` at 22:28:27, 1 s after the batch's run 42 started | 99, 90 | yes (see below) |
+| 2 | 23:01:01 to 23:55:10 (54 min) | 100 | 8 % | 100 % | 31.9, 31, 66 | 170 (0.1 s) | 0 | 99, 90 | yes |
+| 3 | 23:55:20 to 00:47:05 (52 min) | 100 | 7 % | 100 % | 30.5, 30, 53 | 108 (0.0 s) | 2: test binary `server_runtime-4384131be301c06f#44476=0.4` at 00:01:26 (the instant run 212 ended and 213 started) and `cargo#44592=0.2` at 00:05:28 (the instant run 220 ended) | 98, 88 | yes (see below) |
+| control | 00:47:11 to 00:48:28 | 30 | 4 % | 100 % | 1.7, 2, 2 | 9 (0.0 s) | 0 | 99, 99 | - |
+
+The foreign `bash` processes were idle shells (the session's own tool shells and monitors), at most 1.1 CPU s in any minute; no spinning `bash` was found before block 1 (pid 30544 of 36c322 no longer exists). The three build-process sightings carry the batch's own binary name and fall on the second a run of the batch started or ended, where the sampler's parent chain (MSYS children do not have the block script as their Windows parent; the loops and, from block 2, each run's PID are listed explicitly) misses a process that is starting or exiting; with 0.1 to 0.4 CPU s each, the worker attributes them to the batch. By the letter of R3 ("no sample shows a foreign cargo") blocks 1 and 3 would be "shared"; the results are the same in all three blocks except the tone failures of block 1 (runs 2, 7, 21, at 22:05 to 22:18, before the one block-1 sighting). Busy loops left after each block and after the control: 0 (script count), and no `while :; do :; done` process after the control.
+
+**Stop (R2):** 300 runs in valid blocks (the third condition); block wall time 2 h 42 min (plus 4 min of the aborted attempt). The session test never failed nor took 4 s, and there was no class (c) record.
+
+**Q-A (R4).** No line to classify: none of the 300 `REOPEN a_session_survives_device_loss_and_reopen` lines has a non-Streaming sample after the reopen (baseline Priming sample at about 1 s, then Streaming at 1.98 to 2.01 s in every run).
+
+| | runs | failed | 4 s or more | one non-Streaming sample after the reopen | two or more | (a1) | (a2) | (b) | (c) | Streaming at ±2000 ppm with fill 5 ms or more below target |
+|---|---|---|---|---|---|---|---|---|---|---|
+| block 1 | 100 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 (7.5 ms) |
+| block 2 | 100 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 (12.0 ms) |
+| block 3 | 100 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 (8.2 ms) |
+| be2d1b batch | 300 | 1 | - | 6 other sequences | 3 | - | - | - | - | - |
+| be2d1b regression | 250 | 4 (1 sampling rule) | - | 18 other sequences | - | - | - | - | - | - |
+
+What the counts carry: 0 in 300 at be2d1b's rate (3 in 300) has a probability of about 5 %, but the stimulus was absent: sender pauses of 10 ms or more in 6 of 300 loss windows (worst 35.6 ms, none of 50 ms), monitor overshoots of 10 ms or more in 6 (worst 38.1 ms). So there is no (a1) line, and the batch is no evidence for or against dcf2fb's rule in the real path. The target rose above the baseline after the reopen in 192 lines (largest +29.7 ms), every one Streaming.
+
+**Q-B (R5).**
+
+| block | attempts (retries) | tone failures | (b) attempts: rebuffers ≥ 1 with a pause or overshoot ≥ 10 ms | their gap kinds | over-limit gaps |
+|---|---|---|---|---|---|
+| 1 | 101 (1, run 97: gate miss with a 24.8 ms monitor overshoot, retry passed) | 3 (runs 2, 7, 21) | 20 | 19 `restart (n)` within limit, 1 `chain (48 underruns)` over limit (run 2) | 2: run 2 `chain (48 underruns)` 110/80 ms, run 21 `chain (18 underruns)` 90/80 ms |
+| 2 | 100 (0) | 0 | 18 | 18 `restart (n)` within limit | 0 |
+| 3 | 100 (0) | 0 | 14 | 14 `restart (n)` within limit | 0 |
+
+The 51 `restart (n)` attempts: 41 × n 1, 8 × n 2, 2 × n 3; gaps 10 to 100 ms against limits 117.4 to 618.7 ms (largest ratio 0.69). Tone failures:
+* run 2: `a gap of 110 ms (limit 80ms) in [...]`, `STALLS tone: ... sender 1 >= 10ms, 0 >= 20ms, worst 14.0 ms; ... 268 gaps, 268 breaks; longest gap 110 ms at 18790 ms (limit 80.0 ms); target 23.0..39.8 ms, burst 16.0 ms; underrun 267, rebuffers 2, restarts 0; ... gap kind chain (48 underruns), n 0, T 39.8 ms, U 16.0 ms`
+* run 7: `gate: not steady after 90.0048001s, with no host stall (...): WAV driver: worst wake-up overshoot 13.1 ms ending 10.4 s in, longest render callback 53.3 ms ending 10.8 s in, longest file write 31.8 ms ending 41.3 s in; worst monitor overshoot 7.1413ms; worst sender pause 15.3323ms` (`STALLS tone`: 1 gap of 10 ms, kind single)
+* run 21: `a gap of 90 ms (limit 80ms) in [...]`, `STALLS tone: monitor ... worst 6.2 ms; sender ... worst 6.2 ms; WAV driver worst wake 15.8 ms, worst write 17.8 ms; 0 stall events, 52 gaps, 52 breaks; longest gap 90 ms at 12160 ms (limit 80.0 ms); target 22.5..30.7 ms, burst 8.2 ms; underrun 53, rebuffers 0, restarts 0; ... gap kind chain (18 underruns)`
+Outcome: **refuted by the criterion** (an over-limit `chain` gap in a valid block), with the qualification that neither chain had a starved sender and both followed a render-side fill jump after the stream had been near its target for 7 to 15 s; the starved-sender case itself is supported by the 51 restart attempts. Notes on 64c5e5 and dcf2fb; filed as 10ae96 (with run 7's gate miss on the same fill jumps).
+
+**R6 (control, 30 runs alone):** `join after exit` 30 of 30 under 50 ms, 0 at 100 ms or more, median 0.1 ms, max 0.2 ms; `driver exit` 30 under 50 ms, median 1.4 ms, max 2.9 ms; service passes median 99, min 99. Whole binary (300): `join after exit` 291 under 50 ms, 0 at 100 ms or more, median 20.9 ms, max 84.3 ms; `driver exit` 300 under 50 ms, median 1.1 ms, max 38.4 ms; service passes median 99, min 88, 1 below 90. Reading: start-up contention, not this test's path (note on 2117b0); no note on 498115.
+
+**Every failed test by run (R7):** run 2 `raw_socket_session_writes_the_tone_to_the_wav` (a gap of 110 ms (limit 80ms)); run 7 the same test (gate: not steady after 90.0048001s, with no host stall); run 21 the same test (a gap of 90 ms (limit 80ms)), all three filed as 10ae96; run 256 `a_session_follows_a_default_change` (`server starts: Bind { key: "network.audio_port", addr: 127.0.0.1:0, source: Os { code: 10055, ... "the system lacked sufficient buffer space or because a queue was full." } }`), filed as 40a934. No other test failed; every run completed.
+
+**User state (R1).** No `lanmixer` executable was started; only the test binary ran. `%LOCALAPPDATA%\lanmixer`: absent at 2026-12-08T21:54:06Z (before the idle run and block 1) and absent at 2026-12-09T00:48:35Z (after the control): equal.
+
+**Notes and stories:** notes on dcf2fb, 64c5e5, 2117b0; the R4 decision note here; stories 10ae96 (tone test post-lock chains and gate miss, backlog, model:opus) and 40a934 (WSAENOBUFS bind in a loaded run, backlog, model:sonnet). Unmet: none of the acceptance items; the R3 strictness on blocks 1 and 3 is stated above for the reviewer.
