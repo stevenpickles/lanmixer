@@ -2879,28 +2879,38 @@ and makes the loop warble.
     `3c5627`; of its gaps, G1 and G2 were measured in `clock_sim` at 1 to
     3 re-primes per seed, none in the one failing 9100 µs seed, and G3
     was not run in the sim). Measured cost (story `10ae96`, `clock_sim`
-    "re-buffer chain", G2 at capture 48 and render 480, 20 seeds): the
-    re-prime after the catch-up reads 29 to 98 ms above the ring, its
-    skip is clipped to `W_low` in 20 of 20 seeds and leaves the ring
-    within ±1 ms of `W_low`; from there every arrival gap underruns. The
-    break is not a resume: the debt is never covered, so each underrun
-    runs into the debt limit (Stalled, 50 ms of silence), and the
-    restart's Primed block clips its skip on the same reading again (55
-    to 103 such restarts per run; `restarts` does not count them, §5.12).
-    It costs 74 to 143 underruns after the catch-up, 4.3 to 7.4 a
-    second, and ends 14 to 23 s after it, when the reading has decayed
-    below the room the skip has, not at a fill-bound re-prime (the
-    deficit left is below the bound). With the target raised to about
-    40 ms first (a 16 ms network hold, as in the loaded records), 50 to
-    104 underruns at 4.7 to 8.8 a second, ending 9 to 14 s after the
-    catch-up, again before the next fill-bound re-prime (whose skip is
-    then not clipped). The loaded tone-test records with this chain
-    (story `a71b96`, runs 2 and 124) show about 25 underruns a second
-    for 10 s, ending at the second fill-bound re-prime; the sim's
-    arrivals are steadier, and how the real breaks end is not
-    reproduced. No render-stall or hold pattern of the records produced
-    the wrong reading in the sim (story `10ae96` R1); its origin is
-    open. (3) Before the first lock the rule never requests (story
+    "re-buffer chain", G2 at capture 48 and render 480, 20 seeds). The
+    slow catch-up itself drains the ring: 63 to 67 underruns, each a
+    Concealing whose debt is not covered, so it runs into the debt limit
+    (Stalled, a restart, and a Primed block whose skip is clipped to
+    `W_low` on the wrong reading). The ring is therefore at `W_low`
+    before the fill bound re-primes. After the catch-up, the breaks
+    mostly resume (Concealing → Streaming); a minority (2 to 29 before
+    the first fill-bound re-prime after the catch-up, 1 to 28 from it on)
+    end in debt-limit restarts with a clipped skip. That re-prime comes
+    3.6 to 8.7 s after the catch-up, reads 29 to 98 ms above the ring,
+    and its skip is clipped to `W_low` in 20 of 20 seeds. 74 to 143
+    underruns follow the catch-up, 4.3 to 7.4 a second; the last
+    clipped Primed block is 7.0 to 14.3 s after it and the last underrun
+    14.2 to 22.6 s after it, so resumed breaks go on for up to 13.7 s
+    (4.9 s or more in 19 seeds) after the last clipped skip. By the last
+    underrun the reading is within −1.4 to +6.5 ms of the ring and `e_f`
+    is negative; what ends the breaks is not determined. With the target
+    raised to about 40 ms first (a 16 ms network hold, as in the loaded
+    records): 47 or 48 underruns in the catch-up, all debt-limit
+    restarts; 50 to 104 after it at 4.7 to 8.8 a second, the last 9.1 to
+    14.1 s after it. The runs are bimodal: in 8 seeds every break after
+    the fill-bound re-prime (one resume aside) is a debt-limit restart,
+    and the chain ends 0.2 s after the last clipped skip, at a restart
+    whose skip is no longer clipped (the room above `W_low` is about
+    28 ms against a reading error of about 26 ms); in the other 12 the
+    breaks after the catch-up mostly resume and go on for 1.4 to 8.8 s
+    after the last clipped skip. The loaded tone-test records with this chain (story
+    `a71b96`, runs 2 and 124) show about 25 underruns a second for 10 s,
+    ending at the second fill-bound re-prime; the sim does not reproduce
+    that rate or that end. No render-stall or hold pattern of the records
+    produced the wrong reading in the sim (story `10ae96` R1); its origin
+    is open. (3) Before the first lock the rule never requests (story
     `d0e2a9`).
 
 * **Start of Streaming.** On Priming → Streaming, the render thread

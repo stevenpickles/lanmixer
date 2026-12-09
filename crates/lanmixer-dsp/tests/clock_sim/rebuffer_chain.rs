@@ -49,7 +49,10 @@ pub const RENDER: u32 = 480;
 pub const CHAIN_S: f64 = 10.0;
 /// Healthy: at most this many underruns in the chain window.
 pub const HEALTHY_U_CHAIN: usize = 2;
-/// Healthy: `|read_err|` after the last catch-up ends, ms.
+/// Healthy: the `read_err` after the last catch-up ends stays within
+/// this of the run's own mean over 10 to 30 s (`Chain::read_err_dev_ms`;
+/// the mean is +0.44 to +0.50 ms at 1 ms datagrams, so an absolute bound
+/// would fail undisturbed runs), ms.
 pub const HEALTHY_READ_ERR_MS: f64 = 1.0;
 /// Reproduced: at least this many underruns in the chain window.
 pub const REPRODUCED_U_CHAIN: usize = 20;
@@ -130,6 +133,11 @@ pub fn r1_cases() -> Vec<Case> {
         .into_iter()
         .map(base)
         .collect();
+    // `Timing::wake` holds back the first block due at or after the stall
+    // start until the stall ends, so a stall of `len` gives a block gap of
+    // `len` to `len + T_block` (10 ms here): 99 and 100 ms are not a pair
+    // on either side of `RENDER_GAP_NS` (both can give 100 ms or more);
+    // 30 and 60 ms never reach it, 115 ms always does.
     for len in [30.0, 60.0, 99.0, 100.0, 115.0] {
         out.push(Case {
             name: format!("sweep {len:.0}ms stall, 16ms hold +0.0s"),
@@ -282,6 +290,47 @@ pub struct Chain {
     /// Concealing → Stalled on the debt limit from 30 s (each one restarts
     /// the timeline and re-primes; not counted in `restarts`).
     pub debt_limits: usize,
+    /// The breaks by phase: [catch-up (30 s to its end), end of the
+    /// catch-up to the first fill-bound re-buffer after it, from that
+    /// re-buffer on].
+    pub phases: [Phase; 3],
+    /// The last Primed block with a clipped skip, s from the end of the
+    /// last catch-up.
+    pub last_clip_s: Option<f64>,
+    /// How the break of the last underrun ended, and what the loop saw.
+    pub last_break: Option<LastBreak>,
+    /// Catch-ups seen (`Trace::catch_up_ends`) and stalls configured.
+    pub catch_ups: (usize, usize),
+    /// Holds applied and holds configured.
+    pub holds: (usize, usize),
+}
+
+/// The breaks of one phase of a run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Phase {
+    pub underruns: usize,
+    /// Concealing → Stalled on the debt limit (then a restart and a Primed
+    /// block).
+    pub debt_limits: usize,
+    /// Concealing → Streaming, the debt covered (no skip).
+    pub resumes: usize,
+    /// Primed blocks whose skip was clipped to `W_low`.
+    pub clipped: usize,
+}
+
+/// The last break of a run (the one its last underrun started).
+#[derive(Debug, Clone, Copy)]
+pub struct LastBreak {
+    /// "resumed", "primed" (skip not clipped), "primed clipped", or
+    /// "open" (still silent at the end of the run).
+    pub ended_by: &'static str,
+    /// `e_f` at the underrun, ms.
+    pub e_f_ms: f64,
+    /// The DLL fill minus the ring fill at the underrun, ms.
+    pub read_err_ms: Option<f64>,
+    /// Mean `W − (R + φ) − W_low` over the Streaming blocks 1 to 3 s after
+    /// the underrun, ms.
+    pub ring_after_ms: Option<f64>,
 }
 
 impl Chain {
@@ -294,6 +343,20 @@ impl Chain {
         let mut v = Vec::new();
         if !self.locked_at_30 {
             v.push("not locked at 30 s".to_string());
+        }
+        // Not vacuous: every stall was seen and caught up, every hold
+        // applied.
+        if self.catch_ups.0 != self.catch_ups.1 {
+            v.push(format!(
+                "{} catch-up ends for {} stalls",
+                self.catch_ups.0, self.catch_ups.1
+            ));
+        }
+        if self.holds.0 != self.holds.1 {
+            v.push(format!(
+                "{} holds applied of {}",
+                self.holds.0, self.holds.1
+            ));
         }
         if self.u_chain > HEALTHY_U_CHAIN {
             v.push(format!("u_chain {} > {HEALTHY_U_CHAIN}", self.u_chain));
@@ -431,6 +494,9 @@ pub fn measure((tr, rd): &(Trace, Vec<Reading>)) -> Chain {
             let next = rb_idx.get(k + 1).copied().unwrap_or(blocks.len());
             Rebuffer {
                 t_s: secs(blocks[i].t_ns),
+                // The hold alone: the spacing is not checked, so a refill
+                // in a block whose hold is also full counts as a fill-bound
+                // re-prime. That errs toward failing a healthy cell.
                 fill_bound: rd[i].fill_bound_hold_s >= FILL_BOUND_HOLD_S,
                 primed: (i + 1..next)
                     .find(|&j| blocks[j].cause == Some(Cause::Primed))
@@ -490,8 +556,80 @@ pub fn measure((tr, rd): &(Trace, Vec<Reading>)) -> Chain {
             .collect()
     };
 
+    // The breaks by phase.
+    let t_fb = rb_idx
+        .iter()
+        .find(|&&i| blocks[i].t_ns >= t_end && rd[i].fill_bound_hold_s >= FILL_BOUND_HOLD_S)
+        .map_or(u64::MAX, |&i| blocks[i].t_ns);
+    let mut phases = [Phase::default(); 3];
+    let mut last_clip = None;
+    for (i, b) in blocks.iter().enumerate().filter(|(_, b)| b.t_ns >= at) {
+        let ph = &mut phases[if b.t_ns < t_end {
+            0
+        } else if b.t_ns < t_fb {
+            1
+        } else {
+            2
+        }];
+        ph.underruns += usize::from(b.underrun);
+        match b.cause {
+            Some(Cause::DebtLimit) => ph.debt_limits += 1,
+            Some(Cause::Resumed) => ph.resumes += 1,
+            Some(Cause::Primed)
+                if rd[i]
+                    .prime
+                    .is_some_and(|p| p.excess > 0.0 && p.skip < p.excess) =>
+            {
+                ph.clipped += 1;
+                last_clip = Some(secs(b.t_ns) - secs(t_end));
+            }
+            _ => {}
+        }
+    }
+    let last_break = blocks
+        .iter()
+        .rposition(|b| b.underrun && b.t_ns >= at)
+        .map(|i| {
+            let end = blocks[i + 1..]
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.after == StreamState::Streaming)
+                .map(|(k, b)| (i + 1 + k, b.cause));
+            let ended_by = match end {
+                None => "open",
+                Some((_, Some(Cause::Resumed))) => "resumed",
+                Some((k, Some(Cause::Primed)))
+                    if rd[k]
+                        .prime
+                        .is_some_and(|p| p.excess > 0.0 && p.skip < p.excess) =>
+                {
+                    "primed clipped"
+                }
+                Some((_, Some(Cause::Primed))) => "primed",
+                Some(_) => "other",
+            };
+            let (t0, t1) = (blocks[i].t_ns + ns(1.0), blocks[i].t_ns + ns(3.0));
+            let ring: Vec<f64> = blocks
+                .iter()
+                .filter(|b| b.t_ns >= t0 && b.t_ns < t1)
+                .filter_map(|b| b.raw_above_wlow)
+                .collect();
+            LastBreak {
+                ended_by,
+                e_f_ms: blocks[i].e_f_ms,
+                read_err_ms: rd[i].fill_frames.map(|f| to_ms(f - rd[i].ring_frames)),
+                ring_after_ms: (!ring.is_empty())
+                    .then(|| to_ms(ring.iter().sum::<f64>() / ring.len() as f64)),
+            }
+        });
+
     Chain {
         seed: tr.cfg.seed,
+        phases,
+        last_clip_s: last_clip,
+        last_break,
+        catch_ups: (tr.catch_up_ends.len(), tr.cfg.render_stalls.len()),
+        holds: (tr.holds.len(), tr.cfg.holds.len()),
         locked_at_30,
         u_pre,
         u_chain,
@@ -721,5 +859,52 @@ pub fn r2_answers(name: &str, cs: &[Chain], out: &mut String) {
         }
     }
     let _ = writeln!(out, "{name}: the consequence of a known estimator error");
+    t.render(out);
+}
+
+/// R2 by phase: per run, the underruns, debt-limit restarts, resumes and
+/// clipped Primed blocks of the catch-up, of the time from its end to the
+/// first fill-bound re-buffer after it, and from that re-buffer on; the
+/// last clipped Primed block and the last underrun (s from the end of the
+/// catch-up); and how the last break ended, with `e_f` and the reading
+/// error at its underrun and the ring above `W_low` 1 to 3 s after it.
+pub fn r2_phases(name: &str, cs: &[Chain], out: &mut String) {
+    let mut t = Table::new(&[
+        "seed",
+        "catch-up UR/DL/res/clip",
+        "end..FB UR/DL/res/clip",
+        "after FB UR/DL/res/clip",
+        "last clip - end s",
+        "last UR - end s",
+        "last break ended by",
+        "e_f there ms",
+        "read_err there ms",
+        "ring +1..3 s ms",
+    ]);
+    let ph = |p: &Phase| {
+        format!(
+            "{}/{}/{}/{}",
+            p.underruns, p.debt_limits, p.resumes, p.clipped
+        )
+    };
+    for c in cs {
+        let lb = c.last_break;
+        t.row(vec![
+            c.seed.to_string(),
+            ph(&c.phases[0]),
+            ph(&c.phases[1]),
+            ph(&c.phases[2]),
+            opt(c.last_clip_s, 2),
+            opt(c.last_ur_s, 2),
+            lb.map_or("-", |l| l.ended_by).to_string(),
+            opt(lb.map(|l| l.e_f_ms), 2),
+            opt(lb.and_then(|l| l.read_err_ms), 2),
+            opt(lb.and_then(|l| l.ring_after_ms), 2),
+        ]);
+    }
+    let _ = writeln!(
+        out,
+        "{name}: breaks by phase (UR underruns, DL debt-limit restarts, res resumes, clip clipped Primed blocks; FB the first fill-bound re-buffer after the catch-up)"
+    );
     t.render(out);
 }

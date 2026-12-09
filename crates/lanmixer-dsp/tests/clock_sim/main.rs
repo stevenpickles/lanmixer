@@ -296,9 +296,11 @@ fn assert_healthy(runs: &[(&rebuffer_chain::Case, &[rebuffer_chain::Chain])]) {
 
 /// 10ae96: seed 1 of one 50 ms render stall caught up back to back with a
 /// 16 ms network hold at its start (48 kHz +100 ppm, capture 48, render
-/// 480): locked at 30 s, then the healthy bounds of R3 (at most 2
-/// underruns in the chain window, `|Ŷ − Y|` ≤ 0.25 ms, no fill-bound
-/// re-prime, the DLL fill within ±1 ms of the ring).
+/// 480): locked at 30 s, every stall caught up and every hold applied,
+/// then the healthy bounds of R3 (at most 2 underruns in the chain
+/// window, `|Ŷ − Y|` ≤ 0.25 ms, no fill-bound re-prime, and the reading
+/// error `fill − (W − (R + φ))` within ±1 ms of the run's own mean over
+/// 10 to 30 s).
 #[test]
 fn rebuffer_chain_50ms_stall_16ms_hold() {
     let case = rebuffer_chain::reference();
@@ -333,6 +335,7 @@ fn full_rebuffer_chain() {
     out.push('\n');
     for (c, cs) in all.iter().filter(|(c, _)| c.r2) {
         rebuffer_chain::r2_answers(&c.name, cs, &mut out);
+        rebuffer_chain::r2_phases(&c.name, cs, &mut out);
     }
     println!("{out}");
     let asserted: Vec<(&rebuffer_chain::Case, &[rebuffer_chain::Chain])> = runs

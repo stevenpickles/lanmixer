@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-09T00:50:21Z"
-updated_at: "2026-12-09T01:38:14Z"
+updated_at: "2026-12-09T02:06:01Z"
 ---
 ## Requirements
 
@@ -368,3 +368,157 @@ What the sim lacks:
 * any delay pattern that produced the wrong reading: none of the 29 did.
 
 Acceptance 6 is not applicable (the reproduced branch was not taken) and is left unticked.
+
+## [opus-worker] 2026-12-09 02:06 UTC · decision
+**Correction to the decision note of 2026-12-09 (Gate 2 of PR #157, finding 1).** The outcome branch stands: not reproduced in R1, R2 confirms the chain. What changes is the description of the R2 mechanism. The old note said each underrun runs into the debt limit and that the chain ends when the reading decays below the room. That overstated the measurement. `Chain::debt_limits` was counted from 30 s, so it was dominated by the slow catch-up's own restarts. The full set now prints R2 by phase (UR underruns / DL debt-limit restarts / res resumes / clip Primed blocks with a clipped skip; FB is the first fill-bound re-prime after the catch-up).
+
+**Plain G2 (20 seeds):**
+* Catch-up: 63 to 67 UR, all DL (0 res), 62 to 66 of them clipped. The ring reaches `W_low` here, before the fill bound re-primes, and the chain is already running.
+* End of the catch-up to FB: 5 to 58 UR (DL 2 to 29, res 0 to 50).
+* From FB on: 22 to 106 UR, mostly res (20 to 95, DL 1 to 28).
+* The last clipped Primed block comes 7.0 to 14.3 s after the catch-up, and the last underrun 14.2 to 22.6 s after it. So 0.2 to 13.7 s (4.9 s or more in 19 seeds) of resumed breaks follow the last clipped skip.
+* At the last underrun the reading is within −1.4 to +6.5 ms of the ring and `e_f` is −0.03 to −6.7 ms. The last break ended in a resume in 9 seeds and in an unclipped Primed block in 11.
+* **What ends the chain is not determined.**
+
+**Held variant (20 seeds):**
+* Catch-up: 47 or 48 UR, all DL.
+* End to FB: 8 to 81 UR (DL 0 to 25, res 1 to 60).
+* From FB on, bimodal:
+  * In 8 seeds (3, 5, 6, 8, 9, 13, 14, 18) every break is DL (one resume in seed 18). The chain ends 0.21 to 0.25 s after the last clipped skip, at a restart whose skip is no longer clipped: reading error 25 to 27 ms against about 28 ms of room. In these seeds the end is measured.
+  * In seeds 2 and 4 there is no break after FB.
+  * In the other 10, the breaks mostly resume and continue 1.4 to 8.8 s after the last clipped skip, and what ends them is not determined.
+
+**Records comparison:** the sim's breaks do resume. The difference from the records is the rate (4 to 9 against about 25 a second) and the end (the records end at the second fill-bound re-prime), not resume against restart.
+
+The origin of the wrong reading is open. The R1 result is unchanged: all 29 cells healthy in 20 of 20 seeds. R1 now also asserts that every stall was caught up and every hold applied, so it cannot pass vacuously.
+
+Per-run phase tables (`full_rebuffer_chain`, "breaks by phase"):
+R2 G2: 400ms stall, 9400us, 45ms pause after 26: breaks by phase (UR underruns, DL debt-limit restarts, res resumes, clip clipped Primed blocks; FB the first fill-bound re-buffer after the catch-up)
+| seed | catch-up UR/DL/res/clip | end..FB UR/DL/res/clip | after FB UR/DL/res/clip | last clip - end s | last UR - end s | last break ended by | e_f there ms | read_err there ms | ring +1..3 s ms |
+|------|-------------------------|------------------------|-------------------------|-------------------|-----------------|---------------------|--------------|-------------------|-----------------|
+|    1 |              64/64/0/63 |                5/4/1/5 |            106/11/95/11 |             14.27 |           21.49 |             resumed |        -6.33 |             -0.97 |            0.68 |
+|    2 |              65/64/0/64 |            58/28/31/28 |               31/3/28/3 |              8.75 |           16.67 |              primed |        -1.14 |              2.09 |            3.45 |
+|    3 |              66/65/0/65 |              35/3/33/3 |             76/22/54/22 |              9.36 |           17.51 |              primed |        -2.55 |              1.06 |            4.24 |
+|    4 |              64/63/0/63 |            57/29/29/29 |               22/2/20/2 |              8.76 |           16.69 |              primed |        -1.87 |              2.09 |            4.13 |
+|    5 |              65/64/0/64 |            30/10/21/10 |               88/5/83/6 |             12.60 |           17.75 |             resumed |        -2.88 |              1.46 |            0.24 |
+|    6 |              65/64/0/64 |            55/27/29/27 |               32/1/31/1 |              8.56 |           16.36 |              primed |        -0.78 |              2.53 |            3.14 |
+|    7 |              65/64/0/64 |            39/15/25/15 |               96/4/92/5 |             13.39 |           19.65 |             resumed |        -4.87 |              0.01 |            0.24 |
+|    8 |              65/65/0/64 |            24/10/14/11 |               83/8/75/9 |             12.83 |           17.73 |             resumed |        -2.97 |              1.49 |            0.28 |
+|    9 |              66/66/0/65 |             26/26/0/27 |             79/11/68/11 |              8.55 |           16.69 |              primed |        -1.27 |              1.98 |            3.08 |
+|   10 |              66/65/0/65 |              53/4/50/4 |             90/28/62/28 |             10.75 |           19.40 |              primed |        -4.64 |             -0.58 |            5.84 |
+|   11 |              66/66/0/65 |             14/12/2/13 |             78/19/59/19 |              8.39 |           16.48 |              primed |        -0.92 |              2.28 |            2.82 |
+|   12 |              67/66/0/66 |              44/7/38/7 |               73/4/69/4 |             11.68 |           21.04 |              primed |        -5.97 |             -1.35 |            6.93 |
+|   13 |              65/65/0/65 |            31/14/17/14 |               99/4/95/5 |             13.06 |           18.35 |             resumed |        -3.78 |              0.93 |            0.27 |
+|   14 |              65/64/0/64 |              20/5/16/5 |             74/20/54/20 |              9.17 |           17.20 |              primed |        -2.16 |              1.43 |            4.15 |
+|   15 |              63/62/0/62 |            35/16/20/16 |               39/4/35/4 |             13.94 |           14.17 |              primed |        -0.03 |              6.51 |            1.18 |
+|   16 |              65/65/0/64 |                6/3/3/4 |             91/11/80/11 |             14.30 |           22.64 |             resumed |        -6.73 |             -1.11 |               - |
+|   17 |              65/64/0/64 |            42/14/29/14 |               96/5/91/6 |             14.00 |           20.03 |             resumed |        -5.06 |             -0.20 |            0.30 |
+|   18 |              66/65/0/65 |            44/23/22/23 |               50/1/49/1 |              6.99 |           20.68 |             resumed |        -5.38 |             -0.62 |            0.74 |
+|   19 |              65/64/0/64 |              36/2/35/2 |             84/21/63/21 |              9.37 |           17.64 |              primed |        -2.71 |              0.86 |            4.20 |
+|   20 |              65/65/0/65 |            27/12/15/12 |               92/5/87/6 |             13.11 |           20.82 |             resumed |        -5.82 |             -0.41 |            0.16 |
+| seed | rb |      cause | t - end s | primed f-T/av-Wl/clip ms | read_err@P ms | ring ms | u 10 s after | u after end | last UR - end s | UR/s after end | debt-limit restarts |
+|------|----|------------|-----------|--------------------------|---------------|---------|--------------|-------------|-----------------|----------------|---------------------|
+|    1 |  1 | fill bound |     -6.03 |            391.2/419.2/n |         -1.00 |   27.00 |           61 |          74 |           13.85 |            5.3 |                  71 |
+|    1 |  2 | fill bound |      7.21 |              42.9/28.9/y |         41.05 |   -0.00 |           20 |             |                 |                |                     |
+|    1 |  3 | fill bound |     17.22 |               2.8/29.2/n |          0.63 |   26.37 |            0 |             |                 |                |                     |
+|    2 |  1 | fill bound |     -6.00 |            388.5/416.3/n |         -0.83 |   26.83 |           61 |          81 |           11.17 |            7.3 |                  70 |
+|    2 |  2 | fill bound |     12.45 |              11.9/28.5/n |         10.43 |   16.57 |            0 |             |                 |                |                     |
+|    2 |  3 | fill bound |     22.46 |               5.8/35.0/n |         -2.17 |   28.17 |            0 |             |                 |                |                     |
+|    3 |  1 | fill bound |     -5.97 |            387.0/414.9/n |         -0.88 |   26.88 |           67 |          50 |            9.20 |            5.4 |                  84 |
+|    3 |  2 | fill bound |      4.49 |              79.0/28.9/y |         77.11 |   -0.01 |           22 |             |                 |                |                     |
+|    3 |  3 | fill bound |     14.50 |               8.3/29.6/n |          5.78 |   21.22 |            0 |             |                 |                |                     |
+|    4 |  1 | fill bound |     -6.02 |            389.6/417.1/n |         -0.49 |   27.49 |           60 |          52 |           11.06 |            4.7 |                  72 |
+|    4 |  2 | fill bound |     12.47 |              11.8/28.3/n |         10.46 |   16.53 |            0 |             |                 |                |                     |
+|    4 |  3 | fill bound |     22.48 |               5.9/34.9/n |         -2.00 |   29.00 |            0 |             |                 |                |                     |
+|    5 |  1 | fill bound |     -5.96 |            386.2/413.6/n |         -0.44 |   27.44 |          102 |          71 |            9.08 |            7.8 |                  67 |
+|    5 |  2 | fill bound |      3.67 |              94.6/28.6/y |         93.04 |   -0.00 |           19 |             |                 |                |                     |
+|    5 |  3 | fill bound |     13.68 |               9.5/29.8/n |          6.79 |   20.21 |            0 |             |                 |                |                     |
+|    6 |  1 | fill bound |     -6.03 |            391.1/418.8/n |         -0.67 |   26.67 |           93 |          67 |            9.13 |            7.3 |                  77 |
+|    6 |  2 | fill bound |      3.59 |              95.7/28.8/y |         93.87 |   -0.02 |           24 |             |                 |                |                     |
+|    6 |  3 | fill bound |     13.60 |               9.9/29.2/n |          7.77 |   20.23 |            0 |             |                 |                |                     |
+|    7 |  1 | fill bound |     -5.97 |            386.9/415.0/n |         -1.14 |   27.14 |           63 |          70 |           14.07 |            5.0 |                  63 |
+|    7 |  2 | fill bound |      5.25 |              66.6/28.9/y |         64.75 |   -0.02 |           28 |             |                 |                |                     |
+|    8 |  1 | fill bound |     -5.98 |            387.4/414.6/n |         -0.19 |   27.19 |           85 |          54 |            9.17 |            5.9 |                  67 |
+|    8 |  2 | fill bound |      3.65 |              96.2/28.6/y |         94.62 |   -0.01 |           19 |             |                 |                |                     |
+|    8 |  3 | fill bound |     13.66 |               9.9/30.0/n |          6.90 |   20.10 |            0 |             |                 |                |                     |
+|    9 |  1 | fill bound |     -6.04 |            391.8/419.6/n |         -0.84 |   26.84 |          110 |          81 |            9.25 |            8.8 |                  69 |
+|    9 |  2 | fill bound |      3.58 |              97.4/28.6/y |         95.81 |   -0.02 |           21 |             |                 |                |                     |
+|    9 |  3 | fill bound |     13.59 |              10.8/30.7/n |          7.11 |   19.89 |            0 |             |                 |                |                     |
+|   10 |  1 | fill bound |     -5.95 |            385.6/413.2/n |         -0.58 |   26.57 |           61 |          67 |           10.15 |            6.6 |                  75 |
+|   10 |  2 | fill bound |      7.92 |              35.9/28.8/y |         34.07 |   -0.01 |           11 |             |                 |                |                     |
+|   10 |  3 | fill bound |     17.93 |               8.9/36.0/n |         -0.08 |   27.08 |            0 |             |                 |                |                     |
+|   11 |  1 | fill bound |     -5.97 |            386.8/415.0/n |         -1.16 |   27.16 |           68 |          66 |           12.90 |            5.1 |                  59 |
+|   11 |  2 | fill bound |      4.62 |              76.4/27.9/y |         75.48 |   -0.01 |           32 |             |                 |                |                     |
+|   11 |  3 | fill bound |     21.71 |               7.3/36.1/n |         -1.78 |   28.78 |            0 |             |                 |                |                     |
+|   12 |  1 | fill bound |     -6.00 |            388.5/416.1/n |         -0.64 |   26.64 |           61 |          68 |           12.27 |            5.5 |                  68 |
+|   12 |  2 | fill bound |      6.46 |              50.4/28.9/y |         48.47 |   -0.01 |           29 |             |                 |                |                     |
+|   12 |  3 | fill bound |     16.47 |               3.5/28.0/n |          2.55 |   25.45 |            0 |             |                 |                |                     |
+|   13 |  1 | fill bound |     -5.95 |            385.5/412.8/n |         -0.34 |   26.34 |          103 |          75 |            9.16 |            8.2 |                  74 |
+|   13 |  2 | fill bound |      3.68 |              95.2/28.8/y |         93.43 |   -0.02 |           22 |             |                 |                |                     |
+|   13 |  3 | fill bound |     13.69 |               9.9/30.3/n |          6.59 |   20.41 |            0 |             |                 |                |                     |
+|   14 |  1 | fill bound |     -6.09 |            394.9/422.2/n |         -0.38 |   26.38 |           61 |          70 |            9.21 |            7.6 |                  80 |
+|   14 |  2 | fill bound |      7.34 |              41.9/28.9/y |         40.09 |   -0.01 |           12 |             |                 |                |                     |
+|   14 |  3 | fill bound |     17.35 |               4.4/30.9/n |          0.51 |   26.49 |            0 |             |                 |                |                     |
+|   15 |  1 | fill bound |     -6.07 |            393.7/421.5/n |         -0.83 |   26.83 |           70 |         104 |           13.44 |            7.7 |                  66 |
+|   15 |  2 | fill bound |      3.55 |              98.8/28.6/y |         97.19 |   -0.01 |           83 |             |                 |                |                     |
+|   15 |  3 | fill bound |     13.56 |               8.9/28.6/n |          7.31 |   19.69 |            0 |             |                 |                |                     |
+|   16 |  1 | fill bound |     -6.00 |            388.6/415.8/n |         -0.23 |   27.23 |           92 |          58 |           11.48 |            5.1 |                  55 |
+|   16 |  2 | fill bound |      3.63 |              95.5/27.9/y |         94.69 |    0.98 |           17 |             |                 |                |                     |
+|   16 |  3 | fill bound |     17.15 |               5.8/31.8/n |          1.08 |   25.92 |            0 |             |                 |                |                     |
+|   17 |  1 | fill bound |     -6.03 |            390.2/417.8/n |         -0.58 |   27.58 |           89 |          64 |           13.51 |            4.7 |                  61 |
+|   17 |  2 | fill bound |      3.60 |              95.3/28.9/y |         93.44 |   -0.02 |           26 |             |                 |                |                     |
+|   17 |  3 | fill bound |     13.61 |               8.7/28.9/n |          6.77 |   19.23 |            0 |             |                 |                |                     |
+|   18 |  1 | fill bound |     -6.05 |            392.1/419.6/n |         -0.51 |   27.51 |           95 |          66 |            9.15 |            7.2 |                  67 |
+|   18 |  2 | fill bound |      3.57 |              98.0/28.6/y |         96.41 |   -0.02 |           20 |             |                 |                |                     |
+|   18 |  3 | fill bound |     13.58 |              10.0/29.8/n |          7.15 |   19.85 |            0 |             |                 |                |                     |
+|   19 |  1 | fill bound |     -6.03 |            390.2/417.5/n |         -0.21 |   27.21 |           58 |          88 |           11.95 |            7.4 |                  70 |
+|   19 |  2 | fill bound |      3.60 |              95.8/28.8/y |         94.03 |   -0.02 |           80 |             |                 |                |                     |
+|   19 |  3 | fill bound |     13.61 |               8.6/28.5/n |          7.17 |   19.83 |            0 |             |                 |                |                     |
+|   20 |  1 | fill bound |     -6.04 |            391.9/419.0/n |         -0.18 |   27.18 |           61 |          67 |           13.78 |            4.9 |                  63 |
+|   20 |  2 | fill bound |      5.30 |              66.8/27.9/y |         65.95 |    0.98 |           33 |             |                 |                |                     |
+R2 G2 after a 16ms hold at 20s: breaks by phase (UR underruns, DL debt-limit restarts, res resumes, clip clipped Primed blocks; FB the first fill-bound re-buffer after the catch-up)
+| seed | catch-up UR/DL/res/clip | end..FB UR/DL/res/clip | after FB UR/DL/res/clip | last clip - end s | last UR - end s | last break ended by | e_f there ms | read_err there ms | ring +1..3 s ms |
+|------|-------------------------|------------------------|-------------------------|-------------------|-----------------|---------------------|--------------|-------------------|-----------------|
+|    1 |              48/48/0/47 |            54/19/35/20 |               20/4/16/5 |              7.82 |           13.85 |             resumed |       -16.70 |              7.88 |            0.58 |
+|    2 |              48/48/0/47 |            81/22/59/23 |                 0/0/0/0 |              7.38 |           11.17 |             resumed |        -6.38 |             15.92 |           14.21 |
+|    3 |              48/47/0/47 |            28/15/14/15 |              22/22/0/22 |              8.99 |            9.20 |              primed |        -0.12 |             25.72 |            1.79 |
+|    4 |              48/47/0/47 |            52/25/28/25 |                 0/0/0/0 |              6.56 |           11.06 |             resumed |        -5.67 |             16.79 |           13.11 |
+|    5 |              48/47/0/47 |              52/1/52/1 |              19/19/0/19 |              8.87 |            9.08 |              primed |         0.06 |             26.57 |            1.66 |
+|    6 |              48/47/0/47 |              43/6/38/6 |              24/24/0/24 |              8.92 |            9.13 |              primed |        -0.03 |             26.10 |            1.43 |
+|    7 |              48/47/0/47 |            42/14/29/14 |               28/2/26/2 |              5.43 |           14.07 |              primed |       -17.49 |              6.63 |           21.25 |
+|    8 |              48/47/0/47 |              35/1/35/1 |              19/19/0/19 |              8.96 |            9.17 |              primed |        -0.04 |             26.24 |            2.06 |
+|    9 |              48/48/0/47 |              60/0/60/1 |              21/21/0/21 |              9.04 |            9.25 |              primed |        -0.12 |             25.77 |            2.50 |
+|   10 |              47/47/0/46 |            56/22/34/23 |                11/6/5/5 |              8.72 |           10.15 |              primed |        -3.08 |             19.95 |            7.38 |
+|   11 |              47/47/0/47 |            34/11/23/11 |               32/1/31/1 |              4.65 |           12.90 |              primed |       -13.76 |              9.64 |           18.17 |
+|   12 |              48/47/0/47 |            39/20/20/20 |               29/1/28/2 |              6.65 |           12.27 |             resumed |       -11.18 |             12.32 |            0.23 |
+|   13 |              48/47/0/47 |              53/5/49/5 |              22/22/0/22 |              8.95 |            9.16 |              primed |        -0.10 |             26.02 |            1.60 |
+|   14 |              48/48/0/47 |            58/20/38/21 |              12/12/0/12 |              8.99 |            9.21 |              primed |        -0.15 |             25.24 |            2.25 |
+|   15 |              48/48/0/47 |              21/0/21/1 |             83/18/65/19 |              8.79 |           13.44 |             resumed |       -15.22 |              8.80 |           19.52 |
+|   16 |              48/47/0/47 |              41/7/35/7 |               17/1/16/1 |              3.66 |           11.48 |              primed |        -7.64 |             14.23 |           13.70 |
+|   17 |              48/47/0/47 |              38/8/31/8 |               26/6/20/7 |              4.75 |           13.51 |             resumed |       -15.25 |              8.04 |           20.01 |
+|   18 |              48/48/0/47 |              46/0/46/1 |              20/19/1/19 |              8.90 |            9.15 |              primed |         0.06 |             26.54 |            1.70 |
+|   19 |              48/48/0/47 |                8/7/1/8 |             80/15/65/16 |              7.93 |           11.95 |             resumed |        -9.86 |             13.00 |           13.27 |
+|   20 |              48/48/0/47 |            34/14/20/15 |               33/1/32/1 |              5.33 |           13.78 |              primed |       -16.65 |              7.28 |           20.57 |
+
+## [opus-worker] 2026-12-09 02:06 UTC · handoff
+**Handoff after Gate 2 of PR #157 (opus-worker).** This replaces the mechanism wording of the first handoff; the correction note has the details.
+
+Changes:
+* `rebuffer_chain.rs`:
+  * R2 now prints a "breaks by phase" table (catch-up / end to the first fill-bound re-prime after it / from that re-prime on: underruns, debt-limit restarts, resumes, clipped Primed blocks), the last clipped Primed time beside the last underrun, and how the last break ended, with `e_f`, the reading error and the ring 1 to 3 s after it.
+  * `failures()` now also requires one catch-up end per stall and every hold applied.
+  * The sweep comment says a stall of `len` gives a block gap of `len` to `len` + 10 ms, so 99 and 100 ms are not a boundary pair.
+  * A comment at the fill-bound classifier says it ignores the spacing and errs toward failing.
+  * `HEALTHY_READ_ERR_MS` and the `rebuffer_chain_50ms_stall_16ms_hold` doc now describe the dev-based bound.
+* `docs/SPEC.md` §5.6.3 Limits (2) is rewritten from the phase columns, with plain and held ranges kept separate. It says what ends the chain is not determined, except in the 8 held seeds where the end is measured.
+* e4d313 is rewritten and retitled:
+  * "fed mostly by the debt-limit restarts" and the arrival-jitter steer are dropped;
+  * it now says R2 is not a clean before/after case for candidate 1, because G2's ring is at `W_low` before the fill-bound re-prime;
+  * it says "its origin is open".
+
+Results:
+* The full set passes: all 29 R1 cells in 20 of 20 seeds, including the new non-vacuous checks.
+* The earlier tables are byte-identical; only the phase tables are new.
+* `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` all pass.
+
+For the release question, the cost stands: about 4 to 9 underruns a second for 9 to 23 s in the sim, and about 25 a second for 10 s in the records. The origin of the wrong reading is open, and in most seeds what ends the chain is not determined.
