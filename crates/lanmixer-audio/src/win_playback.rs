@@ -61,7 +61,9 @@
 //! [`OpenInfo::refused_period`] then says so. When that one runs fast too,
 //! the open fails with [`AudioError::DeviceRate`]. A passing stream is
 //! stopped, reset and prefilled again, so `start` sees it as without the
-//! check. A stream at the default period or above is not measured.
+//! check. A stream at the default period or above is not measured. The
+//! start, measure, stop and reset sequence is `win_common::check_consumption`,
+//! which the loopback keepalive's open uses too (story 36d3c4).
 //!
 //! # Stop and faults (decision D4)
 //!
@@ -94,13 +96,12 @@ use windows::Win32::Media::Audio::{
 };
 
 use crate::wasapi_core::{
-    Consumption, InitPath, LoopParams, OsError, PERIOD_CHECK_WINDOW_NS, PeriodOpener, RawFormat,
-    Refused, RenderDevice, StreamPeriod, classify_render_format, measure_consumption, open_checked,
-    run_render_loop, wait_timeout_ms,
+    Consumption, InitPath, LoopParams, OsError, PeriodOpener, RawFormat, Refused, RenderDevice,
+    StreamPeriod, classify_render_format, open_checked, run_render_loop, wait_timeout_ms,
 };
 use crate::win_common::{
-    AbortOnPanic, ComApartment, Ctx, Event, Mmcss, SharedStream, device_enumerator,
-    init_default_period, init_shared_event, select_endpoint,
+    AbortOnPanic, ComApartment, Ctx, Event, Mmcss, SharedStream, check_consumption,
+    device_enumerator, init_default_period, init_shared_event, prefill_silence, select_endpoint,
 };
 use crate::{
     AudioError, AudioPlayback, DeviceInfo, PlaybackCallback, StreamFormat, denormals, monotonic_ns,
@@ -147,7 +148,11 @@ pub struct OpenInfo {
 }
 
 /// A period the open refused because the endpoint consumed audio more than
-/// 10 % faster than its nominal rate there ([`OpenInfo::refused_period`]).
+/// 10 % faster than its nominal rate there: the render stream's
+/// ([`OpenInfo::refused_period`], story e96666) and the loopback
+/// keepalive's
+/// ([`KeepaliveInfo::refused_period`](crate::win_capture::KeepaliveInfo::refused_period),
+/// story 36d3c4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RefusedPeriod {
@@ -495,19 +500,6 @@ fn check_render_format(raw: &RawFormat) -> Result<(), AudioError> {
         .map_err(|e| AudioError::UnsupportedFormat(e.to_string()))
 }
 
-/// Prefills the whole buffer of a stopped stream with silence (decision
-/// D5): the flag alone makes the engine treat the frames as silence; no
-/// sample is written.
-fn prefill_silence(render: &IAudioRenderClient, buffer_frames: u32) -> Result<(), OsError> {
-    // SAFETY: the stream is initialized and not started (or stopped and
-    // reset), so the whole buffer is free; the returned pointer is not
-    // used.
-    unsafe { render.GetBuffer(buffer_frames) }.ctx("IAudioRenderClient::GetBuffer(prefill)")?;
-    // SAFETY: releases exactly the frames just obtained.
-    unsafe { render.ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) }
-        .ctx("IAudioRenderClient::ReleaseBuffer(prefill)")
-}
-
 /// An initialized, prefilled, stopped stream of the open, before the
 /// [`RenderStream`] is assembled. Field order is drop order (render client
 /// before audio client).
@@ -594,35 +586,15 @@ impl PeriodOpener for Opener<'_> {
     }
 
     fn measure(&mut self, s: &mut Initialized) -> Result<Consumption, AudioError> {
-        let client = &s.shared.client;
-        // Every stream of the open signals the same auto-reset event: a
-        // signal left by an earlier stream (or by this one before a
-        // previous Stop) would make the reference wake stale and the count
-        // one period high (Gate 2 finding 1).
-        self.event.reset()?;
-        // SAFETY: live, initialized, prefilled client; Start has no
-        // pointer arguments.
-        unsafe { client.Start() }.ctx("IAudioClient::Start(period check)")?;
         let mut device = Device {
-            client,
+            client: &s.shared.client,
             render: &s.render,
             event: self.event,
             channels: usize::from(s.format.channels),
         };
-        let mut now = monotonic_ns;
-        let measured = measure_consumption(&mut device, s.params, &mut now, PERIOD_CHECK_WINDOW_NS);
-        // SAFETY: live client; Stop has no pointer arguments and is valid
-        // on a running stream. It runs even after a failed wake.
-        let stopped = unsafe { client.Stop() }.ctx("IAudioClient::Stop(period check)");
-        let c = measured?;
-        stopped?;
-        // A signal between the last wake and Stop must not reach the next
-        // check or the render loop's first wake.
-        self.event.reset()?;
-        // SAFETY: live, stopped client; Reset has no pointer arguments.
-        unsafe { client.Reset() }.ctx("IAudioClient::Reset(period check)")?;
-        prefill_silence(&s.render, s.buffer_frames)?;
-        Ok(c)
+        check_consumption(&s.shared.client, self.event, &mut device, s.params, || {
+            prefill_silence(&s.render, s.buffer_frames)
+        })
     }
 }
 

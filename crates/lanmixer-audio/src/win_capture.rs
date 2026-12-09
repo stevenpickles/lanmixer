@@ -32,14 +32,35 @@
 //!   reports the [`OpenInfo`]. On `start` it starts the stream and runs the
 //!   capture loop. After the loop it stops and releases the loopback
 //!   stream, then stops and joins the keepalive thread.
-//! * `lanmixer-wasapi-keepalive` opens a render stream on the same
-//!   endpoint (by endpoint ID) with the 9e27ae period chain
+//! * `lanmixer-wasapi-keepalive` registers MMCSS, opens a render stream on
+//!   the same endpoint (by endpoint ID) with the 9e27ae period chain
 //!   (`IAudioClient3` minimum period, the `PERIODICITY_LOCKED` and
-//!   `IAudioClient` fallbacks), prefills its buffer, starts it, and keeps it
-//!   full with `AUDCLNT_BUFFERFLAGS_SILENT` (no sample is written) until
-//!   the capture thread stops it. Without it the loopback stalls when
-//!   nothing plays (SPEC §6.2). If it cannot open, the capture open fails;
-//!   if it fails later, the stream's fault flag is set.
+//!   `IAudioClient` fallbacks) and the e96666 consumption check (below),
+//!   prefills its buffer, starts it, and keeps it full with
+//!   `AUDCLNT_BUFFERFLAGS_SILENT` (no sample is written) until the capture
+//!   thread stops it. Without it the loopback stalls when nothing plays
+//!   (SPEC §6.2). If it cannot open, the capture open fails; if it fails
+//!   later, the stream's fault flag is set.
+//!
+//! # The keepalive's consumption check (story 36d3c4, SPEC §6.2)
+//!
+//! The loopback packets follow the engine period the keepalive sets, and
+//! an endpoint can consume audio faster than its nominal rate at its
+//! advertised minimum period (measured on A: "Sonic Studio Virtual
+//! Mixer", 128 frames every 2 ms at 48 kHz, so the loopback delivered
+//! 64,000 frames/s). So the keepalive opens through
+//! `wasapi_core::open_checked`, as the server's render stream does
+//! (`win_playback`): a keepalive below the engine default period is
+//! started before `ready` is sent, measured for 200 ms
+//! (`win_common::check_consumption`, the same function the render open
+//! uses) and, when it consumed more than 10 % above the nominal rate,
+//! replaced by one at the default period, which is measured the same way;
+//! [`KeepaliveInfo::refused_period`] then says so. When that one runs fast
+//! too, the capture open fails with [`AudioError::DeviceRate`] (with the
+//! keepalive prefix), which the client retries like any open error. The
+//! check runs once, at open, before the loopback is initialized; the
+//! render and capture loops are unchanged. It judges the keepalive's own
+//! stream, not the captured rate.
 //!
 //! # The capture loop (decision D9, OI-3)
 //!
@@ -82,18 +103,21 @@ use windows::Win32::Foundation::E_POINTER;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient,
-    IAudioClient, IAudioClient3, IAudioRenderClient, eRender,
+    IAudioClient, IAudioClient3, IAudioRenderClient, IMMDevice, eRender,
 };
 use windows::core::Interface;
 
 use crate::wasapi_core::{
-    CaptureDevice, Converter, LoopParams, OsError, Packet, RawFormat, RenderDevice,
-    classify_capture_format, hns_to_frames, run_capture_loop, run_render_loop, wait_timeout_ms,
+    CaptureDevice, Consumption, Converter, InitPath, LoopParams, OsError, Packet, PeriodOpener,
+    RawFormat, Refused, RenderDevice, StreamPeriod, classify_capture_format, hns_to_frames,
+    open_checked, run_capture_loop, run_render_loop, wait_timeout_ms,
 };
 use crate::win_common::{
     AbortOnPanic, ComApartment, Ctx, Event, MixFormat, Mmcss, SharedStream, activate,
-    current_engine_period, device_enumerator, endpoint_by_id, init_shared_event, select_endpoint,
+    check_consumption, current_engine_period, device_enumerator, endpoint_by_id,
+    init_default_period, init_shared_event, prefill_silence, select_endpoint,
 };
+use crate::win_playback::RefusedPeriod;
 use crate::{
     AudioCapture, AudioError, BlockInfo, CaptureCallback, DeviceInfo, StreamFormat, monotonic_ns,
 };
@@ -155,11 +179,19 @@ pub struct KeepaliveInfo {
     pub period_frames: u32,
     /// Its buffer, frames (`GetBufferSize`).
     pub buffer_frames: u32,
-    /// How it was initialized (the 9e27ae period chain).
+    /// How it was initialized (the 9e27ae period chain, or the default
+    /// period after a refused one, for example `IAudioClient at the default
+    /// period (480; minimum 128 refused: it consumed 64000 frames/s at 48000
+    /// Hz)`).
     pub init: String,
     /// MMCSS "Pro Audio" registration of the keepalive thread: `Ok`, or the
     /// error (not fatal).
     pub mmcss: Result<(), String>,
+    /// `Some` when the keepalive at a period below the engine default ran
+    /// fast in the open-time consumption check and runs at the default
+    /// period instead, so the loopback packets follow that period (story
+    /// 36d3c4, SPEC §6.2).
+    pub refused_period: Option<RefusedPeriod>,
 }
 
 /// A WASAPI loopback capture stream with its keepalive. See the
@@ -422,43 +454,43 @@ struct Keepalive {
 }
 
 impl Keepalive {
-    /// Spawns the keepalive thread on endpoint `id` and waits until its
-    /// render stream is running.
-    fn start(id: &str, fault: &Arc<AtomicBool>) -> Result<(Self, KeepaliveInfo), AudioError> {
+    /// Spawns the keepalive thread on endpoint `id` (friendly name
+    /// `name`) and waits until its render stream is running. Errors are
+    /// mapped by [`keepalive_open_error`].
+    fn start(
+        id: &str,
+        name: &str,
+        fault: &Arc<AtomicBool>,
+    ) -> Result<(Self, KeepaliveInfo), AudioError> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = sync_channel(1);
-        let id = id.to_owned();
+        let (id, name) = (id.to_owned(), name.to_owned());
         let (s, f) = (Arc::clone(&stop), Arc::clone(fault));
         let thread = std::thread::Builder::new()
             .name(KEEPALIVE_THREAD.to_owned())
-            .spawn(move || keepalive_thread(&id, &ready_tx, &s, &f))?;
+            .spawn(move || keepalive_thread(&id, &name, &ready_tx, &s, &f))?;
         let mut keepalive = Self {
             stop,
             thread: Some(thread),
-        };
-        let wrap = |e: AudioError| {
-            AudioError::Io(std::io::Error::other(format!(
-                "the silent keepalive render stream (SPEC §6.2) failed to open: {e}"
-            )))
         };
         match ready_rx.recv_timeout(OPEN_TIMEOUT) {
             Ok(Ok(info)) => Ok((keepalive, info)),
             Ok(Err(e)) => {
                 let _ = keepalive.finish();
-                Err(wrap(e))
+                Err(keepalive_open_error(e))
             }
             Err(RecvTimeoutError::Timeout) => {
                 // Not joined: the thread stops at the flag once it runs.
                 keepalive.stop.store(true, Ordering::Release);
                 keepalive.thread = None;
-                Err(wrap(AudioError::Io(std::io::Error::new(
+                Err(keepalive_open_error(AudioError::Io(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!("not running after {} s", OPEN_TIMEOUT.as_secs()),
                 ))))
             }
             Err(RecvTimeoutError::Disconnected) => {
                 let _ = keepalive.finish();
-                Err(wrap(thread_gone()))
+                Err(keepalive_open_error(thread_gone()))
             }
         }
     }
@@ -476,6 +508,18 @@ impl Keepalive {
                 code: windows::Win32::Foundation::E_UNEXPECTED.0,
             }),
         }
+    }
+}
+
+/// The capture open's error when the keepalive did not open: the text gets
+/// the keepalive prefix; [`AudioError::DeviceRate`] (the endpoint consumed
+/// audio too fast at both periods, story 36d3c4) keeps its variant, every
+/// other error becomes [`AudioError::Io`] as before.
+fn keepalive_open_error(e: AudioError) -> AudioError {
+    let text = format!("the silent keepalive render stream (SPEC §6.2) failed to open: {e}");
+    match e {
+        AudioError::DeviceRate(_) => AudioError::DeviceRate(text),
+        _ => AudioError::Io(std::io::Error::other(text)),
     }
 }
 
@@ -499,6 +543,7 @@ struct KeepaliveStream {
 /// The keepalive thread's body.
 fn keepalive_thread(
     id: &str,
+    name: &str,
     ready: &SyncSender<Result<KeepaliveInfo, AudioError>>,
     stop: &AtomicBool,
     fault: &AtomicBool,
@@ -511,57 +556,147 @@ fn keepalive_thread(
             return Ok(());
         }
     };
-    let result = keepalive_serve(id, ready, stop, fault);
+    let result = keepalive_serve(id, name, ready, stop, fault);
     // Every interface was released inside `keepalive_serve`.
     drop(com);
     result
 }
 
-/// Opens the keepalive on endpoint `id` on the calling thread, which must
-/// have COM initialized and becomes the keepalive thread (MMCSS is
-/// registered on it).
-fn open_keepalive(id: &str) -> Result<(KeepaliveStream, KeepaliveInfo), AudioError> {
+/// An initialized, prefilled, stopped keepalive stream of the open, before
+/// the [`KeepaliveStream`] is assembled. Field order is drop order (render
+/// client before audio client).
+struct KeepaliveInit {
+    render: IAudioRenderClient,
+    shared: SharedStream,
+    buffer_frames: u32,
+    rate: u32,
+    params: LoopParams,
+}
+
+/// The keepalive's side of [`open_checked`] (story 36d3c4, SPEC §6.2):
+/// every stream signals `event`, which outlives them all.
+struct KeepaliveOpener<'a> {
+    device: &'a IMMDevice,
+    event: &'a Event,
+}
+
+/// Any mix format will do: the keepalive never writes a sample.
+fn accept_any(_: &RawFormat) -> Result<(), AudioError> {
+    Ok(())
+}
+
+impl KeepaliveOpener<'_> {
+    /// Event handle, render client, buffer size and prefill on an
+    /// initialized `shared`.
+    fn finish(&self, shared: SharedStream) -> Result<KeepaliveInit, AudioError> {
+        // SAFETY: live, initialized event-driven client; the handle stays
+        // valid until the client is released: `event` outlives the opener
+        // and every stream it returns (declared before them in
+        // `open_keepalive`, and KeepaliveStream drops `shared` before
+        // `event`).
+        unsafe { shared.client.SetEventHandle(self.event.handle()) }
+            .ctx("IAudioClient::SetEventHandle(keepalive)")?;
+        // SAFETY: live, initialized client; GetService returns a new
+        // reference-counted interface.
+        let render: IAudioRenderClient = unsafe { shared.client.GetService() }
+            .ctx("IAudioClient::GetService(IAudioRenderClient, keepalive)")?;
+        // SAFETY: live, initialized client.
+        let buffer_frames = unsafe { shared.client.GetBufferSize() }
+            .ctx("IAudioClient::GetBufferSize(keepalive)")?;
+        prefill_silence(&render, buffer_frames)?;
+        let rate = shared.format.raw().rate;
+        let params = LoopParams {
+            buffer_frames,
+            timeout_ms: wait_timeout_ms(shared.period_frames, rate),
+        };
+        Ok(KeepaliveInit {
+            render,
+            shared,
+            buffer_frames,
+            rate,
+            params,
+        })
+    }
+}
+
+impl PeriodOpener for KeepaliveOpener<'_> {
+    type Stream = KeepaliveInit;
+
+    fn open_chain(&mut self) -> Result<KeepaliveInit, AudioError> {
+        let shared = init_shared_event(self.device, 0, &accept_any)?;
+        self.finish(shared)
+    }
+
+    fn open_default(&mut self, refused: &Refused) -> Result<KeepaliveInit, AudioError> {
+        let shared = init_default_period(
+            self.device,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            &accept_any,
+            |default| InitPath::DefaultAfterFast {
+                default,
+                refused: refused.period_frames,
+                minimum: refused.minimum,
+                consumed_fps: refused.consumed_fps,
+                rate: refused.rate,
+            },
+        )?;
+        self.finish(shared)
+    }
+
+    fn period(&self, s: &KeepaliveInit) -> StreamPeriod {
+        StreamPeriod {
+            period_frames: s.shared.period_frames,
+            default_frames: s.shared.default_frames,
+            minimum: matches!(s.shared.path, InitPath::Minimum { .. }),
+            rate: s.rate,
+        }
+    }
+
+    fn measure(&mut self, s: &mut KeepaliveInit) -> Result<Consumption, AudioError> {
+        let mut device = KeepaliveDevice {
+            client: &s.shared.client,
+            render: &s.render,
+            event: self.event,
+        };
+        check_consumption(&s.shared.client, self.event, &mut device, s.params, || {
+            prefill_silence(&s.render, s.buffer_frames)
+        })
+    }
+}
+
+/// Opens the keepalive on endpoint `id` (friendly name `name`, for the
+/// error) on the calling thread, which must have COM initialized and
+/// becomes the keepalive thread (MMCSS is registered on it first, so the
+/// consumption check wakes as the loop will).
+fn open_keepalive(id: &str, name: &str) -> Result<(KeepaliveStream, KeepaliveInfo), AudioError> {
+    let (mmcss, mmcss_result) = Mmcss::pro_audio();
     let en = device_enumerator()?;
     let device = endpoint_by_id(&en, id)?;
-    // The event outlives the client on every path: declared first, so the
-    // error paths below drop `shared` before it.
+    // Declared before every stream, so it outlives them (see
+    // `KeepaliveOpener::finish`).
     let event = Event::new()?;
-    // Any mix format will do: the keepalive never writes a sample.
-    let accept_any = |_: &RawFormat| Ok(());
-    let shared = init_shared_event(&device, 0, &accept_any)?;
-    // SAFETY: live, initialized event-driven client; the handle stays valid
-    // until the client is released: `event` is declared before `shared`
-    // (error paths drop `shared` first) and KeepaliveStream drops `shared`
-    // before `event`.
-    unsafe { shared.client.SetEventHandle(event.handle()) }
-        .ctx("IAudioClient::SetEventHandle(keepalive)")?;
-    // SAFETY: live, initialized client; GetService returns a new
-    // reference-counted interface.
-    let render: IAudioRenderClient = unsafe { shared.client.GetService() }
-        .ctx("IAudioClient::GetService(IAudioRenderClient, keepalive)")?;
-    // SAFETY: live, initialized client.
-    let buffer_frames =
-        unsafe { shared.client.GetBufferSize() }.ctx("IAudioClient::GetBufferSize(keepalive)")?;
-    // Prefill the whole buffer with silence: the flag alone makes the
-    // engine treat the frames as silence; no sample is written.
-    // SAFETY: the stream is initialized and not started, so the whole
-    // buffer is free; the returned pointer is not used.
-    unsafe { render.GetBuffer(buffer_frames) }
-        .ctx("IAudioRenderClient::GetBuffer(keepalive prefill)")?;
-    // SAFETY: releases exactly the frames just obtained.
-    unsafe { render.ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) }
-        .ctx("IAudioRenderClient::ReleaseBuffer(keepalive prefill)")?;
-    let (mmcss, mmcss_result) = Mmcss::pro_audio();
-    let rate = shared.format.raw().rate;
+    let mut opener = KeepaliveOpener {
+        device: &device,
+        event: &event,
+    };
+    let (s, refused) = open_checked(&mut opener, name)?;
+    let KeepaliveInit {
+        render,
+        shared,
+        buffer_frames,
+        rate: _,
+        params,
+    } = s;
     let info = KeepaliveInfo {
         period_frames: shared.period_frames,
         buffer_frames,
         init: shared.path.to_string(),
         mmcss: mmcss_result.map_err(|e| AudioError::from(e).to_string()),
-    };
-    let params = LoopParams {
-        buffer_frames,
-        timeout_ms: wait_timeout_ms(shared.period_frames, rate),
+        refused_period: refused.map(|r| RefusedPeriod {
+            period_frames: r.period_frames,
+            minimum: r.minimum,
+            consumed_fps: r.consumed_fps,
+        }),
     };
     Ok((
         KeepaliveStream {
@@ -579,11 +714,12 @@ fn open_keepalive(id: &str) -> Result<(KeepaliveStream, KeepaliveInfo), AudioErr
 /// Returns with every COM object released.
 fn keepalive_serve(
     id: &str,
+    name: &str,
     ready: &SyncSender<Result<KeepaliveInfo, AudioError>>,
     stop: &AtomicBool,
     fault: &AtomicBool,
 ) -> Result<(), OsError> {
-    let (stream, info) = match open_keepalive(id) {
+    let (stream, info) = match open_keepalive(id, name) {
         Ok(x) => x,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -597,7 +733,11 @@ fn keepalive_serve(
         return Ok(());
     }
     let result = if ready.send(Ok(info)).is_ok() {
-        let mut device = KeepaliveDevice { stream: &stream };
+        let mut device = KeepaliveDevice {
+            client: &stream.shared.client,
+            render: &stream.render,
+            event: &stream.event,
+        };
         let mut nothing = |_: &mut [f32], _: &BlockInfo| {};
         run_render_loop(
             &mut device,
@@ -622,7 +762,9 @@ fn keepalive_serve(
 /// silence (`AUDCLNT_BUFFERFLAGS_SILENT`); the fill closure is never called
 /// and no sample is written.
 struct KeepaliveDevice<'a> {
-    stream: &'a KeepaliveStream,
+    client: &'a IAudioClient,
+    render: &'a IAudioRenderClient,
+    event: &'a Event,
 }
 
 impl RenderDevice for KeepaliveDevice<'_> {
@@ -630,18 +772,17 @@ impl RenderDevice for KeepaliveDevice<'_> {
 
     #[inline]
     fn wait(&mut self, timeout_ms: u32) -> Result<bool, OsError> {
-        self.stream.event.wait(timeout_ms)
+        self.event.wait(timeout_ms)
     }
 
     #[inline]
     fn padding(&mut self) -> Result<u32, OsError> {
         // SAFETY: live, started client; no pointer arguments.
-        unsafe { self.stream.shared.client.GetCurrentPadding() }
-            .ctx("IAudioClient::GetCurrentPadding(keepalive)")
+        unsafe { self.client.GetCurrentPadding() }.ctx("IAudioClient::GetCurrentPadding(keepalive)")
     }
 
     fn write(&mut self, frames: u32, _fill: &mut dyn FnMut(&mut [f32])) -> Result<(), OsError> {
-        let render = &self.stream.render;
+        let render = self.render;
         // SAFETY: live, started render client; `frames` is at most the free
         // space (buffer − padding) the loop just read. The returned pointer
         // is not used.
@@ -695,7 +836,7 @@ fn open_stream(request: &str, fault: &Arc<AtomicBool>) -> Result<(Opened, OpenIn
     // The keepalive runs before the loopback is initialized, so the engine
     // period read below is the one the loopback will see. Declared before
     // the loopback client: the error paths below release the client first.
-    let (keepalive, keepalive_info) = Keepalive::start(&endpoint.id, fault)?;
+    let (keepalive, keepalive_info) = Keepalive::start(&endpoint.id, &endpoint.name, fault)?;
     let event = Event::new()?;
     let client: IAudioClient = activate(&endpoint.device, "IMMDevice::Activate(IAudioClient)")?;
     let mix = MixFormat::of(&client)?;
@@ -954,6 +1095,33 @@ mod tests {
 
     /// A name no endpoint has.
     const NO_SUCH_DEVICE: &str = "lanmixer-test-no-such-endpoint-6d1f0c";
+
+    /// Story 36d3c4: a `DeviceRate` from the keepalive's consumption check
+    /// stays `DeviceRate` through the capture open, with the keepalive
+    /// prefix and the original text; any other error becomes the `Io`
+    /// error it was before.
+    #[test]
+    fn keepalive_open_error_keeps_device_rate() {
+        let prefix = "the silent keepalive render stream (SPEC §6.2) failed to open: ";
+        let original = "render endpoint \"Speakers (X)\" consumes audio more than 10 % faster";
+        let e = keepalive_open_error(AudioError::DeviceRate(original.to_owned()));
+        let AudioError::DeviceRate(text) = &e else {
+            panic!("expected DeviceRate, got {e:?}");
+        };
+        assert_eq!(text, &format!("{prefix}{original}"));
+
+        let os = AudioError::from(OsError {
+            call: "IAudioClient3::InitializeSharedAudioStream",
+            code: windows::Win32::Foundation::E_UNEXPECTED.0,
+        });
+        let os_text = os.to_string();
+        let e = keepalive_open_error(os);
+        let AudioError::Io(io) = &e else {
+            panic!("expected Io, got {e:?}");
+        };
+        assert_eq!(io.kind(), std::io::ErrorKind::Other);
+        assert_eq!(io.to_string(), format!("{prefix}{os_text}"));
+    }
 
     /// Runs in CI (no audio endpoints, maybe no audio service): an unknown
     /// name is an error, promptly, with no hang and no panic. On a machine

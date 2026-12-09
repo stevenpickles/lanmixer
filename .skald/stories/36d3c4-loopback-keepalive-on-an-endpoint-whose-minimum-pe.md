@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:23Z"
-updated_at: "2026-12-09T00:58:12Z"
+updated_at: "2026-12-09T01:00:03Z"
 ---
 ## Found by
 
@@ -63,6 +63,10 @@ Hardware on A (agent-run; names the endpoint directly, changes no default and no
 - [ ] H4 (the shared function did not change playback): `LANMIXER_HW_DAC="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_dac_by_name_renders_silence` passes with `period_frames: 480` and `refused_period` 128, as in e96666 H1.
 - [ ] H5: the time from the client's process start to its `capture opened` line on Sonic Studio is below 1.5 s (3 runs, recorded).
 
+## Changelog
+
+Loopback capture of an endpoint that consumes audio too fast at its smallest period (such as Sonic Studio Virtual Mixer) now streams at the right rate: the client's silent keepalive measures its stream when it opens and falls back to the endpoint's default period, with a warning in the client log.
+
 ## [opus-worker] 2026-12-08 21:45 UTC
 Measured during 95f520 H1 (hw:win-a, 2026-12-08, commit d41cada, release; orchestrator-run under the human's Q1 answer on 95f520). A loopback client with `capture_device = "default"` followed the default to Speakers (Sonic Studio Virtual Mixer) and captured it for 25.7 s (21:42:32.511Z to 21:42:58.196Z); server on the WAV backend at 48 kHz, 1 ms packets, nothing playing (keepalive silence only).
 
@@ -90,3 +94,13 @@ Decisions:
 * D9. Cost accepted: each loopback open on an endpoint whose minimum is below its default (A's DAC at 336 included) takes about 0.2 s longer, 0.4 s with the fallback; this also applies to 95f520's default-follow re-opens. `OPEN_TIMEOUT` (10 s) is unaffected.
 
 Machine effects of the hardware steps, for the orchestrator: silent shared-mode render streams and loopback captures on "Sonic Studio", "Mesh Card" and "Realtek" by name (nothing audible, no default or setting changed); one local server on the WAV backend with scratch `state_dir` and non-default ports. H2 on "Mesh Card" lowers that endpoint's shared engine period to 336 for about 30 s (and about 10 s after), which does not interrupt audio playing on it.
+
+## [opus-worker] 2026-12-09 01:00 UTC
+H0 (A, 2026-12-09, branch base 72da1cd = dev 904d94d + Gate 1/claim; before any code change). Command:
+`LANMIXER_HW_LOOPBACK="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_loopback_keeps_delivering_and_reopens`
+
+Printed (abridged `opened:` debug output):
+`opened: name "Speakers (Sonic Studio Virtual Mixer)", 32-bit float 48000 Hz 2 ch, period_frames: 128, buffer_frames: 4800, keepalive: KeepaliveInfo { period_frames: 128, buffer_frames: 280, init: "IAudioClient3 at the minimum period (128)", mmcss: Ok }`
+`calls 10001, frames 1280128 (26.669 s), period-sized 10001, max gap 3.667 ms, discontinuities 1, stop 11.2668ms, per second [501, 500, 500, 500, 499, 501, 500, 500, 499, 501, 500, 499, 501, 500, 500, 500, 499, 501, 500, 499, 1, 0]`
+
+Result: FAILED at "About real time" (`1280128 frames in 20 s at 48000 Hz`), as expected. Capture rate 1,280,128 / 20 = 64,006 frames/s (500 callbacks/s of 128 frames, +33.3 % over 48 kHz), matching e96666's render-side 64,000 and the 63,800 datagram estimate (3 datagrams per 128-frame block), not 71,800. Premise holds; stop rule not triggered. No default or device setting changed, no server started.
