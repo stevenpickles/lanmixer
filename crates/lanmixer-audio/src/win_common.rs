@@ -17,6 +17,8 @@
 //! | [`endpoint_by_id`] | an endpoint by ID (the keepalive's second stream) |
 //! | [`init_shared_event`] | the SPEC §6.1 period chain for an event-driven shared stream (D6) |
 //! | [`init_default_period`] | the same stream at the default device period (`IAudioClient`) |
+//! | [`prefill_silence`] | a stopped render stream's whole buffer released as silence |
+//! | [`check_consumption`] | the open-time consumption check's start, measure, stop and reset (stories e96666, 36d3c4) |
 //! | [`AbortOnPanic`] | aborts the process if the backend thread unwinds |
 //! | [`os_error`], [`Ctx`] | HRESULT failures as [`OsError`] / [`AudioError`] |
 //!
@@ -29,10 +31,10 @@ use std::ptr::NonNull;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_E_ENGINE_PERIODICITY_LOCKED, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_ENGINE_PERIODICITY_LOCKED, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE, EDataFlow, IAudioClient, IAudioClient3,
-    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
-    eCapture, eConsole,
+    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE, eCapture, eConsole,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
 use windows::Win32::System::Com::{
@@ -45,11 +47,12 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::AudioError;
 use crate::wasapi_core::{
-    DEFAULT_DEVICE, EXTENSIBLE_CB_SIZE, EndpointError, Extensible, InitPath, OsError, RawFormat,
-    WAVE_FORMAT_EXTENSIBLE, hns_to_frames, is_no_default_endpoint, match_endpoint,
+    Consumption, DEFAULT_DEVICE, EXTENSIBLE_CB_SIZE, EndpointError, Extensible, InitPath,
+    LoopParams, OsError, PERIOD_CHECK_WINDOW_NS, RawFormat, RenderDevice, WAVE_FORMAT_EXTENSIBLE,
+    hns_to_frames, is_no_default_endpoint, match_endpoint, measure_consumption,
 };
+use crate::{AudioError, monotonic_ns};
 
 /// The [`OsError`] of a failed `windows` call.
 pub(crate) fn os_error(call: &'static str, e: &windows::core::Error) -> OsError {
@@ -162,8 +165,8 @@ impl Event {
     }
 
     /// `ResetEvent`: clears a pending signal, so the next wait waits for a
-    /// new one (the period check of `win_playback`, whose streams share
-    /// one event).
+    /// new one ([`check_consumption`]: the streams of one open share one
+    /// event).
     pub(crate) fn reset(&self) -> Result<(), OsError> {
         // SAFETY: `self.0` is the live event handle this `Event` owns; it
         // is closed only in `Drop`, which cannot run during this borrow.
@@ -638,6 +641,69 @@ pub(crate) fn init_default_period(
         default_frames: period_frames,
         path: path(period_frames),
     })
+}
+
+/// Prefills the whole buffer of a stopped render stream with silence
+/// (decision D5): the flag alone makes the engine treat the frames as
+/// silence; no sample is written.
+pub(crate) fn prefill_silence(
+    render: &IAudioRenderClient,
+    buffer_frames: u32,
+) -> Result<(), OsError> {
+    // SAFETY: the stream is initialized and not started (or stopped and
+    // reset), so the whole buffer is free; the returned pointer is not
+    // used.
+    unsafe { render.GetBuffer(buffer_frames) }.ctx("IAudioRenderClient::GetBuffer(prefill)")?;
+    // SAFETY: releases exactly the frames just obtained.
+    unsafe { render.ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) }
+        .ctx("IAudioRenderClient::ReleaseBuffer(prefill)")
+}
+
+/// The open-time consumption check of an initialized, prefilled, stopped
+/// render stream (SPEC §6.1; the `measure` of both `PeriodOpener`s: the
+/// render open of `win_playback`, story e96666, and the loopback keepalive
+/// of `win_capture`, story 36d3c4): resets `event`, starts `client`, runs
+/// [`measure_consumption`] on `device` for [`PERIOD_CHECK_WINDOW_NS`],
+/// stops the stream (even after a failed wake), resets `event` and the
+/// stream and calls `prefill`, so the stream is returned as it was.
+///
+/// `event` is the one `client` signals and `device` waits on. Every stream
+/// of an open signals the same auto-reset event: a signal left by an
+/// earlier stream, or by this one before `Stop`, would make the reference
+/// wake stale and the count one period high (e96666 Gate 2 finding 1),
+/// hence both resets.
+///
+/// Runs at open, on the thread that will run the stream's loop, before the
+/// loop exists; it may take as long as the window.
+///
+/// # Errors
+///
+/// The first failed call (the measured wake's error before `Stop`'s).
+pub(crate) fn check_consumption<D: RenderDevice<Error = OsError> + ?Sized>(
+    client: &IAudioClient,
+    event: &Event,
+    device: &mut D,
+    params: LoopParams,
+    prefill: impl FnOnce() -> Result<(), OsError>,
+) -> Result<Consumption, AudioError> {
+    event.reset()?;
+    // SAFETY: live, initialized, prefilled client; Start has no pointer
+    // arguments.
+    unsafe { client.Start() }.ctx("IAudioClient::Start(period check)")?;
+    let mut now = monotonic_ns;
+    let measured = measure_consumption(device, params, &mut now, PERIOD_CHECK_WINDOW_NS);
+    // SAFETY: live client; Stop has no pointer arguments and is valid on a
+    // running stream. It runs even after a failed wake.
+    let stopped = unsafe { client.Stop() }.ctx("IAudioClient::Stop(period check)");
+    let c = measured?;
+    stopped?;
+    // A signal between the last wake and Stop must not reach the next
+    // check or the stream's first wake.
+    event.reset()?;
+    // SAFETY: live, stopped client; Reset has no pointer arguments.
+    unsafe { client.Reset() }.ctx("IAudioClient::Reset(period check)")?;
+    prefill()?;
+    Ok(c)
 }
 
 #[cfg(test)]
