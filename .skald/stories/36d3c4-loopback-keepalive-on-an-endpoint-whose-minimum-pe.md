@@ -1,12 +1,12 @@
 ---
 title: "Loopback keepalive on an endpoint whose minimum period over-consumes (Sonic Studio): measure, then reuse the e96666 period check"
-status: "review"
-rank: 10
+status: "done"
+rank: 380
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:23Z"
-updated_at: "2026-12-09T01:22:31Z"
+updated_at: "2026-12-09T01:30:43Z"
 ---
 ## Found by
 
@@ -51,7 +51,7 @@ Code and tests (CI):
 - [x] The existing unit tests pass unchanged: `period_check_passes_at_the_nominal_rate`, `period_check_flags_128_frames_every_2_ms`, `period_check_bound_is_ten_percent`, `period_check_ignores_the_first_wake_and_a_slow_device`, `open_falls_back_to_the_default_period_when_the_minimum_runs_fast`, `open_fails_when_the_default_period_runs_fast_too`, `a_stream_at_the_default_period_or_above_is_not_checked`, `default_after_fast_init_path_text`, `event_reset_clears_a_pending_signal`.
 - [x] New unit test `keepalive_open_error_keeps_device_rate` (`win_capture.rs`): a `DeviceRate` from the keepalive open stays `AudioError::DeviceRate`, its text has the keepalive prefix and the original text; an `Os` error still becomes the `Io` text as before.
 - [x] `KeepaliveInfo::refused_period` exists with type `Option<RefusedPeriod>` (the `win_playback` type); the client's WARN is in `open_loopback` with the fields of requirement 4.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass; CI green on Ubuntu and Windows.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass; CI green on Ubuntu and Windows.
 - [x] SPEC §6.2 (keepalive bullet, measured note, limits), Appendix B.1 rows, §6.1 pointer, module docs and the `## Changelog` section are updated as requirement 6 says.
 
 Hardware on A (agent-run; names the endpoint directly, changes no default and no device setting; outputs in a `hardware report` note with the commit):
@@ -146,3 +146,6 @@ Unmet / for the orchestrator:
 Gate 2 (Fable, PR #156 at fe3e99d): APPROVE, no blocking findings. Every H1 to H5 number matches the logs in the hardware folder; CI green on all 10 checks.
 
 Decision (orchestrator): acceptance H2 is split. The Realtek half is met. The Mesh Card half moves to afeb67 (same DAC, same session, needs the same connection); an acceptance item is added there. Orchestrator fixes from the non-blocking findings: SPEC §6.2 marks the DAC's 336-frame packet and the 0.2 s cost as not yet measured with the check (afeb67) and gives the measured 0.44 s fallback open; the `PeriodOpener` doc names the keepalive as the second real implementor. To triage: H0 had no raw log kept in the hardware folder (the figure is self-consistent with H1's refused rates; future before-runs keep their log), and SPEC §6.2 still says "an `IAudioClient3` render stream" where after the fallback it is `IAudioClient`.
+
+## [orchestrator] 2026-12-09 01:30 UTC
+CI green on e24feed (all 10 checks, Ubuntu and Windows). The H2 Mesh Card half stays unticked here by decision; it is now an acceptance item on afeb67.
