@@ -4109,7 +4109,17 @@ counter and gauge above under its name.
     packet every 2 ms: 1,280,128 frames in 20 s, 64,006 frames/s on a
     48 kHz stream (+33.3 %). A client streaming it (story `95f520`, H1)
     drove the server's fill to 912 ms in 5 s and counted `lost` 4858 in
-    25.7 s, with rebuffers 0 to 3 and restarts 0 to 5. After: H1_AFTER
+    25.7 s, with rebuffers 0 to 3 and restarts 0 to 5. After: the keepalive
+    refuses 128 (measured 63,627 to 63,983 frames/s in five logged opens) and runs
+    at 480, and the loopback delivers one 480-frame packet every 10 ms:
+    960,480 frames in 20 s (+0.05 %, one period over). In a 60 s run (WAV
+    server, one client on this endpoint, 1 ms packets) from 15 s after
+    the open: `state=streaming`, `lost`, `late`, `overrun`, `underrun`,
+    `rebuffers`, `restarts` and `timeline_reset` all 0,
+    `|fill_ms − target_ms|` ≤ 0.04 ms, `delta_ppm` −6.2 to +5.2; the
+    client sent 999.8 datagrams/s. From process start to the client's
+    `capture opened` line: 0.48 s (three runs; the open itself about
+    0.44 s).
 * **Endpoint volume and mute.** On C (one endpoint), the loopback RMS
   stayed at −43.0 dBFS through a −16.94 dB endpoint volume change and
   through mute, so loopback there is captured before endpoint volume and

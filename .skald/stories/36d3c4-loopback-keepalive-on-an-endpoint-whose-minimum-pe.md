@@ -1,12 +1,12 @@
 ---
 title: "Loopback keepalive on an endpoint whose minimum period over-consumes (Sonic Studio): measure, then reuse the e96666 period check"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:23Z"
-updated_at: "2026-12-09T01:00:03Z"
+updated_at: "2026-12-09T01:13:40Z"
 ---
 ## Found by
 
@@ -47,21 +47,21 @@ Out of scope: a check on the capture side (measuring loopback frames), rememberi
 
 Code and tests (CI):
 
-- [ ] `open_keepalive` opens through `wasapi_core::open_checked`; in non-test code `open_checked(` has exactly two callers (`win_playback.rs`, `win_capture.rs`) and `measure_consumption(` exactly one, the shared function in `win_common.rs` (shown by `grep -n` output in the handoff note).
-- [ ] The existing unit tests pass unchanged: `period_check_passes_at_the_nominal_rate`, `period_check_flags_128_frames_every_2_ms`, `period_check_bound_is_ten_percent`, `period_check_ignores_the_first_wake_and_a_slow_device`, `open_falls_back_to_the_default_period_when_the_minimum_runs_fast`, `open_fails_when_the_default_period_runs_fast_too`, `a_stream_at_the_default_period_or_above_is_not_checked`, `default_after_fast_init_path_text`, `event_reset_clears_a_pending_signal`.
-- [ ] New unit test `keepalive_open_error_keeps_device_rate` (`win_capture.rs`): a `DeviceRate` from the keepalive open stays `AudioError::DeviceRate`, its text has the keepalive prefix and the original text; an `Os` error still becomes the `Io` text as before.
-- [ ] `KeepaliveInfo::refused_period` exists with type `Option<RefusedPeriod>` (the `win_playback` type); the client's WARN is in `open_loopback` with the fields of requirement 4.
+- [x] `open_keepalive` opens through `wasapi_core::open_checked`; in non-test code `open_checked(` has exactly two callers (`win_playback.rs`, `win_capture.rs`) and `measure_consumption(` exactly one, the shared function in `win_common.rs` (shown by `grep -n` output in the handoff note).
+- [x] The existing unit tests pass unchanged: `period_check_passes_at_the_nominal_rate`, `period_check_flags_128_frames_every_2_ms`, `period_check_bound_is_ten_percent`, `period_check_ignores_the_first_wake_and_a_slow_device`, `open_falls_back_to_the_default_period_when_the_minimum_runs_fast`, `open_fails_when_the_default_period_runs_fast_too`, `a_stream_at_the_default_period_or_above_is_not_checked`, `default_after_fast_init_path_text`, `event_reset_clears_a_pending_signal`.
+- [x] New unit test `keepalive_open_error_keeps_device_rate` (`win_capture.rs`): a `DeviceRate` from the keepalive open stays `AudioError::DeviceRate`, its text has the keepalive prefix and the original text; an `Os` error still becomes the `Io` text as before.
+- [x] `KeepaliveInfo::refused_period` exists with type `Option<RefusedPeriod>` (the `win_playback` type); the client's WARN is in `open_loopback` with the fields of requirement 4.
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass; CI green on Ubuntu and Windows.
-- [ ] SPEC §6.2 (keepalive bullet, measured note, limits), Appendix B.1 rows, §6.1 pointer, module docs and the `## Changelog` section are updated as requirement 6 says.
+- [x] SPEC §6.2 (keepalive bullet, measured note, limits), Appendix B.1 rows, §6.1 pointer, module docs and the `## Changelog` section are updated as requirement 6 says.
 
 Hardware on A (agent-run; names the endpoint directly, changes no default and no device setting; outputs in a `hardware report` note with the commit):
 
-- [ ] H0 (before the change): requirement 1's run on the branch base; the `opened:` and `calls ...` lines and the frames per second are recorded. It fails at "About real time" (else the stop rule applies).
-- [ ] H1: `LANMIXER_HW_LOOPBACK="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_loopback` passes (all three tests). In `wasapi_hw_loopback_keeps_delivering_and_reopens`: `period_frames: 480`, `keepalive.period_frames: 480`, `keepalive.refused_period` = `Some` with `period_frames: 128`, `minimum: true` and `consumed_fps` between 57,600 and 70,400; `frames` within 5 % of 960,000 (the test's own assertion).
+- [x] H0 (before the change): requirement 1's run on the branch base; the `opened:` and `calls ...` lines and the frames per second are recorded. It fails at "About real time" (else the stop rule applies).
+- [x] H1: `LANMIXER_HW_LOOPBACK="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_loopback` passes (all three tests). In `wasapi_hw_loopback_keeps_delivering_and_reopens`: `period_frames: 480`, `keepalive.period_frames: 480`, `keepalive.refused_period` = `Some` with `period_frames: 128`, `minimum: true` and `consumed_fps` between 57,600 and 70,400; `frames` within 5 % of 960,000 (the test's own assertion).
 - [ ] H2: the same command with `LANMIXER_HW_LOOPBACK="Mesh Card"` (minimum 336 below default 480: checked, passes): all three pass, `keepalive.period_frames: 336`, `keepalive.refused_period: None`, `period_frames: 336`. And once with `LANMIXER_HW_LOOPBACK="Realtek"` (480 = default, not checked): passes with `refused_period: None`.
-- [ ] H3: 60 s end to end. Server: `output_backend = "wav"`, `bind_ip = "127.0.0.1"`, ports other than the defaults, `mdns_enabled = false`, a scratch `state_dir` (never `%LOCALAPPDATA%\lanmixer`; the `burst memory` log line shows the path). Client: `capture_mode = "loopback"`, `capture_device = "Sonic Studio"`, `packet_duration_ms = 1.0`. (`hw-95f520/server.toml` and `client-b.toml` in the session scratchpad are the model.) The client's open line has `capture_block_frames=480`, `keepalive_period_frames=480` and `keepalive_init` naming the refused 128 and its rate, followed by the WARN. In the server's telemetry rows from 15 s after the client's open line to the end: `state=streaming`, `lost`, `late`, `overrun`, `underrun`, `rebuffers`, `restarts` and `timeline_reset` do not increase, `|fill_ms − target_ms|` ≤ 0.5 ms, `|delta_ppm|` ≤ 100. Client datagrams per second over the run are 1,000 ± 1 % (the server's received count or the client's sent count over its session time).
-- [ ] H4 (the shared function did not change playback): `LANMIXER_HW_DAC="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_dac_by_name_renders_silence` passes with `period_frames: 480` and `refused_period` 128, as in e96666 H1.
-- [ ] H5: the time from the client's process start to its `capture opened` line on Sonic Studio is below 1.5 s (3 runs, recorded).
+- [x] H3: 60 s end to end. Server: `output_backend = "wav"`, `bind_ip = "127.0.0.1"`, ports other than the defaults, `mdns_enabled = false`, a scratch `state_dir` (never `%LOCALAPPDATA%\lanmixer`; the `burst memory` log line shows the path). Client: `capture_mode = "loopback"`, `capture_device = "Sonic Studio"`, `packet_duration_ms = 1.0`. (`hw-95f520/server.toml` and `client-b.toml` in the session scratchpad are the model.) The client's open line has `capture_block_frames=480`, `keepalive_period_frames=480` and `keepalive_init` naming the refused 128 and its rate, followed by the WARN. In the server's telemetry rows from 15 s after the client's open line to the end: `state=streaming`, `lost`, `late`, `overrun`, `underrun`, `rebuffers`, `restarts` and `timeline_reset` do not increase, `|fill_ms − target_ms|` ≤ 0.5 ms, `|delta_ppm|` ≤ 100. Client datagrams per second over the run are 1,000 ± 1 % (the server's received count or the client's sent count over its session time).
+- [x] H4 (the shared function did not change playback): `LANMIXER_HW_DAC="Sonic Studio" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_dac_by_name_renders_silence` passes with `period_frames: 480` and `refused_period` 128, as in e96666 H1.
+- [x] H5: the time from the client's process start to its `capture opened` line on Sonic Studio is below 1.5 s (3 runs, recorded).
 
 ## Changelog
 
@@ -104,3 +104,39 @@ Printed (abridged `opened:` debug output):
 `calls 10001, frames 1280128 (26.669 s), period-sized 10001, max gap 3.667 ms, discontinuities 1, stop 11.2668ms, per second [501, 500, 500, 500, 499, 501, 500, 500, 499, 501, 500, 499, 501, 500, 500, 500, 499, 501, 500, 499, 1, 0]`
 
 Result: FAILED at "About real time" (`1280128 frames in 20 s at 48000 Hz`), as expected. Capture rate 1,280,128 / 20 = 64,006 frames/s (500 callbacks/s of 128 frames, +33.3 % over 48 kHz), matching e96666's render-side 64,000 and the 63,800 datagram estimate (3 datagrams per 128-frame block), not 71,800. Premise holds; stop rule not triggered. No default or device setting changed, no server started.
+
+## [opus-worker] 2026-12-09 01:12 UTC
+Hardware H1-H5 (A, 2026-12-09 01:09-01:12 UTC, commit 3cb58cd, release). Endpoints by name; no default or device setting changed. Logs: session scratchpad `hw-36d3c4/` (h1.log, h2-MeshCard.log, h2-Realtek.log, h4.log, h3-*/h5r*-* logs, analyze.py).
+
+* H1 `LANMIXER_HW_LOOPBACK="Sonic Studio" ... wasapi_hw_loopback` (run with `--test-threads=1`; the tests share a mutex anyway): 3 passed. keeps_delivering_and_reopens: `period_frames: 480`, `keepalive.period_frames: 480`, `keepalive.init` "IAudioClient at the default period (480; minimum 128 refused: it consumed 63848 frames/s at 48000 Hz)", `refused_period: Some { period_frames: 128, minimum: true, consumed_fps: 63848 }`; `calls 2001, frames 960480 (20.010 s), period-sized 2001, max gap 11.793 ms`, 100 calls/s (H0 was 1,280,128 frames, 500 calls/s). per_wake_path: refused 128 at 63803 frames/s, period 480. open_and_drop: opened in 439.7 ms.
+* H2 "Mesh Card": NOT PRESENT on A (`DeviceNotFound`; active render endpoints: "Speakers (Sonic Studio Virtual Mixer)", "Speakers (Realtek(R) Audio)"; also absent from Get-PnpDevice AudioEndpoint). Recorded, not a failure; the 336-checked-and-passes leg is not run. "Realtek": 3 passed, `init: "IAudioClient3 at the minimum period (480)"`, `refused_period: None`, period 480, 960,480 frames in 20 s, open_and_drop opened in 21.2 ms (not checked).
+* H4 `LANMIXER_HW_DAC="Sonic Studio" ... wasapi_hw_dac_by_name_renders_silence`: passed, `period_frames: 480`, `refused_period: Some { 128, minimum: true, consumed_fps: 63864 }`, 501 calls, mean interval 10.000 ms.
+* H3 60 s (server wav, 127.0.0.1, ports 55131/55130, mdns off, state_dir scratchpad `hw-36d3c4\state`; `burst memory` line shows that path; client loopback "Sonic Studio", 1 ms packets): open line `capture_block_frames=480 ... keepalive_period_frames=480 keepalive_buffer_frames=1056 keepalive_init=IAudioClient at the default period (480; minimum 128 refused: it consumed 63627 frames/s at 48000 Hz)`, then the WARN (`refused_period_frames=128 refused_minimum=true consumed_fps=63627 fs_in=48000 keepalive_period_frames=480`). Server telemetry from +15 s (46 rows): `state=streaming` throughout; lost, late, overrun, underrun, rebuffers, restarts, timeline_reset (and reacquires, render_faults) 0 and flat; max `|fill_ms − target_ms|` 0.040 ms; `delta_ppm` −6.2 to +5.2. Client `datagrams_sent=61503` over 61.514 s session = 999.8/s (−0.02 %). Clean goodbye, exit codes 0.
+* H5 process start (the run script's "started client" line, logged after Start-Process returned; the client's first log line follows 40 ms later) to `capture opened`: 0.482, 0.484, 0.480 s (< 1.5 s). The open itself (device watch line to capture opened) 0.44 s. Refused rates in those opens: 63627, 63983, 63823.
+* State dirs: `%LOCALAPPDATA%\lanmixer` did not exist before or after. Scratch `hw-36d3c4\state` empty before, `burst-memory.toml` (61 bytes) after. Only processes this run started were stopped (Ctrl-Break, exit 0).
+
+## [opus-worker] 2026-12-09 01:13 UTC · handoff
+Handoff (opus-worker). Commits 3cb58cd (code, SPEC, H0 note, Changelog) and the notes/ticks commit after it. Not pushed.
+
+Files changed:
+* crates/lanmixer-audio/src/win_common.rs: new pub(crate) `check_consumption` (event reset, Start, measure_consumption, Stop even after a failed wake, event reset, Reset, caller's prefill) and `prefill_silence` (moved from win_playback).
+* crates/lanmixer-audio/src/win_playback.rs: `Opener::measure` calls `check_consumption`; `RefusedPeriod` doc names both users; module docs.
+* crates/lanmixer-audio/src/win_capture.rs: `KeepaliveOpener` (PeriodOpener: open_chain = init_shared_event + finish, open_default = init_default_period with InitPath::DefaultAfterFast, period from SharedStream, measure = check_consumption with KeepaliveDevice); `open_keepalive(id, name)` registers MMCSS first and calls `open_checked`; `KeepaliveInfo::refused_period: Option<RefusedPeriod>`; `Keepalive::start(id, name, fault)`; `keepalive_open_error` keeps DeviceRate (other errors Io as before); KeepaliveDevice holds client/render/event refs. render_wake / run_render_loop / run_capture_loop untouched.
+* crates/lanmixer/src/client/mod.rs: WARN after `capture opened` when `keepalive.refused_period` is set (device, refused_period_frames, refused_minimum, consumed_fps, fs_in, keepalive_period_frames).
+* docs/SPEC.md: §6.2 keepalive bullet, limits bullet, Sonic Studio before/after measured note; §6.1 pointer; B.1 PERIOD_CHECK_WINDOW/FAST rows.
+
+Acceptance 1, non-test callers (grep -rn over crates, doc comments and the wasapi_core period_check_tests module at lines 2786+ excluded):
+```
+./lanmixer-audio/src/win_capture.rs:682:    let (s, refused) = open_checked(&mut opener, name)?;
+./lanmixer-audio/src/win_common.rs:694:    let measured = measure_consumption(device, params, &mut now, PERIOD_CHECK_WINDOW_NS);
+./lanmixer-audio/src/win_playback.rs:618:    let (s, refused) = open_checked(&mut opener, &endpoint.name)?;
+```
+
+Tests: new `keepalive_open_error_keeps_device_rate`; the nine named existing tests pass unchanged. Local (Windows, A): cargo fmt --all --check, cargo clippy --workspace --all-targets --locked -D warnings, cargo test --workspace --locked (all ok), RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps: green.
+
+Hardware (numbers in the H0 and H1-H5 notes): H0 64,006 frames/s on the base (fails, premise holds). H1 3/3 pass, 960,480 frames in 20 s, refused 128 at 63,848. H2 Realtek pass, refused None; Mesh Card not present on A. H3 60 s: all counters 0, |fill−target| ≤ 0.040 ms, delta_ppm −6.2..+5.2, 999.8 datagrams/s. H4 pass (refused 128 at 63,864, period 480). H5 0.482/0.484/0.480 s.
+
+Unmet / for the orchestrator:
+* Acceptance 5: CI on Ubuntu and Windows not run (not pushed). Linux build not compiled locally; all changes are in cfg(windows) modules or the cfg(windows) `open_loopback`.
+* Acceptance 9: the Mesh Card leg could not run (endpoint absent on A today); the Realtek leg passes. So a keepalive whose minimum is below its default and passes the check (the 336 case) is not exercised on hardware in this story; the fake-opener unit test `period_check_passes_at_the_nominal_rate` and e96666's tests cover that branch of open_checked. Decide whether to accept or run it when the Mesh Card is connected.
+* Small text change: the prefill error call names are now the shared "IAudioRenderClient::GetBuffer(prefill)" for the keepalive too (were "(keepalive prefill)").
