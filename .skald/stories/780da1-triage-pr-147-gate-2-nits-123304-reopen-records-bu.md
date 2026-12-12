@@ -7,8 +7,6 @@ blocked_by: []
 created_at: "2026-12-08T13:56:51Z"
 updated_at: "2026-12-08T13:56:51Z"
 ---
-## Requirements
-
 ## Found by
 
 Gate 2 of 123304 (PR #147); details are in its review note.
