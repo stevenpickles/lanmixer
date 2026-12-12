@@ -53,8 +53,9 @@
 //!    is a format that cannot be packetized or has more than 2 channels
 //!    after the backend's downmix. A failed attempt counts
 //!    [`ClientStats::capture_open_failures`] and is logged at WARN when its
-//!    text differs from the previous attempt's, else at most once per 60 s
-//!    with the attempts since the last line (the server's 06af49 rule).
+//!    text differs from the previous attempt's, else at most once per 60 s,
+//!    and at most 5 such lines in any 60 s window, with the attempts since
+//!    the last line (the server's 06af49 rule; `reopen_log`).
 //!    With a watch (for a named device too) a device notification ends
 //!    the wait early: once `events()` differs from its value when the
 //!    previous attempt began and [`NOTIFY_REOPEN_GAP`] (100 ms) has passed
@@ -92,6 +93,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lanmixer_audio::device_watch::DeviceSignal;
+use lanmixer_audio::thread_priority::Priority;
 use lanmixer_audio::{AudioCapture, AudioError};
 use lanmixer_protocol::packet::Packetizer;
 use tracing::{info, warn};
@@ -267,6 +269,11 @@ pub fn start_capture(
     capture
         .start(Box::new(move |samples, _info| producer.push_block(samples)))
         .map_err(OpenError::Start)?;
+    // Valid once `start` has returned; 0 for a capture with no outcome.
+    stats.capture_priority.store(
+        capture.driver_priority().map_or(0, Priority::to_bits),
+        Ordering::Relaxed,
+    );
     Ok(CaptureLink {
         ring,
         wake,

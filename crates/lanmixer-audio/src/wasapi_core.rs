@@ -498,6 +498,11 @@ pub enum PeriodInfo {
     },
 }
 
+/// The period field of an endpoint whose mix format could not be read: the
+/// listing prints `engine period (frames): unavailable (no mix format)`, in
+/// place of repeating the error that the mix format line already shows.
+pub const NO_MIX_FORMAT: &str = "no mix format";
+
 /// One active endpoint as `--list-devices` reports it. A field that could
 /// not be read holds the error text instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,45 +574,20 @@ fn period_text(p: &PeriodInfo) -> String {
 /// console endpoint) and indented id, mix format and period lines; `(none)`
 /// when the list is empty. Every line ends with a newline.
 pub fn format_listing(heading: &str, endpoints: &[EndpointInfo]) -> String {
-    let mut out = format!(
-        "{heading}
-"
-    );
+    let mut out = format!("{heading}\n");
     if endpoints.is_empty() {
-        out.push_str(
-            "  (none)
-",
-        );
+        out.push_str("  (none)\n");
     }
     for e in endpoints {
         let mark = if e.is_default { '*' } else { ' ' };
-        out.push_str(&format!(
-            "{mark} {}
-    id: {}
-",
-            e.name, e.id
-        ));
+        out.push_str(&format!("{mark} {}\n    id: {}\n", e.name, e.id));
         match &e.format {
-            Ok(f) => out.push_str(&format!(
-                "    mix format: {}
-",
-                mix_format_text(f)
-            )),
-            Err(m) => out.push_str(&format!(
-                "    mix format: unavailable ({m})
-"
-            )),
+            Ok(f) => out.push_str(&format!("    mix format: {}\n", mix_format_text(f))),
+            Err(m) => out.push_str(&format!("    mix format: unavailable ({m})\n")),
         }
         match &e.period {
-            Ok(p) => out.push_str(&format!(
-                "    {}
-",
-                period_text(p)
-            )),
-            Err(m) => out.push_str(&format!(
-                "    engine period (frames): unavailable ({m})
-"
-            )),
+            Ok(p) => out.push_str(&format!("    {}\n", period_text(p))),
+            Err(m) => out.push_str(&format!("    engine period (frames): unavailable ({m})\n")),
         }
     }
     out
@@ -2776,6 +2756,26 @@ mod listing_tests {
         );
         assert_eq!(lines[5], "  Fine");
         assert_eq!(lines.len(), 9);
+    }
+
+    /// Story 54134f: an unreadable mix format is not repeated on the period
+    /// line.
+    #[test]
+    fn a_missing_mix_format_is_not_repeated_on_the_period_line() {
+        let ep = EndpointInfo {
+            name: "Broken".to_owned(),
+            id: "id1".to_owned(),
+            is_default: false,
+            format: Err("X".to_owned()),
+            period: Err(NO_MIX_FORMAT.to_owned()),
+        };
+        let text = format_listing("h:", &[ep]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[3], "    mix format: unavailable (X)");
+        assert_eq!(
+            lines[4],
+            "    engine period (frames): unavailable (no mix format)"
+        );
     }
 
     #[test]

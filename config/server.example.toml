@@ -5,7 +5,7 @@ bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
 control_port = 55101            # TCP control channel
 audio_port = 55100              # UDP audio
 mdns_enabled = true             # takes effect in M5
-dscp_ef = true                  # best effort; Windows needs a QoS policy
+dscp_ef = true                  # best effort; Windows may need a QoS policy
 
 [server]
 output_device = "USB DAC"       # "default", or exact/substring friendly name

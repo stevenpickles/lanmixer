@@ -380,6 +380,15 @@ const LEVEL_WINDOW_MS: f64 = 10.0;
 /// its `n` already gets the priming term; and a single underrun at the
 /// start, which keeps the limit (d89766).
 ///
+/// Measured in a71b96's batch (300 loaded runs on A): 50 attempts with a
+/// counted re-buffer under a sender pause or monitor overshoot of 10 ms
+/// or more had a `restart (n)` gap within its limit. Chains remain: 3 of
+/// the 300 runs had one with no starved sender. Runs 2 (110 ms against 80
+/// ms) and 124 (216 gaps, passed under a `restart (1)` limit) followed a
+/// fill-bound re-prime on a wrong fill reading (story 10ae96, SPEC §5.6.3
+/// Limits (2); not reproduced in `clock_sim`, origin open); run 21 (90 ms
+/// against 80 ms, no re-buffer) was before the first lock (story 21ec31).
+///
 /// The formula is written twice: `restart_gap::bound_ms` in
 /// `crates/lanmixer-dsp/tests/pipeline_sim/restart_gap.rs` is the other
 /// copy, pinned to the same vectors by `bound_ms_matches_the_tone_gap_limit_vectors`.
