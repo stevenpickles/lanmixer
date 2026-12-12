@@ -343,6 +343,7 @@ fn attempt(
                 dropped_frames = s.dropped_frames,
                 capture_faults = s.capture_faults,
                 capture_reopens = s.capture_reopens,
+                capture_default_follows = s.capture_default_follows,
                 capture_open_failures = s.capture_open_failures,
                 format_updates = s.format_updates,
                 $msg

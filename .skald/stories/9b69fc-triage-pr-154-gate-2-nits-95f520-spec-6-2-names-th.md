@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T21:51:37Z"
-updated_at: "2026-12-12T22:40:21Z"
+updated_at: "2026-12-12T22:42:48Z"
 ---
 ## Found by
 
@@ -22,7 +22,7 @@ Checked at Gate 1 on 2026-12-12 against `dev` 644bb14: both items are current. O
 ## Acceptance
 
 - [x] Gate 1 decision
-- [ ] SPEC §6.2 has the sentence of item 1, and it matches `supervisor.rs` and `runtime.rs` as read (the handoff names the lines that clear each guard)
+- [x] SPEC §6.2 has the sentence of item 1, and it matches `supervisor.rs` and `runtime.rs` as read (the handoff names the lines that clear each guard)
 - [ ] `binaries_reach_a_streaming_summary` (`crates/lanmixer/tests/skeleton.rs`), in its `cfg(unix)` part after the client's exit: the client's `session ended` line contains `capture_reopens=0` followed by `capture_default_follows=0` (Windows children are killed and print no such line, so the pin is unix only; CI runs it on Linux)
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 

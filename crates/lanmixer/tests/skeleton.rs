@@ -2484,6 +2484,12 @@ fn binaries_reach_a_streaming_summary() {
         assert_eq!(count("session started"), 1, "{log}");
         assert_eq!(count("session ended"), 1, "{log}");
         assert_eq!(count("session ended before start"), 0, "{log}");
+        // 95f520 (story 9b69fc): the summary carries the default follows.
+        assert!(
+            log.lines().any(|l| l.contains("session ended")
+                && l.contains("capture_reopens=0 capture_default_follows=0")),
+            "{log}"
+        );
         let windows = tone_windows(&read_wav(&wav).left);
         eprintln!("WAV: {windows} windows of 10 ms with the tone");
         assert!(windows >= 20, "{windows} windows of 10 ms with the tone");

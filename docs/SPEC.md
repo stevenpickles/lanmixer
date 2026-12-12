@@ -4297,8 +4297,10 @@ counter and gauge above under its name.
   here is a WARN and does not count as a fault. No default endpoint, or
   the same ID, keeps the capture; an open that does not land on the
   default it was begun for is not left again for that same default, and
-  a later change is followed. A fault seen in the same poll wins: the
-  fault path runs alone and the default is checked after the re-open. A
+  a later change is followed. On the client this guard is cleared only by
+  an open that lands on the default; on the server (§6.1) it is also
+  cleared by any completed reopen that a default change did not begin. A fault seen in the
+  same poll wins: the fault path runs alone and the default is checked after the re-open. A
   named `capture_device` never follows the default. The `capture
   reopened` line gives `trigger=default|notification|poll` (an attempt
   begun by a default change, one begun early by a notification, any
