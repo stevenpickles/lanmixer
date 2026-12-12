@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #80 Gate 2 nits (estimator tie, frequency tolerance, CI filter)"
-status: "in_progress"
-rank: 60
+status: "review"
+rank: 90
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T05:48:31Z"
-updated_at: "2026-12-12T23:26:54Z"
+updated_at: "2026-12-12T23:39:21Z"
 ---
 ## Requirements
 
@@ -32,8 +32,8 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 
 ## Acceptance
 
-- [ ] Item 1: `cargo test --locked -p lanmixer-testkit --lib` passes with the two new tests; mutants (a) and (b) each fail one (messages in the handoff); no existing `tone_frequency_*` test changed
-- [ ] Item 4: the blank line is there (`cargo fmt --all --check` passes)
+- [x] Item 1: `cargo test --locked -p lanmixer-testkit --lib` passes with the two new tests; mutants (a) and (b) each fail one (messages in the handoff); no existing `tone_frequency_*` test changed
+- [x] Item 4: the blank line is there (`cargo fmt --all --check` passes)
 - [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [fable] 2026-12-12 23:17 UTC · decision
@@ -43,3 +43,11 @@ Gate 1 (Fable, 2026-12-12, batch triage-f1, checked against dev 09f5733): APPROV
 2. Item 2 closed: no change to `FREQUENCY_TOLERANCE_PPM` without a failure that points at it.
 3. Item 3 closed: a watch item; the retries are visible in CI.
 4. Item 4: the blank line stays in; the `--skip` substring is closed, because the step's exact pass count already fails if a new test is skipped by accident.
+
+## [sonnet-worker] 2026-12-12 23:38 UTC · handoff
+Files: crates/lanmixer-testkit/src/analysis.rs only. New private parabola_offset(a, b, c) holds the assert (b >= a && b >= c && (b > a || b > c)) and the log-parabola vertex; tone_frequency_hz calls it, and its doc says a tie with one neighbour is a tone half-way between two bins. New tests parabola_offset_of_a_tie_is_half_a_bin ((1,1,.25) == -0.5, (.25,1,1) == 0.5, (.5,1,.5) == 0.0, exact) and parabola_offset_of_a_plateau_panics. Blank line before sine_fit_singular_panics's #[test]. The 46 testkit lib tests pass; the existing tone_frequency_* tests are unchanged and pass.
+Deviation: the assert message cannot carry nominal and search_hz any more (the function takes only a, b, c). It is now "the strongest bin is not a local maximum (the tone is at or beyond the edge of the search range)"; the phrase "not a local maximum" that tone_frequency_outside_the_search_range_panics expects is kept.
+Mutants (reverted, only the intended diff remains):
+(a) b > a && b > c: parabola_offset_of_a_tie_is_half_a_bin fails: "the strongest bin is not a local maximum (the tone is at or beyond the edge of the search range)".
+(b) b >= a && b >= c: parabola_offset_of_a_plateau_panics fails: "test did not panic as expected" (should panic ... FAILED).
+Unmet: nothing; workspace checks are ticked on the PR head.
