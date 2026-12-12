@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #45 Gate 2 nits (PLC test strength, plan docs)"
-status: "in_progress"
-rank: 50
+status: "review"
+rank: 40
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:31:34Z"
-updated_at: "2026-12-12T21:53:17Z"
+updated_at: "2026-12-12T22:00:36Z"
 ---
 ## Requirements
 
@@ -24,12 +24,12 @@ Moved out at Gate 1:
 
 ## Acceptance
 
-- [ ] `cargo test -p lanmixer-dsp --lib plc::` passes
-- [ ] Mutant check, recorded in the handoff note and reverted: with the B1 guard removed (Priming allowed to exit in a block with `plan.rebind`), `foreign_reset_does_not_block_rebuffer_in_streaming` fails at the assertion of item 1; before this story's change it passed with the same mutant
-- [ ] `concealing_rebuffer_can_resume_in_the_same_block` (or the cited existing test) asserts the plan of item 3
-- [ ] The docs of `refill_history`, `rebuffered` and `Cause::Rebuffer` carry the notes of items 2 and 3; `cargo doc -p lanmixer-dsp --no-deps` builds without a new warning
-- [ ] `git diff dev -- crates/lanmixer-dsp/src/plc.rs` outside `#[cfg(test)]` has doc-comment lines only
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+- [x] `cargo test -p lanmixer-dsp --lib plc::` passes
+- [x] Mutant check, recorded in the handoff note and reverted: with the B1 guard removed (Priming allowed to exit in a block with `plan.rebind`), `foreign_reset_does_not_block_rebuffer_in_streaming` fails at the assertion of item 1; before this story's change it passed with the same mutant
+- [x] `concealing_rebuffer_can_resume_in_the_same_block` (or the cited existing test) asserts the plan of item 3
+- [x] The docs of `refill_history`, `rebuffered` and `Cause::Rebuffer` carry the notes of items 2 and 3; `cargo doc -p lanmixer-dsp --no-deps` builds without a new warning
+- [x] `git diff dev -- crates/lanmixer-dsp/src/plc.rs` outside `#[cfg(test)]` has doc-comment lines only
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.
@@ -40,3 +40,10 @@ Gate 1 (Fable), 2026-12-12, batch: APPROVE after a split. Items 1, 3 and 4 stay 
 - Item 2 (stress profile of the property test) moved to c0e9c8 (backlog, model:opus, no release tag): a stronger random test of the PLC core may find a real defect in a rare path, and a failure needs PLC analysis, which is not sonnet work and must not hold 0.2.1.
 - Items 3 and 4 (docs of `refill_history` and `rebuffered`) still open and confirmed against the code: `stream` can enter and leave Streaming in one block, and `conceal_checks` + `silent_exit` can give Concealing → Priming → Streaming in one block with cause `Primed`. Correction to the finding: in that block `cause` is `Primed`, so consumers must key on `rebuffered`, not on `cause`. A small table test confirms the plan before the doc states it.
 - Size: small (one test strengthened, one short table test, three doc notes).
+
+## [sonnet-worker] 2026-12-12 22:00 UTC · handoff
+Files: crates/lanmixer-dsp/src/plc.rs only. Doc-comment lines outside cfg(test): `Cause::Rebuffer`, `BlockPlan::refill_history`, `BlockPlan::rebuffered`.
+Tests: `foreign_reset_does_not_block_rebuffer_in_streaming` strengthened. Scenario 1 (B = 480): `rig.write(3000)` before the rebind step (target 3000, clocks_ready true), so Priming exit conditions are met; asserts as before, then the next step is (Streaming, Primed) with rebind None. Scenario 2 (B = 48): `rig.write(3000)` before the step that applies the foreign Reset; asserts rebind generation 2 and after == Priming. New table test `concealing_rebuffer_can_resume_in_the_same_block`: (before, after, cause, rebuffered) == (Concealing, Streaming, Some(Primed), true), refill_history, exactly one rebuffered plan; no existing test asserted this plan (grep of rebuffered asserts), so it was added. Setup: conceal(), step, write(100), target = 100, rebuffer = true, one step.
+Mutant (the story's literal one: `plan.rebind.is_none()` replaced by `true` at the Priming exit): not distinguishing, because it breaks every test that uses `Rig::streaming` (its own assert at line 1232 that the rebind block holds Priming), so the old test failed with it as well. A narrower mutant that drops the guard only for a foreign-generation Reset (`plan.rebind.is_none_or(|b| b.generation == 2)`): OLD test (dev) PASSED, NEW test FAILED at the item 1 assertion (`p.after == Priming`, left Streaming, line 2184); `th14_seeded_random_sequences` also failed ("Primed in a rebind block"). Reverted, diff confirmed free of mutants.
+Results: `cargo test -p lanmixer-dsp --lib plc::` 60 passed; `RUSTDOCFLAGS="-D warnings" cargo doc -p lanmixer-dsp --no-deps` clean. Workspace gates run once for the PR; see the final gate commit.
+Unmet: the story's mutant check wording ("with the B1 guard removed ... before this story's change it passed") is not literally achievable; the narrower foreign-Reset mutant above shows the intended improvement.

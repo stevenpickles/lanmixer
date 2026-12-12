@@ -239,6 +239,10 @@ pub enum Cause {
     /// Streaming → Concealing: the low watermark faded the output out.
     LowWatermark,
     /// Streaming or Concealing → Priming on the re-buffer input, `R` kept.
+    ///
+    /// Not reliable as the mark of a re-buffer: one applied in Concealing
+    /// can exit Priming in the same block, and that plan has cause `Primed`
+    /// (the last change). Use [`BlockPlan::rebuffered`].
     Rebuffer,
     /// An `EndOfStream` took effect: Idle.
     EndOfStream,
@@ -360,6 +364,15 @@ pub struct BlockPlan {
     /// Refill the ASRC history from the `H` frames before the (new) read
     /// position, or zeros where they are gone. Set on every entry into
     /// Streaming.
+    ///
+    /// It can be set on a plan that does not end in Streaming, when
+    /// Streaming is entered and left in the same block. There are two
+    /// cases: a resume from Concealing (debt covered) with a
+    /// foreign-generation `Reset`, or an end of timeline at or below the
+    /// position, at the front, whose fade from level 0 ends at once; and a
+    /// final segment after a re-buffer short enough to end in its entry
+    /// block (see [`Cause::FinalSegment`]). Consumers refill the history
+    /// whenever the flag is set, whatever `after` is.
     pub refill_history: bool,
     /// ASRC output frames to render, first in the block.
     pub render_frames: u32,
@@ -382,6 +395,13 @@ pub struct BlockPlan {
     /// Entered Concealing (telemetry `underrun`, §5.12).
     pub underrun: bool,
     /// Returned to Priming on the re-buffer input (telemetry `rebuffers`).
+    ///
+    /// A re-buffer applied in Concealing returns to Priming and can leave
+    /// it in the same block, so one plan can have `before` Concealing,
+    /// `after` Streaming, `rebuffered` set and cause `Primed` (the last
+    /// change), never [`Cause::Rebuffer`]. Consumers count the re-buffer
+    /// and its re-prime on `rebuffered`, not on `cause` or on
+    /// `before`/`after`.
     pub rebuffered: bool,
     /// A same-generation `Reset` took effect while the state was Streaming
     /// and that Streaming run played something (telemetry `restarts`,
@@ -2174,12 +2194,24 @@ mod tests {
         assert_eq!(p.render_frames, 96);
         assert_eq!(p.zero_from, Some(at));
         assert_eq!(rig.levels[start..].iter().position(|&l| l == 0), Some(96));
-        // The foreign Reset is applied next block: rebind and discard.
+        // The foreign Reset is applied next block: rebind and discard. The
+        // frames after `at` meet the target and the clocks are ready, so
+        // only the rebind guard (no Priming exit in a block that applies a
+        // `Reset`) holds Priming here.
+        rig.write(3000);
+        assert!(rig.clocks_ready && rig.target <= 3000);
         let p = rig.step();
         assert_eq!(p.after, StreamState::Priming);
         assert!(p.rebind.is_some_and(|b| b.new_session && b.generation == 2));
         assert!(!p.rebuffered);
         assert_eq!(rig.r, at);
+        // The guard holds Priming for exactly the rebind block.
+        let p = rig.step();
+        assert_eq!(
+            (p.after, p.cause),
+            (StreamState::Streaming, Some(Cause::Primed))
+        );
+        assert_eq!(p.rebind, None);
         assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 1);
         assert_eq!(rig.max_step(), 1);
 
@@ -2196,7 +2228,10 @@ mod tests {
         assert!(p.rebuffered);
         assert_eq!(p.cause, Some(Cause::Rebuffer));
         rig.rebuffer = false;
-        assert!(rig.step().rebind.is_some_and(|b| b.generation == 2));
+        rig.write(3000);
+        let p = rig.step();
+        assert!(p.rebind.is_some_and(|b| b.generation == 2));
+        assert_eq!(p.after, StreamState::Priming, "{p:?}");
         assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 1);
         assert_eq!(rig.max_step(), 1);
 
@@ -2239,6 +2274,33 @@ mod tests {
         assert!(p.rebuffered);
         assert_eq!(p.after, StreamState::Priming);
         assert!(p.rebind.is_some_and(|b| b.new_session));
+    }
+
+    #[test]
+    fn concealing_rebuffer_can_resume_in_the_same_block() {
+        // A re-buffer applied in Concealing returns to Priming and, with
+        // the target already met, leaves it in the same block: the cause
+        // is the last change (`Primed`), never `Rebuffer`, so only
+        // `rebuffered` tells the re-buffer.
+        let mut rig = Rig::streaming(480, 3000);
+        rig.conceal();
+        rig.step();
+        rig.write(100);
+        rig.target = 100;
+        rig.rebuffer = true;
+        let p = rig.step();
+        assert_eq!(
+            (p.before, p.after, p.cause, p.rebuffered),
+            (
+                StreamState::Concealing,
+                StreamState::Streaming,
+                Some(Cause::Primed),
+                true
+            ),
+            "{p:?}"
+        );
+        assert!(p.refill_history);
+        assert_eq!(rig.plans.iter().filter(|p| p.rebuffered).count(), 1);
     }
 
     #[test]
