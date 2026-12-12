@@ -43,7 +43,15 @@
 //!   asserted set includes four Priming cases (story 045908: render start
 //!   0.0 s, a stall between two render blocks while the slot is in
 //!   Priming). The PR #74 row (stalls after network holds) is asserted
-//!   with the bounds of the pre-lock hold case H2 (story dcf2fb).
+//!   with the bounds of the pre-lock hold case H2 (story dcf2fb). The
+//!   frames-lost stalls (story d0e2a9) are re-primed by the pre-lock
+//!   backlog bound: seed 1 of 115 ms at 1.0 s in the default run
+//!   (`prelock_frames_lost_115ms`); eight cases asserted with bounds (a) to
+//!   (g) and 20, 50 and 99 ms printed in the full set.
+//! * Every margins report also prints the pre-lock backlog bound's
+//!   measures per scenario (story d0e2a9, R2): pre-lock stretches with the
+//!   PI error above 10 ms for 0.5 s of loop updates, the ring excess in
+//!   them, the rule's own hold and the largest pre-lock target fall.
 //! * Pre-lock hold runs (story dcf2fb, `prelock_hold.rs`): network holds
 //!   before the first lock on an unseeded session, each run with and
 //!   without the pre-lock refill; seed 1 of H2 (three 40 ms holds) in the
@@ -385,14 +393,33 @@ fn prelock_render_stall_115ms() {
     assert_passed(&refs);
 }
 
+/// d0e2a9: seed 1 of one 115 ms frames-lost render stall 1.0 s after the
+/// first Primed block, before the first lock: one re-prime by the pre-lock
+/// backlog bound (bounds (a) to (g)).
+#[test]
+fn prelock_frames_lost_115ms() {
+    let case = prelock_stall::frames_lost_reference();
+    let base = prelock_stall::base(case.drift, case.render, case.render_start_s, 1);
+    let all = vec![(case.clone(), vec![prelock_stall::run(&case, &base)])];
+    let rs = prelock_report(&all);
+    assert!(
+        all[0].1[0].m.judged,
+        "the reference case is a pre-lock case"
+    );
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
 /// 9a7ea3: the pre-lock render-stall asserted set (bounds (a) to (d) on
-/// judged runs) and the printed-only cases, seeds 1 to 20.
+/// judged runs) and the printed-only cases, seeds 1 to 20; d0e2a9: the
+/// frames-lost cases (bounds (a) to (g); eight asserted, three printed).
 #[test]
 #[ignore = "full set: run in release by the clock-sim CI job"]
 fn full_prelock_render_stall() {
     let cases: Vec<prelock_stall::Case> = prelock_stall::asserted_cases()
         .into_iter()
         .chain(prelock_stall::printed_cases())
+        .chain(prelock_stall::frames_lost_cases())
         .collect();
     // The runs without a stall, one per (scenario, render block, seed).
     let mut cells: Vec<(Drift, u32, f64, u64)> = Vec::new();

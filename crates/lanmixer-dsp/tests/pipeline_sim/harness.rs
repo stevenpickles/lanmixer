@@ -525,6 +525,10 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             pi_e_avg_ms: clock.pi().error_average(),
             lock_sigma: clock.lock_statistic(),
             d_hat: clock.drift_estimate(),
+            ring_excess_ms: clock.ring_excess_ms(),
+            hold_s: clock.fill_bound_hold_s(),
+            rebuffer_rule: clock.rebuffer_rule(),
+            prime_skip: None,
         });
         let gr = mixer.master().gain_reduction_db();
         pt.gr_max = pt.gr_max.max(gr);

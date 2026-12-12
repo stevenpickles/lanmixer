@@ -332,7 +332,7 @@ pub fn marks(tr: &Trace, irregular: bool) -> Option<Marks> {
 
 /// The true fill minus the setpoint, ms: the reported fill corrected by the
 /// render DLL's error (`fill` uses `Ŷ`; the device line is the truth).
-fn true_fill_err_ms(tr: &Trace, i: usize) -> Option<f64> {
+pub fn true_fill_err_ms(tr: &Trace, i: usize) -> Option<f64> {
     let b = &tr.blocks[i];
     let rho = f64::from(b.fs_in) / f64::from(FS_OUT) * (1.0 + b.delta);
     let f = b.fill_err_ms?;

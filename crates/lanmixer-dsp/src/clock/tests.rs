@@ -2765,6 +2765,10 @@ struct Rig {
     /// `(fs_in / fs_out)·B·(drift − δ_used)`, so the loop works a fill
     /// error off as it would on a real stream.
     closed: bool,
+    /// The ring `W − R` less the fill the arrival line gives (d0e2a9): 0
+    /// puts the ring on the reading (`W = R + target + off`); `−off` keeps
+    /// the ring on the target while the reading is `off` above it.
+    ring_dev: f64,
 }
 
 const B: u32 = 480;
@@ -2792,6 +2796,7 @@ impl Rig {
             arrival_point: true,
             last_pre: None,
             closed: false,
+            ring_dev: 0.0,
         }
     }
 
@@ -2810,6 +2815,9 @@ impl Rig {
             h: 32,
             r: self.r,
             phi: self.phi,
+            w: (self.r as f64 + self.clock.target_frames() as f64 + self.off + self.ring_dev)
+                .max(0.0)
+                .round() as u64,
         }
     }
 
@@ -3006,6 +3014,7 @@ fn clocks_ready_needs_both_points() {
             h: 32,
             r: 0,
             phi: 0.0,
+            w: 0,
         },
     );
     assert!(!p.clocks_ready && p.fill_frames.is_none());
@@ -3487,6 +3496,7 @@ fn non_finite_inputs_leave_rho_nominal() {
             h: 32,
             r: g.r,
             phi: 0.0,
+            w: g.r,
         },
     );
     assert!(!p.clocks_ready);
@@ -3714,6 +3724,7 @@ fn seqlock_reader_is_bounded_and_keeps_the_previous_snapshot() {
             h: 32,
             r: g.r,
             phi: 0.0,
+            w: g.r,
         },
     );
     assert!(p.clocks_ready);
@@ -3823,9 +3834,12 @@ fn fill_bound_large_steps_request_a_reprime() {
 
 #[test]
 fn fill_bound_never_requests_before_the_first_lock() {
+    // The reading 300 ms above the target with the ring on the target, so
+    // the pre-lock backlog bound (d0e2a9) does not request either.
     let mut g = Rig::new();
     g.drift = 100e-6;
     g.off = ms48(300.0);
+    g.ring_dev = -g.off;
     g.prime();
     for k in 0..3000 {
         g.stream(1);
@@ -4192,4 +4206,261 @@ fn prelock_refill_can_be_turned_off() {
     );
     g.block(StreamState::Concealing, None, false, false);
     assert!(!g.pre().rebuffer);
+}
+
+// ---- Pre-lock backlog bound (d0e2a9) -----------------------------------------
+
+/// A primed rig at +100 ppm whose loop has updated 20 times and not locked.
+fn prelock_rig() -> Rig {
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.prime();
+    g.stream(20);
+    assert!(!g.clock.locked_once());
+    g
+}
+
+/// Streams `secs` of blocks and asserts that none requests a re-buffer and
+/// the hold stays 0.
+fn no_prelock_request(g: &mut Rig, secs: u32, what: &str) {
+    for k in 0..secs * 100 {
+        g.stream(1);
+        assert!(!g.pre().rebuffer, "{what}: request in block {k}");
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "{what}: held, block {k}");
+    }
+}
+
+#[test]
+fn prelock_backlog_requests_after_the_hold() {
+    let mut g = prelock_rig();
+    g.closed = true;
+    // +50 ms in the reading and in the ring (a frames-lost backlog).
+    g.off += ms48(50.0);
+    let t0 = g.t();
+    let t = stream_until_request(&mut g, t0, 5.0).expect("a request");
+    assert!(
+        (FILL_BOUND_HOLD_S - 0.02..=FILL_BOUND_HOLD_S + 0.02).contains(&t),
+        "first request {t} s after the step"
+    );
+    assert_eq!(g.state, StreamState::Streaming);
+    assert!(!g.clock.locked_once());
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    close(g.clock.ring_excess_ms(), 49.0, 1.5);
+    // Repeated until the PLC applies it (Streaming → Priming, R kept).
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let trim = g.clock.pi().delta();
+    assert!(trim > 0.9 * ACQ_CLAMP, "trim {trim}");
+    // The aligned exit skips the backlog to the target; the stream resumes
+    // in acquisition with δ = I = the last trim (unchanged rules). The
+    // loop's own effect is left out until the Primed block.
+    g.closed = false;
+    g.off = 0.0;
+    g.block(StreamState::Priming, None, false, false);
+    assert!(!g.pre().rebuffer);
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert!(!g.pre().rebuffer);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    close(g.clock.delta(), trim, 1e-9);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    g.closed = true;
+    // No second request, and the loop locks.
+    no_prelock_request(&mut g, 10, "after the re-prime");
+    assert!(g.clock.locked_once());
+}
+
+#[test]
+fn prelock_backlog_needs_the_ring() {
+    // A reading 50 ms above the target with the ring on the target (the
+    // reading error of 21ec31 and 10ae96): the clamp follows it, no request.
+    let mut g = prelock_rig();
+    g.off += ms48(50.0);
+    g.ring_dev = -g.off;
+    for k in 0..1000 {
+        g.stream(1);
+        assert!(!g.pre().rebuffer, "block {k}");
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "block {k}");
+        assert!(g.clock.ring_excess_ms().abs() <= 1.0);
+        assert!(g.clock.pi().filtered_error() > FILL_BOUND_MS);
+    }
+    assert!(!g.clock.locked_once());
+}
+
+#[test]
+fn prelock_backlog_ignores_a_deficit() {
+    // −50 ms in the reading and the ring.
+    let mut g = prelock_rig();
+    g.closed = true;
+    g.off -= ms48(50.0);
+    no_prelock_request(&mut g, 10, "-50 ms");
+    // A 40 ms target rise in Streaming, the fill left where it was.
+    let mut g = prelock_rig();
+    g.closed = true;
+    let before = g.clock.target_frames();
+    g.shared.publish_burst(50_000_000, 10_000_000);
+    g.stream(1);
+    let rise = g.clock.target_frames() as f64 - before as f64;
+    assert!(rise >= ms48(40.0), "rise {rise}");
+    assert!(g.clock.ring_excess_ms() < -39.0);
+    g.off -= rise;
+    no_prelock_request(&mut g, 10, "target rise");
+}
+
+#[test]
+fn prelock_backlog_below_the_bound() {
+    // +9 ms in the reading and the ring, held there (open loop).
+    let mut g = prelock_rig();
+    g.off += ms48(9.0);
+    no_prelock_request(&mut g, 10, "+9 ms");
+    close(g.clock.ring_excess_ms(), 9.0, 0.1);
+}
+
+/// A pre-lock rig whose hold has just reached [`FILL_BOUND_HOLD_S`] on a
+/// +50 ms backlog; the next block that starts in Streaming requests.
+fn prelock_held() -> Rig {
+    let mut g = prelock_rig();
+    g.off += ms48(50.0);
+    while g.clock.fill_bound_hold_s() < FILL_BOUND_HOLD_S {
+        g.stream(1);
+        assert!(!g.pre().rebuffer);
+    }
+    g
+}
+
+#[test]
+fn prelock_backlog_not_in_concealing() {
+    let g0 = prelock_held();
+    let held = g0.clock.fill_bound_hold_s();
+    // Starts in Concealing, Priming, Stalled or Idle: no request, and the
+    // frozen block leaves the hold.
+    for state in [
+        StreamState::Concealing,
+        StreamState::Priming,
+        StreamState::Stalled,
+        StreamState::Idle,
+    ] {
+        let mut g = clone_rig(&g0);
+        g.state = state;
+        g.block(state, None, false, false);
+        assert!(!g.pre().rebuffer, "{state:?}");
+        assert_eq!(g.clock.fill_bound_hold_s(), held, "{state:?}");
+    }
+    // Concealing, then resumed: the resume block starts in Concealing (no
+    // request), the next one in Streaming requests.
+    let mut g = clone_rig(&g0);
+    g.state = StreamState::Concealing;
+    g.block(StreamState::Streaming, Some(Cause::Resumed), false, false);
+    assert!(!g.pre().rebuffer);
+    g.stream(1);
+    assert!(g.pre().rebuffer);
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    // And straight from the held state in Streaming.
+    let mut g = clone_rig(&g0);
+    g.stream(1);
+    assert!(g.pre().rebuffer);
+}
+
+/// A copy of the rig with its own shared words (same DLL and burst).
+fn clone_rig(g: &Rig) -> Rig {
+    let shared = ClockShared::new();
+    let (o, p) = g.shared.load_burst();
+    shared.publish_burst(o, p);
+    Rig {
+        shared,
+        render: g.render.clone(),
+        clock: g.clock.clone(),
+        r: g.r,
+        phi: g.phi,
+        state: g.state,
+        generation: g.generation,
+        fs_in: g.fs_in,
+        fs_out: g.fs_out,
+        b: g.b,
+        skip: g.skip,
+        t_ns: g.t_ns,
+        y: g.y,
+        drift: g.drift,
+        off: g.off,
+        arrival_point: g.arrival_point,
+        last_pre: g.last_pre,
+        closed: g.closed,
+        ring_dev: g.ring_dev,
+    }
+}
+
+#[test]
+fn prelock_backlog_shares_the_spacing() {
+    // A pre-lock request applied, the backlog still there after the
+    // re-prime (no skip, open loop): the next request 10 s of render time
+    // after the block that applied the first.
+    let mut g = prelock_held();
+    g.stream(1);
+    assert!(g.pre().rebuffer);
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    let applied = g.t() - 10 * MS;
+    g.prime();
+    // Cleared at the Start of Streaming; the Primed block's own update
+    // (still 50 ms above) counts again.
+    close(g.clock.fill_bound_hold_s(), 0.01, 1e-12);
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=FILL_REPRIME_SPACING_S + 0.02).contains(&t),
+        "second request {t} s after the block that applied the first"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    assert!(g.clock.fill_bound_hold_s() > 9.0);
+
+    // The loop locks in between: the post-lock fill bound waits for the
+    // same spacing.
+    let mut g = prelock_held();
+    g.stream(1);
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    let applied = g.t() - 10 * MS;
+    g.off = 0.0;
+    g.prime();
+    while !g.clock.locked_once() {
+        g.stream(1);
+        assert!(!g.pre().rebuffer);
+        assert!(g.t() - applied < 8_000 * MS, "no lock within 8 s");
+    }
+    g.off = ms48(50.0);
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=FILL_REPRIME_SPACING_S + 0.02).contains(&t),
+        "post-lock request {t} s after the block that applied the pre-lock one"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::FillBound));
+}
+
+#[test]
+fn prelock_backlog_hold_resets_at_the_lock() {
+    // The block in which the loop locks sets the hold to 0 even if it was
+    // running (the lock needs |ē| < 0.01 ms, so a real run reaches it with
+    // the hold already 0; the reset is pinned by setting it by hand).
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.prime();
+    loop {
+        let mut next = clone_rig(&g);
+        next.stream(1);
+        if next.clock.locked_once() {
+            break;
+        }
+        g = next;
+    }
+    g.clock.over_s = 0.3;
+    g.stream(1);
+    assert!(g.clock.locked_once());
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    // The post-lock rule then holds from 0 on e_f: a +50 ms step requests
+    // after its own hold, not 0.2 s later.
+    g.stream(100);
+    g.off = ms48(50.0);
+    let t0 = g.t();
+    let t = stream_until_request(&mut g, t0, 2.0).expect("a request");
+    assert!(
+        (FILL_BOUND_HOLD_S..=1.0).contains(&t),
+        "request {t} s after the step"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::FillBound));
 }

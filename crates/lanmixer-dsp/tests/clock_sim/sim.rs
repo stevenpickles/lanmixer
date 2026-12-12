@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 
 use lanmixer_dsp::clock::{
     ArrivalClock, ArrivalHook, ClockShared, DLL_RATE_BOUND, Mode, PostBlockInput, PreBlockInput,
-    RenderDll, SlotClock, TimelineAction,
+    RebufferRule, RenderDll, SlotClock, TimelineAction,
 };
 use lanmixer_dsp::ingest::{
     Arrival, ArrivalPre, ArrivalSink, IngestCounters, IngestOutcome, SlotIngest, SlotSnapshot,
@@ -702,6 +702,23 @@ pub struct Blk {
     pub lock_sigma: f64,
     #[allow(dead_code)]
     pub d_hat: f64,
+    /// `SlotClock::ring_excess_ms()` after `post_block`: the raw ring above
+    /// the applied target, `W − (R + φ) − target_frames`, ms (story d0e2a9).
+    pub ring_excess_ms: f64,
+    /// `SlotClock::fill_bound_hold_s()` after `post_block`, s: the
+    /// post-lock fill-bound hold, or before the first lock the pre-lock
+    /// backlog bound's hold (d0e2a9).
+    pub hold_s: f64,
+    /// The rule of this block's re-buffer request
+    /// (`SlotClock::rebuffer_rule`); with `rebuffered`, the rule whose
+    /// request the block applied.
+    pub rebuffer_rule: Option<RebufferRule>,
+    /// At a Primed block: the start-of-Streaming skip applied and the skip
+    /// the fill asked for (`fill − target_frames`), input frames (d0e2a9:
+    /// the skip is limited only by `W_low`); the `skip` and `excess` of
+    /// 10ae96's [`PrimeSkip`] for the same block. `None` elsewhere, and in
+    /// the `pipeline_sim` harness.
+    pub prime_skip: Option<(f64, f64)>,
 }
 
 /// What the fill reading of one block saw (story 10ae96), in step with
@@ -1040,6 +1057,7 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
                 h: H,
                 r: read,
                 phi,
+                w,
             },
         );
         let burst = clock.load_burst();
@@ -1171,6 +1189,10 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
             pi_e_avg_ms: slot.pi().error_average(),
             lock_sigma: slot.lock_statistic(),
             d_hat: slot.drift_estimate(),
+            ring_excess_ms: slot.ring_excess_ms(),
+            hold_s: slot.fill_bound_hold_s(),
+            rebuffer_rule: slot.rebuffer_rule(),
+            prime_skip: prime.map(|p| (p.skip, p.excess)),
         });
         readings.push(Reading {
             fill_frames: pre.fill_frames,

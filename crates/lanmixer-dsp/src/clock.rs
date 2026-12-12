@@ -69,7 +69,12 @@
 //!   (709261). Before the first lock the setpoint is the target, so the
 //!   pre-lock refill compares the target with the fill of the loop's last
 //!   update instead (`≥` [`PRELOCK_REFILL_MS`], in Concealing only;
-//!   dcf2fb).
+//!   dcf2fb), and the pre-lock backlog bound (d0e2a9) requests in
+//!   Streaming when the unfiltered PI error has stayed above
+//!   [`FILL_BOUND_MS`] for [`FILL_BOUND_HOLD_S`] of loop updates while the
+//!   ring itself holds more than [`PRELOCK_RING_EXCESS_MS`] above the
+//!   target. It is one-sided: a pre-lock deficit (a target rise in a
+//!   playing stream) is followed at the acquisition clamp.
 //! * An `fs_in` change within a generation clears the target state at the
 //!   first target update whose `fs_in` differs from the previous update's;
 //!   the lock is kept (§5.6.4, 8cf6ce).
@@ -238,6 +243,13 @@ pub const FILL_BOUND_HOLD_S: f64 = 0.5;
 /// the rule may request the next one in the same generation, s (§5.6.3;
 /// *provisional*).
 pub const FILL_REPRIME_SPACING_S: f64 = 10.0;
+/// Pre-lock backlog bound (story d0e2a9): before the first lock the
+/// fill-bound hold counts only blocks in which the ring itself, `W − (R +
+/// φ) − target_frames` at the position the block rendered from, is more
+/// than this above the target, ms (§5.6.3 "Fill bound", "Before the first
+/// lock"; *provisional*, Appendix B.1). A reading above the ring (a fill
+/// estimate error) therefore never re-primes; a real backlog is in the ring.
+pub const PRELOCK_RING_EXCESS_MS: f64 = 5.0;
 /// Pre-lock refill: before the first lock, in Concealing, the clock
 /// requests a re-buffer when the applied target is at least
 /// `round(PRELOCK_REFILL_MS × fs_in / 1000)` frames above the fill of the
@@ -1871,6 +1883,29 @@ pub struct PreBlockInput {
     pub r: u64,
     /// Fractional read phase `φ` at the start of the block.
     pub phi: f64,
+    /// The block's step 1 write-index snapshot `W` (§5.5): the ring holds
+    /// `W − (R + φ)` frames. The pre-lock backlog bound compares it with
+    /// the target (story d0e2a9).
+    pub w: u64,
+}
+
+/// Which rule made the clock's re-buffer request (§5.5.2), for telemetry
+/// in the simulations and tests. When several hold in one block the first
+/// in this order is named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebufferRule {
+    /// After the first lock, in Concealing, the setpoint at least 1 ms
+    /// below the target (c11f29 D4).
+    Refill,
+    /// After the first lock, the §5.6.3 fill bound on `|e_f|` (709261).
+    FillBound,
+    /// Before the first lock, in Concealing, the target at least
+    /// [`PRELOCK_REFILL_MS`] above the fill of the last loop update
+    /// (dcf2fb).
+    PrelockRefill,
+    /// Before the first lock, in Streaming, the pre-lock backlog bound
+    /// (d0e2a9).
+    PrelockBacklog,
 }
 
 /// Result of [`SlotClock::pre_block`]; feeds `plc::BlockInput`.
@@ -1884,7 +1919,7 @@ pub struct PreBlock {
     /// Both DLLs have a point (`BlockInput::clocks_ready`).
     pub clocks_ready: bool,
     /// The clock's §5.5.2 re-buffer request (`BlockInput::rebuffer`), for
-    /// any of three causes. After the first lock in the bound generation:
+    /// any of four causes. After the first lock in the bound generation:
     /// in Concealing with `target_frames − setpoint_frames ≥
     /// round(fs_in / 1000)` (c11f29 D4); or the §5.6.3 fill bound, in
     /// Streaming or Concealing, when `|e_f|` has stayed above
@@ -1895,8 +1930,12 @@ pub struct PreBlock {
     /// last Start of Streaming and `target_frames` is at least
     /// `round(PRELOCK_REFILL_MS × fs_in / 1000)` frames above the fill of
     /// the last block in which it updated (the pre-lock refill,
-    /// [`PRELOCK_REFILL_MS`]; story dcf2fb). The pending-list and
-    /// entry-block conditions are checked by `PlcCore`.
+    /// [`PRELOCK_REFILL_MS`]; story dcf2fb); or in Streaming, the
+    /// pre-lock backlog bound: the PI error `e` has stayed above
+    /// [`FILL_BOUND_MS`] with the ring more than [`PRELOCK_RING_EXCESS_MS`]
+    /// above the target for [`FILL_BOUND_HOLD_S`] of loop updates, with
+    /// the same spacing as the fill bound (story d0e2a9). The pending-list
+    /// and entry-block conditions are checked by `PlcCore`.
     pub rebuffer: bool,
     /// The ratio this block renders with (`BlockInput::rho`):
     /// `ρ_nom·(1 + δ_prev)` with `ρ_nom = fs_in / fs_out` from this block's
@@ -1935,14 +1974,19 @@ struct Scratch {
     changed: bool,
     d_hat: f64,
     sigma: f64,
-    /// This block's re-buffer request came from the fill bound.
+    /// This block's re-buffer request came from the fill bound or the
+    /// pre-lock backlog bound (either starts the spacing).
     fill_bound: bool,
+    /// The step 1 `W` snapshot of this block.
+    w: u64,
+    /// Which rule made this block's request.
+    rule: Option<RebufferRule>,
 }
 
 /// The render-thread side of one slot's clock recovery: target (with the
 /// `max_target_ms` cap), setpoint, fill, re-buffer request (the pre-lock
-/// refill before the first lock, the c11f29 refill and the §5.6.3 fill
-/// bound after it) and the PI loop with its freeze and start rules (§5.5,
+/// refill and the pre-lock backlog bound before the first lock, the c11f29
+/// refill and the §5.6.3 fill bound after it) and the PI loop with its freeze and start rules (§5.5,
 /// §5.6.3, §5.6.4).
 #[derive(Debug, Clone)]
 pub struct SlotClock {
@@ -1979,13 +2023,19 @@ pub struct SlotClock {
     fill: Option<f64>,
     blk: Scratch,
     /// Fill bound (§5.6.3): time with `|e_f| > FILL_BOUND_MS` in
-    /// consecutive blocks with a loop update after the first lock, s.
+    /// consecutive blocks with a loop update after the first lock, or
+    /// before it with `e > FILL_BOUND_MS` and the ring excess above
+    /// `PRELOCK_RING_EXCESS_MS` (d0e2a9), s.
     over_s: f64,
     /// Render time since the block that applied the last fill-bound
-    /// re-prime, s (meaningful once `reprimed`).
+    /// re-prime (of either rule), s (meaningful once `reprimed`).
     since_reprime_s: f64,
-    /// A fill-bound re-prime was applied in the bound generation.
+    /// A fill-bound re-prime (of either rule) was applied in the bound
+    /// generation.
     reprimed: bool,
+    /// The ring above the target at the position the last block rendered
+    /// from, `W − (R + φ) − target_frames`, input frames (d0e2a9).
+    ring_excess: f64,
     /// The fill of the last block in which the loop updated, input frames
     /// (at the position that block rendered from); `None` from every
     /// Start of Streaming, new generation, `fs_in` change and device
@@ -2060,10 +2110,13 @@ impl SlotClock {
                 d_hat: 0.0,
                 sigma: f64::INFINITY,
                 fill_bound: false,
+                w: 0,
+                rule: None,
             },
             over_s: 0.0,
             since_reprime_s: 0.0,
             reprimed: false,
+            ring_excess: 0.0,
             fill_last: None,
             prelock_refill: true,
         }
@@ -2207,11 +2260,30 @@ impl SlotClock {
 
     /// The fill-bound hold (§5.6.3): how long `|e_f|` has stayed above
     /// [`FILL_BOUND_MS`] in consecutive blocks with a loop update after the
-    /// first lock, s. 0 at every Start of Streaming, new generation and
-    /// device (re)open; frozen blocks leave it unchanged.
+    /// first lock, or before it (the pre-lock backlog bound, d0e2a9) how
+    /// long `e` has stayed above it with the ring more than
+    /// [`PRELOCK_RING_EXCESS_MS`] above the target, s. 0 at every Start of
+    /// Streaming, new generation, device (re)open and in the block in which
+    /// the loop locks; frozen blocks leave it unchanged.
     #[must_use]
     pub fn fill_bound_hold_s(&self) -> f64 {
         self.over_s
+    }
+
+    /// The ring above the applied target at the position the last block
+    /// rendered from, `W − (R + φ) − target_frames`, ms of `fs_in` (may be
+    /// negative; story d0e2a9). Unlike [`Self::fill_ms`] it is the raw ring,
+    /// without the arrival sawtooth smoothed out.
+    #[must_use]
+    pub fn ring_excess_ms(&self) -> f64 {
+        self.frames_to_ms(self.ring_excess)
+    }
+
+    /// The rule that made the last [`Self::pre_block`]'s re-buffer
+    /// request, if any.
+    #[must_use]
+    pub fn rebuffer_rule(&self) -> Option<RebufferRule> {
+        self.blk.rule
     }
 
     /// The drift estimate `d̂` of the last [`Self::pre_block`] (fraction;
@@ -2262,7 +2334,7 @@ impl SlotClock {
     }
 
     /// §5.5 steps 3-5 for one slot, after the render DLL point, the `W`
-    /// snapshot and the drain: loads the arrival DLL (seqlock) and the
+    /// snapshot (passed as [`PreBlockInput::w`]) and the drain: loads the arrival DLL (seqlock) and the
     /// burst word, updates the target and the cap (skipped while Idle or
     /// unbound), computes the fill and the re-buffer request.
     pub fn pre_block(
@@ -2363,7 +2435,7 @@ impl SlotClock {
         // spacing of render time back. Every block counts for the spacing.
         // Before it: (3) the pre-lock refill (dcf2fb): in Concealing, when
         // the target is at least PRELOCK_REFILL_MS above the fill of the
-        // loop's last update since the last Start of Streaming.
+        // loop's last update since the last Start of Streaming; (4) below.
         let tb_s = f64::from(inp.b) / f64::from(self.fs_out);
         self.since_reprime_s += tb_s;
         let refill_frames =
@@ -2382,7 +2454,25 @@ impl SlotClock {
             && self
                 .fill_last
                 .is_some_and(|f| self.applied as f64 - f >= prelock_frames);
-        let rebuffer = refill || fill_bound || prelock;
+        // (4) The pre-lock backlog bound (d0e2a9): in Streaming, when the
+        // pre-lock hold (e above the bound, the ring confirming it) has
+        // reached the hold, with the fill bound's spacing.
+        let backlog = !self.locked_once
+            && inp.state == StreamState::Streaming
+            && self.over_s >= FILL_BOUND_HOLD_S
+            && (!self.reprimed || self.since_reprime_s >= FILL_REPRIME_SPACING_S);
+        let rebuffer = refill || fill_bound || prelock || backlog;
+        let rule = if refill {
+            Some(RebufferRule::Refill)
+        } else if fill_bound {
+            Some(RebufferRule::FillBound)
+        } else if prelock {
+            Some(RebufferRule::PrelockRefill)
+        } else if backlog {
+            Some(RebufferRule::PrelockBacklog)
+        } else {
+            None
+        };
 
         let r_y = render.rate();
         let d_hat = (self.snap.r / f64::from(fs_in)) / (r_y / f64::from(self.fs_out)) - 1.0;
@@ -2396,7 +2486,9 @@ impl SlotClock {
             changed,
             d_hat,
             sigma: (s_w * s_w + s_y * s_y).sqrt(),
-            fill_bound,
+            fill_bound: fill_bound || backlog,
+            w: inp.w,
+            rule,
         };
         PreBlock {
             target_frames: self.applied,
@@ -2435,6 +2527,9 @@ impl SlotClock {
             self.pi.target_moved();
         }
 
+        // The ring above the target at the same position (d0e2a9).
+        self.ring_excess = blk.w as f64 - (out.r as f64 + out.phi) - self.applied as f64;
+
         // Fill at the position the block rendered from, with step 4's ρ.
         if blk.arrival_ok && blk.render_ok {
             let f = blk.w_hat - (out.r as f64 + out.phi + self.rho * blk.y_off);
@@ -2454,18 +2549,27 @@ impl SlotClock {
                 self.setpoint = target;
             }
             let e = self.frames_to_ms(f) - self.frames_to_ms(self.setpoint);
+            let was_locked = self.locked_once;
             if self.pi.update(e, blk.tb_s, blk.d_hat, blk.sigma) {
                 self.locked_once = true;
             }
             self.fill_last = Some(f);
-            // Fill-bound hold (§5.6.3): blocks with a loop update after the
-            // first lock only; a frozen block leaves it unchanged.
-            if self.locked_once {
-                if self.pi.filtered_error().abs() > FILL_BOUND_MS {
-                    self.over_s += blk.tb_s;
-                } else {
-                    self.over_s = 0.0;
-                }
+            // Fill-bound hold (§5.6.3), in blocks with a loop update only (a
+            // frozen block leaves it unchanged). After the first lock on
+            // |e_f| (709261); before it on the unfiltered e (acquisition has
+            // no low-pass), one-sided, with the ring confirming the surplus
+            // (d0e2a9). The lock block starts the post-lock hold from 0.
+            let over = if self.locked_once && !was_locked {
+                false
+            } else if self.locked_once {
+                self.pi.filtered_error().abs() > FILL_BOUND_MS
+            } else {
+                e > FILL_BOUND_MS && self.ring_excess_ms() > PRELOCK_RING_EXCESS_MS
+            };
+            if over {
+                self.over_s += blk.tb_s;
+            } else {
+                self.over_s = 0.0;
             }
         }
         if self.pi.mode() == Mode::Tracking {

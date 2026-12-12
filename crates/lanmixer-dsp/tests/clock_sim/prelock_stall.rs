@@ -16,8 +16,36 @@
 //! * (c) no re-buffer and no re-acquire;
 //! * (d) `target_ms` at the end within 0.25 ms of the run without a stall.
 //!
-//! The printed-only cases (the frames-lost pattern, a 2 s catch-up stall
-//! and the PR #74 holds without the stalls) assert nothing. The PR #74
+//! The frames-lost pattern (a WASAPI-style loop: the stalled frames stay
+//! in the ring as a backlog) is re-primed by the pre-lock backlog bound
+//! since story d0e2a9. Its cases ([`frames_lost_cases`]) have their own
+//! bounds, on judged runs:
+//!
+//! * (a) the first lock at most 15 s after the session's first Primed
+//!   block (TH-6; a re-prime does not restart the count);
+//! * (b) TH-9 over the whole run;
+//! * (c) exactly one re-buffer, requested by the backlog bound
+//!   (`RebufferRule::PrelockBacklog`), applied at most
+//!   [`FL_REBUF_BOUND_S`] after the stall ends, and no re-acquire;
+//! * (d) the re-prime does not change the target: `target_ms` in the
+//!   block after the Primed block of the re-prime equals `target_ms` in the
+//!   block that requested the re-buffer, exactly (orchestrator ruling on
+//!   d0e2a9; the end target against the run without a stall is printed
+//!   only, since a later first lock takes a pre-lock head rise the
+//!   no-stall run, already locked, does not);
+//! * (e) `δ` at the acquisition clamp for at most
+//!   `prelock_hold::CLAMP_EXTRA_S` more than the run without a stall;
+//! * (f) no underrun and no Concealing entry;
+//! * (g) at the Primed block after the re-prime the skip is the one the
+//!   fill asked for (not limited by `W_low`), and the true fill error (the
+//!   reported fill corrected by `Ŷ − Y`) is within [`FL_TRUE_FILL_MS`] at
+//!   the first block [`FL_TRUE_FILL_AFTER_S`] after the stall ends.
+//!
+//! Its printed cases (20, 50 and 99 ms) report how many seeds meet (a) to
+//! (g) and assert nothing.
+//!
+//! The other printed-only cases (a 2 s catch-up stall and the PR #74 holds
+//! without the stalls) assert nothing. The PR #74
 //! pattern itself (three 115 ms stalls, each 0.1 s after a 40 ms network
 //! hold, on an unseeded session) is asserted since story dcf2fb with the
 //! bounds of the pre-lock hold case H2 (`prelock_hold::hold_checks`, from
@@ -35,7 +63,7 @@
 
 use std::fmt::Write as _;
 
-use lanmixer_dsp::clock::ACQ_CLAMP;
+use lanmixer_dsp::clock::{ACQ_CLAMP, RebufferRule};
 use lanmixer_dsp::plc::{Cause, StreamState};
 
 use crate::report::{Table, f};
@@ -56,6 +84,13 @@ pub const LOCK_BOUND_S: f64 = 15.0;
 pub const TARGET_BOUND_MS: f64 = 0.25;
 /// The largest `|e_f|` is taken from this long after the first lock, s.
 pub const EF_FROM_LOCK_S: f64 = 5.0;
+/// Bound (c) of the frames-lost cases: the re-buffer at most this long
+/// after the stall ends, s.
+pub const FL_REBUF_BOUND_S: f64 = 0.75;
+/// Bound (g): the true fill error at most this, ms, ...
+pub const FL_TRUE_FILL_MS: f64 = 1.0;
+/// ... this long after the stall ends, s.
+pub const FL_TRUE_FILL_AFTER_S: f64 = 5.0;
 /// The PR #74 pattern: a network hold of this length, ns, ...
 pub const PR74_HOLD_NS: u64 = 40_000_000;
 /// ... starting this long before each render stall, s.
@@ -88,6 +123,9 @@ pub struct Case {
     /// The bounds of the pre-lock hold case H2 are asserted on judged
     /// runs instead of (a) to (d) (the PR #74 row; story dcf2fb).
     pub hold_bounds: bool,
+    /// A frames-lost case of story d0e2a9: bounds (a) to (g) of the module
+    /// docs instead of (a) to (d), asserted when `asserted`.
+    pub frames_lost: bool,
 }
 
 impl Case {
@@ -143,6 +181,7 @@ fn case(drift: Drift, render: u32, stalls: &[(f64, f64)]) -> Case {
         holds: Vec::new(),
         asserted: true,
         hold_bounds: false,
+        frames_lost: false,
     }
 }
 
@@ -189,19 +228,13 @@ pub fn asserted_cases() -> Vec<Case> {
     out
 }
 
-/// The cases after the asserted set: the frames-lost pattern for 115 and
-/// 500 ms at 1.0 s and a 2 s catch-up stall at 1.0 s (printed only), the
-/// PR #74 pattern (three 115 ms stalls, each 0.1 s after a 40 ms network
-/// hold, on an unseeded session; asserted with H2's bounds since story
-/// dcf2fb), and the same holds without the stalls (printed only).
+/// The cases after the asserted set: a 2 s catch-up stall at 1.0 s
+/// (printed only), the PR #74 pattern (three 115 ms stalls, each 0.1 s
+/// after a 40 ms network hold, on an unseeded session; asserted with H2's
+/// bounds since story dcf2fb), and the same holds without the stalls
+/// (printed only).
 pub fn printed_cases() -> Vec<Case> {
     let mut out = Vec::new();
-    for len in [0.115, 0.5] {
-        let mut c = case(Drift::Plus100, 480, &[(1.0, len)]);
-        c.pattern = StallPattern::FramesLost;
-        c.asserted = false;
-        out.push(c);
-    }
     let mut c = case(Drift::Plus100, 480, &[(1.0, 2.0)]);
     c.asserted = false;
     out.push(c);
@@ -222,6 +255,43 @@ pub fn printed_cases() -> Vec<Case> {
     h.hold_bounds = false;
     out.push(c);
     out.push(h);
+    out
+}
+
+/// A frames-lost case (story d0e2a9), asserted with bounds (a) to (g).
+fn frames_lost(drift: Drift, render: u32, at_s: f64, len_s: f64) -> Case {
+    let mut c = case(drift, render, &[(at_s, len_s)]);
+    c.pattern = StallPattern::FramesLost;
+    c.frames_lost = true;
+    c
+}
+
+/// The default-run frames-lost case: one 115 ms frames-lost stall 1.0 s
+/// after the first Primed block, 48 kHz +100 ppm, 480/480.
+pub fn frames_lost_reference() -> Case {
+    frames_lost(Drift::Plus100, 480, 1.0, 0.115)
+}
+
+/// The frames-lost cases (story d0e2a9): asserted, 115 and 500 ms at
+/// 1.0 s, 115 ms at 0.3 and 2.5 s, 300 ms at 1.0 s at −100 ppm, at
+/// 44.1 kHz and with render blocks 128 and 1024; printed only, 20, 50 and
+/// 99 ms at 1.0 s.
+pub fn frames_lost_cases() -> Vec<Case> {
+    let mut out = vec![
+        frames_lost_reference(),
+        frames_lost(Drift::Plus100, 480, 1.0, 0.5),
+        frames_lost(Drift::Plus100, 480, 0.3, 0.115),
+        frames_lost(Drift::Plus100, 480, 2.5, 0.115),
+        frames_lost(Drift::Minus100, 480, 1.0, 0.3),
+        frames_lost(Drift::In44k1, 480, 1.0, 0.3),
+        frames_lost(Drift::Plus100, 128, 1.0, 0.3),
+        frames_lost(Drift::Plus100, 1024, 1.0, 0.3),
+    ];
+    for len in [0.020, 0.050, 0.099] {
+        let mut c = frames_lost(Drift::Plus100, 480, 1.0, len);
+        c.asserted = false;
+        out.push(c);
+    }
     out
 }
 
@@ -364,6 +434,35 @@ pub struct Measured {
     pub primed_s: Option<f64>,
     /// ... minus that of the run without a stall, s.
     pub primed_delay_s: Option<f64>,
+    /// The frames-lost measures (story d0e2a9), for a `frames_lost` case.
+    pub fl: Option<Fl>,
+}
+
+/// What a frames-lost run measured (story d0e2a9): bounds (a) to (g) of
+/// the module docs.
+#[derive(Debug, Clone, Copy)]
+pub struct Fl {
+    /// The first re-buffer after the end of the stall, s; `None` without
+    /// one.
+    pub rebuf_after_s: Option<f64>,
+    /// Every re-buffer was applied on the backlog bound's request.
+    pub rule_ok: bool,
+    /// At the first Primed block after the first re-buffer: the skip
+    /// applied and the skip the fill asked for, ms.
+    pub skip_ms: Option<f64>,
+    pub want_ms: Option<f64>,
+    /// That skip is the one the fill asked for (positive, not limited by
+    /// `W_low`).
+    pub skip_ok: bool,
+    /// The true fill error at the first block 5 s after the stall ends, ms.
+    pub true_5s_ms: Option<f64>,
+    /// Time at the acquisition clamp minus the run without a stall, s.
+    pub clamp_extra_s: f64,
+    /// `target_ms` in the block after the Primed block of the re-prime
+    /// minus `target_ms` in the requesting block; `None` without a
+    /// re-prime. Bound (d) asks for exactly 0.
+    pub reprime_dtarget_ms: Option<f64>,
+    pub bounds: [bool; 7],
 }
 
 /// One stall run's result: the checks (judged runs of the asserted set
@@ -421,6 +520,59 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
     });
     let target_end_ms = tr.blocks.last().map_or(f64::NAN, |b| b.target_ms);
     let dtarget_ms = target_end_ms - base.target_end_ms;
+    let at_clamp_s = at_acq_clamp_s(tr);
+    let fl = case.frames_lost.then(|| {
+        let end_s = first_at + case.stalls.first().map_or(0.0, |st| st.1);
+        let fs_in = f64::from(tr.cfg.fs_in);
+        let rebuf = tr.blocks.iter().position(|b| b.rebuffered);
+        let rebuf_after_s = rebuf.map(|i| secs(tr.blocks[i].t_ns) - end_s);
+        let rule_ok = tr
+            .blocks
+            .iter()
+            .filter(|b| b.rebuffered)
+            .all(|b| b.rebuffer_rule == Some(RebufferRule::PrelockBacklog));
+        let primed = rebuf.and_then(|i| {
+            tr.blocks[i..]
+                .iter()
+                .position(|b| b.cause == Some(Cause::Primed))
+                .map(|p| i + p)
+        });
+        let skip = primed.and_then(|p| tr.blocks[p].prime_skip);
+        let reprime_dtarget_ms = rebuf.zip(primed).map(|(i, p)| {
+            let after = tr.blocks.get(p + 1).unwrap_or(&tr.blocks[p]);
+            after.target_ms - tr.blocks[i].target_ms
+        });
+        let true_5s_ms = tr
+            .blocks
+            .iter()
+            .position(|b| b.t_ns >= ns(end_s + FL_TRUE_FILL_AFTER_S))
+            .and_then(|i| crate::render_stall::true_fill_err_ms(tr, i));
+        let clamp_extra_s = at_clamp_s - base.at_clamp_s;
+        let skip_ok = skip.is_some_and(|(s, w)| w > 0.0 && (s - w).abs() <= 1e-6);
+        let bounds = [
+            s.lock_s.is_some_and(|l| l <= LOCK_BOUND_S),
+            s.th9_ratio <= 1.0,
+            s.rebuffers == 1
+                && rule_ok
+                && s.reacquires == 0
+                && rebuf_after_s.is_some_and(|d| d <= FL_REBUF_BOUND_S),
+            reprime_dtarget_ms == Some(0.0),
+            clamp_extra_s <= crate::prelock_hold::CLAMP_EXTRA_S,
+            s.underruns == 0 && conceal == 0,
+            skip_ok && true_5s_ms.is_some_and(|e| e.abs() <= FL_TRUE_FILL_MS),
+        ];
+        Fl {
+            rebuf_after_s,
+            rule_ok,
+            skip_ms: skip.map(|(s, _)| s / fs_in * 1000.0),
+            want_ms: skip.map(|(_, w)| w / fs_in * 1000.0),
+            skip_ok,
+            true_5s_ms,
+            clamp_extra_s,
+            reprime_dtarget_ms,
+            bounds,
+        }
+    });
     let max_target_ms = tr.blocks.iter().map(|b| b.target_ms).fold(0.0, f64::max);
     let th9 = s.th9_ratio;
     let bounds = [
@@ -439,7 +591,7 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
         longest_gap_s,
         lock_s: s.lock_s,
         dlock_s: s.lock_s.zip(base.lock_s).map(|(a, b)| a - b),
-        at_clamp_s: at_acq_clamp_s(tr),
+        at_clamp_s,
         base_at_clamp_s: base.at_clamp_s,
         conceal,
         underruns: s.underruns,
@@ -458,6 +610,7 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
         state_before_gap: before_gap.last().map(|b| b.after),
         primed_s,
         primed_delay_s: primed_s.map(|p| p - base.primed_s),
+        fl,
     };
     (s, m)
 }
@@ -468,6 +621,75 @@ fn bounds_str(b: [bool; 4]) -> String {
         .zip(b)
         .map(|(n, ok)| if ok { (*n).to_string() } else { "-".into() })
         .collect()
+}
+
+fn fl_bounds_str(b: [bool; 7]) -> String {
+    ["a", "b", "c", "d", "e", "f", "g"]
+        .iter()
+        .zip(b)
+        .map(|(n, ok)| if ok { (*n).to_string() } else { "-".into() })
+        .collect()
+}
+
+/// Bounds (a) to (g) of a judged run of an asserted frames-lost case.
+fn fl_checks(m: &Measured, fl: &Fl) -> Vec<Check> {
+    vec![
+        Check::le(
+            "(a) TH-6 lock (s)",
+            m.lock_s.unwrap_or(f64::INFINITY),
+            LOCK_BOUND_S,
+        ),
+        Check::le("(b) TH-9 |delta|/clamp", m.th9, 1.0).no_margin(),
+        Check::eq("(c) rebuffers", f64::from(m.rebuffers), 1.0),
+        Check::yes("(c) re-buffer by the backlog bound", fl.rule_ok),
+        Check::le(
+            "(c) re-buffer after the stall (s)",
+            fl.rebuf_after_s.unwrap_or(f64::INFINITY),
+            FL_REBUF_BOUND_S,
+        ),
+        Check::eq("(c) reacquires", m.reacquires as f64, 0.0),
+        Check::yes(
+            "(d) re-prime keeps the target",
+            fl.reprime_dtarget_ms == Some(0.0),
+        ),
+        Check::le(
+            "(e) at acq clamp - no stall (s)",
+            fl.clamp_extra_s,
+            crate::prelock_hold::CLAMP_EXTRA_S,
+        ),
+        Check::eq("(f) underruns", f64::from(m.underruns), 0.0),
+        Check::eq("(f) Concealing entries", m.conceal as f64, 0.0),
+        Check::yes("(g) skip not limited by W_low", fl.skip_ok),
+        Check::le(
+            "(g) |true fill err| +5 s (ms)",
+            fl.true_5s_ms.map_or(f64::INFINITY, f64::abs),
+            FL_TRUE_FILL_MS,
+        ),
+    ]
+}
+
+fn fl_info(fl: &Fl) -> Vec<(&'static str, String)> {
+    vec![
+        ("rebuf after stall end (s)", fmt_opt(fl.rebuf_after_s, 3)),
+        (
+            "rebuf by backlog bound",
+            if fl.rule_ok { "yes" } else { "no" }.into(),
+        ),
+        (
+            "skip / wanted (ms)",
+            format!("{} / {}", fmt_opt(fl.skip_ms, 3), fmt_opt(fl.want_ms, 3)),
+        ),
+        ("true fill err +5 s (ms)", fmt_opt(fl.true_5s_ms, 4)),
+        (
+            "target step at re-prime (ms)",
+            fmt_opt(fl.reprime_dtarget_ms, 3),
+        ),
+        (
+            "at clamp - no stall (s)",
+            format!("{:+.2}", fl.clamp_extra_s),
+        ),
+        ("bounds a-g", fl_bounds_str(fl.bounds)),
+    ]
 }
 
 /// Every stall of `case` shows in the blocks: the first block at or after
@@ -504,6 +726,8 @@ pub fn check(case: &Case, tr: &Trace, off: Option<&Trace>, base: &Base) -> PreLo
     });
     if let Some((on, off)) = hold.as_ref().filter(|_| m.judged) {
         c.extend(crate::prelock_hold::hold_checks(on, off, base, false));
+    } else if let Some(fl) = m.fl.filter(|_| case.asserted && m.judged) {
+        c.extend(fl_checks(&m, &fl));
     } else if case.asserted && m.judged {
         c.push(Check::le(
             "(a) TH-6 lock (s)",
@@ -564,6 +788,9 @@ pub fn check(case: &Case, tr: &Trace, off: Option<&Trace>, base: &Base) -> PreLo
         ("bounds", bounds_str(m.bounds)),
     ];
     r.info.extend(prime_info);
+    if let Some(fl) = &m.fl {
+        r.info.extend(fl_info(fl));
+    }
     if let Some((on, off)) = &hold {
         r.info
             .extend(crate::prelock_hold::info(on, off, base).into_iter().skip(2));
@@ -624,7 +851,7 @@ pub fn summary(all: &[(Case, Vec<PreLock>)], out: &mut String) {
         "max |e_f| ms",
         "a/b/c/d (judged)",
     ]);
-    for (c, ps) in all {
+    for (c, ps) in all.iter().filter(|(c, _)| !c.frames_lost) {
         let col =
             |g: &dyn Fn(&Measured) -> f64| -> Vec<f64> { ps.iter().map(|p| g(&p.m)).collect() };
         let pair = |g: &dyn Fn(&Measured) -> f64, d: usize| {
@@ -653,6 +880,98 @@ pub fn summary(all: &[(Case, Vec<PreLock>)], out: &mut String) {
     }
     t.render(out);
     summary_priming(all, out);
+    summary_frames_lost(all, out);
+}
+
+/// Summary of the frames-lost cases (story d0e2a9): bounds (a) to (g) over
+/// the seeds.
+fn summary_frames_lost(all: &[(Case, Vec<PreLock>)], out: &mut String) {
+    if !all.iter().any(|(c, _)| c.frames_lost) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "
+## Pre-lock frames-lost summary (over seeds)
+"
+    );
+    let mut t = Table::new(&[
+        "case",
+        "asserted",
+        "judged",
+        "lock med/worst s",
+        "rebuf after stall med/worst s",
+        "rebuf max",
+        "at clamp med/worst s",
+        "clamp - no stall worst s",
+        "UR max",
+        "Conceal max",
+        "max |target step at re-prime| ms",
+        "max |dtarget end| ms (info)",
+        "max |skip - wanted| ms",
+        "max |true fill| +5 s ms",
+        "TH-9 worst",
+        "a/b/c/d/e/f/g (judged)",
+        "all (judged)",
+    ]);
+    for (c, ps) in all.iter().filter(|(c, _)| c.frames_lost) {
+        let fls: Vec<(&Measured, Fl)> = ps
+            .iter()
+            .filter_map(|p| p.m.fl.map(|fl| (&p.m, fl)))
+            .collect();
+        let col = |g: &dyn Fn(&Measured, &Fl) -> f64| -> Vec<f64> {
+            fls.iter().map(|(m, fl)| g(m, fl)).collect()
+        };
+        let pair = |g: &dyn Fn(&Measured, &Fl) -> f64, d: usize| {
+            let mut v = col(g);
+            let w = worst(&v);
+            format!("{} / {}", f(median(&mut v), d), f(w, d))
+        };
+        let judged: Vec<&(&Measured, Fl)> = fls.iter().filter(|(m, _)| m.judged).collect();
+        let n_ok = |k: usize| judged.iter().filter(|(_, fl)| fl.bounds[k]).count();
+        let all_ok = judged
+            .iter()
+            .filter(|(_, fl)| fl.bounds.iter().all(|b| *b))
+            .count();
+        t.row(vec![
+            c.name(),
+            if c.asserted { "yes" } else { "no" }.into(),
+            format!("{}/{}", judged.len(), ps.len()),
+            pair(&|m, _| m.lock_s.unwrap_or(f64::INFINITY), 2),
+            pair(&|_, fl| fl.rebuf_after_s.unwrap_or(f64::INFINITY), 3),
+            f(worst(&col(&|m, _| f64::from(m.rebuffers))), 0),
+            pair(&|m, _| m.at_clamp_s, 2),
+            f(worst(&col(&|_, fl| fl.clamp_extra_s)), 2),
+            f(worst(&col(&|m, _| f64::from(m.underruns))), 0),
+            f(worst(&col(&|m, _| m.conceal as f64)), 0),
+            f(
+                worst(&col(&|_, fl| {
+                    fl.reprime_dtarget_ms.map_or(f64::INFINITY, f64::abs)
+                })),
+                3,
+            ),
+            f(worst(&col(&|m, _| m.dtarget_ms.abs())), 3),
+            f(
+                worst(&col(&|_, fl| {
+                    fl.skip_ms
+                        .zip(fl.want_ms)
+                        .map_or(f64::INFINITY, |(s, w)| (s - w).abs())
+                })),
+                4,
+            ),
+            f(
+                worst(&col(&|_, fl| fl.true_5s_ms.map_or(f64::INFINITY, f64::abs))),
+                4,
+            ),
+            f(worst(&col(&|m, _| m.th9)), 3),
+            (0..7)
+                .map(|k| n_ok(k).to_string())
+                .collect::<Vec<_>>()
+                .join("/"),
+            format!("{all_ok}/{}", judged.len()),
+        ]);
+    }
+    t.render(out);
 }
 
 /// Summary of the Priming cases: the stream state before the gap (counts
