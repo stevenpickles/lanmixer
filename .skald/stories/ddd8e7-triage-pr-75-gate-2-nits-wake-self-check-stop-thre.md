@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #75 Gate 2 nits (wake self-check, stop_threads return, 997 counter in SPEC)"
-status: "in_progress"
-rank: 40
+status: "review"
+rank: 80
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T16:26:15Z"
-updated_at: "2026-12-12T23:22:39Z"
+updated_at: "2026-12-12T23:43:00Z"
 ---
 ## Requirements
 
@@ -18,10 +18,13 @@ Gate 1 (Fable, 2026-12-12), checked against `dev` at 09f5733. Items 2 and 3 were
 
 ## Acceptance
 
-- [ ] `docs/SPEC.md` §8 Security row says "A missing read deadline."; `git diff --word-diff` for that line shows only that word change
+- [x] `docs/SPEC.md` §8 Security row says "A missing read deadline."; `git diff --word-diff` for that line shows only that word change
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Item 2 moved to fcf759, item 3 to 839bba; items 1, 4, 5 move to 0.2.0.
 
 ## [fable] 2026-12-12 23:17 UTC · decision
 Gate 1 (Fable): READY, one phrase remains (item 4). Stays on 0.2.1. Item 1 closed: 495628's `NetStop` record made the left-behind outcome observable and the no-wake shutdown test asserts it. Item 5 closed as not worth a production refactor in a file PR #166 is editing; the partial-write mutant is killed on the Linux leg.
+
+## [sonnet-worker] 2026-12-12 23:42 UTC · handoff
+docs/SPEC.md line 4885 only: "A missing read timeout." -> "A missing read deadline." (word diff shows only that change).

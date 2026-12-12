@@ -4882,7 +4882,7 @@ criteria**. PLAN §5 adds the process rules.
 | **Networking** | Datagrams over 1400 B. Non-wrapping `seq`/`frame_index` comparison. Control frames read without the 4 KiB cap, or allocation before the length check. Sockets not bound to `bind_ip`. A missing `session_id`, source-IP or `stream_epoch` check. Nonzero reserved or flag bits accepted. Reordering, or zero-filling across a gap > 50 ms instead of a reset. |
 | **Rust & `unsafe` FFI** | Unchecked COM/CoreAudio/PipeWire error codes. Dangling pointers across callbacks. Missing `Drop` cleanup for OS handles or MMCSS. `unwrap()`/`expect()` on network, config or device input. A panic that can unwind across an FFI callback. An `unsafe` block without a safety comment. |
 | **Operational resilience** | Server crash or hang when the output device disappears. A client that hangs permanently after a server restart. A WASAPI loopback stall on silence, or a timer-clocked fallback added. Slots not freed after the 3 s stall or heartbeat loss. Allocation on format change or reconnect. |
-| **Security (trust model §1.3)** | Predictable or zero `session_id`. Unbounded pre-hello connections. A missing read timeout. An HTTP API reachable off-host or missing the Host/Origin checks. |
+| **Security (trust model §1.3)** | Predictable or zero `session_id`. Unbounded pre-hello connections. A missing read deadline. An HTTP API reachable off-host or missing the Host/Origin checks. |
 
 ---
 
