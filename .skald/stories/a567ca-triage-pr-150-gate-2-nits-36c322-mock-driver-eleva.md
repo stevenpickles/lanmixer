@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #150 Gate 2 nits (36c322 mock driver elevation: report the outcome, a test that sees it, SPEC §5.1)"
-status: "backlog"
-rank: 430
+status: "in_progress"
+rank: 40
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-08T20:06:27Z"
-updated_at: "2026-12-12T22:37:41Z"
+updated_at: "2026-12-12T22:39:56Z"
 ---
 ## Found by
 

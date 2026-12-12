@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #97 Gate 2 nits (timeout-arm comment, test margins, cap on reopen-failure lines)"
-status: "backlog"
-rank: 350
+status: "in_progress"
+rank: 30
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-12T22:37:40Z"
+updated_at: "2026-12-12T22:39:30Z"
 ---
 ## Requirements
 

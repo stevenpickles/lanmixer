@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #154 Gate 2 nits (95f520: SPEC §6.2 names the guard difference; session ended prints capture_default_follows)"
-status: "backlog"
-rank: 450
+status: "in_progress"
+rank: 50
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-08T21:51:37Z"
-updated_at: "2026-12-12T22:37:41Z"
+updated_at: "2026-12-12T22:40:21Z"
 ---
 ## Found by
 

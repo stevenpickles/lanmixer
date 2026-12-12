@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #98 Gate 2 nits (list-devices literals, CLI test body, SPEC wording)"
-status: "backlog"
-rank: 350
+status: "in_progress"
+rank: 20
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-06T20:48:51Z"
-updated_at: "2026-12-12T22:37:40Z"
+updated_at: "2026-12-12T22:39:06Z"
 ---
 ## Requirements
 

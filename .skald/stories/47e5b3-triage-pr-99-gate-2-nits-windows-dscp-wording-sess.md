@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #99 Gate 2 nits (Windows DSCP wording, session-start log, priority report timeout in SPEC)"
-status: "backlog"
-rank: 350
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-06T21:41:00Z"
-updated_at: "2026-12-12T22:37:27Z"
+updated_at: "2026-12-12T22:38:42Z"
 ---
 ## Requirements
 
