@@ -1,12 +1,12 @@
 ---
 title: "Clock: frames-lost render stall before the first lock (backlog at the acquisition clamp, TH-6 missed)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "dcf2fb"]
 assignee: "opus-worker"
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-12T20:24:43Z"
+updated_at: "2026-12-12T20:34:21Z"
 ---
 ## Requirements
 
@@ -90,7 +90,7 @@ As 709261's step, moved before the lock: server on A with the WASAPI output, one
 - [x] `pipeline_sim` release set: the pre-lock frames-lost case of R3 passes for seeds 1 to 3 (one re-buffer, ≤ 600 frames below full gain, TH-13, TH-14, `render_faults == 0`, lock within TH-6)
 - [x] SPEC §5.5 step 5, §5.5.2, §5.6.3, §5.6.4, §5.11, §5.12, §7 M1 item 5 and Appendix B.1 updated as R4 says, with the measured before/after numbers; module docs updated; `## Changelog` section added
 - [x] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, including the `no_alloc_*` tests; nothing on the render path allocates, locks or blocks
-- [ ] Machine A (agent run, after the code is reviewable; the PR does not wait for it): 3 runs with the rule, per run `rebuffers` rises by exactly 1 within 3 s of the resume, `underrun`, `restarts`, `reacquires` and `render_faults` do not rise, and from 5 s after the resume `|δ|` is below 500 ppm with the fill within 1 ms of the target; 1 run on `dev` without the rule records how long `δ` stays at +2000 ppm (expected about 150 s for 300 ms). Numbers, and what the run does not show, in a note; a run in which the suspension came after the lock is repeated, not counted
+- [x] Machine A (agent run, after the code is reviewable; the PR does not wait for it): 3 runs with the rule, per run `rebuffers` rises by exactly 1 within 3 s of the resume, `underrun`, `restarts`, `reacquires` and `render_faults` do not rise, and from 5 s after the resume `|δ|` is below 500 ppm with the fill within 1 ms of the target; 1 run on `dev` without the rule records how long `δ` stays at +2000 ppm (expected about 150 s for 300 ms). Numbers, and what the run does not show, in a note; a run in which the suspension came after the lock is repeated, not counted
 
 ## Changelog
 
@@ -193,3 +193,73 @@ Ruling on bound (d) (orchestrator, 2026-12-12), quoted: "Ruling on d0e2a9 bound 
 Reason (from my earlier decision note): the old (d) compared the end target with the run without a stall. Before the first lock, `Target::update` takes a rise in the needed head straight away; after the lock it does not. The stall run locks later, so it takes a head rise the no-stall run, already locked, does not (+0.29 to +0.5 ms in 4 of 160 runs). So the old (d) measured the later lock, not the re-prime. What (d) is meant to show is that the re-buffer and `prime_skip` leave the target alone, and the new check tests that directly.
 
 Done: R3 (d) and acceptance item 4 reworded. `prelock_stall.rs` now checks (d) as `target_ms` in the block after the Primed block minus the requesting block's `target_ms`, which must be exactly 0. It prints that step per run, and keeps the end-target difference as "max |dtarget end| ms (info)". No bound was widened. Rerun of `full_prelock_render_stall` (release, seeds 1 to 20): 160 of 160 asserted runs meet (a) to (g), and the target step across the re-prime is 0.000 ms in every run. The end-target difference, now informational, is at most 0.500 ms. The short-stall lock delay seen in the printed rows is filed as 259949.
+
+## [opus-worker] 2026-12-12 20:33 UTC
+Machine A, acceptance 11 (opus-worker, 2026-12-12, approved audible tone run).
+
+Setup:
+- Server: WASAPI shared mode on the Realtek endpoint, named in the config (`output_device = "Realtek"`; the log shows "Speakers (Realtek(R) Audio)", 48 kHz, 480-frame period).
+- Client: one local mock (997 Hz at -45 dBFS, 1 ms packets) on 192.168.1.31, ports 55311/55310.
+- Both use a scratch `state_dir` under the worker scratchpad, emptied before each run; the `burst memory` log line points there.
+- `%LOCALAPPDATA%\lanmixer` did not exist before or after.
+- No device, default or machine setting was changed, and only the processes I started were stopped (Ctrl-Break, clean exit).
+- Stall: only the server's `lanmixer-wasapi-render` thread was suspended (SuspendThread) for 300 ms, about 2.0 s after the session was admitted, i.e. at once after the first Streaming telemetry row. That is before the first lock: in the rule runs `δ` was 1012 to 2000 ppm right after the re-buffer (acquisition resume with `δ = I`; a post-lock re-prime resumes in tracking, `|δ|` ≤ 60 ppm in 709261's runs), and rule2's row 0.4 s after the resume shows the backlog (fill 303.9 ms, target 26.33 ms, `δ` +2000 ppm).
+- Binaries: release builds of the branch (code as in 4252847) and of the base tree. The base tree is a04381a, i.e. dev plus this branch with only the request forced off. It is not plain `dev`, but it behaves the same, since that one line is the rule.
+
+With the rule (3 runs, about 58 s each; suspensions 303, 303 and 307 ms):
+- `rebuffers` +1 in every run, first seen in the 1 Hz telemetry 0.75, 1.39 and 0.75 s after the resume (within 3 s).
+- `underrun`, `restarts`, `reacquires` and `render_faults` stayed at 0.
+- From 5 s after the resume: max `|δ|` 23.2, 13.5 and 17.9 ppm; max `|fill - target|` 0.04, 0.02 and 0.02 ms.
+- At most one 1 Hz row at or above 1000 ppm after the resume, the last 0.8 s after it.
+- At the end: `δ` -6.8 to -9.5 ppm, fill on the target.
+
+Without the rule (dev-like, 1 run, 198 s, 306 ms):
+- The backlog stayed in the ring: fill 304.5 ms against a 26.85 ms target.
+- `δ` at +2000 ppm in 138 one-second rows, until 137.4 s after the resume. The fill fell 2.0 ms/s (230 ms at 37 s, 150 ms at 77 s, 69 ms at 117 s) to the target at about 138 s.
+- No re-buffer, underrun, restart, re-acquire or render fault.
+- The target rose 26.85 to 27.67 ms meanwhile. The story expected about 150 s for 300 ms; measured 138 s, because the backlog was 277 ms.
+
+What these runs do not show:
+- The rule's cause is not in the telemetry, so the pre-lock claim rests on the timing and on `δ` after the re-buffer.
+- The 1 Hz rows cannot give the re-buffer time closer than 1 s.
+- No listening judgement was recorded: the tone was audible, but nobody checked by ear for the about 12 ms break.
+- One device, one stall length, one client.
+- The short-stall lock delay (story 259949) was not tried here.
+
+Logs and scripts: worker scratchpad `d0e2a9\hw\` (`rule1`-`rule3`, `dev1` server and client logs, `*-susp.txt`, `ana2.py`).
+
+## [opus-worker] 2026-12-12 20:33 UTC · handoff
+Handoff (opus-worker, 2026-12-12). Branch `feature/d0e2a9/prelock-frames-lost-stall`, not pushed. Acceptance 11/11.
+
+What changed:
+- `crates/lanmixer-dsp/src/clock.rs`: the pre-lock backlog bound of R1.
+  - `PreBlockInput::w`, the ring excess at the rendered position, the hold on `e > 10 ms` and ring excess > `PRELOCK_RING_EXCESS_MS` (5 ms, provisional).
+  - The request only in Streaming, sharing the fill bound's spacing; the hold is reset at the lock block.
+  - `RebufferRule` and the `rebuffer_rule()` / `ring_excess_ms()` accessors for the sims.
+  - No change to `prime_skip`, `start_streaming`, `PlcCore` or the post-lock rules. `render.rs` and `tests/clock_ingest.rs` only pass `w`.
+- Unit tests: the 7 R3 tests in `clock/tests.rs`. `fill_bound_never_requests_before_the_first_lock` now puts the ring on the target, so its 300 ms surplus is a reading, not a backlog.
+- `clock_sim`:
+  - The `Blk` fields and a "Pre-lock backlog bound (d0e2a9)" table in every margins report (also in `clock_sim_startup`).
+  - In `prelock_stall.rs`: 8 asserted frames-lost cases with bounds (a) to (g), the 20/50/99 ms rows printed only, a frames-lost summary table, and the default test `prelock_frames_lost_115ms`.
+  - Bound (d) is "the re-prime keeps the target", exactly, per the orchestrator ruling (decision note). The end-target difference is printed as information.
+- `pipeline_sim`: `release_set_prelock_render_stall_frames_lost` (300 ms at 1.0 s, seeds 1 to 3).
+- `.github/workflows/ci.yml`: that test is added to the pipeline-sim release list, and the grep becomes "8 passed". The story asks for the case in the release set, and CI runs the release set by name. The orchestrator approved keeping it.
+- SPEC: §5.5 step 5, §5.5.2, §5.6.3 ("Render stalls before the first lock", "Before the first lock", Limits 3a-3c, "First lock", "Start of Streaming"), §5.6.4, §5.11, §5.12, §7 M1 item 5 (new "Frames lost before the lock" set) and Appendix B.1 (the "Re-buffer request" row gets a fourth cause; new row "Pre-lock backlog bound"). The story has a `## Changelog` section.
+
+Results:
+- R2 base, rule forced off: no run outside the frames-lost rows meets the hold (155 scenarios, 37,411 runs). The stop rule did not apply and no constant was tuned.
+- `full_prelock_render_stall`: 160 of 160 asserted runs pass.
+  - Re-buffer 0.549 to 0.640 s after the stall.
+  - First lock median 4.98 to 6.24 s, worst 7.26 s (before: 57.8 s or later, or none within 60 s).
+  - At the clamp at most 0.56 s longer than the no-stall run (before: 54.7 to 58.7 s at the clamp).
+  - True fill error 5 s after the stall at most 0.039 ms (before: 96 to 481 ms).
+- Base against final, by log section: only the frames-lost rows and their summaries differ, and no backlog re-buffer appears anywhere else.
+- `pipeline_sim`: 1 re-buffer, 574 frames below full gain, 0 underruns, TH-13, TH-14, `render_faults == 0`.
+- Checks: fmt, clippy (`-D warnings`), doc (`-D warnings`) clean; `cargo test --workspace --locked` 939 passed.
+- Machine A: see the hardware note. 3 of 3 rule runs pass; the dev-like run stays at +2000 ppm for 137 s.
+
+Open:
+- Story 259949 (filed, backlog): a 20 to 99 ms pre-lock frames-lost stall locks at about 22 to 28 s with or without this rule, a TH-6 question.
+- 10ae96 (PR #157) also touches `clock_sim/sim.rs` (it adds `run_with_readings`). This branch adds `Blk` fields and does not use that function. Whichever merges second rebases; expect a small conflict in `sim.rs` and possibly `report.rs`.
+- Limits 3b (a wrong reading plus a real ring surplus can skip past the target) is left to 10ae96/21ec31, as Gate 1 said.
+- `PRELOCK_RING_EXCESS_MS` stays provisional. The 20 ms row is the evidence for its cost: about 5.3 s at the clamp, no re-prime.
