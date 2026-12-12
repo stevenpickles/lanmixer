@@ -10,6 +10,7 @@ use lanmixer_audio::mock::{
     Pacing, StopDelays, VirtualClock, WAV_SINK_STOP_RECORDS, WavSink, WavSinkParams,
     inject_wav_sink_stall, reset_wav_sink_delays, wav_sink_delays, wav_sink_stop_delays,
 };
+use lanmixer_audio::thread_priority::Priority;
 use lanmixer_audio::{
     AudioCapture, AudioError, AudioPlayback, BlockInfo, DeviceInfo, StreamFormat, monotonic_ns,
 };
@@ -1284,6 +1285,17 @@ fn mock_capture_elevate_flag_keeps_delivery() {
         *th.lock().unwrap() = Some(std::thread::current().id());
     }))
     .unwrap();
+    // Story a567ca: `start` returned only after the driver thread stored
+    // its outcome, so the read cannot race it.
+    let outcome = cap.driver_priority();
+    if cfg!(windows) {
+        assert!(
+            matches!(outcome, Some(Priority::Elevated | Priority::Failed(_))),
+            "{outcome:?}"
+        );
+    } else {
+        assert_eq!(outcome, Some(Priority::Unsupported));
+    }
     // 400 ms owe 40 blocks of 10 ms; half of them is the floor.
     std::thread::sleep(Duration::from_millis(400));
     cap.stop().unwrap();
@@ -1301,6 +1313,15 @@ fn mock_capture_elevate_flag_keeps_delivery() {
         std::thread::current().id(),
         "callbacks run on the driver thread"
     );
+
+    // Default params (wall clock, no elevation): no outcome, before or
+    // after `start`.
+    let mut plain = MockCapture::new(&MockCaptureParams::default(), &Pacing::WallClock).unwrap();
+    assert_eq!(plain.driver_priority(), None);
+    plain.start(Box::new(|_, _| {})).unwrap();
+    assert_eq!(plain.driver_priority(), None);
+    plain.stop().unwrap();
+    assert_eq!(plain.driver_priority(), None);
 }
 
 /// Story 8e80f2: the wall-clock WAV driver times its own blocks, and a stall

@@ -13,8 +13,10 @@
 //!    than 1 gets `goodbye version_mismatch`.
 //! 3. On welcome: opens the UDP socket (`bind_ip:0`), starts the session's
 //!    sender thread (which elevates itself and discards stale ring
-//!    content), logs `session started` with `sender_priority` and
-//!    `dscp_ef`, registers the sender as the capture callback's wake
+//!    content), logs `session started` with `sender_priority`,
+//!    `capture_priority` (the outcome of the capture started last: the
+//!    mock capture's driver thread elevates itself; `none` for a capture
+//!    with no outcome, such as the loopback) and `dscp_ef`, registers the sender as the capture callback's wake
 //!    target, and pings every
 //!    `heartbeat_interval_ms`, the first ping right away. No `pong` for
 //!    3 × the interval since the last one (or since the welcome) ends the
@@ -682,6 +684,10 @@ fn run_session(
             Some(p) => p.map_or("failed", Priority::label),
             None => "none (no capture)",
         },
+        capture_priority = %stats
+            .snapshot()
+            .capture_priority
+            .map_or("none", Priority::label),
         dscp_ef = %dscp_tcp.and(dscp_udp).label(),
         "session started"
     );

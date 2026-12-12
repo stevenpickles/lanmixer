@@ -92,6 +92,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lanmixer_audio::device_watch::DeviceSignal;
+use lanmixer_audio::thread_priority::Priority;
 use lanmixer_audio::{AudioCapture, AudioError};
 use lanmixer_protocol::packet::Packetizer;
 use tracing::{info, warn};
@@ -267,6 +268,11 @@ pub fn start_capture(
     capture
         .start(Box::new(move |samples, _info| producer.push_block(samples)))
         .map_err(OpenError::Start)?;
+    // Valid once `start` has returned; 0 for a capture with no outcome.
+    stats.capture_priority.store(
+        capture.driver_priority().map_or(0, Priority::to_bits),
+        Ordering::Relaxed,
+    );
     Ok(CaptureLink {
         ring,
         wake,

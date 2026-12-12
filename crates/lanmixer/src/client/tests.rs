@@ -1362,6 +1362,44 @@ fn sender_priority_is_reported() {
     client.stop().expect("stop");
 }
 
+/// Story a567ca: `start_capture` copies the mock capture driver's priority
+/// outcome into the stats; a capture without `elevate` leaves none.
+#[test]
+fn capture_priority_is_reported() {
+    use lanmixer_audio::thread_priority::Priority;
+
+    use super::supervisor::start_capture;
+
+    fn started(elevate: bool) -> Option<Priority> {
+        let stats = Arc::new(ClientStats::default());
+        assert_eq!(stats.snapshot().capture_priority, None);
+        let mut capture = MockCapture::new(
+            &MockCaptureParams {
+                elevate,
+                ..MockCaptureParams::default()
+            },
+            &Pacing::WallClock,
+        )
+        .expect("mock capture");
+        let _link = start_capture(&mut capture, 2, &stats).expect("start");
+        let seen = stats.snapshot().capture_priority;
+        capture.stop().expect("stop");
+        seen
+    }
+
+    let p = started(true).expect("the driver reported its priority");
+    if cfg!(windows) {
+        // CI runners may have no MMCSS service (1655a2 Gate 1 decision D3).
+        assert!(
+            matches!(p, Priority::Elevated | Priority::Failed(_)),
+            "{p:?}"
+        );
+    } else {
+        assert_eq!(p, Priority::Unsupported);
+    }
+    assert_eq!(started(false), None);
+}
+
 // ---------------------------------------------------------------------------
 // Capture re-init and format_update (story fc1f21)
 // ---------------------------------------------------------------------------

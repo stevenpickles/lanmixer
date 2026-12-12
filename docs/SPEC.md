@@ -1181,10 +1181,12 @@ capture event loops on clients, and the client sender thread. On them:
 * Thread priority: Windows audio threads register with MMCSS
   `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
   Other platforms use the audio API's own real-time thread where it has
-  one. The server's network receive thread and the client's sender thread
-  are not audio-API threads: they elevate themselves through
-  `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). A
-  failure is logged and not fatal. On Linux and macOS this is
+  one. The server's network receive thread, the client's sender thread
+  and the mock capture driver of `capture_mode = "mock"` are not
+  audio-API threads: they elevate themselves through
+  `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). The mock
+  driver's outcome is on the client's `session started` line as
+  `capture_priority=` (§6.5). A failure is logged and not fatal. On Linux and macOS this is
   unsupported until stories 907c1a and 7fcbfa.
 * The no-alloc harness (`lanmixer-testkit::no_alloc`) MUST cover the codec,
   ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
@@ -4358,7 +4360,11 @@ counter and gauge above under its name.
   hands the outcome to the session thread, which logs it on the
   `session started` line (`sender_priority=ok|unsupported|failed`; `failed`
   also stands for a thread that did not report in time, which the
-  statistics keep as "no outcome"); a
+  statistics keep as "no outcome"), followed by
+  `capture_priority=ok|unsupported|failed|none` (the outcome of the mock
+  capture driver of `capture_mode = "mock"`, the capture started last;
+  `none` for a capture with no outcome, such as the loopback, whose MMCSS
+  result is `mmcss=` on `capture opened`); a
   failure is a `warn` once per process and is not fatal. It drains all
   available frames as one block, applies the packetizer (§4.B.6), and
   sends with `sendto` to `<server control IP>:udp_port`.
