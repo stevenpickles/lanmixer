@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #76 Gate 2 nits (tone test strength, locked flag, retry visibility)"
-status: "ready"
-rank: 860
+status: "in_progress"
+rank: 40
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-02T20:59:25Z"
-updated_at: "2026-12-12T23:19:19Z"
+updated_at: "2026-12-12T23:26:05Z"
 ---
 ## Requirements
 

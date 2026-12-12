@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #89 Gate 2 nits (SPEC retry number, timing wording, parts tests)"
-status: "ready"
-rank: 830
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-04T18:23:58Z"
-updated_at: "2026-12-12T23:17:48Z"
+updated_at: "2026-12-12T23:24:51Z"
 ---
 ## Requirements
 

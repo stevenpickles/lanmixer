@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #61 Gate 2 nits (meter rebind leak, into_slots, test strength)"
-status: "ready"
-rank: 870
+status: "in_progress"
+rank: 50
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-02T02:56:22Z"
-updated_at: "2026-12-12T23:19:50Z"
+updated_at: "2026-12-12T23:26:30Z"
 ---
 ## Requirements
 

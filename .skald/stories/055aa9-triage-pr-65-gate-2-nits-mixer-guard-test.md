@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #65 Gate 2 nits (mixer guard test)"
-status: "ready"
-rank: 840
+status: "in_progress"
+rank: 20
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-02T04:30:52Z"
-updated_at: "2026-12-12T23:18:19Z"
+updated_at: "2026-12-12T23:25:16Z"
 ---
 ## Requirements
 
