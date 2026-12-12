@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #82 Gate 2 nits (line wraps, remaining M5 wording)"
-status: "in_progress"
-rank: 60
+status: "review"
+rank: 100
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T14:33:06Z"
-updated_at: "2026-12-12T23:23:29Z"
+updated_at: "2026-12-12T23:48:37Z"
 ---
 ## Requirements
 
@@ -22,9 +22,12 @@ Gate 1 (Fable, 2026-12-12), checked against `dev` at 09f5733. Part of the one-PR
 
 ## Acceptance
 
-- [ ] `grep -n "M5" config/*.toml` is empty; `docs/SPEC.md` lines for `network.mdns_enabled`, `server.api_bind` and the §3.3 server example say "planned for 1.0"
-- [ ] `cargo test -p lanmixer --locked config_examples` passes; `config_cli` still passes
-- [ ] The other "M5" mentions in SPEC and PLAN are unchanged
+- [x] `grep -n "M5" config/*.toml` is empty; `docs/SPEC.md` lines for `network.mdns_enabled`, `server.api_bind` and the §3.3 server example say "planned for 1.0"
+- [x] `cargo test -p lanmixer --locked config_examples` passes; `config_cli` still passes
+- [x] The other "M5" mentions in SPEC and PLAN are unchanged
 
 ## [fable] 2026-12-12 23:18 UTC · decision
 Gate 1 (Fable): READY, item 2 remains in a narrowed form; item 1 closed (no enforced line width; 55 overlong prose lines in SPEC today; the named lines have moved). Stays on 0.2.1. Decision on item 2: PLAN defines M5 = UI milestone = 1.0.0, so the design text keeps "M5"; only the configuration help a user reads (server example file, its SPEC copy, two rows of the 3.3 table) moves to "planned for 1.0", matching the client example from 839bba. This extends the 839bba human decision ("only the three named M5 places" for 0.1.0) by six more lines of the same kind; it is wording only. Overlap with PR #166 on the adjacent `dscp_ef` line in both files: flagged in the requirement.
+
+## [sonnet-worker] 2026-12-12 23:48 UTC · handoff
+Files: config/server.example.toml (lines 7 and 18), docs/SPEC.md (3.3 table rows network.mdns_enabled and server.api_bind, and the 3.3 copy of the server example, byte for byte). Done last, after merging origin/dev (PR #166 is in dev; the dscp_ef line is untouched and kept). No M5 left in config/*.toml; the other M5 mentions in SPEC and PLAN are unchanged. config_examples and the other config_ tests pass.

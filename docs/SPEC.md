@@ -415,7 +415,7 @@ required.
 | `network.bind_ip` | string (IPv4) | — | Unicast or loopback; not `0.0.0.0`, multicast or broadcast | Req | both | All sockets (TCP, UDP, mDNS) bind only here, pinning traffic to the 10 GbE NIC. |
 | `network.control_port` | int | `55101` | 1–65535 | opt | server | TCP control listener port. |
 | `network.audio_port` | int | `55100` | 1–65535 | opt | server | UDP audio port; sent to clients as `server_welcome.udp_port`. |
-| `network.mdns_enabled` | bool | `true` | — | opt | server | Advertise over mDNS (M5). Before M5 lands it is accepted and has no effect, apart from a one-time `warn` log. |
+| `network.mdns_enabled` | bool | `true` | — | opt | server | Advertise over mDNS (planned for 1.0). Until then it is accepted and has no effect, apart from a one-time `warn` log. |
 | `network.dscp_ef` | bool | `true` | — | opt | both | Mark control and audio sockets DSCP EF (46, TOS byte `0xB8`). Best effort (§4.D). |
 | `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"`; the IP follows the `bind_ip` rule: unicast or loopback, not `0.0.0.0`, multicast or `255.255.255.255` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (planned for 1.0). Until it lands, `"auto"` passes validation but fails at runtime with a clear error. |
 | `server.output_device` | string | `"default"` | 1–256 chars | opt | server | Output device. `"default"` is the default console render endpoint. Otherwise the match is a case-insensitive exact friendly-name match first, then a unique case-insensitive substring match. No match or an ambiguous match is a startup error that lists the devices. |
@@ -425,7 +425,7 @@ required.
 | `server.max_clients` | int | `8` | 1–16 | opt | server | Number of pre-allocated slots (§5.3). Valid `client_id` values are `0..max_clients`. |
 | `server.master_gain_db` | float | `0.0` | −60.0–+6.0 | opt | server | Master bus gain applied before the limiter (§5.9). *Ruled (Q2).* |
 | `server.limiter_ceiling_db` | float | `-0.3` | −20.0–0.0 | opt | server | Limiter ceiling in dBFS (§5.9). |
-| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (M5). Accepted but unused before M5. |
+| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (planned for 1.0). Accepted but unused before M5. |
 | `server.clients.<name>` | table | — | `<name>` follows the client-name rule below | opt | server | Saved defaults for the client with that `client_name`. |
 | `server.clients.<name>.gain_db` | float | `0.0` | −60.0–+12.0 | opt | server | Initial strip gain (§5.8). |
 | `server.clients.<name>.muted` | bool | `false` | — | opt | server | Initial mute state. |
@@ -467,7 +467,7 @@ role = "server"
 bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
 control_port = 55101            # TCP control channel
 audio_port = 55100              # UDP audio
-mdns_enabled = true             # takes effect in M5
+mdns_enabled = true             # planned for 1.0; no effect yet
 dscp_ef = true                  # best effort; Windows may need a QoS policy
 
 [server]
@@ -478,7 +478,7 @@ output_backend = "wasapi"
 max_clients = 8                 # 1-16 pre-allocated slots
 master_gain_db = 0.0
 limiter_ceiling_db = -0.3       # dBFS
-api_bind = "127.0.0.1:55102"    # local API (M5), loopback only
+api_bind = "127.0.0.1:55102"    # local API (planned for 1.0), loopback only
 # state_dir = "default"         # burst memory file; "default", "none" or a directory
 
 # Optional per-client saved defaults, matched by client_name
