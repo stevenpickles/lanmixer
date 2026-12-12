@@ -27,7 +27,12 @@
 //! * (c) exactly one re-buffer, requested by the backlog bound
 //!   (`RebufferRule::PrelockBacklog`), applied at most
 //!   [`FL_REBUF_BOUND_S`] after the stall ends, and no re-acquire;
-//! * (d) `target_ms` at the end within 0.25 ms of the run without a stall;
+//! * (d) the re-prime does not change the target: `target_ms` in the
+//!   block after the Primed block of the re-prime equals `target_ms` in the
+//!   block that requested the re-buffer, exactly (orchestrator ruling on
+//!   d0e2a9; the end target against the run without a stall is printed
+//!   only, since a later first lock takes a pre-lock head rise the
+//!   no-stall run, already locked, does not);
 //! * (e) `δ` at the acquisition clamp for at most
 //!   `prelock_hold::CLAMP_EXTRA_S` more than the run without a stall;
 //! * (f) no underrun and no Concealing entry;
@@ -453,6 +458,10 @@ pub struct Fl {
     pub true_5s_ms: Option<f64>,
     /// Time at the acquisition clamp minus the run without a stall, s.
     pub clamp_extra_s: f64,
+    /// `target_ms` in the block after the Primed block of the re-prime
+    /// minus `target_ms` in the requesting block; `None` without a
+    /// re-prime. Bound (d) asks for exactly 0.
+    pub reprime_dtarget_ms: Option<f64>,
     pub bounds: [bool; 7],
 }
 
@@ -522,11 +531,16 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
             .iter()
             .filter(|b| b.rebuffered)
             .all(|b| b.rebuffer_rule == Some(RebufferRule::PrelockBacklog));
-        let skip = rebuf.and_then(|i| {
+        let primed = rebuf.and_then(|i| {
             tr.blocks[i..]
                 .iter()
-                .find(|b| b.cause == Some(Cause::Primed))
-                .and_then(|b| b.prime_skip)
+                .position(|b| b.cause == Some(Cause::Primed))
+                .map(|p| i + p)
+        });
+        let skip = primed.and_then(|p| tr.blocks[p].prime_skip);
+        let reprime_dtarget_ms = rebuf.zip(primed).map(|(i, p)| {
+            let after = tr.blocks.get(p + 1).unwrap_or(&tr.blocks[p]);
+            after.target_ms - tr.blocks[i].target_ms
         });
         let true_5s_ms = tr
             .blocks
@@ -542,7 +556,7 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
                 && rule_ok
                 && s.reacquires == 0
                 && rebuf_after_s.is_some_and(|d| d <= FL_REBUF_BOUND_S),
-            dtarget_ms.abs() <= TARGET_BOUND_MS,
+            reprime_dtarget_ms == Some(0.0),
             clamp_extra_s <= crate::prelock_hold::CLAMP_EXTRA_S,
             s.underruns == 0 && conceal == 0,
             skip_ok && true_5s_ms.is_some_and(|e| e.abs() <= FL_TRUE_FILL_MS),
@@ -555,6 +569,7 @@ pub fn measure(case: &Case, tr: &Trace, base: &Base) -> (Stats, Measured) {
             skip_ok,
             true_5s_ms,
             clamp_extra_s,
+            reprime_dtarget_ms,
             bounds,
         }
     });
@@ -633,10 +648,9 @@ fn fl_checks(m: &Measured, fl: &Fl) -> Vec<Check> {
             FL_REBUF_BOUND_S,
         ),
         Check::eq("(c) reacquires", m.reacquires as f64, 0.0),
-        Check::le(
-            "(d) |target end - no stall| (ms)",
-            m.dtarget_ms.abs(),
-            TARGET_BOUND_MS,
+        Check::yes(
+            "(d) re-prime keeps the target",
+            fl.reprime_dtarget_ms == Some(0.0),
         ),
         Check::le(
             "(e) at acq clamp - no stall (s)",
@@ -666,6 +680,10 @@ fn fl_info(fl: &Fl) -> Vec<(&'static str, String)> {
             format!("{} / {}", fmt_opt(fl.skip_ms, 3), fmt_opt(fl.want_ms, 3)),
         ),
         ("true fill err +5 s (ms)", fmt_opt(fl.true_5s_ms, 4)),
+        (
+            "target step at re-prime (ms)",
+            fmt_opt(fl.reprime_dtarget_ms, 3),
+        ),
         (
             "at clamp - no stall (s)",
             format!("{:+.2}", fl.clamp_extra_s),
@@ -888,7 +906,8 @@ fn summary_frames_lost(all: &[(Case, Vec<PreLock>)], out: &mut String) {
         "clamp - no stall worst s",
         "UR max",
         "Conceal max",
-        "max |dtarget| ms",
+        "max |target step at re-prime| ms",
+        "max |dtarget end| ms (info)",
         "max |skip - wanted| ms",
         "max |true fill| +5 s ms",
         "TH-9 worst",
@@ -925,6 +944,12 @@ fn summary_frames_lost(all: &[(Case, Vec<PreLock>)], out: &mut String) {
             f(worst(&col(&|_, fl| fl.clamp_extra_s)), 2),
             f(worst(&col(&|m, _| f64::from(m.underruns))), 0),
             f(worst(&col(&|m, _| m.conceal as f64)), 0),
+            f(
+                worst(&col(&|_, fl| {
+                    fl.reprime_dtarget_ms.map_or(f64::INFINITY, f64::abs)
+                })),
+                3,
+            ),
             f(worst(&col(&|m, _| m.dtarget_ms.abs())), 3),
             f(
                 worst(&col(&|_, fl| {
