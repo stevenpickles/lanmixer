@@ -1,11 +1,12 @@
 ---
 title: "pipeline_sim: a restart gap with a real-time sender and no backlog (7fd335 Gate 2: exercise the priming term)"
-status: "ready"
-rank: 900
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-08T14:08:02Z"
-updated_at: "2026-12-12T23:20:08Z"
+updated_at: "2026-12-12T23:24:19Z"
 ---
 ## Found by
 
