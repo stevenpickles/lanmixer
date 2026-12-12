@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #96 Gate 2 nit (notices CR normalization strips only trailing CR)"
-status: "in_progress"
+status: "review"
 rank: 50
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T20:37:34Z"
-updated_at: "2026-12-12T21:31:35Z"
+updated_at: "2026-12-12T21:40:45Z"
 ---
 ## Requirements
 
@@ -22,9 +22,9 @@ No SPEC change.
 
 ## Acceptance
 
-- [ ] `release.yml:191` is the two-expression `sed`; `git diff` of the file shows only that line and its comment
-- [ ] With GNU sed (Git Bash on A, or `docker run --rm ubuntu`): `printf 'a\r\nb\r\r\nc\rd\ne\r\n' | sed -e 's/\r\+$//' -e 's/\r/\n/g' | od -c` shows `a`, `b`, `c`, `d`, `e` each followed by `\n` and no `\r`; the output is in the handoff
-- [ ] actionlint reports nothing for `release.yml` (see 2f1cdd for how to run it)
+- [x] `release.yml:191` is the two-expression `sed`; `git diff` of the file shows only that line and its comment
+- [x] With GNU sed (Git Bash on A, or `docker run --rm ubuntu`): `printf 'a\r\nb\r\r\nc\rd\ne\r\n' | sed -e 's/\r\+$//' -e 's/\r/\n/g' | od -c` shows `a`, `b`, `c`, `d`, `e` each followed by `\n` and no `\r`; the output is in the handoff
+- [x] actionlint reports nothing for `release.yml` (see 2f1cdd for how to run it)
 - [ ] Orchestrator, after the push: `gh workflow run release.yml --ref feature/triage-m0/project-nits -f version=0.2.1` (a dry run; never publishes); the `notices` job is green, including "Normalize line endings" and "Check notices"
 - [ ] `ci-ok` green on the PR
 
@@ -34,3 +34,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1.
 - Still applies (release.yml:191). One line in the `notices` job, which a dry run exercises, so it can be proved before the v0.2.1 tag (unlike the `release` job; compare 46a8ca item 3, declined).
 - Chose convert over delete: `sed 's/\r//g'` or `tr -d '\r'`, as the story suggested, would join the lines of a licence text that ends its lines with a bare CR. The command strips CRs at line ends and turns the rest into line feeds.
 - The step stays fail-closed: "Check notices" still rejects any CR byte.
+
+## [sonnet-worker] 2026-12-12 21:40 UTC · handoff
+Changed .github/workflows/release.yml: notices step now sed -i -e 's/\r\+$//' -e 's/\r/\n/g', plus one comment line. GNU sed test output (od -c): 0000000   a  \n   b  \n   c  \n   d  \n   e  \n. actionlint v1.7.12 clean on all workflows. Unticked: dry run (orchestrator) and ci-ok.
