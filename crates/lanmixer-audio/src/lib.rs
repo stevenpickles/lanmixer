@@ -277,6 +277,14 @@ pub trait AudioCapture: DeviceInfo {
     fn is_faulted(&self) -> bool {
         false
     }
+
+    /// The outcome of a capture whose driver thread elevates itself
+    /// through [`thread_priority`]; valid once [`start`](Self::start) has
+    /// returned. `None` by default: the WASAPI capture's MMCSS outcome is
+    /// on its `capture opened` line (`mmcss=`), not here.
+    fn driver_priority(&self) -> Option<thread_priority::Priority> {
+        None
+    }
 }
 
 /// A playback stream that pulls blocks from a [`PlaybackCallback`].

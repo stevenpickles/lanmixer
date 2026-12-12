@@ -222,7 +222,15 @@ pushes to `dev` and `main`:
   refill, story dcf2fb), so a sender that a host under all-core load starves
   into 17 ms bursts gives `restart (n)` with the priming term instead of the
   chain that failed 2 of 200 loaded runs in be2d1b's batch; a single 90 ms
-  gap at the tone's start is story d89766. The two
+  gap at the tone's start is story d89766.
+  Measured in a71b96's batch (300 loaded runs on A): 50 attempts with a
+  counted re-buffer under a sender pause or monitor overshoot of 10 ms or more
+  had a `restart (n)` gap within its limit. Chains remain: 3 of the 300 runs
+  had one with no starved sender. Runs 2 (110 ms against 80 ms) and 124 (216
+  gaps, passed under a `restart (1)` limit) followed a fill-bound re-prime on
+  a wrong fill reading (story 10ae96, SPEC §5.6.3 Limits (2); not reproduced
+  in `clock_sim`, origin open); run 21 (90 ms against 80 ms, no re-buffer) was
+  before the first lock (story 21ec31). The two
   device-loss tests of `server_runtime` each build one `REOPEN` line (story
   3148b6): the time to Streaming again (session test) or to the reopen, then,
   from the `report_device_lost()` call, the first read of the closed device,

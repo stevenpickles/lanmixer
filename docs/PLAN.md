@@ -211,7 +211,7 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
 12. **Windows output** renders in the device mix format, which may have
     more than 2 channels or be `WAVEFORMATEXTENSIBLE`. Clients handle
     default-device and format changes by sending `FormatUpdate`. DSCP is
-    best effort; Windows ignores `IP_TOS` without a QoS policy, and the
+    best effort; Windows may ignore `IP_TOS` without a QoS policy, and the
     docs say so.
 13. **PipeWire** requests `node.latency` of about 128/rate; a hardware-less
     sink is timer-clocked at the 1024 quantum by default. Releases link
