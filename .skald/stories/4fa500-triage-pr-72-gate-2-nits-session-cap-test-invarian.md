@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #72 Gate 2 nits (session cap test, invariants, SPEC session wording)"
-status: "in_progress"
-rank: 30
+status: "review"
+rank: 70
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T13:17:52Z"
-updated_at: "2026-12-12T23:25:40Z"
+updated_at: "2026-12-12T23:36:00Z"
 ---
 ## Requirements
 
@@ -33,9 +33,9 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 
 ## Acceptance
 
-- [ ] Item 1: `parked_admissions_do_not_count_toward_the_await_hello_cap` passes and fails with its mutant (message in the handoff)
+- [x] Item 1: `parked_admissions_do_not_count_toward_the_await_hello_cap` passes and fails with its mutant (message in the handoff)
 - [ ] Item 2: the three invariants hold in all 150 cases of the property test, the coverage assertion for a parked connection holds, and mutants (a) and (b) each fail a new assertion (messages in the handoff)
-- [ ] `git diff dev -- crates/lanmixer/src/server/session.rs` is empty (tests only)
+- [x] `git diff dev -- crates/lanmixer/src/server/session.rs` is empty (tests only)
 - [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -48,3 +48,12 @@ Gate 1 (Fable, 2026-12-12, batch triage-f1, checked against dev 09f5733): APPROV
 2. Item 2 valid: the property test checks session to slot, not slot to session, and no connection bound. Three invariants, two mutants, and a rule for the case that an invariant fails on the unmodified code (report, do not weaken).
 3. Item 10 off the release: it changes who gets `server_full` and SPEC §4.A.5; filed as 75cf56 (backlog, model:opus, no release tag) with its open points. The cost of leaving it: a client whose old connection closed first, on a full server, is refused once and returns after its reconnect backoff.
 4. Items 3 to 9 were moved on 2026-12-02 (fcf759, 839bba); not re-checked here.
+
+## [sonnet-worker] 2026-12-12 23:35 UTC · handoff
+Files: crates/lanmixer/src/server/session_tests.rs only (git diff dev -- session.rs is empty).
+Added: test parked_admissions_do_not_count_toward_the_await_hello_cap. In arbitrary_byte_streams_never_panic_and_keep_invariants: per step, (1) Active slots == connections with a session, (2) Parked connections <= max_clients, (3) connection_count <= MAX_AWAIT_HELLO + 2 * max_clients, plus a coverage assertion that some step saw a parked connection. The new checks sit right after the step's action, before the frame and closed checks. The generator never superseded a parked connection, so a directed step was added (arm 11, 1 in 8): a live session's hello repeated on two new connections (first parks, second supersedes the parked one); the existing coverage assertions (welcomes > 100, pongs > 100, 8 goodbye reasons) still hold; I did not lower any. All three invariants hold in all 150 cases on unmodified code.
+Mutants (each reverted; session.rs diff empty):
+- awaiting_hello also counts Parked: the new test fails at "assertion failed: h.mgr.accept(Ipv4Addr::LOCALHOST).is_some()" (the 4th accept is refused).
+- (b) on_closed drops the connection without releasing its slot: fails the new invariant 1: "assertion left == right failed: Active slots against live sessions  left: 1 right: 0".
+- (a) superseded parked holder not removed from conns (live removal kept; the holder is removed, ended, then re-inserted): the property test fails, but on a PRE-EXISTING assertion, not a new one: "assertion left == right failed  left: Some(Parked) right: None" (a connection the test saw closed still has a phase). With that old assertion disabled, the old "frame after Close" fires first instead. The new three bounds do not see (a): at the step where it happens the leaked parked connection is one more, not more than max_clients or the connection total, and later steps are never reached because the old checks stop the test. A variant that also skips the goodbye (a silent leak) is not caught by anything either, but I did not file it: with one parked holder per UUID the leaked connection is replaced at the next hello, so the bounds are not exceeded in any generated case. Acceptance item 2 is left UNTICKED for this reason (a is killed, but not by a new assertion as the story requires).
+Unmet: acceptance item 2 as worded (mutant a); the workspace checks are ticked on the PR head.
