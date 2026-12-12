@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #57 Gate 2 nits (zero_from contract test, mock test comments, SPEC wrap)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T23:01:35Z"
-updated_at: "2026-12-12T21:51:32Z"
+updated_at: "2026-12-12T21:55:17Z"
 ---
 ## Requirements
 
@@ -22,10 +22,10 @@ Dropped at Gate 1 (stale):
 
 ## Acceptance
 
-- [ ] `cargo test -p lanmixer-dsp --lib plc::` passes with the new case of item 1
-- [ ] Mutant check, recorded in the handoff note and reverted: with line 1028 changed to `self.zero_from.or(front_at.map(|a| a.max(r)))` the new case fails and `event_during_a_latched_fade_publishes_zero_from`'s existing `at = rig.r + 12` case still passes
-- [ ] The `held_final_segment` doc has no mid-line break; `git diff` shows only whitespace and line-break changes in it
-- [ ] `git diff dev --stat` for this story touches only `crates/lanmixer-dsp/src/plc.rs`, inside `#[cfg(test)]` except the doc re-wrap
+- [x] `cargo test -p lanmixer-dsp --lib plc::` passes with the new case of item 1
+- [x] Mutant check, recorded in the handoff note and reverted: with line 1028 changed to `self.zero_from.or(front_at.map(|a| a.max(r)))` the new case fails and `event_during_a_latched_fade_publishes_zero_from`'s existing `at = rig.r + 12` case still passes
+- [x] The `held_final_segment` doc has no mid-line break; `git diff` shows only whitespace and line-break changes in it
+- [x] `git diff dev --stat` for this story touches only `crates/lanmixer-dsp/src/plc.rs`, inside `#[cfg(test)]` except the doc re-wrap
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -37,3 +37,9 @@ Gate 1 (Fable), 2026-12-12, batch with 03efa8, 8e90fc, 901ac0, 99844c, ba6bfb: A
 - Item 2 (mock.rs comments) is stale and dropped: `wall_clock_variable_blocks` waits for a differing length instead of relying on seed 5, and the smoke test's comments already state the load tolerance.
 - Item 3 went to 839bba (done). Item 4 (doc wrap of `held_final_segment`) is still there (lines 862-864) and kept.
 - Size: small (one test case, one re-wrap).
+
+## [sonnet-worker] 2026-12-12 21:54 UTC · handoff
+Files: crates/lanmixer-dsp/src/plc.rs only. New test `event_at_or_below_r_during_a_latched_fade_publishes_its_at` (both Pending::Rebuffer and Pending::Conceal, B = 48, at = R - 1): zero_from == Some(at), after == Streaming, render_frames == 48. Doc of `held_final_segment` re-wrapped (whitespace and line breaks only).
+Results: `cargo test -p lanmixer-dsp --lib plc::` 59 passed.
+Mutant: line 1028 changed to `self.zero_from.or(front_at.map(|a| a.max(r)))`: new test FAILED (Rebuffer case, zero_from Some(144) vs at = R - 1), the other 58 tests including `event_during_a_latched_fade_publishes_zero_from` passed. Reverted; diff confirmed free of the mutant.
+Workspace-wide fmt/clippy/test/doc gates are run once for the PR; see the final gate commit.

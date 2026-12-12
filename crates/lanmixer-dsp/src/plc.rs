@@ -862,9 +862,9 @@ impl PlcCore {
     /// with `at` set to its write index at that point, which is at most
     /// the `W` it publishes at the end of the same datagram (`ingest.rs`,
     /// §5.4 steps 5, 7 and 8). Only a snapshot taken before that store can
-    /// show `W < at` (SPEC §5.5.3). A producer that
-    /// pushed `at` beyond its published `W` would hold the event, and the
-    /// events behind it, until `W` reached `at`.
+    /// show `W < at` (SPEC §5.5.3). A producer that pushed `at` beyond its
+    /// published `W` would hold the event, and the events behind it, until
+    /// `W` reached `at`.
     fn held_final_segment(&self, r: u64) -> Option<u64> {
         if self.state != StreamState::Priming || !self.rebuffered_priming {
             return None;
@@ -2557,6 +2557,36 @@ mod tests {
                     .iter()
                     .all(|q| q.cause != Some(Cause::FinalSegment))
             );
+        }
+    }
+
+    #[test]
+    fn event_at_or_below_r_during_a_latched_fade_publishes_its_at() {
+        // As above, but the end of timeline is already at or below R when
+        // it arrives (`at = R - 1`): `zero_from` is `at` itself, not
+        // `max(at, R)`, so the frame `R - 1` already reads as the next
+        // timeline's.
+        for latched in [Pending::Rebuffer, Pending::Conceal] {
+            let mut rig = Rig::streaming(48, 3000);
+            if latched == Pending::Rebuffer {
+                rig.rebuffer = true;
+                assert_eq!(rig.stream_block().after, StreamState::Streaming);
+                rig.rebuffer = false;
+                rig.target = 1 << 40;
+            } else {
+                while rig.core.fading_to.is_none() {
+                    assert_eq!(rig.step().after, StreamState::Streaming);
+                }
+            }
+            assert_eq!(rig.core.fading_to, Some(latched));
+            assert_eq!(rig.core.zero_from, None);
+            let at = rig.r - 1;
+            rig.push(eos(at));
+            rig.write(480);
+            let p = rig.step();
+            assert_eq!(p.zero_from, Some(at), "{latched:?}: {p:?}");
+            assert_eq!(p.after, StreamState::Streaming, "{latched:?}");
+            assert_eq!(p.render_frames, 48, "{latched:?}");
         }
     }
 
