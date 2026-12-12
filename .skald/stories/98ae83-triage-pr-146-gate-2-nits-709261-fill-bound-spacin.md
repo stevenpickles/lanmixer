@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T13:48:52Z"
-updated_at: "2026-12-12T22:41:06Z"
+updated_at: "2026-12-12T22:44:09Z"
 ---
 ## Found by
 
@@ -29,9 +29,9 @@ Wrap the new SPEC lines at the surrounding paragraph's width (at most 78 columns
 ## Acceptance
 
 - [x] Gate 1 decision
-- [ ] Item 2: `fill_bound_spacing_survives_a_device_open` passes on the branch and fails on mutant M2 (`self.reprimed = false;` added to `SlotClock::on_device_open`; run once, reverted, the failing assertion quoted in the handoff)
-- [ ] Item 2: SPEC §5.6.3 "Request" has the device (re)open clause
-- [ ] Item 4: SPEC §5.6.3 Limits (2) has the stale-fill sentence with the figures and their source as given
+- [x] Item 2: `fill_bound_spacing_survives_a_device_open` passes on the branch and fails on mutant M2 (`self.reprimed = false;` added to `SlotClock::on_device_open`; run once, reverted, the failing assertion quoted in the handoff)
+- [x] Item 2: SPEC §5.6.3 "Request" has the device (re)open clause
+- [x] Item 4: SPEC §5.6.3 Limits (2) has the stale-fill sentence with the figures and their source as given
 - [ ] `git diff dev -- crates/lanmixer-dsp/src/clock.rs` is empty for this story's items; the `clock_sim` and `pipeline_sim` default sets pass
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass
 - [ ] CI green

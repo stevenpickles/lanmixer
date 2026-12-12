@@ -2866,7 +2866,9 @@ and makes the loop warble.
     `over ≥ FILL_BOUND_HOLD_S`; and at least `FILL_REPRIME_SPACING_S` of
     render time (every block counts, `T_block` each) has passed since the
     last block that applied a request made by this rule in the
-    generation (no limit before the first one). The request is repeated
+    generation (no limit before the first one); an output device (re)open
+    sets `over` to 0 but does not restart the spacing, which is per
+    generation. The request is repeated
     each block until it is applied or the conditions end; it is OR-ed
     with the refill request of §5.5.2.
   * **Re-prime.** The PLC applies it as any re-buffer (§5.5.2): in
@@ -2903,7 +2905,16 @@ and makes the loop warble.
     estimate is right (measured on the short-pause cases before story
     `3c5627`; of its gaps, G1 and G2 were measured in `clock_sim` at 1 to
     3 re-primes per seed, none in the one failing 9100 µs seed, and G3
-    was not run in the sim). Measured cost (story `10ae96`, `clock_sim`
+    was not run in the sim).
+    A single stale reading does not fire the rule: a Primed block that is
+    followed at once by a `Reset` to Priming updates the loop once with a fill
+    0.82 to 7.5 s old; in the five slow catch-up cases of `clock_sim` (a 2 s
+    stall caught up at 4900, 5000 and 8000 µs, the last also with one and two
+    70 ms pauses) that gave a one-block `|e_f|` peak of 8.2 to 74.4 ms, `over`
+    reached at most 0.01 s against the 0.5 s hold, and `(d) rebuffers == 0` is
+    asserted on those cases. The figures are from the Gate 2 probe of story
+    `709261`, taken before story `3c5627`, and the sim does not print them.
+    Measured cost (story `10ae96`, `clock_sim`
     "re-buffer chain", G2 at capture 48 and render 480, 20 seeds). The
     slow catch-up itself drains the ring: 63 to 67 underruns, each a
     Concealing whose debt is not covered, so it runs into the debt limit

@@ -3999,6 +3999,38 @@ fn fill_bound_requests_are_spaced() {
     );
 }
 
+#[test]
+fn fill_bound_spacing_survives_a_device_open() {
+    // The spacing is per generation (SPEC §5.6.3): an output device
+    // (re)open resets `over` but does not restart it, so the re-prime
+    // after the reopen waits for the spacing of the one before.
+    let mut g = Rig::new();
+    g.lock();
+    g.off = ms48(50.0);
+    let t0 = g.t();
+    stream_until_request(&mut g, t0, 2.0).expect("first request");
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let applied = g.t() - 10 * MS;
+    g.clock.on_device_open(48_000);
+    g.render.on_device_open(48_000);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "right after the open");
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.prime();
+    // Not locked, `off` still +50 ms and the ring on the reading: the
+    // pre-lock backlog bound's hold runs, and only the spacing holds it.
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=FILL_REPRIME_SPACING_S + 0.02).contains(&t),
+        "request {t} s after the block that applied the first"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    assert!(
+        g.clock.fill_bound_hold_s() > 5.0,
+        "the hold was long reached"
+    );
+}
+
 // ---- Pre-lock refill (dcf2fb) ------------------------------------------------
 
 /// A primed, not yet locked rig whose loop has updated (with a non-zero
