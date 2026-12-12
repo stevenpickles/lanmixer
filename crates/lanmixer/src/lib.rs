@@ -1,6 +1,7 @@
 //! lanmixer application library: configuration, server and client roles,
 //! and the DSCP marking both use.
 
+#![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used)]
 
 pub mod client;

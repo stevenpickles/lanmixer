@@ -1,5 +1,6 @@
 //! lanmixer command-line entry point.
 
+#![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used)]
 
 use std::process::ExitCode;

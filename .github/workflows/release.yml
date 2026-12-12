@@ -187,8 +187,9 @@ jobs:
 
       # Some upstream licence texts have CRLF line endings; the zip's other
       # text files are LF (.gitattributes eol=lf), so make this one LF too.
+      # Strip CRs at line ends, turn any other CR into LF (so bare-CR lines do not join).
       - name: Normalize line endings
-        run: sed -i 's/\r$//' THIRD-PARTY-NOTICES.txt
+        run: sed -i -e 's/\r\+$//' -e 's/\r/\n/g' THIRD-PARTY-NOTICES.txt
 
       - name: Check notices
         run: |

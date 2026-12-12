@@ -236,7 +236,7 @@ lanmixer/
     │       │                     # IMMNotificationClient and its watch thread (§6.1)
     │       ├── macos_capture.rs  # cfg(target_os = "macos"): Process Tap (§6.4)
     │       └── linux_capture.rs  # cfg(target_os = "linux"): PipeWire sink (§6.3)
-    ├── lanmixer/                 # lib + bin
+    ├── lanmixer/                 # lib + bin; unsafe_code = "forbid"
     │   ├── src/
     │   │   ├── main.rs           # thin: parse CLI, init logging, call the lib
     │   │   ├── lib.rs            # declares config, dscp, reopen_log, server, client
@@ -277,7 +277,7 @@ every device callback (§5.2), and the WASAPI/COM FFI of the Windows
 backends in `win_common`, `win_playback` (story `9e27ae`),
 `win_capture` (story `534d97`) and `win_notify` (story `e89c32`).
 `wasapi_core` holds their platform-independent logic without `unsafe`.
-`lanmixer-dsp` and `lanmixer-protocol` stay `forbid(unsafe_code)`.
+`lanmixer-dsp`, `lanmixer-protocol` and `lanmixer` stay `forbid(unsafe_code)`.
 
 ---
 
@@ -520,8 +520,8 @@ reconnect_backoff_ms = 500      # initial backoff; doubles up to 5000 ms
 ### 3.6 Test backends (*Ruled (Q2)*)
 
 The walking skeleton (story `9e8f77`) and the integration tests run the
-real server and client runtimes on all three CI OSes without audio
-hardware:
+real server and client runtimes without audio hardware, on Windows and Linux
+in the PR checks and on macOS in the nightly workflow:
 
 * **Client `capture_mode = "mock"`** generates a sine wave
   (`client.mock.*`) in blocks of `block_frames`. Blocks are paced by the
@@ -4373,15 +4373,19 @@ counter and gauge above under its name.
 
 Each milestone compiles cleanly (`cargo fmt --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`) on all three CI OSes and passes its exit gate.
+`cargo test --workspace`) on the PR-check OSes, Windows and Linux, and passes
+its exit gate. macOS is built and tested by the nightly workflow and becomes a
+gate again at M4 (PLAN §4).
 Exit gates are judged at Gate 3 (PLAN §3).
 
 ### Milestone 0: Project and spikes
 
 * SPEC v1 (this document), repository hygiene, workspace skeleton (§2),
   CI, release workflow, branch protection.
-* Spikes S1–S4 report and update this document. They resolve Appendix B
-  before the M1 DSP stories pass Gate 1.
+* Spikes S1 and S4 reported in M0 and updated this document. S3 reports in M3
+  (0.3.0) and S2 in M4 (0.4.0), each before the capture stories of its
+  milestone pass Gate 1; their Appendix B items (OI-8, OI-7) stay `TBD` until
+  then.
 
 ### Milestone 1: Foundation, protocol and deterministic DSP
 
