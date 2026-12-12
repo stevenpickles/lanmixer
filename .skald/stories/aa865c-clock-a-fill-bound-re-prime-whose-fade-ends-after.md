@@ -7,8 +7,6 @@ blocked_by: []
 created_at: "2026-12-12T22:39:35Z"
 updated_at: "2026-12-12T22:39:48Z"
 ---
-## Requirements
-
 ## Found by
 
 Gate 2 of 709261 (PR #146), finding 1; split from 98ae83 at its Gate 1 (2026-12-12) because it changes behaviour in the render path, which the 0.2.1 triage does not carry. Not on a release.
