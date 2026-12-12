@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "dcf2fb"]
 assignee: "opus-worker"
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-09T01:55:24Z"
+updated_at: "2026-12-12T20:16:37Z"
 ---
 ## Requirements
 
@@ -154,3 +154,35 @@ No break (Recommended): keep today's behaviour; a pre-lock deficit is followed a
 
 ## [orchestrator] 2026-12-09 01:55 UTC · decision
 Human answer (via the orchestrator's AskUserQuestion, 2026-12-09): acceptance item 11's audible mock-tone run on A is approved: "Yes, run it (Recommended)". The agent runs it when ready; no device or setting changes.
+
+## [opus-worker] 2026-12-12 20:15 UTC
+R2 base measurement (acceptance 2). Tree: branch HEAD a04381a (4252847 + origin/dev) with only the pre-lock backlog bound's request forced off (`let backlog = false && ...`; the hold, the ring excess and every measure kept), scratchpad\wt\d0e2a9-base. Run on A 2026-12-12, release: `clock_sim` full set (`--ignored`) and default set, `clock_sim_startup` `manual_startup_400_seeds` (32,000 runs), `pipeline_sim` release set (8 tests) and default set. Logs: scratchpad\d0e2a9\sims\base-*.log, table "Pre-lock backlog bound (d0e2a9)" at the end of every margins report; summary by scratchpad\d0e2a9\r2.py.
+
+Outside the frames-lost rows (155 scenario labels, 37,411 runs over the five logs: loss-free matrix, events, c11f29 holds, long-outage probe, catch-up and irregular render stalls, post-lock frames-lost stalls, the pre-lock catch-up, Priming and PR #74 cases, `full_prelock_hold` H1-H5, the 400-seed start-up set, the whole pipeline release and default sets):
+- No run has a pre-lock stretch of loop updates with e > 10 ms lasting 0.5 s (ring not checked): 0 runs, so no e or ring excess to report in such blocks.
+- The rule's own hold (e > 10 ms and ring > 5 ms) never got above 0.00 s.
+- The largest pre-lock fall of the applied target in one block is 0.000 ms (before the lock the target never fell in one block in any run).
+So nothing outside the frames-lost rows meets the hold; the stop rule does not apply and no bound was changed.
+
+Frames-lost rows (base, rule off; every seed holds): largest e in held blocks / ring excess there: 115 ms 104.4 / 103.1 ms, 300 ms 289-297 / 289-296 ms, 500 ms 489.4 / 488.0 ms, 50 ms 36.6 / 38.0 ms, 99 ms 84.6 / 88.0 ms; the hold reaches 16 to 58.6 s (the backlog is worked off at the clamp). 20 ms: no stretch held (the backlog is under the bound once the render DLL error is counted; see the handoff).
+
+## [opus-worker] 2026-12-12 20:15 UTC · decision
+Bound (d) of R3 fails in 4 of 160 asserted runs; I have not changed (d) or any constant. A ruling is needed.
+
+Final run (branch a04381a, `full_prelock_render_stall`, seeds 1 to 20): 156/160 asserted runs meet (a) to (g). The 4 that fail meet every bound except (d) (`target_ms` at the end within 0.25 ms of the no-stall run):
+- 500 ms @1.0 s +100 ppm, seed 14: dtarget +0.500 ms
+- 115 ms @2.5 s +100 ppm, seed 14: dtarget +0.500 ms
+- 300 ms @1.0 s -100 ppm, seed 10: +0.292 ms; seed 12: +0.375 ms
+
+Cause (traced with a probe run of the applied target per block, then removed): the network trace of the seed has a fresh-head rise at a fixed time (seed 14: 4.91 s; seeds 10 and 12 at -100 ppm: 4.31 s), the same in both runs. `Target::update` treats it differently by lock state (§5.6.4): before the first lock `held = max(held, fresh)` and the target is `required + held`, so the rise is taken; after the lock the target only rises when `required > frames`. The no-stall run has locked before the event (seed 14: 3.56 s; seed 10: 4.297 s; seed 12: 4.199 s), the stall run has not (it locks at 6.70, 7.27, 5.96 and 6.01 s), so only the stall run takes the rise, and it is never given back (the fall needs `frames - required > 2·fresh` for FALL_HOLD_S after the lock). Seed 14 no stall: 26.146 ms at the end; with the stall: 26.646 ms (one step, +0.5 ms at 4.91 s).
+
+So (d) measures the delay of the first lock (the stall delays it by 1.6 to 3.7 s in these seeds, still within (a)), not anything the re-prime does to the target: the target is not touched by the re-buffer or `prime_skip`. The base (rule off) fails (d) in 3 to 10 seeds per case for the same reason and for the later lock. The difference is within one fresh-head step.
+
+Options (for Gate 2 / the coordinator, not done):
+1. Keep (d) at 0.25 ms but judge it against the target the stall run has at the moment the no-stall run locks plus any rise both runs take after it, i.e. compare only rises the stall run took after its own lock. More code in the check, same meaning as intended.
+2. Replace (d) by "the re-prime does not change the target": `target_ms` in the block after the Primed block equals the one in the block before the request (exact). This is what (d) is meant to show and it holds in all 160 runs if the target rule is untouched (to be confirmed by a rerun if chosen).
+3. Widen (d) to one fresh-head step (0.5 ms) - this is tuning a bound to pass the table, so I do not propose it.
+I recommend 2. Acceptance item 4 does not name (d) in its list but says "meet (a) to (g)", so the item is not met until this is ruled.
+
+## [opus-worker] 2026-12-12 20:16 UTC
+Option 2 checked with a temporary probe (not committed): in all 160 asserted frames-lost runs the applied target in the block after the Primed block of the re-prime equals the target in the block that requested the re-buffer (0 runs with a change). Final-set results otherwise, for the record: 156/160 meet (a) to (g); rebuffer 0.549 to 0.640 s after the stall end (B128 0.549, B1024 0.640); lock median 4.98 to 6.24 s, worst 7.26 s after the first Primed block; at the clamp at most 0.56 s more than the no-stall run; skip equals fill - target in every run; true fill error 5 s after the stall at most 0.039 ms; no underrun, no Concealing entry, TH-9 1.000. Printed rows: 20 ms 0/20 (no request: the backlog is under the bound, worked off in about 5.3 s at the clamp), 50 ms and 99 ms 0/20 (the rule re-primes 0.60 to 0.62 s after the stall, but (a) fails: first lock 26.05 / 28.11 s median; the 20 ms row also locks at 22.65 s and the base locks the 20 and 50 ms rows at the same times, so the late lock after a short pre-lock stall is not from this rule).
