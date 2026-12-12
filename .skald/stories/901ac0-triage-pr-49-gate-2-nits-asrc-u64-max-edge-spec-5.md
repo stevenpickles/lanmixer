@@ -5,20 +5,31 @@ rank: 60
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-01T21:17:32Z"
-updated_at: "2026-12-04T15:56:30Z"
+updated_at: "2026-12-12T21:39:20Z"
 ---
 ## Requirements
 
-Non-blocking Gate 2 findings from PR #49 (0b18ec, ASRC), Fable rounds 1-2, plus SPEC wording the worker reported:
+Non-blocking Gate 2 finding from PR #49 (0b18ec (Polyphase windowed-sinc resampler)). Rewritten at Gate 1 on 2026-12-12 against `dev` at 8277d17. Done in one PR with 017cf5, 03efa8, 8e90fc and 99844c. A doc note and test assertions only: no change to the behaviour of `asrc.rs`, no SPEC change.
 
-1. `asrc.rs` `drop_front`: use `to.saturating_sub(H − 1)` (exact at `to == u64::MAX`; current form is one frame early there).
-2. Add a monotonicity assert to `positions_near_u64_max_saturate_without_panic` (`next_input` never moves backward) so removing the `max` is caught.
-3. Doc note on `Asrc`: at R = u64::MAX the slot outputs silence with `input_needed() == 0` until `reset`.
-4. SPEC §5.7: table is (L+1) × 2H (64.25 KiB for fs_in ≤ fs_out, up to 281 KiB for 192 → 44.1); state the row formula `s·h((j + 1 − H − q/L)·s)` for j = 0..2H−1, renormalised to unit mean DC gain; list unsupported conversions (rate 0, min rate ≤ 40 kHz, fs_in/fs_out > 192/44.1), ρ guarded in `process`, `seek` forward-only, `next_input` may jump forward; TH-4 measurement: the pilot must not coincide with `fs_out − f_tone`.
+Old items 1 and 2 were moved to fcf759 and old item 4 to 839bba; both are done and verified in the code: `drop_front` uses `to.saturating_sub(h.saturating_sub(1))` (`crates/lanmixer-dsp/src/asrc.rs` line 537) and `positions_near_u64_max_saturate_without_panic` (`crates/lanmixer-dsp/tests/asrc.rs` line 722) asserts that `next_input` never goes back. One item is left.
+
+1. **Doc note on `Asrc`** (`asrc.rs`, the type doc at line 397): positions saturate at `u64::MAX` instead of wrapping. Once `R` has reached `u64::MAX` it no longer advances, `input_needed` returns 0 as soon as the window is full, and the output stays finite but carries no signal to rely on; the state is left only by `Asrc::reset`. Say that it cannot be reached in practice (2^64 frames is about 3 million years at 192 kHz) and that the guard exists so that a corrupt index cannot panic the render thread.
+   The original finding said the output there is silence. Check it before writing: if the outputs of the blocks after saturation are all exactly 0.0, say "silence" and assert it; if not, keep "finite, not meaningful" and assert only finiteness (already asserted).
+2. **Pin what the note says** in `positions_near_u64_max_saturate_without_panic`: after the "blocks at MAX" run and after each "blocks from near MAX" run, assert `a.input_needed(BLOCK, 2.0) == 0` and `a.position().0 == u64::MAX`; then `a.reset(&k, 1000, 0.0)` and assert `a.position() == (1000, 0.0)`, `a.input_needed(BLOCK, 2.0) > 0`, and that one `process` call with that many frames succeeds. If the first assertion does not hold as written (the window may need one more block to fill), assert what does hold and make the doc note match; the note must not claim more than the test shows.
 
 ## Acceptance
 
-- [ ] Items 1-4 applied; new assert fails without the `max`; checks green
+- [ ] `cargo test -p lanmixer-dsp --test asrc positions_near_u64_max_saturate_without_panic` passes with the assertions of item 2
+- [ ] Every statement of the new doc note is asserted by that test (the handoff note maps each sentence to its assertion), including "silence" if the note says it
+- [ ] `git diff dev -- crates/lanmixer-dsp/src/asrc.rs` has doc-comment lines only
+- [ ] `cargo doc -p lanmixer-dsp --no-deps` builds without a new warning
+- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Items 1-2 moved to fcf759, item 4 to 839bba; item 3 moves to 0.2.0.
+
+## [fable] 2026-12-12 21:39 UTC · decision
+Gate 1 (Fable), 2026-12-12, batch: APPROVE, rewritten. Stays on 0.2.1.
+- Items 1, 2 and 4 went to fcf759 and 839bba (done); checked in the code (`drop_front` line 537, the monotonicity assert in the test).
+- Item 3 (doc note on `Asrc` at R = u64::MAX) is still open. The finding's claim "outputs silence" is not verified by any test, and with R stuck the output is not obviously zero. So the requirement is: the note says only what the existing saturation test is extended to assert; "silence" only if asserted. No behaviour change, so no release risk.
+- Size: small (a doc paragraph and a few assertions).
