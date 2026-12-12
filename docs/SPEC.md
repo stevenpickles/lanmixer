@@ -1222,7 +1222,8 @@ slot owns:
 * a **frame ring**: SPSC, element type `[f32; 2]` (one stereo frame),
   capacity **57,600 frames**. That is 300 ms at 192 kHz, about 461 KB per
   slot (57,600 × 8 bytes). The size is chosen so that the Priming occupancy
-  bound of §5.6.4 fits at every rate for a render period up to 40 ms. The capacity is the same for every stream rate. Mono streams are
+  bound of §5.6.4 fits at every rate for a render period up to 40 ms.
+  The capacity is the same for every stream rate. Mono streams are
   written with `L = R = sample` at ingest, which implements the mono → L+R
   mapping of §5.10.
 * an **event queue**: SPSC, capacity 256, carrying `IngestEvent` (§5.3.3)

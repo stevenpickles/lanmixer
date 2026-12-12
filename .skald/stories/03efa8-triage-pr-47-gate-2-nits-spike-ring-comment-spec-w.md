@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #47 Gate 2 nits (spike ring comment, SPEC wrap)"
-status: "in_progress"
+status: "review"
 rank: 20
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T20:00:47Z"
-updated_at: "2026-12-12T21:51:56Z"
+updated_at: "2026-12-12T21:56:02Z"
 ---
 ## Requirements
 
@@ -21,9 +21,9 @@ Dropped at Gate 1 (stale):
 
 ## Acceptance
 
-- [ ] `spikes/s4-clock-asrc/src/sim.rs`: the comment is there and the diff of the file has no non-comment line
-- [ ] `docs/SPEC.md` §5.3.1: no line of the "frame ring" bullet is longer than 80 characters; `git diff --word-diff docs/SPEC.md` shows no changed word
-- [ ] No other file changes for this story
+- [x] `spikes/s4-clock-asrc/src/sim.rs`: the comment is there and the diff of the file has no non-comment line
+- [x] `docs/SPEC.md` §5.3.1: no line of the "frame ring" bullet is longer than 80 characters; `git diff --word-diff docs/SPEC.md` shows no changed word
+- [x] No other file changes for this story
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass (and `cargo fmt --check` in `spikes/s4-clock-asrc` if CI runs it there)
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -35,3 +35,6 @@ Gate 1 (Fable), 2026-12-12, batch: APPROVE, rewritten. Stays on 0.2.1.
 - Item 2 (SPEC §5.3.1 long line) still open: line 1225 is 135 characters. Kept as a re-wrap with no changed word. §5.3.1 is outside the sections the docs worker edits (§2, §3.6, §7), so no conflict is expected.
 - Item 3 (60 ms note in the B.1 render-period row) is stale and dropped: the row is closed by c2fa21 with a 40 ms bound enforced by the WAV sink, the render host and the mixer.
 - Size: very small (one comment, one re-wrap).
+
+## [sonnet-worker] 2026-12-12 21:55 UTC · handoff
+Files: spikes/s4-clock-asrc/src/sim.rs (5 comment lines above RING_CAPACITY, value unchanged), docs/SPEC.md §5.3.1 (frame ring bullet re-wrapped, no changed word: `git diff --word-diff=porcelain` shows only the line break). Longest line of the bullet is 76 characters. `cargo fmt --check` in spikes/s4-clock-asrc passes. No other file changed.
