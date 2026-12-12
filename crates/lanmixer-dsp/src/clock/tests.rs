@@ -56,6 +56,8 @@ fn late_seed_first_step_stays_within_the_rate_bound() {
     // the seed, as in the 139eac reference runs). The first loop step
     // (n = 2: k1 = 1, k2 = 1/T) sees an error of 0.6 ms over one spacing.
     // Unbounded, that moves the rate by 0.6 ms / spacing (6 % to 60 %).
+    // The next four loop steps (the following windows) are held to the same
+    // two checks, so a clamp that only covered the first step would fail.
     let fs = 48_000.0;
     let lim = fs * DLL_RATE_BOUND * (1.0 + 1e-12);
     let mut bad = Vec::new();
@@ -66,8 +68,8 @@ fn late_seed_first_step_stays_within_the_rate_bound() {
         // Seed: the frames the line had 0.6 ms before it arrived.
         d.measure(0, truth(0) - fs * 0.0006);
         let mut k = 1u64;
-        while d.points() < 3 {
-            assert!(k < 1000, "spacing {spacing} ns: no second loop step");
+        while d.points() < 6 {
+            assert!(k < 1000, "spacing {spacing} ns: fewer than five loop steps");
             let t = k * spacing + if k > 1 { US } else { 0 };
             d.measure(t, truth(k * spacing));
             if d.points() >= 2 {
