@@ -173,7 +173,9 @@ pushes to `dev` and `main`:
   them on an otherwise idle machine. A `RETRY` line or a `skeleton retry` warning outside the
   retry test means that a host stall cost the first attempt of a
   two-client test; it names the stall (the 2 ms monitor, or the WAV driver
-  thread's sleep or file write) and when it happened. The recover test
+  thread's sleep or file write) and when it happened. The tone test's retry
+  in `server_runtime` shows as a `RETRY` line and a `server_runtime retry`
+  warning. The recover test
   retries only on the 2 ms monitor, since its injected stall fills the
   driver record. In `server_runtime`, an `OVERRUN inject_1500` line is
   expected in every run (the test stalls the WAV driver on purpose); an

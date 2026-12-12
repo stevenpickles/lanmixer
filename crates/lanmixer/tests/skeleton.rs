@@ -54,7 +54,8 @@ mod common;
 use common::parts::{SampleSource, fresh_session, until_parts};
 use common::{
     FS, MonitorWatch, SetOnDrop, WIN, check_shutdown, driver_text, evidence_bounds, host_stall,
-    levels, monitor_stalls, print_stalls, read_wav, rms, scratch_in, stop_server, wait_for,
+    levels, monitor_stalls, print_stalls, read_wav, retry_warning, rms, scratch_in, stop_server,
+    wait_for,
 };
 
 // --------------------------------------------------------------- watchdog
@@ -1030,8 +1031,12 @@ fn two_clients(
             Next::Retry(why) => {
                 // Not captured by libtest, so it shows in a passing run.
                 let _ = writeln!(std::io::stderr(), "RETRY {why}");
-                if std::env::var_os("GITHUB_ACTIONS").is_some() {
-                    let _ = writeln!(std::io::stderr(), "::warning title=skeleton retry::{why}");
+                if let Some(w) = retry_warning(
+                    "skeleton retry",
+                    &why,
+                    std::env::var_os("GITHUB_ACTIONS").is_some(),
+                ) {
+                    let _ = writeln!(std::io::stderr(), "{w}");
                 }
                 first.get_or_insert(why);
             }
