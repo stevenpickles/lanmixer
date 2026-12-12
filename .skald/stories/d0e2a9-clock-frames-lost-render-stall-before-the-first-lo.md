@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "dcf2fb"]
 assignee: "opus-worker"
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-12T20:34:21Z"
+updated_at: "2026-12-12T20:49:22Z"
 ---
 ## Requirements
 
@@ -263,3 +263,19 @@ Open:
 - 10ae96 (PR #157) also touches `clock_sim/sim.rs` (it adds `run_with_readings`). This branch adds `Blk` fields and does not use that function. Whichever merges second rebases; expect a small conflict in `sim.rs` and possibly `report.rs`.
 - Limits 3b (a wrong reading plus a real ring surplus can skip past the target) is left to 10ae96/21ec31, as Gate 1 said.
 - `PRELOCK_RING_EXCESS_MS` stays provisional. The 20 ms row is the evidence for its cost: about 5.3 s at the clamp, no re-prime.
+
+## [opus-worker] 2026-12-12 20:49 UTC
+Correction to the machine A note (Gate 2 finding 3; no rerun).
+
+The note said each suspension came "at once after the first Streaming telemetry row". That is not accurate. The script polls the server log only after the client launcher returns, which takes about 2 s, and its pattern also matched one Priming row. Measured from the server log and `*-susp.txt` (one clock):
+- rule1: the first Streaming row is at 20:26:20.983, the suspension began at 22.923, so 1.94 s after it (about 2.03 s after admission).
+- rule2: the first Streaming row is at 20:27:34.456, the suspension began at 35.758, so 1.30 s after it.
+- rule3: the row logged as `seen_streaming_row` (20:28:35.924) is a **Priming** row. The first Streaming row is at 36.928, and the suspension began at 36.866, 0.06 s before that row and 1.97 s after admission.
+- dev1: the suspension began 1.30 s after the first Streaming row.
+
+Pre-lock evidence, per run:
+- rule1 and rule3: `δ` = +1012 and +1033 ppm in the first row after the re-buffer. That is the acquisition resume with `δ = I` (clamp trim); a post-lock re-prime resumes in tracking.
+- rule2: the row 0.4 s after the resume shows `δ` +2000 ppm with fill 303.9 ms against a 26.33 ms target, i.e. the backlog at the acquisition clamp before the request.
+- dev1: `δ` at +2000 ppm from the first row after the resume for 137 s.
+
+The other numbers of the note are unchanged.

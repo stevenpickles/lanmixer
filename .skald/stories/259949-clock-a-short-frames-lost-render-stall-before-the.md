@@ -5,7 +5,7 @@ rank: 470
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-12T20:18:05Z"
-updated_at: "2026-12-12T20:18:05Z"
+updated_at: "2026-12-12T20:49:22Z"
 ---
 ## Requirements
 
@@ -20,3 +20,20 @@ A short frames-lost render stall before the first lock (a WASAPI-style loop: the
 For comparison, 115 ms and longer at the same point lock at 5 to 7 s with d0e2a9. The no-stall run locks at about 3.5 to 4.3 s. So the delay comes from something the short stall does that is unrelated to the ring backlog. My guess, not checked: a stall shorter than some render-DLL reset threshold leaves the render DLL's estimate (`Ŷ`, `d_hat` or `σ`) disturbed, and the lock criterion waits for it to settle. The longer stalls reset it.
 
 To do at Gate 1: find what holds the lock (per-block readings of the lock criterion's inputs for seed 1 of the 20 and 50 ms rows); decide whether this is a TH-6 miss that blocks 0.2.1 or a documented residual; give the fix and the measured rows. Logs: d0e2a9's `sims/final-cs-full.log` and `sims/base-cs-full.log` (worker scratchpad), and the d0e2a9 handoff note.
+
+## [opus-worker] 2026-12-12 20:49 UTC
+From d0e2a9 Gate 2 (PR #158), so Gate 1 has it: with d0e2a9's rule, the 50 and 99 ms rows re-prime on a low reading.
+- The stalls are under `RENDER_GAP_NS` (100 ms), so the render DLL is not corrected and the fill reads low.
+- At 99 ms the skip is 76.5 to 76.8 ms of a backlog of about 89 ms. The true fill error 5 s after the stall is 10.6 to 11.2 ms, and `δ` stays at the clamp for 10.8 to 11.2 s to work off the rest.
+- This is safe: a surplus remains, with 0 underruns and 0 Concealing entries in 20 seeds. It is still better than without the rule (46.3 to 46.5 s at the clamp).
+- SPEC §5.6.3 Limits (3d).
+
+Lock times (median / worst after the first Primed block):
+
+| Stall | With the rule | Without the rule |
+|---|---|---|
+| 20 ms | 22.65 / 23.35 s | the same |
+| 50 ms | 26.05 / 26.39 s | the same |
+| 99 ms | 28.11 / 29.37 s | 50.13 / 50.70 s |
+
+The reading error may be part of what delays the lock here.

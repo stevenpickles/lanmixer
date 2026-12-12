@@ -738,12 +738,13 @@ impl SlotRenderer {
     }
 
     /// Test hook (c11f29 D12): the next block that reaches step 5 passes a
-    /// re-buffer request to `PlcCore`, whatever the clock asks for. Since
-    /// c11f29 the clock never requests a re-buffer in Streaming, but the
-    /// PLC's handling of one stays (SPEC §5.5.2), and the renderer-level
-    /// tests of it (TH-14 across the fade, the final segment after it) use
-    /// this hook. The PLC applies its own conditions (state, pending list).
-    /// Not used by the server.
+    /// re-buffer request to `PlcCore`, whatever the clock asks for. The
+    /// clock requests one in Streaming only for the fill bound (709261)
+    /// and the pre-lock backlog bound (d0e2a9; SPEC §5.5.2), so the
+    /// renderer-level tests of the PLC's handling (TH-14 across the fade,
+    /// the final segment after it) force one with this hook. The PLC
+    /// applies its own conditions (state, pending list). Not used by the
+    /// server.
     pub fn request_rebuffer(&mut self) {
         self.forced_rebuffer = true;
     }
