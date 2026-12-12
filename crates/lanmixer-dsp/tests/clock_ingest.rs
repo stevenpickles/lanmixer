@@ -264,6 +264,7 @@ fn per_datagram_and_per_block_paths_do_not_allocate() {
                         h: 32,
                         r: read,
                         phi,
+                        w,
                     },
                 );
                 let plan = plc.block(&BlockInput {

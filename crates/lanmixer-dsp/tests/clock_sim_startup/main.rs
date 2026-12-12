@@ -86,6 +86,9 @@ fn manual_startup_400_seeds() {
     let mut out = String::new();
     startup::reference(&mut out);
     startup::summary("Loss-free matrix, seeds 1-400", &rows, 200, &mut out);
+    // The pre-lock backlog bound's measures (story d0e2a9, R2).
+    let runs: Vec<&scenarios::RunResult> = rows.iter().map(|r| &r.run).collect();
+    report::prelock_backlog(&runs, &mut out);
     println!("{out}");
     assert_passed(&rows);
 }
@@ -98,6 +101,8 @@ fn manual_render_start_sweep() {
     let rows = startup::sweep(&Drift::ALL, &seeds, &OFFSETS);
     let mut out = String::new();
     startup::summary("Render start sweep, seeds 1-100", &rows, 100, &mut out);
+    let runs: Vec<&scenarios::RunResult> = rows.iter().map(|r| &r.run).collect();
+    report::prelock_backlog(&runs, &mut out);
     println!("{out}");
     assert_passed(&rows);
 }

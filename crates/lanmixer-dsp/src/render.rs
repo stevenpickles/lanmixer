@@ -1078,6 +1078,7 @@ impl SlotRenderer {
                 h,
                 r: r0,
                 phi: phi0,
+                w,
             },
         );
         let w_low = self.plc.w_low(b, h);

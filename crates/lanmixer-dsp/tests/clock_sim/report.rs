@@ -304,9 +304,119 @@ pub fn prelock_entries(results: &[&RunResult], out: &mut String) {
     t.render(out);
 }
 
+/// Pre-lock backlog bound (story d0e2a9, R2): per scenario label in the
+/// order of first appearance, the runs; the runs in which the pre-lock PI
+/// error `e` stayed above `FILL_BOUND_MS` for `FILL_BOUND_HOLD_S` of loop
+/// updates (the ring not checked), with the largest `e` and ring excess in
+/// those blocks; the runs whose backlog-bound hold (`e` and the ring)
+/// reached the hold, and its largest value; the re-buffers that rule
+/// applied; and the largest pre-lock fall of the target in one block. Then
+/// the runs with such a stretch (at most 10 per scenario).
+pub fn prelock_backlog(results: &[&RunResult], out: &mut String) {
+    use lanmixer_dsp::clock::FILL_BOUND_HOLD_S;
+    const LISTED: usize = 10;
+    let held = |r: &RunResult| r.stats.prelock_e_held_ms.is_some();
+    let rule = |r: &RunResult| r.stats.prelock_hold_max_s >= FILL_BOUND_HOLD_S - 1e-9;
+    let _ = writeln!(
+        out,
+        "
+## Pre-lock backlog bound (d0e2a9)
+"
+    );
+    let mut labels: Vec<&str> = Vec::new();
+    for r in results {
+        if !labels.contains(&r.label.as_str()) {
+            labels.push(&r.label);
+        }
+    }
+    let opt_max = |v: Vec<Option<f64>>| {
+        v.into_iter()
+            .flatten()
+            .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
+            .map_or("-".to_string(), |x| f(x, 3))
+    };
+    let mut t = Table::new(&[
+        "scenario",
+        "runs",
+        "e>10ms held 0.5s",
+        "max e held ms",
+        "max ring held ms",
+        "rule hold 0.5s",
+        "max rule hold s",
+        "backlog rebuf",
+        "max target fall ms",
+    ]);
+    for l in &labels {
+        let rs: Vec<&&RunResult> = results.iter().filter(|r| r.label == *l).collect();
+        t.row(vec![
+            (*l).to_string(),
+            rs.len().to_string(),
+            rs.iter().filter(|r| held(r)).count().to_string(),
+            opt_max(rs.iter().map(|r| r.stats.prelock_e_held_ms).collect()),
+            opt_max(rs.iter().map(|r| r.stats.prelock_ring_held_ms).collect()),
+            rs.iter().filter(|r| rule(r)).count().to_string(),
+            f(
+                rs.iter()
+                    .map(|r| r.stats.prelock_hold_max_s)
+                    .fold(0.0, f64::max),
+                2,
+            ),
+            rs.iter()
+                .map(|r| r.stats.prelock_backlog_rebuffers)
+                .sum::<u32>()
+                .to_string(),
+            f(
+                rs.iter()
+                    .map(|r| r.stats.prelock_target_fall_ms)
+                    .fold(0.0, f64::max),
+                3,
+            ),
+        ]);
+    }
+    t.render(out);
+    let mut t = Table::new(&[
+        "scenario",
+        "C",
+        "B",
+        "seed",
+        "e run s",
+        "max e held ms",
+        "max ring held ms",
+        "rule hold s",
+        "backlog rebuf",
+    ]);
+    let mut any = false;
+    for l in &labels {
+        for r in results
+            .iter()
+            .filter(|r| r.label == *l && (held(r) || rule(r)))
+            .take(LISTED)
+        {
+            any = true;
+            let s = &r.stats;
+            t.row(vec![
+                r.label.clone(),
+                r.capture.to_string(),
+                r.render.to_string(),
+                r.seed.to_string(),
+                f(s.prelock_e_run_s, 2),
+                s.prelock_e_held_ms.map_or("-".into(), |x| f(x, 3)),
+                s.prelock_ring_held_ms.map_or("-".into(), |x| f(x, 3)),
+                f(s.prelock_hold_max_s, 2),
+                s.prelock_backlog_rebuffers.to_string(),
+            ]);
+        }
+    }
+    if any {
+        let _ = writeln!(out);
+        t.render(out);
+    }
+}
+
 /// Every failing check, then the five thinnest passing margins, then the
-/// largest `|e_f|` after the first lock ([`ef_after_lock`]) and the
-/// pre-lock Concealing entries ([`prelock_entries`]).
+/// largest `|e_f|` after the first lock ([`ef_after_lock`]), the pre-lock
+/// Concealing entries ([`prelock_entries`]) and the pre-lock backlog bound
+/// ([`prelock_backlog`]).
 pub fn failures_and_margins(results: &[&RunResult], out: &mut String) {
     let _ = writeln!(out, "\n## Failures\n");
     let mut t = Table::new(&["scenario", "C", "B", "seed", "TH", "measured", "limit"]);
@@ -356,6 +466,7 @@ pub fn failures_and_margins(results: &[&RunResult], out: &mut String) {
     t.render(out);
     ef_after_lock(results, out);
     prelock_entries(results, out);
+    prelock_backlog(results, out);
 }
 
 /// One event run kind: a row per seed with its report values.

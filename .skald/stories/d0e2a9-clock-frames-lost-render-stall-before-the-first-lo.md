@@ -92,6 +92,10 @@ As 709261's step, moved before the lock: server on A with the WASAPI output, one
 - [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, including the `no_alloc_*` tests; nothing on the render path allocates, locks or blocks
 - [ ] Machine A (agent run, after the code is reviewable; the PR does not wait for it): 3 runs with the rule, per run `rebuffers` rises by exactly 1 within 3 s of the resume, `underrun`, `restarts`, `reacquires` and `render_faults` do not rise, and from 5 s after the resume `|δ|` is below 500 ppm with the fill within 1 ms of the target; 1 run on `dev` without the rule records how long `δ` stays at +2000 ppm (expected about 150 s for 300 ms). Numbers, and what the run does not show, in a note; a run in which the suspension came after the lock is repeated, not counted
 
+## Changelog
+
+A render stall on the server in the first seconds of a stream (for example a Windows audio thread held up for a few hundred milliseconds) now costs one short break of about 12 ms instead of up to a minute or more of raised latency with the pitch 3.5 cents sharp, and the stream settles within the usual 15 s.
+
 ## [opus-worker] 2026-12-08 20:11 UTC
 Evidence from dcf2fb (opus-worker, 2026-12-08) for this story's question: should a playing stream be re-buffered before the first lock? dcf2fb's pre-lock refill re-buffers only from Concealing. After one re-buffer the target covers the hold that caused it. A later, longer hold that raises the target again without draining the ring is still followed at the acquisition clamp (2 ms/s).
 
