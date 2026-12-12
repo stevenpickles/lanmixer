@@ -3985,7 +3985,8 @@ counter and gauge above under its name.
   reader bound (§5.6.2, one plus four retries): large enough that a read
   overlapping a burst of publishes (the network thread publishes after
   every datagram) still succeeds, spin only (no sleep, no lock) and
-  bounded (16384 retries in the implementation). A part can therefore be
+  bounded (`TELEMETRY_READ_RETRIES` in
+  `lanmixer-dsp/src/telemetry.rs`). A part can therefore be
   absent: never published for this generation, a tag mismatch, or the
   retries ran out (a writer preempted mid-publish can outlast any spin).
   An absent part is legal in any one reading. Readers MUST treat an

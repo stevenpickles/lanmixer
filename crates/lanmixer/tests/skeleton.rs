@@ -1175,6 +1175,9 @@ fn mix(name: &str, drift: [f64; 2], stall: Option<Stalls>, evidence: Evidence) -
     // Each slot must have published a render part. A part may be absent from
     // one sample (SPEC §5.12), but a part absent from two consecutive
     // samples of one session is a failure (no data is never a pass).
+    // The rule also covers the first two samples of a session. That is safe:
+    // both writers publish within one block or one datagram (about 10 ms) of
+    // the bind, and the samples are 1 s apart.
     let mut published = [false; 2];
     // Per slot: the generation and the absent parts (render, ingest) of the
     // previous sample, if the slot was Active in it.

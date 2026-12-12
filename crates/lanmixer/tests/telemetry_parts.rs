@@ -53,11 +53,19 @@ fn streaming(t: &SlotTelemetrySnapshot) -> bool {
 }
 
 /// [`until_parts`] over `samples` with the first-reading checks of a new
-/// session; also returns the samples it did not take.
-fn run(samples: Vec<TelemetrySample>) -> (Result<SlotTelemetrySnapshot, String>, usize) {
+/// session and the given `ready`; also returns the samples it did not take.
+fn run_ready(
+    samples: Vec<TelemetrySample>,
+    ready: impl Fn(&SlotTelemetrySnapshot) -> bool,
+) -> (Result<SlotTelemetrySnapshot, String>, usize) {
     let mut source = samples.into_iter();
-    let out = until_parts(&mut source, 0, active, streaming, fresh_session);
+    let out = until_parts(&mut source, 0, active, ready, fresh_session);
     (out.map(|(_, t)| t), source.len())
+}
+
+/// [`run_ready`] with `ready` fixed to [`streaming`].
+fn run(samples: Vec<TelemetrySample>) -> (Result<SlotTelemetrySnapshot, String>, usize) {
+    run_ready(samples, streaming)
 }
 
 #[test]
@@ -124,4 +132,53 @@ fn absence_until_the_limit_fails_as_absent() {
     let (out, _) = run(vec![free]);
     let e = out.expect_err("no sample of the session");
     assert!(e.contains("no sample of the session"), "{e}");
+}
+
+#[test]
+fn an_absent_render_part_is_waited_out() {
+    let zero = IngestCounters::default();
+    let (out, left) = run_ready(
+        vec![
+            sample(1, None, Some(zero)),
+            sample(2, Some(render()), Some(zero)),
+            sample(3, Some(render()), Some(zero)),
+        ],
+        |_| true,
+    );
+    let t = out.expect("the second sample has both parts");
+    assert_eq!((t.render, t.ingest), (Some(render()), Some(zero)));
+    assert_eq!(left, 1, "the wait ends with the second sample");
+}
+
+#[test]
+fn ready_false_at_the_limit_fails_as_not_ready() {
+    let zero = IngestCounters::default();
+    let (out, left) = run_ready(
+        vec![
+            sample(1, Some(render()), Some(zero)),
+            sample(2, Some(render()), Some(zero)),
+        ],
+        |_| false,
+    );
+    let e = out.expect_err("both parts, never ready");
+    assert!(
+        e.contains("the render part present, the ingest part present, ready false"),
+        "{e}"
+    );
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_render_part_absent_until_the_limit_is_named() {
+    let zero = IngestCounters::default();
+    let (out, _) = run_ready(
+        vec![sample(1, None, Some(zero)), sample(2, None, Some(zero))],
+        |_| true,
+    );
+    let e = out.expect_err("no render part before the limit");
+    assert!(
+        e.contains("the render part absent, the ingest part present"),
+        "{e}"
+    );
+    assert!(!e.contains("counters"), "not a counter mismatch: {e}");
 }

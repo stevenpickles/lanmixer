@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #89 Gate 2 nits (SPEC retry number, timing wording, parts tests)"
-status: "in_progress"
-rank: 10
+status: "review"
+rank: 50
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-04T18:23:58Z"
-updated_at: "2026-12-12T23:24:51Z"
+updated_at: "2026-12-12T23:29:53Z"
 ---
 ## Requirements
 
@@ -36,10 +36,10 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 
 ## Acceptance
 
-- [ ] Item 1: `grep -n "16384" docs/SPEC.md` prints nothing, and §5.12 names `TELEMETRY_READ_RETRIES`
-- [ ] Items 2 and 3: the module doc of `telemetry.rs` no longer says "at most two parts" as a bound, gives the worst case (2 x `max_clients` parts) and calls the timings typical; `TELEMETRY_READ_RETRIES` is still 16_384
-- [ ] Item 4: `cargo test --locked -p lanmixer --test telemetry_parts` passes with the three new tests (6 tests in all); each of the three mutants fails its test (messages in the handoff)
-- [ ] Item 5: the comment is in `mix`; `git diff dev -- crates/lanmixer/tests/skeleton.rs` shows comment lines only for this story
+- [x] Item 1: `grep -n "16384" docs/SPEC.md` prints nothing, and §5.12 names `TELEMETRY_READ_RETRIES`
+- [x] Items 2 and 3: the module doc of `telemetry.rs` no longer says "at most two parts" as a bound, gives the worst case (2 x `max_clients` parts) and calls the timings typical; `TELEMETRY_READ_RETRIES` is still 16_384
+- [x] Item 4: `cargo test --locked -p lanmixer --test telemetry_parts` passes with the three new tests (6 tests in all); each of the three mutants fails its test (messages in the handoff)
+- [x] Item 5: the comment is in `mix`; `git diff dev -- crates/lanmixer/tests/skeleton.rs` shows comment lines only for this story
 - [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [fable] 2026-12-12 23:17 UTC · decision
@@ -51,3 +51,12 @@ Gate 1 (Fable, 2026-12-12, batch triage-f1, checked against dev 09f5733): APPROV
 4. Item 5 valid: comment only, in `mix`.
 5. Item 6 stale: e00bda's text was corrected at its own Gate 1.
 6. Overlap with PR #166 (`skeleton.rs`, `SPEC.md`): different regions; the story says which lines may be touched.
+
+## [sonnet-worker] 2026-12-12 23:29 UTC · handoff
+Files: docs/SPEC.md (5.12 names TELEMETRY_READ_RETRIES; no 16384 left), crates/lanmixer-dsp/src/telemetry.rs (module doc: typical 0.3 ms, "typically ... at most two parts", worst case 2 x max_clients parts; constant doc: per-attempt cost differs between CPUs; constant still 16_384), crates/lanmixer/tests/telemetry_parts.rs (helper run_ready; run uses it; 3 new tests, 6 in all), crates/lanmixer/tests/skeleton.rs (comment in mix only).
+Results: cargo test --locked -p lanmixer --test telemetry_parts: 6 passed.
+Mutants (each reverted, git diff clean for common/parts.rs):
+(a) remove `t.render.is_some() &&`: an_absent_render_part_is_waited_out fails: "assertion left == right failed left: (None, Some(IngestCounters{..0})) right: (Some(RenderSample{..}), Some(..))" (a_render_part_absent_until_the_limit_is_named also fails: "no render part before the limit: SlotTelemetrySnapshot{.. render: None ..}").
+(b) remove `&& ready(&t)`: ready_false_at_the_limit_fails_as_not_ready fails: "both parts, never ready: SlotTelemetrySnapshot { slot_state: Active, generation: 7, ingest: Some(..), render: Some(..) }" (an Ok where Err was expected).
+(c) message prints part(true) for render: a_render_part_absent_until_the_limit_is_named fails on the contains assertion: "slot 0: no sample with both parts before the limit; the last (gen 7) had the render part present, the ingest part present, ready true".
+Unmet: nothing; the workspace-wide checks are ticked on the PR head.
