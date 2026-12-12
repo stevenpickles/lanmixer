@@ -26,10 +26,10 @@
 //! 30 ms pause after 100 overdue blocks, render 128 at 1500 µs with a
 //! 20 ms pause after 300. Seed 1 of the 2 s stall at 1000 µs with a 6 ms
 //! pause runs in the default run (`render_stall_2s_irregular_catch_up`),
-//! seeds 1 to 20 of all fourteen cases in `full_render_stall_irregular`. Their checks measure
-//! "the catch-up ends" from the true end the sim records (the first block
-//! not held back by the backlog), not from the first interval of half a
-//! period.
+//! seeds 1 to 20 of all fourteen cases in `full_render_stall_irregular`.
+//! Their checks measure "the catch-up ends" from the true end the sim
+//! records (the first block not held back by the backlog), not from the
+//! first interval of half a period.
 
 use lanmixer_dsp::clock::{ACQ_CLAMP, RENDER_GAP_NS, TRK_CLAMP};
 use lanmixer_dsp::plc::StreamState;

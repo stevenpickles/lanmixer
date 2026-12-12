@@ -1547,10 +1547,17 @@ fn drop_flag_is_cleared() {
     assert!(i > gap);
     assert_eq!(d.dll.phase(), DllPhase::CatchUp);
 
+    // This `on_block` case cannot see a missing clear in `render_gap`: the
+    // gap block's own offer clears the flag at the top of `offer_catch_up`
+    // and cannot set it while the window is closed. The direct call below
+    // can.
     let mut g = d.clone();
     g.on_block(blocks[i].t + 300 * MS, blocks[i].y + 480);
     assert_eq!(g.dll.phase(), DllPhase::CatchUp);
     assert!(!g.dll.catch_up_drop, "a new gap clears the flag");
+    let mut g = d.clone();
+    g.dll.render_gap();
+    assert!(!g.dll.catch_up_drop, "a render gap clears the flag");
     let mut r = d.clone();
     r.dll.rephase();
     assert!(!r.dll.catch_up_drop, "a re-phase clears the flag");
@@ -1560,6 +1567,107 @@ fn drop_flag_is_cleared() {
     let mut r = d.clone();
     r.on_device_open(48_000);
     assert!(!r.dll.catch_up_drop, "a device open clears the flag");
+}
+
+/// A hand-fed render DLL on an exact 48 kHz line: 480-frame blocks every
+/// 10 ms (`S` = 10 ms, `pause_len` 50 ms, `CATCH_UP_DROP_SPACINGS·S`
+/// 15 ms) for 3 s. Returns it with the time and frame count of the last
+/// block.
+fn exact_line() -> (RenderDll, u64, u64) {
+    let mut d = RenderDll::new(48_000);
+    let (mut t, mut y) = (0, 0);
+    for _ in 0..300 {
+        d.on_block(t, y);
+        t += 10 * MS;
+        y += 480;
+    }
+    (d, t - 10 * MS, y - 480)
+}
+
+/// Feeds one 480-frame block `dt` after the last one.
+fn feed(d: &mut RenderDll, t: &mut u64, y: &mut u64, dt: u64) {
+    *t += dt;
+    *y += 480;
+    d.on_block(*t, *y);
+}
+
+/// A drop point is a re-base only for the next point inside
+/// `[S/2, CATCH_UP_DROP_SPACINGS·S)` (3c5627): a point 20 ms after a drop
+/// point is a drop point itself, not a re-base (mutant: the upper bound
+/// of `drop_rebase` deleted).
+#[test]
+fn drop_point_then_a_long_interval_does_not_re_base() {
+    let (mut d, mut t, mut y) = exact_line();
+    // A frames-lost gap: one block 300 ms after its predecessor.
+    feed(&mut d, &mut t, &mut y, 300 * MS);
+    feed(&mut d, &mut t, &mut y, 10 * MS);
+    let open = d.dll.catch_up_win;
+    let rf = d.dll.catch_up_ref.map(|p| (p.t, p.x));
+    assert_eq!(open, Some(t), "the window opens");
+    feed(&mut d, &mut t, &mut y, 10 * MS);
+    feed(&mut d, &mut t, &mut y, 16 * MS);
+    assert!(d.dll.catch_up_drop, "16 ms is a drop point");
+    feed(&mut d, &mut t, &mut y, 20 * MS);
+    assert_eq!(d.dll.catch_up_win, open, "no re-base: the window");
+    assert_eq!(
+        d.dll.catch_up_ref.map(|p| (p.t, p.x)),
+        rf,
+        "no re-base: the reference"
+    );
+    assert!(d.dll.catch_up_pause_best.is_none(), "no pause best point");
+    assert_eq!(d.dll.catch_up_credit_used, 0);
+    assert!(d.dll.catch_up_drop, "the 20 ms block is a drop point");
+}
+
+/// The block that opens the window sets the drop flag when it is a drop
+/// point and not a pause point (mutant: the `else` arm of the opening
+/// branch removed), so the next block re-bases.
+#[test]
+fn window_opening_drop_point_re_bases() {
+    let (mut d, mut t, mut y) = exact_line();
+    // A 400 ms stall with continuous `Y`, then overdue blocks 300 µs apart:
+    // the window stays closed.
+    feed(&mut d, &mut t, &mut y, 400 * MS);
+    for _ in 0..5 {
+        feed(&mut d, &mut t, &mut y, 300 * US);
+    }
+    assert!(d.dll.catch_up_win.is_none(), "the window is closed");
+    // 20 ms later: opens the window; not a pause point, a drop point.
+    feed(&mut d, &mut t, &mut y, 20 * MS);
+    assert_eq!(d.dll.catch_up_win, Some(t), "the window opens");
+    assert!(d.dll.catch_up_drop, "the opening block is a drop point");
+    // 10 ms later: the drop re-base.
+    feed(&mut d, &mut t, &mut y, 10 * MS);
+    assert_eq!(d.dll.catch_up_win, Some(t), "re-based: the window");
+    assert_eq!(
+        d.dll.catch_up_ref.map(|p| p.t),
+        Some(t),
+        "re-based: the ref"
+    );
+    assert_eq!(
+        d.dll.catch_up_pause_best.map(|p| (p.t, p.x)),
+        d.dll.best.map(|p| (p.t, p.x)),
+        "re-based by the gain test"
+    );
+    assert_eq!(d.dll.catch_up_credit_used, 0);
+    assert!(!d.dll.catch_up_drop, "a re-base point is no drop point");
+}
+
+/// `CATCH_UP_DROP_SPACINGS` is above 1.4 (14 ms is no drop point) and at
+/// most 1.6 (16 ms is one), mutants 1.1 and 2.0.
+#[test]
+fn drop_point_needs_one_and_a_half_spacings() {
+    let (mut d, mut t, mut y) = exact_line();
+    feed(&mut d, &mut t, &mut y, 300 * MS);
+    feed(&mut d, &mut t, &mut y, 10 * MS);
+    let open = d.dll.catch_up_win;
+    feed(&mut d, &mut t, &mut y, 10 * MS);
+    feed(&mut d, &mut t, &mut y, 14 * MS);
+    assert!(!d.dll.catch_up_drop, "14 ms is no drop point");
+    feed(&mut d, &mut t, &mut y, 10 * MS);
+    assert_eq!(d.dll.catch_up_win, open, "no re-base after 14 ms");
+    feed(&mut d, &mut t, &mut y, 16 * MS);
+    assert!(d.dll.catch_up_drop, "16 ms is a drop point");
 }
 
 /// The drop re-base (3c5627) shares the pause credit (the lesson of 2dab45:
@@ -4001,6 +4109,38 @@ fn fill_bound_requests_are_spaced() {
     );
 }
 
+#[test]
+fn fill_bound_spacing_survives_a_device_open() {
+    // The spacing is per generation (SPEC §5.6.3): an output device
+    // (re)open resets `over` but does not restart it, so the re-prime
+    // after the reopen waits for the spacing of the one before.
+    let mut g = Rig::new();
+    g.lock();
+    g.off = ms48(50.0);
+    let t0 = g.t();
+    stream_until_request(&mut g, t0, 2.0).expect("first request");
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let applied = g.t() - 10 * MS;
+    g.clock.on_device_open(48_000);
+    g.render.on_device_open(48_000);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "right after the open");
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.prime();
+    // Not locked, `off` still +50 ms and the ring on the reading: the
+    // pre-lock backlog bound's hold runs, and only the spacing holds it.
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=FILL_REPRIME_SPACING_S + 0.02).contains(&t),
+        "request {t} s after the block that applied the first"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    assert!(
+        g.clock.fill_bound_hold_s() > 5.0,
+        "the hold was long reached"
+    );
+}
+
 // ---- Pre-lock refill (dcf2fb) ------------------------------------------------
 
 /// A primed, not yet locked rig whose loop has updated (with a non-zero
@@ -4194,6 +4334,13 @@ fn prelock_refill_ends_at_the_first_lock() {
     g.block(StreamState::Priming, None, false, false);
     assert_eq!(g.clock.fill_last, None, "new generation");
     rearmed(&mut g, "new generation");
+    // A change of `fs_in` (a block that starts in Streaming and ends in
+    // Priming) forgets the last update's fill too.
+    let mut g = locked();
+    assert!(g.clock.fill_last.is_some(), "a loop update");
+    g.fs_in = 96_000;
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    assert_eq!(g.clock.fill_last, None, "fs_in change");
 }
 
 #[test]

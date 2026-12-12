@@ -187,14 +187,8 @@ fn list_devices_with_test_backends_uses_no_device() {
     let wav = d.join("wav.toml");
     std::fs::write(
         &wav,
-        "role = \"server\"
-[network]
-bind_ip = \"127.0.0.1\"
-[server]
-         output_backend = \"wav\"
-[server.wav]
-path = \"out.wav\"
-",
+        "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\n[server]\n\
+         output_backend = \"wav\"\n[server.wav]\npath = \"out.wav\"\n",
     )
     .unwrap();
     let o = run(&d, &["--list-devices", "--config", wav.to_str().unwrap()]);
@@ -206,15 +200,8 @@ path = \"out.wav\"
     let mock = d.join("mock.toml");
     std::fs::write(
         &mock,
-        "role = \"client\"
-[network]
-bind_ip = \"127.0.0.1\"
-server_addr = \"127.0.0.1:5\"
-         [client]
-name = \"a\"
-capture_mode = \"mock\"
-[client.mock]
-",
+        "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"127.0.0.1:5\"\n\
+         [client]\nname = \"a\"\ncapture_mode = \"mock\"\n[client.mock]\n",
     )
     .unwrap();
     let o = run(&d, &["--list-devices", "--config", mock.to_str().unwrap()]);
@@ -229,12 +216,7 @@ capture_mode = \"mock\"
 fn list_devices_still_validates_the_config_first() {
     let d = scratch("list_bad");
     let f = d.join("bad.toml");
-    std::fs::write(
-        &f,
-        "role = \"nope\"
-",
-    )
-    .unwrap();
+    std::fs::write(&f, "role = \"nope\"\n").unwrap();
     let o = run(&d, &["--list-devices", "--config", f.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(2));
     assert!(out(&o).is_empty());
@@ -250,6 +232,45 @@ fn list_devices_prints_the_stub_off_windows() {
     let o = run(&d, &["--list-devices", "--config", c.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert_eq!(out(&o).trim(), STUB);
+}
+
+/// The lines after the heading of a listing (SPEC §3.1): the one line
+/// `  (none)`, or groups of exactly four lines (a name line, `id`, `mix
+/// format` and a period line), at most one name line marked `* `.
+#[cfg(windows)]
+fn check_listing_body(stdout: &str) {
+    let body: Vec<&str> = stdout.lines().skip(1).collect();
+    if body == ["  (none)"] {
+        return;
+    }
+    assert!(
+        !body.is_empty() && body.len().is_multiple_of(4),
+        "{} body lines: {stdout}",
+        body.len()
+    );
+    let mut defaults = 0;
+    for group in body.chunks(4) {
+        let name = group[0];
+        assert!(
+            (name.starts_with("* ") || name.starts_with("  "))
+                && name.get(2..).is_some_and(|n| !n.is_empty()),
+            "name line {name:?}: {stdout}"
+        );
+        defaults += usize::from(name.starts_with("* "));
+        assert!(group[1].starts_with("    id: "), "{:?}: {stdout}", group[1]);
+        assert!(
+            group[2].starts_with("    mix format: "),
+            "{:?}: {stdout}",
+            group[2]
+        );
+        assert!(
+            group[3].starts_with("    engine period (frames): ")
+                || group[3].starts_with("    device period: "),
+            "{:?}: {stdout}",
+            group[3]
+        );
+    }
+    assert!(defaults <= 1, "{defaults} default endpoints: {stdout}");
 }
 
 /// Windows: the real listing, or exit 1 with `error:` when the runner has
@@ -275,7 +296,11 @@ fn list_devices_lists_render_endpoints_on_windows() {
         let stdout = out(&o);
         assert_ne!(stdout.trim(), STUB, "{example_file}");
         match o.status.code() {
-            Some(0) => assert_eq!(stdout.lines().next(), Some(heading), "{stdout}"),
+            Some(0) => {
+                assert_eq!(stdout.lines().next(), Some(heading), "{stdout}");
+                check_listing_body(&stdout);
+                eprintln!("{example_file}: {} lines", stdout.lines().count());
+            }
             Some(1) => assert!(err(&o).contains("error:"), "{}", err(&o)),
             c => panic!("{example_file}: exit {c:?}: {}", err(&o)),
         }
@@ -314,15 +339,9 @@ fn client_loopback_unknown_device_exits_1_naming_the_key() {
     for mode in ["loopback", "auto"] {
         let f = d.join(format!("client-{mode}.toml"));
         let text = format!(
-            "role = \"client\"
-[network]
-bind_ip = \"127.0.0.1\"
-server_addr = \"127.0.0.1:{}\"
-[client]
-name = \"c\"
-capture_mode = \"{mode}\"
-capture_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"
-",
+            "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"127.0.0.1:{}\"\n\
+             [client]\nname = \"c\"\ncapture_mode = \"{mode}\"\n\
+             capture_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"\n",
             free_port(false),
         );
         std::fs::write(&f, text).unwrap();
@@ -343,14 +362,8 @@ fn client_server_addr_auto_fails_at_runtime_with_exit_1() {
     let f = d.join("auto.toml");
     std::fs::write(
         &f,
-        "role = \"client\"
-[network]
-bind_ip = \"127.0.0.1\"
-server_addr = \"auto\"
-         [client]
-name = \"c\"
-capture_mode = \"mock\"
-",
+        "role = \"client\"\n[network]\nbind_ip = \"127.0.0.1\"\nserver_addr = \"auto\"\n\
+         [client]\nname = \"c\"\ncapture_mode = \"mock\"\n",
     )
     .unwrap();
     let o = run(&d, &["--validate-config", "--config", f.to_str().unwrap()]);
@@ -427,16 +440,9 @@ fn server_wasapi_unknown_device_exits_1_naming_the_key() {
     let d = scratch("wasapi_unknown");
     let f = d.join("server.toml");
     let text = format!(
-        "role = \"server\"
-[network]
-bind_ip = \"127.0.0.1\"
-control_port = {}
-         audio_port = {}
-mdns_enabled = false
-[server]
-output_backend = \"wasapi\"
-         output_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"
-",
+        "role = \"server\"\n[network]\nbind_ip = \"127.0.0.1\"\ncontrol_port = {}\n\
+         audio_port = {}\nmdns_enabled = false\n[server]\noutput_backend = \"wasapi\"\n\
+         output_device = \"lanmixer-test-no-such-endpoint-6d1f0c\"\n",
         free_port(false),
         free_port(true),
     );

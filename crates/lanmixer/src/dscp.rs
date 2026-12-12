@@ -11,7 +11,7 @@
 //! The mark is best effort: a failure is logged once per process at
 //! `warn` (one latch for all sockets, naming the first one that failed)
 //! and is never fatal. [`Dscp::On`] means the option call succeeded, not
-//! that the wire carries the mark: Windows ignores `IP_TOS` unless a
+//! that the wire carries the mark: Windows may ignore `IP_TOS` unless a
 //! Policy-based QoS policy matches the program. [`mark`] logs, so it runs
 //! on the host, control and session threads only.
 
@@ -131,7 +131,7 @@ mod tests {
     }
 
     // Run on every OS: Windows stores and reads back the byte too (it
-    // ignores it on the wire without a QoS policy, SPEC §4.D).
+    // may ignore it on the wire without a QoS policy, SPEC §4.D).
     #[test]
     fn dscp_ef_sets_tos() {
         for (name, state, tos) in five_sockets(true) {

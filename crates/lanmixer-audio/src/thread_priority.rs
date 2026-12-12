@@ -1,6 +1,8 @@
 //! Elevated priority for latency-path threads outside the audio backends
-//! (story 1655a2): the server's network receive thread (SPEC §4.D, §5.1)
-//! and the client's sender thread (SPEC §6.5).
+//! (story 1655a2): the server's network receive thread (SPEC §4.D, §5.1),
+//! the client's sender thread (SPEC §6.5) and the driver thread of the mock
+//! capture of `capture_mode = "mock"` (story a567ca; its outcome is
+//! [`AudioCapture::driver_priority`](crate::AudioCapture::driver_priority)).
 //!
 //! [`elevate_current_thread`] raises the **calling** thread and returns a
 //! [`PriorityGuard`] beside the [`Priority`] outcome. The guard is `!Send`

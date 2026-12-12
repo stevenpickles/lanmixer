@@ -116,7 +116,8 @@ pub struct ClientStats {
     pub stream_resets: AtomicU64,
     /// TCP connection attempts.
     pub connect_attempts: AtomicU64,
-    /// `server_welcome`s received.
+    /// `server_welcome`s received (also when the session then fails before
+    /// `session started`).
     pub sessions: AtomicU64,
     /// `pong`s received.
     pub pongs: AtomicU64,
@@ -127,6 +128,11 @@ pub struct ClientStats {
     /// [`Priority::to_bits`] (0: no session yet, or no report). Written by
     /// the session thread.
     pub sender_priority: AtomicU64,
+    /// The outcome of the capture started last, from
+    /// [`AudioCapture::driver_priority`],
+    /// [`Priority::to_bits`] (0: no outcome, the usual case for a real
+    /// capture). Written by the capture thread after each successful start.
+    pub capture_priority: AtomicU64,
     /// Capture faults seen by the capture thread (story fc1f21).
     pub capture_faults: AtomicU64,
     /// Successful capture re-inits, after a fault or a default change.
@@ -169,6 +175,8 @@ pub struct ClientStatsSnapshot {
     pub session_fatal: bool,
     /// See [`ClientStats::sender_priority`]: the latest outcome.
     pub sender_priority: Option<Priority>,
+    /// See [`ClientStats::capture_priority`].
+    pub capture_priority: Option<Priority>,
     /// See [`ClientStats::capture_faults`].
     pub capture_faults: u64,
     /// See [`ClientStats::capture_reopens`].
@@ -200,6 +208,7 @@ impl ClientStats {
             pongs: r(&self.pongs),
             session_fatal: self.session_fatal.load(Ordering::Acquire),
             sender_priority: Priority::from_bits(self.sender_priority.load(Ordering::Relaxed)),
+            capture_priority: Priority::from_bits(self.capture_priority.load(Ordering::Relaxed)),
             capture_faults: r(&self.capture_faults),
             capture_reopens: r(&self.capture_reopens),
             capture_default_follows: r(&self.capture_default_follows),

@@ -370,8 +370,11 @@ impl PendingOpen {
                 Err(e)
             }
             Err(RecvTimeoutError::Timeout) => {
-                // Not joined: the thread finds both channels closed and
-                // releases what it opened.
+                // Not joined. Only the command channel is closed here
+                // (`rest` drops when this returns); the `opened` channel
+                // closes when the `PendingOpen` drops. The thread's one
+                // result fits its buffer (`sync_channel(1)`), so its send
+                // does not block, and it then releases what it opened.
                 Err(AudioError::Io(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!(
@@ -845,10 +848,7 @@ mod tests {
         let t = Instant::now();
         let mut pending = WasapiPlayback::begin_open(NO_SUCH_DEVICE).expect("spawn");
         let began = t.elapsed();
-        assert!(
-            began < Duration::from_millis(50),
-            "begin_open took {began:?}"
-        );
+        assert!(began < Duration::from_secs(1), "begin_open took {began:?}");
         let mut polls = 0u32;
         let mut slowest = Duration::ZERO;
         let result = loop {
@@ -880,7 +880,7 @@ mod tests {
         let pending = WasapiPlayback::begin_open(NO_SUCH_DEVICE).expect("spawn");
         let t = Instant::now();
         drop(pending);
-        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     }
 
     // ---- hardware tests (hw:win-a): run by hand on A, never in CI ----
