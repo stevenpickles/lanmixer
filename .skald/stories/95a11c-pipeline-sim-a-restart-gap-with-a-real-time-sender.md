@@ -1,12 +1,12 @@
 ---
 title: "pipeline_sim: a restart gap with a real-time sender and no backlog (7fd335 Gate 2: exercise the priming term)"
-status: "review"
-rank: 50
+status: "done"
+rank: 510
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T14:08:02Z"
-updated_at: "2026-12-12T23:41:05Z"
+updated_at: "2026-12-12T23:50:57Z"
 ---
 ## Found by
 
@@ -37,7 +37,7 @@ Background: every case of `restart_gap.rs` uses a network hold, which releases t
 - [x] Case (vi) exists; `a_real_time_restart_needs_the_priming_term` prints the margin table and asserts the exact counters, `n >= 1`, `silence > cause + 30 ms` and `silence <= bound`; or the story stopped at a stop condition with the table and a question note
 - [x] `bound_ms_matches_the_tone_gap_limit_vectors` passes and fails under mutants (a) and (b); both doc comments name the other function
 - [x] The default `pipeline_sim` set passes in release (`cargo test -p lanmixer-dsp --release --locked --test pipeline_sim`), with its run time before and after in the handoff (the new case adds one 36 s simulated run)
-- [ ] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked`; CI green
+- [x] fmt, clippy `-D warnings`, doc `-D warnings`, `cargo test --workspace --locked`; CI green
 
 ## [fable] 2026-12-12 23:19 UTC · decision
 Gate 1 (Fable): READY, as its own story with its own worker and PR; it does not fit the nit batch. Reasons: it adds an impairment to the pipeline_sim harness (a `PipeConfig` field, six literals, the trace), generalises `restart_gap::measure` away from holds, and its central number is not known yet (the Gate 2 reviewer expects about T + 30 ms of silence; it must be measured, and a result above the bound would be a finding, not a nit). Stays on 0.2.1: test code only, and it is the evidence for a bound that shipped in 7fd335. Decisions: a `drop` field rather than an `Impair` variant (the enum is matched exhaustively in the checks and tables); the two copies of the formula are pinned by shared vectors, since they are tests of two crates and a shared function would have to live in lanmixer-testkit for five lines; "removing the n term fails" is asserted as `silence > cause + 30 ms`. Stop conditions are in requirement 3: the worker does not tune the bound. Files are disjoint from the batch (780da1 edits `lanmixer/tests/server_runtime.rs`; this story adds one comment line there, at `tone_gap_limit`'s docs) so the two PRs can run in parallel. If the model for this story is reconsidered: sonnet is enough for the harness work; the judgement is in the stop conditions.
@@ -70,3 +70,6 @@ Orchestrator: accept the stop as the outcome. A real-time sender re-primes in ab
 
 ## [orchestrator] 2026-12-12 23:41 UTC · decision
 Correction after Gate 2. (1) The question note's "Priming is short because the ring still holds audio" does not match the data: in all three windows the silence starts at 30.051 s and ends about 61 ms after the first datagram after the window, so priming at the stream's rate costs about T - 10 ms. Silence is cause + 10 ms because the buffer plays for about 50 ms of the cause. (2) The orchestrator answer's "not exercised by any drop window in the sim" is wider than the evidence: three windows at one fill (71.7 ms) were tried; a loss starting at a fill well below T was not. (3) 7fd335 Gate 2 finding 2 stays open: case (vi) lands on run 241's inputs (cause 69.7, n 1, T 71.7, U 48.0) and gives 80 ms where the record had 130 ms, so the sim does not reproduce the record's extra 50 ms. The `tone_gap_limit` doc now says the n-term evidence is the loaded batch records only. A low-fill drop case is left for a later story if wanted.
+
+## [orchestrator] 2026-12-12 23:50 UTC · review
+Gate 2 (Fable, PR #167): round 1 CHANGES REQUIRED (the handoff note held another story's text; doc nits), fixed in 46e8f00; round 2 APPROVE. CI green on 46e8f00, all 10 checks (doc -D warnings and workspace tests). Follow-up 6c6b70 (a low-fill drop case, not on 0.2.1) keeps 7fd335 Gate 2 finding 2 open.
