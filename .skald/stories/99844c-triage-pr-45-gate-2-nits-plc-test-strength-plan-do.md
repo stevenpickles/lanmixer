@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:31:34Z"
-updated_at: "2026-12-12T22:00:36Z"
+updated_at: "2026-12-12T22:08:11Z"
 ---
 ## Requirements
 
@@ -25,7 +25,7 @@ Moved out at Gate 1:
 ## Acceptance
 
 - [x] `cargo test -p lanmixer-dsp --lib plc::` passes
-- [x] Mutant check, recorded in the handoff note and reverted: with the B1 guard removed (Priming allowed to exit in a block with `plan.rebind`), `foreign_reset_does_not_block_rebuffer_in_streaming` fails at the assertion of item 1; before this story's change it passed with the same mutant
+- [ ] Mutant check, recorded in the handoff note and reverted: with the B1 guard removed (Priming allowed to exit in a block with `plan.rebind`), `foreign_reset_does_not_block_rebuffer_in_streaming` fails at the assertion of item 1; before this story's change it passed with the same mutant
 - [x] `concealing_rebuffer_can_resume_in_the_same_block` (or the cited existing test) asserts the plan of item 3
 - [x] The docs of `refill_history`, `rebuffered` and `Cause::Rebuffer` carry the notes of items 2 and 3; `cargo doc -p lanmixer-dsp --no-deps` builds without a new warning
 - [x] `git diff dev -- crates/lanmixer-dsp/src/plc.rs` outside `#[cfg(test)]` has doc-comment lines only

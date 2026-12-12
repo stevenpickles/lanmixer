@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T20:00:47Z"
-updated_at: "2026-12-12T21:56:02Z"
+updated_at: "2026-12-12T22:08:10Z"
 ---
 ## Requirements
 
@@ -24,7 +24,7 @@ Dropped at Gate 1 (stale):
 - [x] `spikes/s4-clock-asrc/src/sim.rs`: the comment is there and the diff of the file has no non-comment line
 - [x] `docs/SPEC.md` §5.3.1: no line of the "frame ring" bullet is longer than 80 characters; `git diff --word-diff docs/SPEC.md` shows no changed word
 - [x] No other file changes for this story
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass (and `cargo fmt --check` in `spikes/s4-clock-asrc` if CI runs it there)
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass (and `cargo fmt --check` in `spikes/s4-clock-asrc` if CI runs it there)
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.

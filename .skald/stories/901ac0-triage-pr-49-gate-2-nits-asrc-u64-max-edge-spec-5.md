@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T21:17:32Z"
-updated_at: "2026-12-12T21:58:13Z"
+updated_at: "2026-12-12T22:08:10Z"
 ---
 ## Requirements
 
@@ -24,7 +24,7 @@ Old items 1 and 2 were moved to fcf759 and old item 4 to 839bba; both are done a
 - [x] Every statement of the new doc note is asserted by that test (the handoff note maps each sentence to its assertion), including "silence" if the note says it
 - [x] `git diff dev -- crates/lanmixer-dsp/src/asrc.rs` has doc-comment lines only
 - [x] `cargo doc -p lanmixer-dsp --no-deps` builds without a new warning
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Items 1-2 moved to fcf759, item 4 to 839bba; item 3 moves to 0.2.0.

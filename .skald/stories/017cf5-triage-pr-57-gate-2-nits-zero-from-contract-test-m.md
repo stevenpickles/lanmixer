@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T23:01:35Z"
-updated_at: "2026-12-12T21:55:17Z"
+updated_at: "2026-12-12T22:08:10Z"
 ---
 ## Requirements
 
@@ -26,7 +26,7 @@ Dropped at Gate 1 (stale):
 - [x] Mutant check, recorded in the handoff note and reverted: with line 1028 changed to `self.zero_from.or(front_at.map(|a| a.max(r)))` the new case fails and `event_during_a_latched_fade_publishes_zero_from`'s existing `at = rig.r + 12` case still passes
 - [x] The `held_final_segment` doc has no mid-line break; `git diff` shows only whitespace and line-break changes in it
 - [x] `git diff dev --stat` for this story touches only `crates/lanmixer-dsp/src/plc.rs`, inside `#[cfg(test)]` except the doc re-wrap
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Item 3 moved to 839bba; the rest moves to 0.2.0.
