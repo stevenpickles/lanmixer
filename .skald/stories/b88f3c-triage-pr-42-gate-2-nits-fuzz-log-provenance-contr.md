@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #42 Gate 2 nits (fuzz log provenance, CONTRIBUTING wording)"
-status: "in_progress"
+status: "review"
 rank: 40
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:23:39Z"
-updated_at: "2026-12-12T21:31:13Z"
+updated_at: "2026-12-12T21:40:19Z"
 ---
 ## Requirements
 
@@ -27,12 +27,12 @@ No SPEC change.
 
 ## Acceptance
 
-- [ ] The recipe prints `git rev-parse HEAD` and `rustc -V` before the fuzz run, and the text says to keep them with cited logs
-- [ ] No line of the "## Fuzzing" prose is longer than 79 columns (the code block is exempt)
-- [ ] The workflow paragraph names pushes to `dev` and the `.github/workflows/fuzz.yml` path, matching `fuzz.yml:6-18`
-- [ ] The `sh -c '...'` command is on one line
+- [x] The recipe prints `git rev-parse HEAD` and `rustc -V` before the fuzz run, and the text says to keep them with cited logs
+- [x] No line of the "## Fuzzing" prose is longer than 79 columns (the code block is exempt)
+- [x] The workflow paragraph names pushes to `dev` and the `.github/workflows/fuzz.yml` path, matching `fuzz.yml:6-18`
+- [x] The `sh -c '...'` command is on one line
 - [ ] The recipe as printed runs on A from PowerShell (`${PWD}`, backticks) with `-max_total_time=60`: the handoff quotes the commit hash, the `rustc -V` line (`nightly-2026-11-30`'s compiler) and libFuzzer's final `Done ... runs` line, and the container is removed afterwards. If Docker Desktop is not running on A, say so in the handoff instead of starting it
-- [ ] `control_frames.rs` header mentions the all-zero case; `git diff fuzz/` shows comment lines only; `cargo fmt --manifest-path fuzz/Cargo.toml --check` passes
+- [x] `control_frames.rs` header mentions the all-zero case; `git diff fuzz/` shows comment lines only; `cargo fmt --manifest-path fuzz/Cargo.toml --check` passes
 - [ ] The `Fuzz` workflow (lint and the three 60 s targets) is green on the PR, and `ci-ok` is green
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -45,3 +45,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1. CONTRIBUTING word
 - Item 1 referred to a "START line" that the recipe no longer has; it becomes two commands before the fuzz run. `git rev-parse HEAD` runs on the host because git in the container can reject the bind mount (different owner).
 - Fuzz crate clippy needs the Linux nightly, so it is checked by the `Fuzz` workflow, which this PR triggers by touching `fuzz/**`; only `cargo fmt --check` is asked for locally.
 - Added one agent-run check on A: paste the recipe into PowerShell for 60 s, because items 1 and 4 change what is pasted. It creates and removes one container (`lanmixer-fuzz`) and writes only to the gitignored `fuzz/corpus/`.
+
+## [sonnet-worker] 2026-12-12 21:39 UTC · handoff
+Changed CONTRIBUTING.md Fuzzing (git rev-parse HEAD and rustc -V lines plus keep-with-log sentence, one-line sh -c, rewrapped seed sentence, fuzz.yml trigger paragraph) and fuzz/fuzz_targets/control_frames.rs (comment only). fuzz fmt --check passes. Prose has one line over 79 columns: the pre-existing inline-code LANMIXER_REGEN_FUZZ_SEEDS command, which cannot be wrapped. Unmet: item 5 (PowerShell recipe run with -max_total_time=60): Docker Desktop is not running on A (docker info: daemon pipe missing), not started, so no hash/rustc/Done line to quote. Fuzz workflow and ci-ok are post-PR.

@@ -318,10 +318,15 @@ docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work \
   sleep infinity
 docker exec lanmixer-fuzz rustup toolchain install nightly-2026-11-30 --profile minimal
 docker exec lanmixer-fuzz cargo install cargo-fuzz --locked --version 0.13.2
-docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode &&
-  cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
+git rev-parse HEAD
+docker exec lanmixer-fuzz rustc -V
+docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode && cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
 docker rm -f lanmixer-fuzz
 ```
+
+Run `git rev-parse HEAD` on the host: git inside the container can refuse the
+bind-mounted `/work` as unsafe. Keep these two lines (the commit and the
+compiler) with the log when a fuzz run is cited as evidence.
 
 On Windows, run these from PowerShell (use `${PWD}` for `$PWD`, and a
 backtick instead of the trailing `\` to continue lines), or from Git Bash with
@@ -338,10 +343,13 @@ directory, and it must exist) and the committed seeds second. Substitute
 Seeds are generated from the codec, not hand-made. After a codec change,
 regenerate them with
 `LANMIXER_REGEN_FUZZ_SEEDS=1 cargo test -p lanmixer-protocol --test fuzz_seeds`;
-with the variable unset (only the exact value `1` regenerates) the same test fails if a committed seed is stale.
+with the variable unset (only the exact value `1` regenerates) the same test
+fails if a committed seed is stale.
 
-`.github/workflows/fuzz.yml` runs each target for 60 s on pull requests that
-touch `crates/lanmixer-protocol/**` or `fuzz/**`, on a pinned dated nightly.
+`.github/workflows/fuzz.yml` runs each target for 60 s, on a pinned dated
+nightly, on pull requests into `dev` and `main` and on pushes to `dev`, when
+`crates/lanmixer-protocol/**`, `fuzz/**` or `.github/workflows/fuzz.yml`
+changes.
 It also runs `cargo fmt --check` and `cargo clippy` for `fuzz/`. It is
 advisory and not part of `ci-ok`.
 
