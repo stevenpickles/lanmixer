@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #151 Gate 2 nits (dcf2fb pre-lock refill: H3 size bound, seam, loaded-run wording, fs_in assert, SPEC wrap)"
-status: "backlog"
-rank: 430
+status: "in_progress"
+rank: 20
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-08T20:27:49Z"
-updated_at: "2026-12-12T22:39:49Z"
+updated_at: "2026-12-12T22:41:32Z"
 ---
 ## Found by
 

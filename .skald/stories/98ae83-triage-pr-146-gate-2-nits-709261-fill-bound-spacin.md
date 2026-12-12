@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #146 Gate 2 nits (709261 fill bound: spacing latch, reopen state, spacing row, SPEC limit 2)"
-status: "backlog"
-rank: 420
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-08T13:48:52Z"
-updated_at: "2026-12-12T22:39:48Z"
+updated_at: "2026-12-12T22:41:06Z"
 ---
 ## Found by
 

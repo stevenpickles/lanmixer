@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #153 Gate 2 nits (3c5627 drop re-base: pin the upper bound, the opening drop point and the spacing; SPEC omissions)"
-status: "backlog"
-rank: 440
+status: "in_progress"
+rank: 30
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-08T21:19:06Z"
-updated_at: "2026-12-12T22:39:50Z"
+updated_at: "2026-12-12T22:42:03Z"
 ---
 ## Found by
 
