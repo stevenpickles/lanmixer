@@ -31,8 +31,11 @@
 //!   question): there a seed over the allowance must be the residual
 //!   that the story leaves to d0e2a9, a rise of the target in Streaming
 //!   with no underrun after the last pre-lock re-prime (followed at the
-//!   clamp, §5.6.4); its time at the clamp is printed, and such seeds are
-//!   listed as residual rows;
+//!   clamp, §5.6.4); such seeds are listed as residual rows, and their
+//!   time at the clamp over the run without holds is bounded by 2.0 s plus
+//!   the target rises in Streaming after the last pre-lock re-prime at
+//!   the clamp rate of 2 ms of fill per second
+//!   ([`Measured::streaming_rises_ms`], [`CLAMP_RATE_MS_PER_S`]);
 //! * `reacquires == 0`; TH-9;
 //! * `target_ms` at the end within 0.25 ms of the run without the rule
 //!   (same holds).
@@ -51,6 +54,11 @@ pub const LOCK_BOUND_S: f64 = 15.0;
 /// Bound: time at the acquisition clamp over that of the run without
 /// holds, s.
 pub const CLAMP_EXTRA_S: f64 = 2.0;
+/// The acquisition clamp (2000 ppm) as ms of fill per second: the rate at
+/// which a pre-lock target rise in Streaming is followed. A literal on
+/// purpose: derived from the product's clamp, a change of that clamp would
+/// cancel out of the check that uses it.
+pub const CLAMP_RATE_MS_PER_S: f64 = 2.0;
 /// Bound: the last underrun at most this long after the last rise of the
 /// applied target, s.
 pub const LATE_UNDERRUN_S: f64 = 1.0;
@@ -196,6 +204,11 @@ pub struct Measured {
     /// from that re-prime to the end of the run: the residual the story
     /// leaves to d0e2a9 (a rise in Streaming, followed at the clamp).
     pub streaming_rise_residual: bool,
+    /// The sum of the `target_ms` rises over blocks that started in
+    /// Streaming, after the Primed block of the last pre-lock re-prime and
+    /// before the first lock, with `fs_in` unchanged, ms (0 without a
+    /// pre-lock re-prime): what the clamp has to follow after it.
+    pub streaming_rises_ms: f64,
 }
 
 pub fn measure(tr: &Trace) -> (Stats, Measured) {
@@ -235,6 +248,18 @@ pub fn measure(tr: &Trace) -> (Stats, Measured) {
         }
         _ => false,
     };
+    let streaming_rises_ms = last_reprime.map_or(0.0, |p| {
+        b.windows(2)
+            .filter(|w| {
+                w[1].before == lanmixer_dsp::plc::StreamState::Streaming
+                    && w[1].t_ns > p
+                    && !w[1].locked_once
+                    && w[1].fs_in == w[0].fs_in
+                    && w[1].target_ms > w[0].target_ms
+            })
+            .map(|w| w[1].target_ms - w[0].target_ms)
+            .sum()
+    });
     // R3: the overshoot after each pre-lock re-prime.
     let mut overshoot_ms: Option<f64> = None;
     for (i, x) in b.iter().enumerate() {
@@ -279,6 +304,7 @@ pub fn measure(tr: &Trace) -> (Stats, Measured) {
         overshoot_ms,
         last_reprime_s: last_reprime.map(|p| secs(p) - secs(t0)),
         streaming_rise_residual,
+        streaming_rises_ms,
     };
     (s, m)
 }
@@ -295,15 +321,26 @@ pub fn over_allowance(on: &Measured, base: &Base) -> bool {
 /// ([`Measured::streaming_rise_residual`]).
 pub fn hold_checks(on: &Measured, off: &Measured, base: &Base, residual: bool) -> Vec<Check> {
     let clamp = on.at_clamp_s - base.at_clamp_s;
-    let clamp_check = if residual {
-        Check::yes(
-            "over the clamp allowance only by a rise in Streaming after the last re-prime (d0e2a9)",
-            !over_allowance(on, base) || on.streaming_rise_residual,
-        )
+    let clamp_checks = if residual {
+        vec![
+            Check::yes(
+                "over the clamp allowance only by a rise in Streaming after the last re-prime (d0e2a9)",
+                !over_allowance(on, base) || on.streaming_rise_residual,
+            ),
+            Check::le(
+                "at acq clamp - no holds - rises after the last re-prime at 2 ms/s (s)",
+                clamp_beyond_rises(on, base),
+                CLAMP_EXTRA_S,
+            ),
+        ]
     } else {
-        Check::le("at acq clamp - no holds (s)", clamp, CLAMP_EXTRA_S)
+        vec![Check::le(
+            "at acq clamp - no holds (s)",
+            clamp,
+            CLAMP_EXTRA_S,
+        )]
     };
-    vec![
+    let mut checks = vec![
         Check::ge("rebuffers", f64::from(on.rebuffers), 1.0),
         Check::le(
             "rebuffers <= underrun",
@@ -322,7 +359,6 @@ pub fn hold_checks(on: &Measured, off: &Measured, base: &Base, residual: bool) -
             on.lock_s.unwrap_or(f64::INFINITY),
             LOCK_BOUND_S,
         ),
-        clamp_check,
         Check::eq("reacquires", on.reacquires as f64, 0.0),
         Check::le("TH-9 |delta|/clamp", on.th9, 1.0).no_margin(),
         Check::le(
@@ -330,7 +366,24 @@ pub fn hold_checks(on: &Measured, off: &Measured, base: &Base, residual: bool) -
             (on.target_end_ms - off.target_end_ms).abs(),
             TARGET_BOUND_MS,
         ),
-    ]
+    ];
+    // After TH-6 (the order of the report), before the rest.
+    let at = checks
+        .iter()
+        .position(|c| c.th == "TH-6 lock (s)")
+        .map_or(0, |i| i + 1);
+    for (k, c) in clamp_checks.into_iter().enumerate() {
+        checks.insert(at + k, c);
+    }
+    checks
+}
+
+/// The time at the acquisition clamp over the run without holds, less the
+/// time the clamp needs to follow the rises in Streaming after the last
+/// pre-lock re-prime ([`Measured::streaming_rises_ms`] at
+/// [`CLAMP_RATE_MS_PER_S`]), s.
+pub fn clamp_beyond_rises(on: &Measured, base: &Base) -> f64 {
+    on.at_clamp_s - base.at_clamp_s - on.streaming_rises_ms / CLAMP_RATE_MS_PER_S
 }
 
 /// The before/after report values of one run pair, for the event table.
@@ -532,6 +585,8 @@ fn residual(all: &[(Case, Vec<HoldRun>)], out: &mut String) {
         "last rise s",
         "last UR - rise s",
         "rise in Streaming after re-prime",
+        "Streaming rises after re-prime ms",
+        "allowance s",
     ]);
     let mut any = false;
     for (c, hs) in all.iter().filter(|(c, _)| c.asserted) {
@@ -558,6 +613,11 @@ fn residual(all: &[(Case, Vec<HoldRun>)], out: &mut String) {
                     "no"
                 }
                 .into(),
+                f(h.on.streaming_rises_ms, 2),
+                f(
+                    CLAMP_EXTRA_S + h.on.streaming_rises_ms / CLAMP_RATE_MS_PER_S,
+                    2,
+                ),
             ]);
         }
     }
