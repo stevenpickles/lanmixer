@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T14:08:02Z"
-updated_at: "2026-12-12T23:36:16Z"
+updated_at: "2026-12-12T23:41:05Z"
 ---
 ## Found by
 
@@ -43,9 +43,13 @@ Background: every case of `restart_gap.rs` uses a network hold, which releases t
 Gate 1 (Fable): READY, as its own story with its own worker and PR; it does not fit the nit batch. Reasons: it adds an impairment to the pipeline_sim harness (a `PipeConfig` field, six literals, the trace), generalises `restart_gap::measure` away from holds, and its central number is not known yet (the Gate 2 reviewer expects about T + 30 ms of silence; it must be measured, and a result above the bound would be a finding, not a nit). Stays on 0.2.1: test code only, and it is the evidence for a bound that shipped in 7fd335. Decisions: a `drop` field rather than an `Impair` variant (the enum is matched exhaustively in the checks and tables); the two copies of the formula are pinned by shared vectors, since they are tests of two crates and a shared function would have to live in lanmixer-testkit for five lines; "removing the n term fails" is asserted as `silence > cause + 30 ms`. Stop conditions are in requirement 3: the worker does not tune the bound. Files are disjoint from the batch (780da1 edits `lanmixer/tests/server_runtime.rs`; this story adds one comment line there, at `tone_gap_limit`'s docs) so the two PRs can run in parallel. If the model for this story is reconsidered: sonnet is enough for the harness work; the judgement is in the stop conditions.
 
 ## [sonnet-worker] 2026-12-12 23:35 UTC · handoff
-Files: crates/lanmixer-audio/src/wasapi_core.rs (10 SPEAKER_* constants, MINUS_6_DB, Downmix::new arms and docs, tests), docs/SPEC.md (4.C formula, paragraph, headroom bounds 3.12/4.54/7.24; B.1 provisional row; B.2 untouched). Converter::deliver, Converter::new, classify_capture_format and win_capture.rs untouched.
-Tests: new downmix_6_1_back_centre, downmix_7_1_wide, downmix_height_channels, downmix_7_1_4_full_scale_is_not_normalized; downmix_drops_speakers_outside_the_spec_formula rewritten; the five named existing tests unchanged. cargo test --workspace all green (lanmixer-audio 156 passed), fmt, clippy -D warnings and doc -D warnings clean.
-Unmet: none. Q1 (coefficients and headroom) still open for the human; coefficients implemented as written and marked provisional.
+(Rewritten by the orchestrator after Gate 2: the original text here was another story's handoff, pasted by mistake.)
+Files: `crates/lanmixer-dsp/tests/pipeline_sim/` (harness.rs: `DropWindow`, `PipeConfig::drop`, `PipeTrace::drop_applied`; restart_gap.rs: case (vi), `measure` from the applied window, `bound_ms` doc; main.rs: `bound_ms_matches_the_tone_gap_limit_vectors`; checks.rs and prelock_chain.rs: `drop: None`), and the `tone_gap_limit` doc comment in `crates/lanmixer/tests/server_runtime.rs`.
+Table: rows (i) to (v) print identically before and after (sorted diff of the full `--nocapture` output shows only the wider name column, row (vi) and the new test). Row (vi): gap 69.7 ms, counters (1, 1, 0), n 1, T 71.7, U 48.0, silence 80 ms at 30.051 s, bound 229.5 ms. Outputs: scratchpad `wt/95a11c-before.txt` and `wt/95a11c-after.txt`.
+Run time (default pipeline_sim set, release): 3.23 s before (10 passed), 2.55 s after (11 passed); Gate 2 reran 3.25 s and 2.33 s.
+Mutants in `bound_ms`: (a) drop `u_ms` fails the vector test (112, want 115); (b) `n * 50` fails (165); (c) drop `.max(floor)` passes, equivalent; extra, drop `t_ms`, fails (93).
+Unmet: `a_real_time_restart_needs_the_priming_term` not written (requirement 3 stop condition).
+Checks: fmt, clippy -D warnings, doc -D warnings, cargo test --workspace --locked green.
 
 ## [sonnet-worker] 2026-12-12 23:35 UTC · question
 Stopped at the stop condition of requirement 3; nothing tuned. Case (vi) as specified (58 ms window after a raise) gives a restart in Streaming (n = 1) but silence 80 ms, NOT above cause + 30 ms (99.7 ms), so `a_real_time_restart_needs_the_priming_term` was not written. Variants tried (seed 1, release):
@@ -63,3 +67,6 @@ The stream underruns (fill 71.7 ms, gap 69.7 ms plus jitter) and re-primes from 
 ## [orchestrator] 2026-12-12 23:36 UTC · decision
 Answers Q1 [sonnet-worker] 2026-12-12 23:35 UTC · Stopped at the stop condition of requirement 3; nothing tuned. Case (vi) as specified (58 ms window after a raise) gives a restart in Streaming (n = 1) but silence 80 ms, NOT above cause + 30 ms (99.7 ms), so `a_real_time_restart_needs_the_priming_term` was not written. Variants tried (seed 1, release):
 Orchestrator: accept the stop as the outcome. A real-time sender re-primes in about cause + 10 ms (case vi: 80 ms silence for a 69.7 ms window, n = 1), so the priming term is not exercised by any drop window in the sim. The n-term evidence stays with the a71b96/be2d1b batch records (run 241). No further impairment search for 0.2.1; case (vi) stays in the table as the real-time-sender row, and the vector test pins the formula copies.
+
+## [orchestrator] 2026-12-12 23:41 UTC · decision
+Correction after Gate 2. (1) The question note's "Priming is short because the ring still holds audio" does not match the data: in all three windows the silence starts at 30.051 s and ends about 61 ms after the first datagram after the window, so priming at the stream's rate costs about T - 10 ms. Silence is cause + 10 ms because the buffer plays for about 50 ms of the cause. (2) The orchestrator answer's "not exercised by any drop window in the sim" is wider than the evidence: three windows at one fill (71.7 ms) were tried; a loss starting at a fill well below T was not. (3) 7fd335 Gate 2 finding 2 stays open: case (vi) lands on run 241's inputs (cause 69.7, n 1, T 71.7, U 48.0) and gives 80 ms where the record had 130 ms, so the sim does not reproduce the record's extra 50 ms. The `tone_gap_limit` doc now says the n-term evidence is the loaded batch records only. A low-fill drop case is left for a later story if wanted.

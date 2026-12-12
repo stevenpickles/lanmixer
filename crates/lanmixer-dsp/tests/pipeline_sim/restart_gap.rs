@@ -33,8 +33,8 @@
 //!
 //! Case (vi) loses 58 ms of datagrams ([`DropWindow`]) instead of holding
 //! them, so the sender resumes in real time with no backlog and Priming
-//! must fill to `T` at the stream's rate. The window loses 58 ms of
-//! datagrams and the gap between the neighbours is 69.7 ms (the cause).
+//! must fill to `T` at the stream's rate. The gap between the neighbours
+//! is 69.7 ms (the cause).
 //! It counts one `underrun` and one restart (`n = 1`, `T` = 71.7 ms, `U` =
 //! 48.0 ms) and measures 80 ms of silence against a bound of 229.5 ms:
 //! within `cause + 30 ms` (99.7 ms), so it does not need the priming term
@@ -169,9 +169,10 @@ pub fn config(case: &Case) -> PipeConfig {
 /// `cause + 30 ms`; ms.
 ///
 /// The formula is written twice: `tone_gap_limit` in
-/// `crates/lanmixer/tests/server_runtime.rs` is the other copy, and the
-/// test `bound_ms_matches_the_tone_gap_limit_vectors` pins the two to the
-/// same vectors.
+/// `crates/lanmixer/tests/server_runtime.rs` is the other copy (its vectors
+/// are in `tone_gap_limit_needs_a_stall`), and the test
+/// `bound_ms_matches_the_tone_gap_limit_vectors` pins the two to the same
+/// vectors.
 pub fn bound_ms(cause_ms: f64, n: u64, t_ms: f64, u_ms: f64) -> f64 {
     let floor = cause_ms + 30.0;
     if n == 0 {

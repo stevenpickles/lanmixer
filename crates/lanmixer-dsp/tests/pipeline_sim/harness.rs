@@ -180,7 +180,8 @@ pub struct PipeTrace {
     pub tr: sim::Trace,
     pub losses: Vec<Loss>,
     /// With a [`DropWindow`]: the arrival times (ns) of the last datagram
-    /// delivered before it and the first delivered after it.
+    /// before it and the first after it, whether or not another impairment
+    /// then loses them (no case combines the two).
     pub drop_applied: Option<(u64, u64)>,
     /// Arrival of the first accepted datagram after the last loss, ns.
     pub after_loss_ns: Option<u64>,

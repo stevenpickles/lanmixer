@@ -329,7 +329,8 @@ fn holds_no_output_gap() {
     assert_passed(&[&r]);
 }
 
-/// Story 7fd335: the silence of each hold case is within the tone test's
+/// Story 7fd335: the silence of each hold case (and of 95a11c's drop
+/// case) is within the tone test's
 /// priming bound for its own `n`, `T`, `U` and hold length, and gains
 /// exactly the case's `underrun`, `restarts` and `rebuffers`.
 #[test]
