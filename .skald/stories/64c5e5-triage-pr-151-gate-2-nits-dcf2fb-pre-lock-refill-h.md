@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #151 Gate 2 nits (dcf2fb pre-lock refill: H3 size bound, seam, loaded-run wording, fs_in assert, SPEC wrap)"
-status: "in_progress"
-rank: 20
+status: "review"
+rank: 70
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T20:27:49Z"
-updated_at: "2026-12-12T22:53:14Z"
+updated_at: "2026-12-12T22:56:02Z"
 ---
 ## Found by
 
@@ -36,13 +36,13 @@ Tests, doc comments and SPEC wording only; no change of behaviour. Checked again
 
 - [x] Gate 1 decision
 - [x] Item 5: the re-wrap commit changes no word (`git show <commit> --word-diff=porcelain -- docs/SPEC.md | grep -E '^[+-][^+-]'` prints nothing) and none of the 24 listed lines is over 80 columns
-- [ ] Item 1: `cargo test --release --locked -p lanmixer-dsp --test clock_sim full_prelock_hold -- --ignored --nocapture` passes 20 of 20 on H3 with the new check; the residual table prints the rises and the allowance for seeds 10, 13, 14, 17, 18, 19
-- [ ] Item 1: the new check fails in seeds 10, 14, 17, 18, 19 on mutant M1 (`ACQ_CLAMP = 1000e-6`; run once, reverted, the failing rows quoted in the handoff)
+- [x] Item 1: `cargo test --release --locked -p lanmixer-dsp --test clock_sim full_prelock_hold -- --ignored --nocapture` passes 20 of 20 on H3 with the new check; the residual table prints the rises and the allowance for seeds 10, 13, 14, 17, 18, 19
+- [x] Item 1: the new check fails in seeds 10, 14, 17, 18, 19 on mutant M1 (`ACQ_CLAMP = 1000e-6`; run once, reverted, the failing rows quoted in the handoff)
 - [x] Item 1: SPEC §7 M1 item 5 and the B.1 "Pre-lock refill" row state the bound
 - [x] Item 2: `with_prelock_refill` is `#[doc(hidden)]`, B.1 names it, and `cargo doc --workspace --no-deps --locked` passes without warnings
 - [x] Item 3: both texts cite a71b96's batch, name the chains that remain with stories 10ae96 and 21ec31, and no longer present the outcome as a prediction
 - [x] Item 4: the "fs_in change" assertion passes and fails on mutant M4 (the `fill_last` clear deleted from the `rate_change` arm; run once, reverted)
-- [ ] The `clock_sim` default set and the full pre-lock sets (`full_prelock_hold`, `full_prelock_render_stall`) pass; `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace --locked` pass
+- [x] The `clock_sim` default set and the full pre-lock sets (`full_prelock_hold`, `full_prelock_render_stall`) pass; `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace --locked` pass
 - [ ] CI green
 
 ## [opus-worker] 2026-12-09 00:51 UTC
@@ -64,3 +64,20 @@ Each nit against the current code:
 Finding 3 of the Gate 2 review (the handoff's "not the Stalled one" is an inference for the loaded runs) needs no change: it is about a note, not a file.
 
 Mutant logs: orchestrator's scratchpad `g1-triage-clock-mut`. Remaining size: one sim check with two table columns (about 40 lines), one attribute, one assertion, two reworded paragraphs, three SPEC clauses and the wrap commit.
+
+## [sonnet-worker] 2026-12-12 22:55 UTC · handoff
+Handoff (sonnet-worker). No behaviour change; the only clock.rs edit is `#[doc(hidden)]` on `with_prelock_refill`.
+
+Commits: e0104e7 SPEC wrap only (word diff empty; the 24 lines and the rest of their paragraphs wrapped at <= 78 columns), then the code commit b1967c2.
+
+Files: `docs/SPEC.md` (wrap; §7 M1 item 5 and B.1 "Pre-lock refill" row: the H3 residual bound 2.0 s + rises at 2 ms/s, and the seam `SlotClock::with_prelock_refill(false)`), `crates/lanmixer-dsp/tests/clock_sim/prelock_hold.rs` (`Measured::streaming_rises_ms`, literal `CLAMP_RATE_MS_PER_S = 2.0`, `clamp_beyond_rises`, new `Check::le` in the residual branch, two new table columns, module doc), `crates/lanmixer-dsp/src/clock.rs` (attribute), `CONTRIBUTING.md` and `crates/lanmixer/tests/server_runtime.rs` (a71b96 measurement, remaining chains runs 2, 124 -> 10ae96, run 21 -> 21ec31; d89766 sentence kept), `crates/lanmixer-dsp/src/clock/tests.rs` (`fs_in change` case in `prelock_refill_ends_at_the_first_lock`).
+
+Results (release): `full_prelock_hold` passes, 20 of 20 on H3 with the new check. Residual table (rises are the printed sums, not Gate 1's inferred 15 ms):
+* seeds 10, 14, 17, 18, 19: at clamp 5.95 to 5.96 s, rises 10.00 ms, allowance 7.00 s (the clamp excess is 5.95 to 5.96 s over the no-hold run, so margin about 1.0 s);
+* seed 13: 9.50 s, rises 20.00 ms, allowance 12.00 s.
+`full_prelock_render_stall` passes. Default clock_sim and pipeline_sim sets, fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` pass.
+
+Mutant M1 (`ACQ_CLAMP` 1000e-6), run once and reverted: the new check fails in exactly seeds 10, 14, 17, 18, 19 ("at acq clamp - no holds - rises after the last re-prime at 2 ms/s (s)": 5.37, 5.36, 5.29, 5.35, 5.36 against <= 2.0; i.e. about 10.3 s over minus 5.0 s of rises). TH-6 also fails there (15.07 to 15.10 s), which is not the evidence. The mutant is killed; the rises are 10 ms rather than the inferred 15 ms, and no bound was tuned.
+Mutant M4 (delete `self.fill_last = None;` in the `rate_change` arm of `pre_block`), run once and reverted: "fs_in change" fails (left: Some(1235.0)).
+
+Unmet: CI (acceptance 10).

@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #153 Gate 2 nits (3c5627 drop re-base: pin the upper bound, the opening drop point and the spacing; SPEC omissions)"
-status: "in_progress"
-rank: 30
+status: "review"
+rank: 60
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T21:19:06Z"
-updated_at: "2026-12-12T22:46:03Z"
+updated_at: "2026-12-12T22:55:36Z"
 ---
 ## Found by
 
@@ -37,7 +37,7 @@ The three new tests go in `crates/lanmixer-dsp/src/clock/tests.rs` after `drop_f
 - [x] Each mutant was run once and reverted; the handoff names it with the failing assertion's message
 - [x] Item 4: SPEC §5.6.2 has the G2 9300 µs row and the seed-16 observation with the figures given
 - [x] Item 6: `render_stall.rs` has no doc line over 80 columns in its module doc
-- [ ] `git diff dev -- crates/lanmixer-dsp/src/clock.rs` shows nothing from this story; `cargo test -p lanmixer-dsp --lib clock:: -- --nocapture` prints the existing tables as on dev (only the new tests are added)
+- [x] `git diff dev -- crates/lanmixer-dsp/src/clock.rs` shows nothing from this story; `cargo test -p lanmixer-dsp --lib clock:: -- --nocapture` prints the existing tables as on dev (only the new tests are added)
 - [ ] `cargo fmt --check`, clippy with `-D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass; CI green
 
 ## [fable] 2026-12-12 22:39 UTC · decision
@@ -53,3 +53,17 @@ Decisions:
 * Item 6's SPEC part moves to 64c5e5 item 5 so that the PR has one wrap-only commit.
 
 Mutant logs: orchestrator's scratchpad `g1-triage-clock-mut`. Remaining size: three state tests (about 100 lines), one assertion with a comment, two SPEC sentences, one comment line.
+
+## [sonnet-worker] 2026-12-12 22:55 UTC · handoff
+Handoff (sonnet-worker). Tests, comments and SPEC wording only; clock.rs untouched by this story. `cargo test -p lanmixer-dsp --lib clock::` passes 102 (the other new tests are listed above); no existing table changed.
+
+Files: `crates/lanmixer-dsp/src/clock/tests.rs` (helpers `exact_line`, `feed`; tests `drop_point_then_a_long_interval_does_not_re_base`, `window_opening_drop_point_re_bases`, `drop_point_needs_one_and_a_half_spacings`; direct `render_gap()` case and comment in `drop_flag_is_cleared`), `docs/SPEC.md` §5.6.2 (G2 9300 us row, seed-16 observation, figures from 3c5627, not re-run), `crates/lanmixer-dsp/tests/clock_sim/render_stall.rs` (module doc wrapped to 80).
+
+Mutants, each run once and reverted (failing assertion):
+* M1 delete `&& d < CATCH_UP_DROP_SPACINGS * s` from `drop_rebase`: "no re-base: the window".
+* M2 remove the `else { self.catch_up_drop = is_drop; }` of the opening arm: "the opening block is a drop point".
+* M3a `CATCH_UP_DROP_SPACINGS = 1.1`: "14 ms is no drop point".
+* M3b `= 2.0`: "16 ms is a drop point".
+* M5 delete `self.catch_up_drop = false;` from `render_gap`: "a render gap clears the flag".
+
+Unmet: CI (acceptance 10).
