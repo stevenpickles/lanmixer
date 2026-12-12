@@ -1832,12 +1832,10 @@ mod tests {
                         continue;
                     }
                     let want = 0.5 * h.scratch.levels()[k] as f32 / 96.0;
-                    for c in 0..2 {
-                        let dev = (h.out[k][c] - want).abs();
+                    for (c, &got) in h.out[k].iter().enumerate() {
                         assert!(
-                            dev <= WATERMARK_AUDIO_TOL,
-                            "fade frame {k} ch {c}: {} vs {want}",
-                            h.out[k][c]
+                            (got - want).abs() <= WATERMARK_AUDIO_TOL,
+                            "fade frame {k} ch {c}: {got} vs {want}"
                         );
                     }
                 }
