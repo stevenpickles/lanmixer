@@ -4332,6 +4332,13 @@ fn prelock_refill_ends_at_the_first_lock() {
     g.block(StreamState::Priming, None, false, false);
     assert_eq!(g.clock.fill_last, None, "new generation");
     rearmed(&mut g, "new generation");
+    // A change of `fs_in` (a block that starts in Streaming and ends in
+    // Priming) forgets the last update's fill too.
+    let mut g = locked();
+    assert!(g.clock.fill_last.is_some(), "a loop update");
+    g.fs_in = 96_000;
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    assert_eq!(g.clock.fill_last, None, "fs_in change");
 }
 
 #[test]

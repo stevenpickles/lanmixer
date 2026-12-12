@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T20:27:49Z"
-updated_at: "2026-12-12T22:41:32Z"
+updated_at: "2026-12-12T22:53:14Z"
 ---
 ## Found by
 
@@ -35,13 +35,13 @@ Tests, doc comments and SPEC wording only; no change of behaviour. Checked again
 ## Acceptance
 
 - [x] Gate 1 decision
-- [ ] Item 5: the re-wrap commit changes no word (`git show <commit> --word-diff=porcelain -- docs/SPEC.md | grep -E '^[+-][^+-]'` prints nothing) and none of the 24 listed lines is over 80 columns
+- [x] Item 5: the re-wrap commit changes no word (`git show <commit> --word-diff=porcelain -- docs/SPEC.md | grep -E '^[+-][^+-]'` prints nothing) and none of the 24 listed lines is over 80 columns
 - [ ] Item 1: `cargo test --release --locked -p lanmixer-dsp --test clock_sim full_prelock_hold -- --ignored --nocapture` passes 20 of 20 on H3 with the new check; the residual table prints the rises and the allowance for seeds 10, 13, 14, 17, 18, 19
 - [ ] Item 1: the new check fails in seeds 10, 14, 17, 18, 19 on mutant M1 (`ACQ_CLAMP = 1000e-6`; run once, reverted, the failing rows quoted in the handoff)
-- [ ] Item 1: SPEC §7 M1 item 5 and the B.1 "Pre-lock refill" row state the bound
-- [ ] Item 2: `with_prelock_refill` is `#[doc(hidden)]`, B.1 names it, and `cargo doc --workspace --no-deps --locked` passes without warnings
-- [ ] Item 3: both texts cite a71b96's batch, name the chains that remain with stories 10ae96 and 21ec31, and no longer present the outcome as a prediction
-- [ ] Item 4: the "fs_in change" assertion passes and fails on mutant M4 (the `fill_last` clear deleted from the `rate_change` arm; run once, reverted)
+- [x] Item 1: SPEC §7 M1 item 5 and the B.1 "Pre-lock refill" row state the bound
+- [x] Item 2: `with_prelock_refill` is `#[doc(hidden)]`, B.1 names it, and `cargo doc --workspace --no-deps --locked` passes without warnings
+- [x] Item 3: both texts cite a71b96's batch, name the chains that remain with stories 10ae96 and 21ec31, and no longer present the outcome as a prediction
+- [x] Item 4: the "fs_in change" assertion passes and fails on mutant M4 (the `fill_last` clear deleted from the `rate_change` arm; run once, reverted)
 - [ ] The `clock_sim` default set and the full pre-lock sets (`full_prelock_hold`, `full_prelock_render_stall`) pass; `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace --locked` pass
 - [ ] CI green
 
