@@ -49,7 +49,8 @@
 //! open waits for the result.
 //!
 //! A failed reopen is logged when its message differs from the previous
-//! attempt's, else at most once per [`REOPEN_LOG_INTERVAL`] (60 s), with the
+//! attempt's, else at most once per [`REOPEN_LOG_INTERVAL`] (60 s), and at
+//! most [`REOPEN_LOG_BURST`] such lines in any 60 s window, with the
 //! number of attempts since the last line; "output device reopened" gives
 //! the device, the failed attempts, how long the device was away, and
 //! `trigger=notification|poll|default` (what began the attempt,
@@ -189,7 +190,9 @@ pub const HOST_TICK: Duration = Duration::from_millis(10);
 /// Reopen period while no device is open (SPEC §6.1): the least time
 /// between the begin of two attempts.
 pub const REOPEN_PERIOD: Duration = Duration::from_secs(1);
-pub use crate::reopen_log::{NOTIFY_REOPEN_GAP, REOPEN_LOG_INTERVAL, ReopenTrigger};
+pub use crate::reopen_log::{
+    NOTIFY_REOPEN_GAP, REOPEN_LOG_BURST, REOPEN_LOG_INTERVAL, ReopenTrigger,
+};
 /// When the start-up wake check runs: at the first host tick at least this
 /// long after [`Server::run`] began (module docs, "Wake check").
 pub const WAKE_CHECK_AFTER: Duration = Duration::from_millis(100);
@@ -2003,7 +2006,7 @@ mod tests {
     #[test]
     fn a_pending_reopen_does_not_pause_the_service_loop() {
         let begun = Arc::new(AtomicU64::new(0));
-        let factory = slow_factory(Some(Duration::from_millis(500)), Arc::clone(&begun));
+        let factory = slow_factory(Some(Duration::from_secs(2)), Arc::clone(&begun));
         let (shared, stop, done) = run_with(factory);
         shared.lost.store(true, Ordering::Release);
         assert!(until(Duration::from_secs(3), || begun
@@ -2011,7 +2014,7 @@ mod tests {
             == 2));
         let t = Instant::now();
         let before = shared.stats().service_passes;
-        // Inside the 500 ms the attempt stays pending.
+        // Inside the 2 s the attempt stays pending (1.5 s of margin).
         std::thread::sleep(Duration::from_millis(450));
         let during = shared.stats();
         let window = t.elapsed();
@@ -2019,7 +2022,7 @@ mod tests {
         let passes = during.service_passes - before;
         eprintln!("{passes} service passes in {window:?} of a pending reopen");
         assert!(passes >= 15, "{passes} service passes in {window:?}");
-        assert!(until(Duration::from_secs(2), || shared
+        assert!(until(Duration::from_secs(5), || shared
             .stats()
             .device_opens
             == 2));

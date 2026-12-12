@@ -1330,37 +1330,48 @@ pub fn execute(cli: &Cli, env: &LookupEnv, out: &mut dyn Write, err: &mut dyn Wr
 /// the active render endpoints on Windows, a "no audio devices" line for
 /// the test backends, the M1 stub line elsewhere.
 fn list_devices(cfg: &Config, os: Os, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let (key, value, heading) = match (&cfg.server, &cfg.client) {
+    /// What the config selects: a backend that uses no device (named by
+    /// its key and value), the render endpoints under a heading, or
+    /// nothing to list here.
+    enum Listing {
+        NoDevice {
+            key: &'static str,
+            value: &'static str,
+        },
+        Render(&'static str),
+        Unsupported,
+    }
+    let listing = match (&cfg.server, &cfg.client) {
         (Some(s), _) => match s.output_backend {
-            OutputBackend::Wav => ("server.output_backend", "wav", None),
-            OutputBackend::Wasapi => (
-                "server.output_backend",
-                "wasapi",
-                Some("render endpoints (server.output_device):"),
-            ),
+            OutputBackend::Wav => Listing::NoDevice {
+                key: "server.output_backend",
+                value: "wav",
+            },
+            OutputBackend::Wasapi => Listing::Render("render endpoints (server.output_device):"),
         },
         (_, Some(c)) => match c.capture_mode {
-            CaptureMode::Mock => ("client.capture_mode", "mock", None),
-            CaptureMode::Auto | CaptureMode::Loopback if os == Os::Windows => (
-                "client.capture_mode",
-                "loopback",
-                Some("render endpoints (client.capture_device, loopback):"),
-            ),
-            _ => {
-                let _ = writeln!(out, "not supported on this platform/backend");
-                return 0;
+            CaptureMode::Mock => Listing::NoDevice {
+                key: "client.capture_mode",
+                value: "mock",
+            },
+            CaptureMode::Auto | CaptureMode::Loopback if os == Os::Windows => {
+                Listing::Render("render endpoints (client.capture_device, loopback):")
             }
+            _ => Listing::Unsupported,
         },
-        _ => {
-            let _ = writeln!(out, "not supported on this platform/backend");
-            return 0;
+        _ => Listing::Unsupported,
+    };
+    match listing {
+        Listing::NoDevice { key, value } => {
+            let _ = writeln!(out, "no audio devices: {key} = \"{value}\" uses no device");
+            0
         }
-    };
-    let Some(heading) = heading else {
-        let _ = writeln!(out, "no audio devices: {key} = \"{value}\" uses no device");
-        return 0;
-    };
-    list_render_devices(heading, out, err)
+        Listing::Render(heading) => list_render_devices(heading, out, err),
+        Listing::Unsupported => {
+            let _ = writeln!(out, "not supported on this platform/backend");
+            0
+        }
+    }
 }
 
 #[cfg(windows)]

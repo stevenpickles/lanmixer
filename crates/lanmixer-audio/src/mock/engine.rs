@@ -27,7 +27,12 @@ use std::time::Duration;
 
 use super::rng::SplitMix64;
 use super::wav::{FinalizeTimes, WavWriter};
+use crate::thread_priority::Priority;
 use crate::{AudioError, BlockInfo, CaptureCallback, PlaybackCallback, monotonic_ns};
+
+/// The longest `Stream::start` waits for an elevated driver thread to
+/// store its outcome.
+const PRIORITY_REPORT_WAIT: Duration = Duration::from_secs(2);
 
 /// Longest single sleep of the wall-clock driver; bounds `stop` latency.
 const WALL_SLEEP_SLICE: Duration = Duration::from_millis(2);
@@ -608,6 +613,10 @@ pub(super) struct Device {
     timing: Timing,
     state: Mutex<State>,
     stop_requested: AtomicBool,
+    /// The outcome of the driver thread's elevation ([`Priority::to_bits`]),
+    /// 0 for none. Stored by the wall-clock driver thread before its loop,
+    /// and only with `elevate` (story a567ca).
+    priority: AtomicU64,
     /// Written by the wall-clock driver thread only.
     delays: DelayCells,
     /// The stop record (wall clock only), shared with the WAV sink registry
@@ -814,6 +823,7 @@ impl Stream {
                     rng,
                 }),
                 stop_requested: AtomicBool::new(false),
+                priority: AtomicU64::new(0),
                 delays: DelayCells::default(),
                 stop_record: Arc::new(OnceLock::new()),
             })
@@ -834,6 +844,14 @@ impl Stream {
                 elevate: false,
             },
         }
+    }
+
+    /// The outcome of the driver thread's elevation, once `start` has
+    /// returned; `None` without `elevate`, with the virtual driver, before
+    /// `start`, and when the thread did not report within
+    /// [`PRIORITY_REPORT_WAIT`].
+    pub(super) fn priority(&self) -> Option<Priority> {
+        Priority::from_bits(self.device.priority.load(Ordering::Acquire))
     }
 
     /// With `true`, a wall-clock driver thread raises its own priority
@@ -875,16 +893,30 @@ impl Stream {
         if let Driver::Wall(thread) = &mut self.driver {
             let device = Arc::clone(&self.device);
             let elevate = self.elevate;
+            let (reported_tx, reported_rx) = std::sync::mpsc::sync_channel::<()>(1);
             match thread::Builder::new()
                 .name("lanmixer-mock-audio".into())
                 .spawn(move || {
                     // Before the loop (the call may allocate); the guard
-                    // reverts the elevation when this thread ends. The
-                    // outcome is not reported: this thread does not log.
-                    let _priority = elevate.then(crate::thread_priority::elevate_current_thread);
+                    // reverts the elevation when this thread ends. This
+                    // thread does not log: the outcome is stored for
+                    // `Stream::priority`, and `start` waits for it.
+                    let _priority = elevate.then(|| {
+                        let (guard, outcome) = crate::thread_priority::elevate_current_thread();
+                        device.priority.store(outcome.to_bits(), Ordering::Release);
+                        let _ = reported_tx.send(());
+                        guard
+                    });
                     wall_thread(&device);
                 }) {
-                Ok(handle) => *thread = Some(handle),
+                Ok(handle) => {
+                    *thread = Some(handle);
+                    if elevate {
+                        // After the state lock is released. A timeout leaves
+                        // the outcome at 0 and `start` still succeeds.
+                        let _ = reported_rx.recv_timeout(PRIORITY_REPORT_WAIT);
+                    }
+                }
                 Err(e) => {
                     let old = mem::replace(&mut lock(&self.device.state).phase, Phase::Idle);
                     drop(old);

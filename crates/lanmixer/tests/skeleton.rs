@@ -104,7 +104,7 @@ const LIMIT_RETRY_TEST: Duration = Duration::from_secs(440);
 type Ports = (u16, u16);
 
 /// `dscp_ef = true`: the skeleton runs the marking path on every OS
-/// (story 1655a2; on Windows the mark has no effect without a QoS policy).
+/// (story 1655a2; on Windows the mark may be dropped without a QoS policy).
 fn network() -> Network {
     Network {
         bind_ip: Ipv4Addr::LOCALHOST,
@@ -2319,6 +2319,8 @@ impl Children {
             .env("XDG_STATE_HOME", dir.join("xdg-state"))
             .env("HOME", dir.join("home"))
             .env("USERPROFILE", dir.join("home"))
+            // Plain log lines, so a test can match `field=value`.
+            .env("NO_COLOR", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -2469,6 +2471,19 @@ fn binaries_reach_a_streaming_summary() {
     eprintln!("streaming summary {took:?} after the client's start");
     assert_eq!(server.exited(), None, "{}", server.log());
     assert_eq!(client.exited(), None, "{}", client.log());
+    // The mock capture's driver elevated itself (story a567ca); CI runners
+    // may have no MMCSS service, so `failed` is allowed on Windows.
+    let log = client.log();
+    let started = log
+        .lines()
+        .find(|l| l.contains("session started"))
+        .unwrap_or_else(|| panic!("no session started line:\n{log}"));
+    let wanted: &[&str] = if cfg!(windows) {
+        &["capture_priority=ok", "capture_priority=failed"]
+    } else {
+        &["capture_priority=unsupported"]
+    };
+    assert!(wanted.iter().any(|w| started.contains(w)), "{started}");
 
     // On Windows a console control event cannot be sent to the children from
     // a test; they are killed, and the WAV header is not finalized.
@@ -2478,6 +2493,18 @@ fn binaries_reach_a_streaming_summary() {
         std::thread::sleep(Duration::from_millis(500));
         client.interrupt_and_expect_exit_0();
         server.interrupt_and_expect_exit_0();
+        // The session's two log lines come as one pair (story 47e5b3).
+        let log = client.log();
+        let count = |what: &str| log.lines().filter(|l| l.contains(what)).count();
+        assert_eq!(count("session started"), 1, "{log}");
+        assert_eq!(count("session ended"), 1, "{log}");
+        assert_eq!(count("session ended before start"), 0, "{log}");
+        // 95f520 (story 9b69fc): the summary carries the default follows.
+        assert!(
+            log.lines().any(|l| l.contains("session ended")
+                && l.contains("capture_reopens=0 capture_default_follows=0")),
+            "{log}"
+        );
         let windows = tone_windows(&read_wav(&wav).left);
         eprintln!("WAV: {windows} windows of 10 ms with the tone");
         assert!(windows >= 20, "{windows} windows of 10 ms with the tone");

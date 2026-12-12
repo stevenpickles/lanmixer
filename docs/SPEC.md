@@ -319,7 +319,7 @@ render endpoints (server.output_device):
 
 * The name line is the friendly name exactly as the config matches it.
 * `mix format`: rate, channels, then `<bits>-bit float` or `<bits>-bit PCM`
-  (`<valid>-bit PCM in <bits>-bit` when the valid bits are fewer; `format
+  (`<valid>-bit PCM in <bits>-bit` when the valid bits differ from the container bits; `format
   tag 0x<hex>` for another encoding); above 2 channels `, mask 0x<hex>`
   when the format is extensible.
 * `engine period`: `IAudioClient3::GetSharedModeEnginePeriod` for the mix
@@ -328,6 +328,8 @@ render endpoints (server.output_device):
   unavailable)` from `IAudioClient::GetDevicePeriod`.
 * A failure on one endpoint prints `<field>: unavailable (<error>)` on that
   field's line and the listing continues; no endpoint prints `(none)`.
+  When the mix format is unavailable, the period line says
+  `unavailable (no mix format)` in place of repeating the error.
 * Nothing is initialized: no stream, no engine-period change, no
   interruption of playing audio.
 
@@ -466,7 +468,7 @@ bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
 control_port = 55101            # TCP control channel
 audio_port = 55100              # UDP audio
 mdns_enabled = true             # takes effect in M5
-dscp_ef = true                  # best effort; Windows needs a QoS policy
+dscp_ef = true                  # best effort; Windows may need a QoS policy
 
 [server]
 output_device = "USB DAC"       # "default", or exact/substring friendly name
@@ -1101,9 +1103,11 @@ session kept.
 ### 4.D Socket options and threads
 
 * DSCP EF (`IP_TOS = 0xB8`) on control and audio sockets when
-  `dscp_ef = true`. This is best effort. **Windows ignores `IP_TOS`
+  `dscp_ef = true`. This is best effort. **Windows may ignore `IP_TOS`
   without a QoS policy** (Group Policy "Policy-based QoS"), which the
-  user documentation states. A failure to set the option is logged once
+  user documentation states. On A's loopback the packets carried `0xB8`
+  with no policy (story `1655a2 (Network thread priority (MMCSS) and DSCP EF marking, server and client)`, S3); a real wire is not measured yet (story
+  `3ad29e (Verify DSCP EF marking on the wire between C and A)`). A failure to set the option is logged once
   per process at `warn` (one latch for all sockets) and is never fatal.
   Marked sockets: the server's TCP listener and UDP socket (before
   `bind`), every accepted control stream (marked explicitly, not left to
@@ -1120,7 +1124,9 @@ session kept.
   task "Pro Audio"; failure is logged and not fatal). The thread never
   logs: it elevates itself before its loop and hands the outcome to the
   host thread, which logs it on the `server listening` line
-  (`net_priority=ok|unsupported|failed`, a failure also as one `warn`). It uses a blocking
+  (`net_priority=ok|unsupported|failed`, a failure also as one `warn`).
+  `failed` also stands for a thread that did not report within the wait
+  (one `warn`); the statistics keep that as "no outcome". It uses a blocking
   receive without a timeout (on Windows a receive timeout can lose data).
   The server sends a wake datagram to the socket every **5 ms**, so the
   thread services stall timers and slot commands even when no traffic
@@ -1177,10 +1183,12 @@ capture event loops on clients, and the client sender thread. On them:
 * Thread priority: Windows audio threads register with MMCSS
   `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
   Other platforms use the audio API's own real-time thread where it has
-  one. The server's network receive thread and the client's sender thread
-  are not audio-API threads: they elevate themselves through
-  `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). A
-  failure is logged and not fatal. On Linux and macOS this is
+  one. The server's network receive thread, the client's sender thread
+  and the mock capture driver of `capture_mode = "mock"` are not
+  audio-API threads: they elevate themselves through
+  `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). The mock
+  driver's outcome is on the client's `session started` line as
+  `capture_priority=` (§6.5). A failure is logged and not fatal. On Linux and macOS this is
   unsupported until stories 907c1a and 7fcbfa.
 * The no-alloc harness (`lanmixer-testkit::no_alloc`) MUST cover the codec,
   ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
@@ -4123,7 +4131,8 @@ counter and gauge above under its name.
   attempt that has not finished in 10 s fails. Client sessions stay
   connected. When the device is back, `fs_out` and the ASRC ratios are
   recomputed and the slots re-prime. A failed attempt is logged when its
-  error differs from the previous attempt's, else at most once per 60 s
+  error differs from the previous attempt's, else at most once per 60 s,
+  and at most 5 such lines in any 60 s window,
   with the number of attempts since the last line; the reopen line gives
   the failed attempts and how long the device was away.
 * Device notifications (story `e89c32`). With `output_backend = "wasapi"`
@@ -4280,7 +4289,8 @@ counter and gauge above under its name.
   capture: at once, 1 s after the first failure, then every 5 s, retrying
   every error (a format that cannot be streamed counts as a failure); a
   failed attempt is logged at WARN when its text differs from the
-  previous attempt's, else at most once per 60 s with the number of
+  previous attempt's, else at most once per 60 s, and at most 5 such
+  lines in any 60 s window, with the number of
   attempts. On success it allocates a new capture ring for the new format
   (never in the callback), rebuilds its `client_hello` for later sessions
   and, with a live session, follows the §4.B.5 order (`END_OF_STREAM`,
@@ -4320,8 +4330,10 @@ counter and gauge above under its name.
   here is a WARN and does not count as a fault. No default endpoint, or
   the same ID, keeps the capture; an open that does not land on the
   default it was begun for is not left again for that same default, and
-  a later change is followed. A fault seen in the same poll wins: the
-  fault path runs alone and the default is checked after the re-open. A
+  a later change is followed. On the client this guard is cleared only by
+  an open that lands on the default; on the server (§6.1) it is also
+  cleared by any completed reopen that a default change did not begin. A fault seen in the
+  same poll wins: the fault path runs alone and the default is checked after the re-open. A
   named `capture_device` never follows the default. The `capture
   reopened` line gives `trigger=default|notification|poll` (an attempt
   begun by a default change, one begun early by a notification, any
@@ -4377,7 +4389,13 @@ counter and gauge above under its name.
   Audio" through `lanmixer_audio::thread_priority`, set once per session
   before the loop; other OSes unsupported until 907c1a and 7fcbfa). It
   hands the outcome to the session thread, which logs it on the
-  `session started` line (`sender_priority=ok|unsupported|failed`); a
+  `session started` line (`sender_priority=ok|unsupported|failed`; `failed`
+  also stands for a thread that did not report in time, which the
+  statistics keep as "no outcome"), followed by
+  `capture_priority=ok|unsupported|failed|none` (the outcome of the mock
+  capture driver of `capture_mode = "mock"`, the capture started last;
+  `none` for a capture with no outcome, such as the loopback, whose MMCSS
+  result is `mmcss=` on `capture opened`); a
   failure is a `warn` once per process and is not fatal. It drains all
   available frames as one block, applies the packetizer (§4.B.6), and
   sends with `sendto` to `<server control IP>:udp_port`.
@@ -5031,7 +5049,7 @@ update.
 | `client_hello.capture_block_frames` (the hint of the burst estimate) | u32, ≥ 1 (the human ruled on 2026-12-01 that 0 is rejected with `bad_format`); the hint is capped at 50 ms in §5.6.4 | §4.A.3, §4.A.5, §5.6.4 |
 | `ping.last_rtt_us` | optional u64 | §4.A.3 |
 | macOS TCC-denial behavior | log, single EOS, keep session, recheck every 5 s | §6.4 (pending S2) |
-| Client capture re-init schedule and log rule (story `fc1f21` D9) | fault poll ≤ 50 ms; re-open at once, 1 s after the first failure, then every 5 s, every error retried, the session kept; a failed attempt is logged when its text differs from the previous attempt's, else at most once per 60 s with the attempts since the last line (the `06af49` rule); the 1 s retry covers a re-open that races the engine's reconfiguration after `AUDCLNT_E_DEVICE_INVALIDATED` | §6.2, §4.C |
+| Client capture re-init schedule and log rule (story `fc1f21` D9) | fault poll ≤ 50 ms; re-open at once, 1 s after the first failure, then every 5 s, every error retried, the session kept; a failed attempt is logged when its text differs from the previous attempt's, else at most once per 60 s, and at most 5 such lines in any 60 s window (`REOPEN_LOG_BURST`, story `e28dc3`), with the attempts since the last line (the `06af49` rule, which the server's output device follows too); the 1 s retry covers a re-open that races the engine's reconfiguration after `AUDCLNT_E_DEVICE_INVALIDATED` | §6.2, §4.C |
 | Re-buffer request (**PROVISIONAL**; story `c11f29` D4, replacing the predicate `aa635f` validated; second cause story `709261`; third cause story `dcf2fb`; fourth cause story `d0e2a9`) | The clock requests a re-buffer after the first lock for either of two causes: the *refill* request, only in Concealing, when `target_frames − setpoint_frames ≥ round(fs_in / 1000)` (the 1 ms *refill threshold*); and the *fill bound* (row below), in Streaming or Concealing. Before the first lock, for either of two: the *pre-lock refill* (row "Pre-lock refill" below), only in Concealing; and the *pre-lock backlog bound* (row "Pre-lock backlog bound" below; fourth cause, story `d0e2a9`), only in Streaming. Never in Priming, Stalled or Idle. The PLC applies it when no final segment is pending, and its handling in both states is unchanged (D12). Before `c11f29`: after the first lock, on a target rise, in Streaming if and only if `fill − burst_frames < W_low`, in Concealing on every rise. **`c11f29` (20 seeds, both drifts):** loss-free matrix 0 re-buffers and 0 re-acquires (1600 runs); burst-step exactly one re-buffer (from Concealing) in 20 of 20; "A trace" and "random holds" one re-buffer each, in the first cluster, and none after it (80 runs); "capped" at most one, in the first cluster (40 runs) | §5.5.2 |
 | Fill bound (**PROVISIONAL**; story `709261`) | After the first lock, `|e_f| > FILL_BOUND_MS` = 10 ms held for `FILL_BOUND_HOLD_S` = 0.5 s of loop updates requests a re-buffer (a re-prime) in Streaming or Concealing, at most one per `FILL_REPRIME_SPACING_S` = 10 s of render time per generation (§5.6.3). Basis: the human's answer "by size" (`a00397` Q1) and a model of the tracking loop (§5.6.3 table). **`709261`, unit (closed-loop rig, +100 ppm):** first request 2.30 s after a ±12 ms step, 1.19 s (±20 ms), 0.72 s (+50 ms), 0.56 s (±150 ms), 0.53 s (±300 ms), 0.51 s (+1000 ms); none in 60 s after ±0.93, ±5 or ±9 ms; second request 10.01 s after the block that applied the first with the error held. **`clock_sim` (20 seeds):** frames-lost stalls of 0.15, 0.3, 0.5 and 1 s at 48 kHz +100 ppm 480/480 and 0.3 s at 44.1 kHz and render 128 and 1024 (140 runs, all pass): exactly one re-buffer, 0.58 to 0.68 s after the stall ends; `e_f` within ±0.5 ms 0.58 to 0.69 s after it and ≤ 0.0059 ms from 5 s on; the true fill error 5 s after the stall within ±0.01 ms (before the rule +140 to +1000 ms, still +137 to +997 ms at the end of the run, `|δ|` up to 339 ppm); largest `|δ|` 105.2 ppm, never at a clamp; `|δ − d|` ≤ 2.00 ppm from 15 s on; no underrun, re-acquire or late Concealing entry. The 2 s frames-lost stall (overruns the ring) stays at 0 re-buffers. Every other `clock_sim` table, the default sets and the `pipeline_sim` release set are identical to the base. Largest `|e_f|` after the first lock in the base, over every asserted run outside the frames-lost rows: 0.61 ms (pause/resume `RESET_STREAM`), except four irregular slow catch-ups (2 s uniform at 4900 and 5000 µs: 8.2 and 8.9 ms; at 8000 µs with or without 70 ms pauses: 68 to 74 ms), where it is one block long (0.01 s above 5 ms; the ring overrun restarts the timeline in the next block), so the 0.5 s hold never fills. **`pipeline_sim` (0.3 s frames lost, seeds 1 to 3):** one re-buffer 0.63 to 0.64 s after the stall, output below full gain for 574 frames (11.96 ms: fade-out, Priming block, fade-in) in each seed, TH-13, TH-14, `render_faults == 0`. **Machine A** (WASAPI, Realtek speakers, one local mock client; only the `lanmixer-wasapi-render` thread suspended, 3 runs × 0.30–0.31 s and 1.00–1.02 s): every suspension `rebuffers` +1, first seen in the 1 Hz telemetry 0.7 to 1.3 s after the resume, no `underrun`, `restarts`, `reacquires` or `render_faults`, fill − setpoint back in the band of the 30 s before (±0.15 ms) from 5 s after, `|δ|` ≤ 60 ppm. Without the rule (1 run each): a backlog of +288 ms and +978 ms, still +273 and +963 ms 60 s later with `δ` slewing to 488 ppm | §5.6.3, §5.5.2 |
 | Pre-lock refill (**PROVISIONAL**; story `dcf2fb`) | Before the first lock, in Concealing, the clock requests a re-buffer when the loop has updated since the last Start of Streaming and `target_frames − fill_last ≥ round(PRELOCK_REFILL_MS × fs_in / 1000)`, `PRELOCK_REFILL_MS` = 5 ms, with `fill_last` the fill of the loop's last update (§5.5.2). Basis (Gate 1): with a steady period a hold with an excess of `x` ms over the period raises the pre-lock target by `x` plus the head's growth (`max(2, 1.5·x) − 2`) and underruns when `x` exceeds about 3 ms, so every hold that underruns raises the target by more than 5 ms (5.5 ms at `x` = 3), and a deficit below 5 ms is made up by the loop at its clamp in under 2.5 s. **Base (before the rule, R1):** over the full `clock_sim` set and the `pipeline_sim` release set, no run outside the hold cases has a Concealing entry before the first lock: 0 in the 1600 loss-free matrix runs, the event runs, the c11f29 hold runs, every render-stall run and the whole release set. The holds-only and PR #74 rows had 60 entries per 20 runs, all with a deficit of at least 5 ms (largest 37.70 ms), and the reconnect run's unseeded session 2 had 2 to 5 underruns in 15 of 40 runs (with the rule 1 underrun and 1 re-buffer). **`clock_sim` pre-lock hold run (20 seeds per case, before / after):** H1, H2, H4: `δ` at the clamp 17.4 to 19.6 s / at most 0.23 s, the first lock 20.9 to 23.1 s / at most 6.81 s, underruns 1 to 3 / 1; H3: 17.9 s / at most 9.50 s (the §5.6.4 residual in 6 seeds, bounded by 2.0 s plus the rises in Streaming after the last re-prime at 2 ms/s), lock 21.35 / 14.28 s; the end target unchanged. The rule-off runs of the simulation use `SlotClock::with_prelock_refill(false)`, a test seam that the server never calls. **`pipeline_sim` pre-lock chain (seeds 1 to 3, pauses 30 to 45 ms, before / after):** underruns 12 to 16 / 1, re-buffers 0 / 1, `δ` at the clamp 12.9 to 13.0 s / 1.7 to 2.7 s, the first lock 15.6 to 16.2 s / 11.9 to 15.6 s | §5.5.2, §5.6.3 |
