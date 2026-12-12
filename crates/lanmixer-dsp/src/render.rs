@@ -1763,17 +1763,17 @@ mod tests {
     /// Streams with a sender `eps` fast (so the loop settles at `δ ≈ eps`),
     /// then repeats `cycles` times: a few steady blocks, one block that
     /// leaves exactly `W − R = W_low` (611) for the next, a two-block
-    /// stall (the second block is the watermark fade; with `lie > 0` the
-    /// ring lacks `lie` frames below `W` in that block, and with `lie < 0`
-    /// the published `W` trails the frames already in the ring by `−lie`,
-    /// as a snapshot taken between ingest's ring write and its `W` store
-    /// sees), and a late burst that resumes.
+    /// stall (the second block is the watermark fade; with `missing > 0`
+    /// the ring lacks `missing` frames below the ring's end in that block,
+    /// and with `w_lag > 0` the published `W` trails the frames already in
+    /// the ring by `w_lag`, as a snapshot taken between ingest's ring write
+    /// and its `W` store sees), and a late burst that resumes.
     /// The read phase differs from cycle to cycle. Returns each fade block.
     /// The worst deviation measured over the watermark cycles is 1.5e-7
     /// (f32 rounding); the tolerance is under ten times that.
     const WATERMARK_AUDIO_TOL: f32 = 1.0e-6;
 
-    fn watermark_cycles(eps: f64, cycles: usize, lie: i64) -> Vec<BlockReport> {
+    fn watermark_cycles(eps: f64, cycles: usize, w_lag: u64, missing: usize) -> Vec<BlockReport> {
         let mut h = Hand::new();
         assert!(h.ep.push(IngestEvent::Reset {
             at: 0,
@@ -1813,13 +1813,12 @@ mod tests {
             let rep1 = h.block_line(0, 0, None);
             assert!(!rep1.fault && rep1.render_frames == 480, "{rep1:?}");
             assert_eq!(h.scratch.levels()[479], 96);
-            let missing = usize::try_from(lie).unwrap_or(0);
             if missing > 0 {
                 // The ring loses the last `missing` frames below W (taken
                 // from the consumer side, so the content shifts; it is DC).
                 assert_eq!(h.ren.frames.skip(missing), missing);
             }
-            let rep2 = h.block_line(0, lie.min(0), None);
+            let rep2 = h.block_line(0, -(w_lag as i64), None);
             if !rep2.fault {
                 for (k, &l) in h.scratch.levels().iter().take(97).enumerate() {
                     assert_eq!(l, 96u32.saturating_sub(k as u32), "fade frame {k}");
@@ -1876,7 +1875,7 @@ mod tests {
             (0.0, 15),
             (-400e-6, 15),
         ] {
-            for (i, rep) in watermark_cycles(eps, cycles, 0).iter().enumerate() {
+            for (i, rep) in watermark_cycles(eps, cycles, 0, 0).iter().enumerate() {
                 assert!(!rep.fault, "eps {eps:e} cycle {i}: {rep:?}");
                 assert!(!rep.zeros_past_w, "eps {eps:e} cycle {i}: {rep:?}");
                 assert_eq!(rep.cause, Some(Cause::LowWatermark));
@@ -1890,17 +1889,32 @@ mod tests {
         // The defence: a snapshot that trails the ring by more than the
         // margin's slack leaves the fade a few frames short. The block reads
         // zeros from W on, renders the full fade and does not fault.
-        let fades = watermark_cycles(400e-6, 30, -12);
+        let fades = watermark_cycles(400e-6, 30, 12, 0);
         assert!(fades.iter().all(|r| !r.fault), "{fades:?}");
         assert!(fades.iter().any(|r| r.zeros_past_w));
     }
 
     #[test]
-    fn a_lying_w_within_h_still_faults() {
-        // W published a few frames past what the ring holds: frames below
-        // W that are missing are a fault, never read as zeros.
-        let fades = watermark_cycles(400e-6, 30, 8);
-        assert!(fades.iter().any(|r| r.fault));
+    fn a_ring_short_of_w_still_faults() {
+        // W is honest; the ring lacks frames below it: a fault, never read
+        // as zeros.
+        let fades = watermark_cycles(400e-6, 30, 0, 8);
+        assert!(fades.iter().all(|r| r.fault), "{fades:?}");
+    }
+
+    #[test]
+    fn a_ring_short_of_a_lagging_w_still_faults() {
+        // The published W trails the ring by 12 and the ring lacks 20
+        // frames: it is 8 short of the published W, while the fade alone
+        // would take the zeros-past-W defence (`zeros_past_w` is set: the
+        // branch is taken, but the zeros do not cover the shortfall). The
+        // block faults, silent (the fault path forces silence; the audio
+        // check of `watermark_cycles` runs only without a fault).
+        let fades = watermark_cycles(400e-6, 30, 12, 20);
+        assert_eq!(fades.len(), 30);
+        for (i, rep) in fades.iter().enumerate() {
+            assert!(rep.fault, "cycle {i}: {rep:?}");
+        }
     }
 
     #[test]
