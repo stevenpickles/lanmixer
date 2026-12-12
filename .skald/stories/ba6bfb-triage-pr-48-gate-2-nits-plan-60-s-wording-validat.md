@@ -1,11 +1,11 @@
 ---
 title: "Triage: PR #48 Gate 2 nits (PLAN 60 s wording, validator IDs)"
-status: "backlog"
-rank: 40
+status: "done"
+rank: 410
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: ["a24577"]
 created_at: "2026-12-01T21:04:43Z"
-updated_at: "2026-12-12T21:39:21Z"
+updated_at: "2026-12-12T21:51:08Z"
 ---
 ## Requirements
 

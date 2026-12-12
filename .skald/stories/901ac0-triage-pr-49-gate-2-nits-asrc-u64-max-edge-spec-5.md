@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #49 Gate 2 nits (ASRC u64::MAX edge, SPEC §5.7 wording)"
-status: "backlog"
-rank: 60
+status: "in_progress"
+rank: 40
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-01T21:17:32Z"
-updated_at: "2026-12-12T21:39:20Z"
+updated_at: "2026-12-12T21:52:46Z"
 ---
 ## Requirements
 
