@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T05:48:31Z"
-updated_at: "2026-12-12T23:39:21Z"
+updated_at: "2026-12-12T23:55:03Z"
 ---
 ## Requirements
 
@@ -34,7 +34,7 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 
 - [x] Item 1: `cargo test --locked -p lanmixer-testkit --lib` passes with the two new tests; mutants (a) and (b) each fail one (messages in the handoff); no existing `tone_frequency_*` test changed
 - [x] Item 4: the blank line is there (`cargo fmt --all --check` passes)
-- [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [fable] 2026-12-12 23:17 UTC · decision
 Gate 1 (Fable, 2026-12-12, batch triage-f1, checked against dev 09f5733): APPROVE with the rewritten Requirements. Items 1 and 4 (blank line) stay on 0.2.1 (test utility only). Size: very small, about 25 lines.

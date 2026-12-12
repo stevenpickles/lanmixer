@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T20:59:25Z"
-updated_at: "2026-12-12T23:38:01Z"
+updated_at: "2026-12-12T23:55:03Z"
 ---
 ## Requirements
 
@@ -40,7 +40,7 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 - [x] Item 5: `retry_warning` exists in `tests/common/mod.rs` and both tests use it; `retry_warning_only_under_github_actions` passes and fails with its mutant (message in the handoff); `grep -n "server_runtime retry" CONTRIBUTING.md crates/lanmixer/tests/server_runtime.rs` finds both places
 - [x] Item 5: the skeleton warning text is unchanged (`::warning title=skeleton retry::{why}`), and `git diff dev -- crates/lanmixer/tests/skeleton.rs` touches only the `GITHUB_ACTIONS` block of `two_clients` and the `use common::{...}` list for this story
 - [x] Item 7: the precondition assert is in `one_pass_reads_at_most_the_read_cap`, which passes; nothing outside `mod tests` of `runtime/control.rs` changed
-- [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [fable] 2026-12-12 23:17 UTC · decision
 Gate 1 (Fable, 2026-12-12, batch triage-f1, checked against dev 09f5733): APPROVE with the rewritten Requirements. Items 5 and 7 stay on 0.2.1 (test helper, one precondition assert, one CONTRIBUTING sentence). Size: small, about 40 lines.

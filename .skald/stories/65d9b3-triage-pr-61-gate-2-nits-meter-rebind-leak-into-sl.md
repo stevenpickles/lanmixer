@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T02:56:22Z"
-updated_at: "2026-12-12T23:54:27Z"
+updated_at: "2026-12-12T23:55:03Z"
 ---
 ## Requirements
 
@@ -31,7 +31,7 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 - [x] Item 1: `meters_wait_for_the_render_part` passes and fails with its mutant (message in the handoff); `meters_follow_the_render_part` and `the_first_two_meter_readings_after_a_rebind_are_discarded` are unchanged and pass
 - [x] Item 4: `seqlock_two_threads_never_tear` asserts at least two distinct nonzero `k`; it passes 20 of 20 times in debug and 20 of 20 in release (`cargo test --locked -p lanmixer-dsp --lib seqlock_two_threads_never_tear`), and the reader-after-join check fails on the new assertion (message in the handoff)
 - [x] `git diff dev -- crates/lanmixer-dsp/src/telemetry.rs` is empty (tests only)
-- [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Items 2, 3, 5 moved to fcf759; the rest moves to 0.2.0.

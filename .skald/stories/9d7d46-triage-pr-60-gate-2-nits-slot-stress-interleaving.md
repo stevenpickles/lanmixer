@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T02:28:31Z"
-updated_at: "2026-12-12T23:54:54Z"
+updated_at: "2026-12-12T23:55:03Z"
 ---
 ## Requirements
 
@@ -43,7 +43,7 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 - [x] Item 4: `interleavings_control_vs_render_gate_device_closed` passes over all 100_947 orderings with both coverage assertions, and fails with the `RenderGate::strip` mutant (message in the handoff); debug wall time before and after is in the handoff
 - [x] Item 5: both comments name the device-open condition
 - [x] `git diff dev -- crates/lanmixer-dsp/src/slot.rs` is empty (tests and comments only)
-- [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.

@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-04T18:23:58Z"
-updated_at: "2026-12-12T23:29:53Z"
+updated_at: "2026-12-12T23:55:02Z"
 ---
 ## Requirements
 
@@ -40,7 +40,7 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 - [x] Items 2 and 3: the module doc of `telemetry.rs` no longer says "at most two parts" as a bound, gives the worst case (2 x `max_clients` parts) and calls the timings typical; `TELEMETRY_READ_RETRIES` is still 16_384
 - [x] Item 4: `cargo test --locked -p lanmixer --test telemetry_parts` passes with the three new tests (6 tests in all); each of the three mutants fails its test (messages in the handoff)
 - [x] Item 5: the comment is in `mix`; `git diff dev -- crates/lanmixer/tests/skeleton.rs` shows comment lines only for this story
-- [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [fable] 2026-12-12 23:17 UTC · decision
 Gate 1 (Fable, 2026-12-12, batch triage-f1, checked against dev 09f5733): APPROVE with the rewritten Requirements. Stays on 0.2.1 (docs, comments and tests only). Size: small, about 60 lines.

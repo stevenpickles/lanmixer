@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T04:30:52Z"
-updated_at: "2026-12-12T23:31:17Z"
+updated_at: "2026-12-12T23:55:02Z"
 ---
 ## Requirements
 
@@ -32,7 +32,7 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 
 - [x] Item 1: `cargo test --locked -p lanmixer-dsp --lib run_for_a_generation_the_renderer_is_not_bound_to_rebinds` passes, and fails on the `current_gain` assertion with the mutant (message in the handoff)
 - [x] Only the test changed: `git diff dev -- crates/lanmixer-dsp/src/mixer.rs` touches nothing outside `mod tests`
-- [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+- [x] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.
