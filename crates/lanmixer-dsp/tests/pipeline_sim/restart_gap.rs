@@ -30,11 +30,23 @@
 //! `Reset` reaches the stream in Streaming and counts `restarts`. A 52 ms
 //! hold does not: the network thread checks the 50 ms timer on its 5 ms
 //! poll, which can miss a 2 ms window, so those cases hold 58 ms.
+//!
+//! Case (vi) loses 58 ms of datagrams ([`DropWindow`]) instead of holding
+//! them, so the sender resumes in real time with no backlog and Priming
+//! must fill to `T` at the stream's rate. The gap between the neighbours
+//! is 69.7 ms (the cause).
+//! It counts one `underrun` and one restart (`n = 1`, `T` = 71.7 ms, `U` =
+//! 48.0 ms) and measures 80 ms of silence against a bound of 229.5 ms:
+//! within `cause + 30 ms` (99.7 ms), so it does not need the priming term
+//! (story 95a11c, stopped there). Drops of 70 ms (79.9 ms of gap) and
+//! 100 ms (119.7 ms) end in an `underrun` with no restart (`n = 0`) and
+//! 90 and 130 ms of silence, `cause + 10 ms`; a second raising hold
+//! changes none of the three rows.
 
 use lanmixer_dsp::render::SlotTelemetry;
 
 use crate::checks::{F_TH1, TONE_STRIP_DB, tone_amp};
-use crate::harness::{self, Impair, PipeConfig, PipeTrace, Signal};
+use crate::harness::{self, DropWindow, Impair, PipeConfig, PipeTrace, Signal};
 use crate::report;
 use crate::scenarios::{self, Drift};
 use crate::sim::Hold;
@@ -64,42 +76,57 @@ pub struct Case {
     pub raise: bool,
     /// The judged holds: (offset from [`JUDGED_S`], s; length, ms).
     pub holds: &'static [(f64, f64)],
+    /// A window of lost datagrams from [`JUDGED_S`], ms: a sender that
+    /// resumes in real time, with no backlog to release.
+    pub drop_ms: Option<f64>,
     /// The counters the case gains, exactly (the run is deterministic):
     /// `underrun`, `restarts`, `rebuffers`.
     pub gained: (u64, u64, u64),
 }
 
 /// The cases of R4 (story 7fd335).
-pub const CASES: [Case; 5] = [
+pub const CASES: [Case; 6] = [
     Case {
         name: "(i) one hold > fill + 50 ms",
         raise: false,
         holds: &[(0.0, 100.0)],
+        drop_ms: None,
         gained: (1, 0, 0),
     },
     Case {
         name: "(ii) two holds < fill + 50 ms",
         raise: false,
         holds: &[(0.0, 45.0), (0.06, 45.0)],
+        drop_ms: None,
         gained: (1, 0, 1),
     },
     Case {
         name: "(iii) (i) after a raise",
         raise: true,
         holds: &[(0.0, 150.0)],
+        drop_ms: None,
         gained: (1, 0, 0),
     },
     Case {
         name: "(iv) one hold of 58 ms after a raise",
         raise: true,
         holds: &[(0.0, 58.0)],
+        drop_ms: None,
         gained: (0, 1, 0),
     },
     Case {
         name: "(v) two holds of 58 ms after a raise",
         raise: true,
         holds: &[(0.0, 58.0), (0.3, 58.0)],
+        drop_ms: None,
         gained: (0, 2, 0),
+    },
+    Case {
+        name: "(vi) 58 ms lost after a raise, real-time sender",
+        raise: true,
+        holds: &[],
+        drop_ms: Some(58.0),
+        gained: (1, 1, 0),
     },
 ];
 
@@ -123,6 +150,10 @@ pub fn config(case: &Case) -> PipeConfig {
     PipeConfig {
         sim,
         impair: Impair::None,
+        drop: case.drop_ms.map(|ms| DropWindow {
+            from_ns: (JUDGED_S * 1e9) as u64,
+            to_ns: (JUDGED_S * 1e9) as u64 + ns(ms),
+        }),
         signal: Signal::Tones {
             l_hz: F_TH1,
             r_hz: F_TH1,
@@ -136,6 +167,12 @@ pub fn config(case: &Case) -> PipeConfig {
 /// The tone test's bound (`tone_gap_limit`): `cause + 30 ms` for `n = 0`,
 /// else `cause + (n − 1)·50 ms + n·(P + U + T + P + 2·W)`, never below
 /// `cause + 30 ms`; ms.
+///
+/// The formula is written twice: `tone_gap_limit` in
+/// `crates/lanmixer/tests/server_runtime.rs` is the other copy (its vectors
+/// are in `tone_gap_limit_needs_a_stall`), and the test
+/// `bound_ms_matches_the_tone_gap_limit_vectors` pins the two to the same
+/// vectors.
 pub fn bound_ms(cause_ms: f64, n: u64, t_ms: f64, u_ms: f64) -> f64 {
     let floor = cause_ms + 30.0;
     if n == 0 {
@@ -150,7 +187,8 @@ pub fn bound_ms(cause_ms: f64, n: u64, t_ms: f64, u_ms: f64) -> f64 {
 #[derive(Debug, Clone)]
 pub struct Measured {
     pub name: &'static str,
-    /// The judged holds as applied, ms.
+    /// The judged holds as applied, ms (the gap between the datagrams
+    /// around the drop window, for a case with one).
     pub holds_ms: Vec<f64>,
     /// The first lock came before the first judged hold.
     pub locked: bool,
@@ -187,12 +225,21 @@ pub fn measure(case: &Case, pt: &PipeTrace) -> Measured {
         case.name,
         pt.tr.holds
     );
-    let holds_ms: Vec<f64> = applied
+    let mut holds_ms: Vec<f64> = applied
         .iter()
         .map(|h| (h.to_ns - h.from_ns) as f64 / 1e6)
         .collect();
-    let from = applied[0].from_ns;
-    let to = applied[applied.len() - 1].to_ns;
+    // Without a judged hold the span and the cause are the drop window's
+    // neighbours: the last datagram before it and the first after it.
+    let (from, to) = if let Some(h) = applied.first() {
+        (h.from_ns, applied[applied.len() - 1].to_ns)
+    } else {
+        let span = pt
+            .drop_applied
+            .unwrap_or_else(|| panic!("{}: no hold and no drop window applied", case.name));
+        holds_ms.push((span.1 - span.0) as f64 / 1e6);
+        span
+    };
     let levels: Vec<f64> = pt
         .out
         .chunks_exact(b)

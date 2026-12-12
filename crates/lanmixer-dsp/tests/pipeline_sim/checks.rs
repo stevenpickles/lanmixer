@@ -30,6 +30,7 @@ pub fn cell(d: Drift, capture: u32, render: u32, seed: u64, impair: Impair) -> P
     PipeConfig {
         sim: scenarios::matrix_config(d, capture, render, seed),
         impair,
+        drop: None,
         signal: Signal::Dc(DC),
         strip_gain_db: 0.0,
         record: false,
@@ -41,6 +42,7 @@ pub fn tone_cell(d: Drift, seed: u64) -> PipeConfig {
     PipeConfig {
         sim: scenarios::matrix_config(d, 480, 480, seed),
         impair: Impair::None,
+        drop: None,
         signal: Signal::Tones {
             l_hz: F_TH1,
             r_hz: F_TH2,
@@ -397,6 +399,7 @@ pub fn render_stall_cell(case: &crate::render_stall::Case, seed: u64) -> PipeCon
     PipeConfig {
         sim: crate::render_stall::config(case, seed),
         impair: Impair::None,
+        drop: None,
         signal: Signal::Dc(DC),
         strip_gain_db: 0.0,
         record: false,
@@ -543,6 +546,7 @@ pub fn prelock_frames_lost_cell(seed: u64) -> (PipeConfig, f64, Option<f64>) {
     let pc = PipeConfig {
         sim: cfg,
         impair: Impair::None,
+        drop: None,
         signal: Signal::Dc(DC),
         strip_gain_db: 0.0,
         record: false,
@@ -847,6 +851,7 @@ pub fn no_gap_cell(seed: u64) -> PipeConfig {
     PipeConfig {
         sim: crate::holds::hold_config(crate::holds::HoldRun::ATrace, 21.0, seed),
         impair: Impair::None,
+        drop: None,
         signal: Signal::Tones {
             l_hz: F_TH1,
             r_hz: F_TH1,

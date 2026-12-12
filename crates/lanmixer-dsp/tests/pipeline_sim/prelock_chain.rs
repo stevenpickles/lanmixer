@@ -120,6 +120,7 @@ pub fn config(cad: &Cadence, seed: u64) -> PipeConfig {
     PipeConfig {
         sim,
         impair: Impair::None,
+        drop: None,
         signal: Signal::Dc(DC),
         strip_gain_db: 0.0,
         record: true,

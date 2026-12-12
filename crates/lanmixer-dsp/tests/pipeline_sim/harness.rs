@@ -112,11 +112,21 @@ pub struct PipeConfig {
     /// blocks, drift, duration. Its `event` is always `Event::None`.
     pub sim: Config,
     pub impair: Impair,
+    /// A window of arrival time in which every datagram is lost, in
+    /// addition to `impair` (story 95a11c).
+    pub drop: Option<DropWindow>,
     pub signal: Signal,
     /// Strip gain, dB (pan centre, unmuted).
     pub strip_gain_db: f32,
     /// Keep every output frame and the per-block limiter reduction.
     pub record: bool,
+}
+
+/// Every datagram that arrives in `from_ns <= t < to_ns` is lost.
+#[derive(Debug, Clone, Copy)]
+pub struct DropWindow {
+    pub from_ns: u64,
+    pub to_ns: u64,
 }
 
 /// One injected loss.
@@ -169,6 +179,10 @@ pub struct PipeTrace {
     /// The blocks as `clock_sim` records them, for its checkers.
     pub tr: sim::Trace,
     pub losses: Vec<Loss>,
+    /// With a [`DropWindow`]: the arrival times (ns) of the last datagram
+    /// before it and the first after it, whether or not another impairment
+    /// then loses them (no case combines the two).
+    pub drop_applied: Option<(u64, u64)>,
     /// Arrival of the first accepted datagram after the last loss, ns.
     pub after_loss_ns: Option<u64>,
     /// Injected samples.
@@ -330,6 +344,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             last_full_ns: None,
         },
         losses: Vec::new(),
+        drop_applied: None,
         after_loss_ns: None,
         injected: 0,
         out_finite: true,
@@ -370,6 +385,9 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
     // Lost frames as ring index ranges (TH-14 straddle test).
     let mut lost_ranges: Vec<(u64, u64)> = Vec::new();
     let mut loss_open = false;
+    // The drop window's neighbours: last arrival before, first after.
+    let mut drop_before: Option<u64> = None;
+    let mut drop_after: Option<u64> = None;
     let mut next_poll = 0u64;
     let mut next_tel = 0u64;
     // TH-14 state across blocks.
@@ -400,6 +418,19 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
                 }
                 Impair::None | Impair::Inject => false,
             };
+            let dropped = pc
+                .drop
+                .is_some_and(|w| (w.from_ns..w.to_ns).contains(&d.t_ns));
+            if let Some(w) = pc.drop
+                && !dropped
+            {
+                if d.t_ns < w.from_ns {
+                    drop_before = Some(d.t_ns);
+                } else if drop_after.is_none() {
+                    drop_after = Some(d.t_ns);
+                }
+            }
+            let lost = lost || dropped;
             let n = usize::from(d.header.frame_count);
             let fi = u64::from(d.header.frame_index);
             if lost {
@@ -650,6 +681,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
     pt.tr.counters = pt.counters;
     pt.tr.holds.clone_from(&timing.client.applied);
     pt.tr.last_burst = shared.clock().load_burst();
+    pt.drop_applied = drop_before.zip(drop_after);
     pt.tr.lost_frames = pt.losses.iter().map(|l| u64::from(l.frames)).sum();
     pt.written = ing.write_index() - w0.unwrap_or(0);
     pt.w0 = w0.unwrap_or(0);
