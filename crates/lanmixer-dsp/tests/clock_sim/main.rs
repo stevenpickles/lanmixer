@@ -49,6 +49,18 @@
 //!   without the pre-lock refill; seed 1 of H2 (three 40 ms holds) in the
 //!   default run (`prelock_hold_40ms_x3`); seeds 1 to 20 of H1 to H5 in the
 //!   full set (`full_prelock_hold`).
+//! * Re-buffer chain runs (story 10ae96, `rebuffer_chain.rs`): 48 kHz
+//!   +100 ppm, capture 48, render 480; short render stalls caught up
+//!   100 µs apart with network holds (29 cells, every one asserted with
+//!   the healthy bounds: no fill-bound re-prime, at most 2 underruns in
+//!   the 10 s chain window, `|Ŷ − Y|` ≤ 0.25 ms, the DLL fill within
+//!   ±1 ms of the ring relative to its own 10 to 30 s mean), and two
+//!   printed-only R2 cases (the 3c5627 limit G2, with and without a 16 ms
+//!   hold at 20 s) that measure the underrun chain after a fill-bound
+//!   re-prime on a wrong reading. Seed 1 of the 50 ms stall with the hold
+//!   at its start in the default run
+//!   (`rebuffer_chain_50ms_stall_16ms_hold`); seeds 1 to 20 of all cases
+//!   in the full set (`full_rebuffer_chain`).
 //! * Every report ends with the pre-lock Concealing entries per scenario
 //!   (story dcf2fb, R1): the deficit `target − fill` that the pre-lock
 //!   refill compares with its threshold.
@@ -59,6 +71,7 @@
 mod holds;
 mod prelock_hold;
 mod prelock_stall;
+mod rebuffer_chain;
 mod render_stall;
 mod report;
 mod rng;
@@ -256,6 +269,80 @@ fn full_render_stall_irregular() {
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");
     assert_passed(&refs);
+}
+
+fn rebuffer_chain_runs(
+    case: &rebuffer_chain::Case,
+    seeds: &[u64],
+    parallel: bool,
+) -> Vec<rebuffer_chain::Chain> {
+    run_all(seeds, parallel, |&s| {
+        rebuffer_chain::measure(&sim::run_with_readings(&rebuffer_chain::config(case, s)))
+    })
+}
+
+/// Panics with the healthy-bound failures (story 10ae96 R3) of `runs`.
+fn assert_healthy(runs: &[(&rebuffer_chain::Case, &[rebuffer_chain::Chain])]) {
+    let mut msg = String::new();
+    for (case, cs) in runs {
+        for c in *cs {
+            for e in c.failures() {
+                msg.push_str(&format!("\n  {} seed {}: {e}", case.name, c.seed));
+            }
+        }
+    }
+    assert!(msg.is_empty(), "rebuffer-chain healthy bounds failed:{msg}");
+}
+
+/// 10ae96: seed 1 of one 50 ms render stall caught up back to back with a
+/// 16 ms network hold at its start (48 kHz +100 ppm, capture 48, render
+/// 480): locked at 30 s, every stall caught up and every hold applied,
+/// then the healthy bounds of R3 (at most 2 underruns in the chain
+/// window, `|Ŷ − Y|` ≤ 0.25 ms, no fill-bound re-prime, and the reading
+/// error `fill − (W − (R + φ))` within ±1 ms of the run's own mean over
+/// 10 to 30 s).
+#[test]
+fn rebuffer_chain_50ms_stall_16ms_hold() {
+    let case = rebuffer_chain::reference();
+    let cs = rebuffer_chain_runs(&case, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    rebuffer_chain::table(&[(&case, &cs)], &mut out);
+    println!("{out}");
+    assert_healthy(&[(&case, &cs)]);
+}
+
+/// 10ae96: seeds 1 to 20 of the 29 R1 cells and of R2 (the G2 limit of
+/// 3c5627). Every R1 cell asserts the healthy bounds of R3 except those in
+/// [`rebuffer_chain::PRINTED`]; R2 is printed only.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_rebuffer_chain() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(rebuffer_chain::Case, Vec<rebuffer_chain::Chain>)> = rebuffer_chain::r1_cases()
+        .into_iter()
+        .chain(rebuffer_chain::r2_cases())
+        .map(|c| {
+            let cs = rebuffer_chain_runs(&c, &seeds, true);
+            (c, cs)
+        })
+        .collect();
+    let mut out = String::new();
+    rebuffer_chain::summary(&all, &mut out);
+    out.push('\n');
+    let runs: Vec<(&rebuffer_chain::Case, &[rebuffer_chain::Chain])> =
+        all.iter().map(|(c, cs)| (c, cs.as_slice())).collect();
+    rebuffer_chain::table(&runs, &mut out);
+    out.push('\n');
+    for (c, cs) in all.iter().filter(|(c, _)| c.r2) {
+        rebuffer_chain::r2_answers(&c.name, cs, &mut out);
+        rebuffer_chain::r2_phases(&c.name, cs, &mut out);
+    }
+    println!("{out}");
+    let asserted: Vec<(&rebuffer_chain::Case, &[rebuffer_chain::Chain])> = runs
+        .into_iter()
+        .filter(|(c, _)| !c.r2 && !rebuffer_chain::PRINTED.contains(&c.name.as_str()))
+        .collect();
+    assert_healthy(&asserted);
 }
 
 fn prelock_runs(

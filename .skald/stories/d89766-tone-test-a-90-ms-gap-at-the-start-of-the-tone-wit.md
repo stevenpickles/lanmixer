@@ -5,7 +5,7 @@ rank: 770
 tags: ["epic:m1-foundation", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-08T13:12:30Z"
-updated_at: "2026-12-08T20:11:31Z"
+updated_at: "2026-12-09T01:20:46Z"
 ---
 ## Requirements
 
@@ -44,3 +44,8 @@ Setup: `prelock_chain_is_bounded`, printed cadence; real ingest + `Mixer`; 48k +
 Each `Reset` in Concealing gains exactly one `underrun` and no `rebuffers` or `restarts` (except where a Streaming restart falls in the same bracket), and the fill is on the target 1 s later, e.g. seed 1 at 1.361 s: fill 64.28 ms under a target of 66.46 ms, then 71.96 ms at 69.73 ms. `timeline_reset` stays 0 (only a forced timeline counts it).
 
 So a 1 Hz sampler sees the fill jump to the target with `underrun` +1 and nothing else, which is how SPEC §5.5.3 and §5.12 define it. Whether that re-prime should be countable is this story's question. The Stalled path did not occur in this cadence: the timer ended the timeline first. No Priming entry fell outside the three causes, so no defect story is filed.
+
+## [fable] 2026-12-09 01:20 UTC
+From 10ae96's Gate 1 (Fable, 2026-12-08): this story stays separate from 10ae96's part (a). Part (a) is after the first lock and goes through the fill bound of §5.6.3: a re-prime on a fill reading that is above the ring, then about 25 underruns a second until the next re-prime 10 s later. The records here are at the start of the tone, before the lock (no fill bound, Limits (3)), with one underrun and no re-buffer; the candidate from 7fd335 R4 (a stall on 50 ms of debt, then priming again) is a counting question, not that chain.
+
+One thing is shared: render blocks late by up to 50 ms and caught up back to back. 10ae96 builds `clock_sim` cases for that (`rebuffer_chain.rs`: stalls of 30 to 115 ms with sender holds), and its result says whether such a stall can leave the DLL fill above the ring. If it can, the "first loud window is a short blip" candidate here gets a second reading (a start on a fill that was not there), so read 10ae96's decision note before step 1. No dependency is set: step 1 here can run first.
