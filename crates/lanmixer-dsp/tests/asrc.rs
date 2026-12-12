@@ -772,6 +772,12 @@ fn positions_near_u64_max_saturate_without_panic() {
     // The window starts at R - H + 1 even at R = u64::MAX.
     assert_eq!(a.next_input(), u64::MAX - h + 1);
     check(&a, &mut last, "seek to MAX");
+    // The window is not yet full: one more block takes input (H - 1
+    // frames) and may render signal; from the next one on, nothing is
+    // needed and the output is silent.
+    assert!(a.input_needed(BLOCK, 2.0) > 0, "seek to MAX");
+    run(&mut a, &mut last, 1, "first block at MAX");
+    saturated(&a, "first block at MAX");
     run(&mut a, &mut last, 2, "blocks at MAX");
     saturated(&a, "blocks at MAX");
     for start in [u64::MAX - 10, u64::MAX - 600, u64::MAX - 2000] {

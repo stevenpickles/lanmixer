@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T21:17:32Z"
-updated_at: "2026-12-12T22:08:10Z"
+updated_at: "2026-12-12T22:13:39Z"
 ---
 ## Requirements
 
@@ -45,3 +45,13 @@ Note-to-assertion map (closure `saturated`, called after the "blocks at MAX" run
 - "only reset leaves that state": after reset(&k, 1000, 0.0): position() == (1000, 0.0), input_needed > 0, one process call with that many frames succeeds and is finite.
 - "cannot be reached in practice" and "guard so a corrupt index cannot panic": rationale, not asserted (the test itself runs the saturated path without panic).
 Results: `cargo test -p lanmixer-dsp --test asrc` 17 passed, 1 ignored (timing); `RUSTDOCFLAGS="-D warnings" cargo doc -p lanmixer-dsp --no-deps` clean. Item 2 assertion held as written (no extra block needed). Workspace gates run once for the PR; see the final gate commit.
+
+## [sonnet-worker] 2026-12-12 22:13 UTC · handoff
+Gate 2 fix. Doc note reworded: "Once R has reached u64::MAX it no longer advances. Once the window is full (at most one more block, which can still take up to H - 1 frames and render signal), input_needed returns 0 and the blocks rendered are exactly silent; only reset leaves that state."
+Updated sentence-to-assertion map (test positions_near_u64_max_saturate_without_panic):
+- "R no longer advances once at u64::MAX": position().0 == u64::MAX in `saturated` (before and after its extra block) and after each near-MAX run.
+- "at most one more block, which can still take up to H - 1 frames": right after seek(u64::MAX), `input_needed(BLOCK, 2.0) > 0`, then one `run` block (which feeds input_needed frames and checks next_input/finite); `check` bounds input_needed by 2*BLOCK + 2*H.
+- "input_needed returns 0 once the window is full": `saturated` asserts input_needed == 0 after that first block, after the 2 blocks at MAX, and after each near-MAX run.
+- "blocks rendered are exactly silent": `saturated` renders a block and asserts every frame == [0.0, 0.0], in the same three places.
+- "only reset leaves that state": reset(1000, 0.0) then position == (1000, 0.0), input_needed > 0, one process call succeeds.
+- Rationale sentences (not reachable in practice, guard against panic): not asserted.
