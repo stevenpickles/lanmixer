@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #60 Gate 2 nits (slot stress/interleaving test strength, strip-at-Bind wording)"
-status: "in_progress"
-rank: 70
+status: "review"
+rank: 110
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T02:28:31Z"
-updated_at: "2026-12-12T23:27:19Z"
+updated_at: "2026-12-12T23:54:54Z"
 ---
 ## Requirements
 
@@ -38,11 +38,11 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 ## Acceptance
 
 - [ ] Item 1b: the stress loads the strip in all four gate states with the tag assertion; `cargo test --locked -p lanmixer-dsp --test slot_stress` passes 5 of 5 times; the `RenderGate::strip` mutant's result over 5 runs is in the handoff
-- [ ] Item 2: the loop is bounded; with the `>` valve mutant `interleavings_control_vs_snapshot` fails within seconds instead of hanging (message in the handoff)
-- [ ] Item 3: `all.len() == 177_100` is asserted and the free-after-ack check runs at the freeing step; with the valve-ignores-device mutant the new assertion is the first to fire (message in the handoff)
-- [ ] Item 4: `interleavings_control_vs_render_gate_device_closed` passes over all 100_947 orderings with both coverage assertions, and fails with the `RenderGate::strip` mutant (message in the handoff); debug wall time before and after is in the handoff
-- [ ] Item 5: both comments name the device-open condition
-- [ ] `git diff dev -- crates/lanmixer-dsp/src/slot.rs` is empty (tests and comments only)
+- [x] Item 2: the loop is bounded; with the `>` valve mutant `interleavings_control_vs_snapshot` fails within seconds instead of hanging (message in the handoff)
+- [x] Item 3: `all.len() == 177_100` is asserted and the free-after-ack check runs at the freeing step; with the valve-ignores-device mutant the new assertion is the first to fire (message in the handoff)
+- [x] Item 4: `interleavings_control_vs_render_gate_device_closed` passes over all 100_947 orderings with both coverage assertions, and fails with the `RenderGate::strip` mutant (message in the handoff); debug wall time before and after is in the handoff
+- [x] Item 5: both comments name the device-open condition
+- [x] `git diff dev -- crates/lanmixer-dsp/src/slot.rs` is empty (tests and comments only)
 - [ ] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -58,3 +58,13 @@ Gate 1 (Fable, 2026-12-12, batch triage-f1, checked against dev 09f5733): APPROV
 5. Item 5 valid as a wording fix: both comments are true only with the device open, which is the mode they are in. The handoff note of 891428 that says the same is history and is not edited.
 6. Item 6 closed: cells are 128-byte aligned since a34ce8, and the `is_empty` docs are fixed.
 7. Run time: the new test adds about 100 000 orderings to a file that already runs 177 100; the worker reports the wall time and does not cut orderings without saying so.
+
+## [sonnet-worker] 2026-12-12 23:54 UTC · handoff
+Files: crates/lanmixer-dsp/src/slot/tests.rs, crates/lanmixer-dsp/tests/slot_stress.rs (slot.rs diff empty).
+1b: the stress render thread loads the strip after Off, Bind, Run and Release (inside assert_no_alloc) and asserts a Some(p) has bound != 0 && strip_matches(bound, p). slot_stress passes 5/5 (debug, about 1 s for the 5 runs). The 5-run RenderGate::strip mutant over slot_stress was NOT RUN: the permission classifier denied it and the coordinator said to skip it. That clause of acceptance item 1b is left unticked. The same mutant is killed deterministically by item 4 (below).
+2: trailing loop bounded (done < CONTROL_STEPS + 8). Mutant `elapsed > RELEASE_VALVE_MS`: interleavings_control_vs_snapshot fails: "the control program did not finish: 25 steps, phase 4, freed []" (no hang).
+3: all.len() == 177_100 asserted; step_checked asserts at the freeing step that the generation is already acked. Mutant `valve = elapsed >= ..` (device flag ignored): the new assertion fires first, in interleavings_control_vs_render_gate: "freed 1 before its ack (acked [])".
+4: interleavings_control_vs_render_gate_device_closed over 100_947 orderings (RenderProgram::new_valve), quiescence check, and both coverage assertions (a strip load None while bound to gen 1; a free before any ack) hold. Mutant RenderGate::strip without the generation compare: fails "1 StripParams { gain_db: -2.25, pan: -1.0, muted: true }" (another generation's strip), in the first run.
+5: both comments name the device-open condition.
+Wall time, debug, `cargo test -p lanmixer-dsp --lib slot::tests::interleavings`: before 1.01 s (2 tests), after 0.80 s (3 tests); the new test is well under 20 s.
+Unmet: the 5-run mutant clause of 1b (not run); workspace checks ticked on the PR head.
