@@ -264,11 +264,25 @@ jobs on a tagged commit (`ci / check (...)` and so on in that run). Job names
 and `ci-ok` are unchanged on pull requests and pushes.
 
 macOS is not part of the PR checks for now: GitHub's macOS runner queue added
-15 to 45 minutes and manual reruns to merges, and no macOS-specific code
-exists yet. Instead, `.github/workflows/macos-nightly.yml` (name `macOS
-nightly`) runs the same fmt, clippy, test, doc and `skeleton` steps on
-`macos-latest` nightly and on demand (`workflow_dispatch`); it is not part of
-`ci-ok`.
+15 to 45 minutes and manual reruns to merges. Little macOS-specific code
+exists yet: the empty `macos_capture` stub module
+(`crates/lanmixer-audio/src/macos_capture.rs`, one doc line) and the aarch64
+path of `denormals` (`crates/lanmixer-audio/src/denormals.rs`), which only
+this workflow compiles and tests. Instead,
+`.github/workflows/macos-nightly.yml` (name `macOS nightly`; jobs
+`macos-nightly (check)` and `macos-nightly (skeleton)`) runs the same fmt,
+clippy, test, doc and `skeleton` steps on `macos-latest` nightly and on demand
+(`workflow_dispatch`); it is not part of `ci-ok`. The steps of its two jobs
+mirror the jobs of the same id in `ci.yml`; change both files together.
+
+A PR that touches `cfg(target_os = "macos")` or `cfg(target_arch =
+"aarch64")` code dispatches the workflow on its branch, `gh workflow run
+"macOS nightly" --ref <branch>`, and cites the run in the PR. Before the M4
+epic starts, check that the latest nightly on `dev` is green (`gh run list
+--workflow "macOS nightly" --branch dev --limit 1`); story b1a48d (macOS
+nightly red: no-alloc failure in render_host tests) tracks the current red
+nightly.
+
 `macos-latest` becomes a required PR check again (in `ci.yml` and `ci-ok`)
 when the M4 epic (macOS backend, stories 7fcbfa and af9a82) starts.
 
@@ -304,10 +318,15 @@ docker run -d --name lanmixer-fuzz -v "$PWD:/work" -w /work \
   sleep infinity
 docker exec lanmixer-fuzz rustup toolchain install nightly-2026-11-30 --profile minimal
 docker exec lanmixer-fuzz cargo install cargo-fuzz --locked --version 0.13.2
-docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode &&
-  cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
+git rev-parse HEAD
+docker exec lanmixer-fuzz rustc -V
+docker exec lanmixer-fuzz sh -c 'mkdir -p fuzz/corpus/udp_decode && cargo fuzz run udp_decode fuzz/corpus/udp_decode fuzz/seeds/udp_decode -- -max_total_time=600'
 docker rm -f lanmixer-fuzz
 ```
+
+Run `git rev-parse HEAD` on the host: git inside the container can refuse the
+bind-mounted `/work` as unsafe. Keep these two lines (the commit and the
+compiler) with the log when a fuzz run is cited as evidence.
 
 On Windows, run these from PowerShell (use `${PWD}` for `$PWD`, and a
 backtick instead of the trailing `\` to continue lines), or from Git Bash with
@@ -324,10 +343,13 @@ directory, and it must exist) and the committed seeds second. Substitute
 Seeds are generated from the codec, not hand-made. After a codec change,
 regenerate them with
 `LANMIXER_REGEN_FUZZ_SEEDS=1 cargo test -p lanmixer-protocol --test fuzz_seeds`;
-with the variable unset (only the exact value `1` regenerates) the same test fails if a committed seed is stale.
+with the variable unset (only the exact value `1` regenerates) the same test
+fails if a committed seed is stale.
 
-`.github/workflows/fuzz.yml` runs each target for 60 s on pull requests that
-touch `crates/lanmixer-protocol/**` or `fuzz/**`, on a pinned dated nightly.
+`.github/workflows/fuzz.yml` runs each target for 60 s, on a pinned dated
+nightly, on pull requests into `dev` and `main` and on pushes to `dev`, when
+`crates/lanmixer-protocol/**`, `fuzz/**` or `.github/workflows/fuzz.yml`
+changes.
 It also runs `cargo fmt --check` and `cargo clippy` for `fuzz/`. It is
 advisory and not part of `ci-ok`.
 
@@ -442,18 +464,35 @@ that tag. It works for releases from `v0.2.1`; `v0.2.0` has no attestation.
 The release job creates a draft, uploads assets, then publishes. If a run
 fails part-way, a draft release may be left behind; nothing is public.
 
-- Fix the cause, then re-run the failed `Release` run (or the failed job).
-  Re-running depends on the `dist` workflow artifact, which is kept for 7
-  days; after that, re-push the tag instead.
-  Before creating the release the job deletes a leftover draft for the tag
-  (never the tag itself) and carries on.
+- Fix the cause, then re-run the failed `Release` run.
+  - "Re-run failed jobs" (`gh run rerun <run-id> --failed`) keeps the jobs
+    that passed and uses their workflow artifacts: `release-notes` (every
+    release) and, from `v0.2.0`, `notices` and `dist`. Each is kept 7 days
+    (`retention-days: 7` in `release.yml`).
+  - After 7 days, or whenever an artifact is gone, use "Re-run all jobs"
+    (`gh run rerun <run-id>`): `plan`, `ci`, `notices` and `build` run again
+    and make the artifacts again. It does not need the old artifacts.
+  - If a flaky CI job failed the tag run, "Re-run failed jobs" is the fix.
+    Nothing is published before the `release` job, so there is never a
+    reason to touch the tag for this.
+  - Only if the run can no longer be re-run at all (GitHub allows re-runs
+    for 30 days after the first attempt): the human deletes the tag on the
+    remote and pushes it again on the same commit
+    (`git push origin :refs/tags/vX.Y.Z`, then `git push origin vX.Y.Z`),
+    which starts a new run. This is not "moving" the tag: it points at the
+    same commit.
+  - Before creating the release the job deletes a leftover draft for the
+    tag (never the tag itself) and carries on.
 - If a published release for the tag already exists, the job fails on
   purpose. Delete or edit that release by hand if it is wrong.
-- If the job fails with "tag moved", or with "tag does not resolve to a
-  commit", the tag no longer points at the commit
-  the run was triggered for. Do not move tags to force it through: delete the
-  bad tag and push a new one (a new patch version if the old one was ever
-  public), after fixing what moved it.
+- If the job fails with "The tag moved; not releasing.", the tag now points
+  at a different commit than the one the run was triggered for.
+- If the job fails with "Tag vX.Y.Z does not resolve to a commit.", the tag
+  was re-created pointing at something that is not a commit (a tree or
+  blob, or a tag of a tag). This is not a moved tag.
+  For both: do not move tags to force it through. Delete the bad tag and
+  push a new one (a new patch version if the old one was ever public),
+  after fixing what changed it.
 - A re-run that rebuilds makes a new zip with a new digest and a new
   attestation. Dry runs make no attestation. An earlier build of
   the same tag that was never published (for example before a re-run) also
