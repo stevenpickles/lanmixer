@@ -1,12 +1,12 @@
 ---
 title: "Clock: frames-lost render stall before the first lock (backlog at the acquisition clamp, TH-6 missed)"
-status: "review"
-rank: 10
+status: "done"
+rank: 400
 tags: ["epic:m1-core", "model:opus", "release:0.2.1"]
 blocked_by: ["709261", "dcf2fb"]
 assignee: "opus-worker"
 created_at: "2026-12-08T12:59:36Z"
-updated_at: "2026-12-12T20:49:22Z"
+updated_at: "2026-12-12T20:57:33Z"
 ---
 ## Requirements
 
@@ -279,3 +279,6 @@ Pre-lock evidence, per run:
 - dev1: `δ` at +2000 ppm from the first row after the resume for 137 s.
 
 The other numbers of the note are unchanged.
+
+## [orchestrator] 2026-12-12 20:57 UTC · review
+Gate 2 (Fable, PR #158): APPROVE, no blocking findings. RT safety, base comparison, the 10ae96 merge and the bound (d) ruling were checked. The non-blocking findings were fixed in eccfe5d (SPEC short-stall lock times, Limits (3d), hardware-note correction, render.rs comment); the remaining nits are in triage story b0e910. CI green on eccfe5d (all 10 checks).
