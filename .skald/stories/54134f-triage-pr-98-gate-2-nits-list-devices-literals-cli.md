@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T20:48:51Z"
-updated_at: "2026-12-12T22:39:06Z"
+updated_at: "2026-12-12T22:50:42Z"
 ---
 ## Requirements
 
@@ -28,11 +28,11 @@ No hardware beyond what CI and `cargo test` on A already run (the listing is rea
 
 ## Acceptance
 
-- [ ] `grep -nE '^"[,;)]*$' crates/lanmixer/tests/config_cli.rs` prints nothing, and the same grep over lines 560-620 of `crates/lanmixer-audio/src/wasapi_core.rs` (`format_listing`) finds nothing; the three existing `format_listing` unit tests in `wasapi_core.rs` (the full-text comparison at about line 2658, the failed-endpoint test, `empty_list_prints_none`) pass with their expected text unchanged
-- [ ] `list_devices_lists_render_endpoints_on_windows` checks the body as in item 2; run on A (`cargo test -p lanmixer --locked --test config_cli list_devices`), where it takes the exit 0 branch with at least one endpoint; the handoff quotes the listing's line count
-- [ ] New unit test in `wasapi_core.rs`, `a_missing_mix_format_is_not_repeated_on_the_period_line`: an `EndpointInfo` with `format: Err("X")` and `period: Err(NO_MIX_FORMAT.to_owned())` prints `    mix format: unavailable (X)` then `    engine period (frames): unavailable (no mix format)`; `grep -c "Err(text(e)), Err(text(e))" crates/lanmixer-audio/src/win_devices.rs` prints 0
-- [ ] `win_devices.rs` has the fallback comment of item 3; `docs/SPEC.md` §3.1 says "differ" (no "valid bits are fewer") and names `unavailable (no mix format)`
-- [ ] `list_devices` in `config.rs` has no tuple arm with an unread key or value; `list_devices_with_test_backends_uses_no_device`, `list_devices_prints_the_stub_off_windows` and `list_devices_still_validates_the_config_first` pass unchanged in what they assert
+- [x] `grep -nE '^"[,;)]*$' crates/lanmixer/tests/config_cli.rs` prints nothing, and the same grep over lines 560-620 of `crates/lanmixer-audio/src/wasapi_core.rs` (`format_listing`) finds nothing; the three existing `format_listing` unit tests in `wasapi_core.rs` (the full-text comparison at about line 2658, the failed-endpoint test, `empty_list_prints_none`) pass with their expected text unchanged
+- [x] `list_devices_lists_render_endpoints_on_windows` checks the body as in item 2; run on A (`cargo test -p lanmixer --locked --test config_cli list_devices`), where it takes the exit 0 branch with at least one endpoint; the handoff quotes the listing's line count
+- [x] New unit test in `wasapi_core.rs`, `a_missing_mix_format_is_not_repeated_on_the_period_line`: an `EndpointInfo` with `format: Err("X")` and `period: Err(NO_MIX_FORMAT.to_owned())` prints `    mix format: unavailable (X)` then `    engine period (frames): unavailable (no mix format)`; `grep -c "Err(text(e)), Err(text(e))" crates/lanmixer-audio/src/win_devices.rs` prints 0
+- [x] `win_devices.rs` has the fallback comment of item 3; `docs/SPEC.md` §3.1 says "differ" (no "valid bits are fewer") and names `unavailable (no mix format)`
+- [x] `list_devices` in `config.rs` has no tuple arm with an unread key or value; `list_devices_with_test_backends_uses_no_device`, `list_devices_prints_the_stub_off_windows` and `list_devices_still_validates_the_config_first` pass unchanged in what they assert
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision

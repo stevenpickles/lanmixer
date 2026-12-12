@@ -319,7 +319,7 @@ render endpoints (server.output_device):
 
 * The name line is the friendly name exactly as the config matches it.
 * `mix format`: rate, channels, then `<bits>-bit float` or `<bits>-bit PCM`
-  (`<valid>-bit PCM in <bits>-bit` when the valid bits are fewer; `format
+  (`<valid>-bit PCM in <bits>-bit` when the valid bits differ from the container bits; `format
   tag 0x<hex>` for another encoding); above 2 channels `, mask 0x<hex>`
   when the format is extensible.
 * `engine period`: `IAudioClient3::GetSharedModeEnginePeriod` for the mix
@@ -328,6 +328,8 @@ render endpoints (server.output_device):
   unavailable)` from `IAudioClient::GetDevicePeriod`.
 * A failure on one endpoint prints `<field>: unavailable (<error>)` on that
   field's line and the listing continues; no endpoint prints `(none)`.
+  When the mix format is unavailable, the period line says
+  `unavailable (no mix format)` in place of repeating the error.
 * Nothing is initialized: no stream, no engine-period change, no
   interruption of playing audio.
 
