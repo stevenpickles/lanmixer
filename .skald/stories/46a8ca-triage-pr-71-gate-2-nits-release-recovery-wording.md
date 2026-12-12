@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #71 Gate 2 nits (release recovery wording, temp-file trap)"
-status: "review"
-rank: 20
+status: "done"
+rank: 430
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T13:00:18Z"
-updated_at: "2026-12-12T21:33:58Z"
+updated_at: "2026-12-12T22:00:45Z"
 ---
 ## Requirements
 
@@ -36,7 +36,7 @@ No SPEC change.
 - [x] "re-push the tag" appears only as delete-and-push-again on the same commit, done by the human, and no sentence in the section contradicts "Do not move tags"
 - [x] "tag moved" and "does not resolve to a commit" are separate bullets, each quoting the message in `release.yml`
 - [x] The commit for this story touches only `CONTRIBUTING.md` and `.skald/`; no line in the section is longer than 79 columns
-- [ ] `ci-ok` green on the PR
+- [x] `ci-ok` green on the PR
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.
@@ -50,3 +50,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS for items 1, 2 and 4, which stay o
 
 ## [sonnet-worker] 2026-12-12 21:33 UTC · handoff
 Changed only CONTRIBUTING.md 'Recovering from a failed release': first bullet rewritten (artifacts release-notes/notices/dist, 7 days; rerun --failed vs rerun all; flaky CI; delete-and-push on same commit only after 30 days, by the human); third bullet split into 'The tag moved; not releasing.' and 'Tag vX.Y.Z does not resolve to a commit.'. No line over 79 columns. Item 3 declined at Gate 1. ci-ok unticked (post-PR).
+
+## [orchestrator] 2026-12-12 22:00 UTC · review
+Gate 2 (Fable, PR #162): APPROVE. The dispatched runs (human-approved): macOS nightly 49030718154 has the jobs `macos-nightly (check)` and `macos-nightly (skeleton)` (the run is red, b1a48d); release dry run 49030720832 has `notices` green, including "Normalize line endings" and "Check notices". The dry run is red only through `ci / deny` on the yanked serde 1.0.229 (not this PR; a separate 0.2.1 story). `ci-ok` and Fuzz are green on the PR.

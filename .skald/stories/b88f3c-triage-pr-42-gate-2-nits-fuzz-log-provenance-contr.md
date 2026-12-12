@@ -6,7 +6,7 @@ tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:23:39Z"
-updated_at: "2026-12-12T21:40:19Z"
+updated_at: "2026-12-12T22:01:43Z"
 ---
 ## Requirements
 
@@ -33,7 +33,7 @@ No SPEC change.
 - [x] The `sh -c '...'` command is on one line
 - [ ] The recipe as printed runs on A from PowerShell (`${PWD}`, backticks) with `-max_total_time=60`: the handoff quotes the commit hash, the `rustc -V` line (`nightly-2026-11-30`'s compiler) and libFuzzer's final `Done ... runs` line, and the container is removed afterwards. If Docker Desktop is not running on A, say so in the handoff instead of starting it
 - [x] `control_frames.rs` header mentions the all-zero case; `git diff fuzz/` shows comment lines only; `cargo fmt --manifest-path fuzz/Cargo.toml --check` passes
-- [ ] The `Fuzz` workflow (lint and the three 60 s targets) is green on the PR, and `ci-ok` is green
+- [x] The `Fuzz` workflow (lint and the three 60 s targets) is green on the PR, and `ci-ok` is green
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Moves to 0.2.0.
@@ -48,3 +48,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1. CONTRIBUTING word
 
 ## [sonnet-worker] 2026-12-12 21:39 UTC · handoff
 Changed CONTRIBUTING.md Fuzzing (git rev-parse HEAD and rustc -V lines plus keep-with-log sentence, one-line sh -c, rewrapped seed sentence, fuzz.yml trigger paragraph) and fuzz/fuzz_targets/control_frames.rs (comment only). fuzz fmt --check passes. Prose has one line over 79 columns: the pre-existing inline-code LANMIXER_REGEN_FUZZ_SEEDS command, which cannot be wrapped. Unmet: item 5 (PowerShell recipe run with -max_total_time=60): Docker Desktop is not running on A (docker info: daemon pipe missing), not started, so no hash/rustc/Done line to quote. Fuzz workflow and ci-ok are post-PR.
+
+## [orchestrator] 2026-12-12 22:01 UTC · review
+Gate 2 (Fable, PR #162): APPROVE. The dispatched runs (human-approved): macOS nightly 49030718154 has the jobs `macos-nightly (check)` and `macos-nightly (skeleton)` (the run is red, b1a48d); release dry run 49030720832 has `notices` green, including "Normalize line endings" and "Check notices". The dry run is red only through `ci / deny` on the yanked serde 1.0.229 (not this PR; a separate 0.2.1 story). `ci-ok` and Fuzz are green on the PR. b88f3c stays in review: the 60 s Docker recipe run on A is still to do (Docker Desktop was not running). Gate 2 judged it deferrable; run it when Docker is next up, or the human waives it.

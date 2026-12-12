@@ -1,12 +1,12 @@
 ---
 title: "Triage: v0.1.0 Gate 3 nits (SPEC §7 CI OSes, spike scope wording, forbid unsafe, tag-run reruns)"
-status: "review"
-rank: 30
+status: "done"
+rank: 440
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-04T15:14:05Z"
-updated_at: "2026-12-12T21:39:50Z"
+updated_at: "2026-12-12T22:01:14Z"
 ---
 ## Requirements
 
@@ -35,7 +35,7 @@ Not actionable (recorded only): archived stories 29e9b7, 30bf95 and 995537 have 
 - [x] `crates/lanmixer/src/lib.rs` and `src/main.rs` carry `#![forbid(unsafe_code)]`, and SPEC §2 lists `lanmixer` with the crates that forbid `unsafe`; or the item is reverted with the compile error in the handoff
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass on A
 - [x] Item 4: the 46a8ca text is in the same PR
-- [ ] `ci-ok` green on the PR (this is the Linux compile check for item 3)
+- [x] `ci-ok` green on the PR (this is the Linux compile check for item 3)
 
 ## [fable] 2026-12-12 21:29 UTC · decision
 Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1. SPEC/PLAN wording plus two attribute lines.
@@ -48,3 +48,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1. SPEC/PLAN wording
 
 ## [sonnet-worker] 2026-12-12 21:39 UTC · handoff
 Changed docs/SPEC.md (7 intro, 3.6, M0 spikes, 2 tree comment and unsafe sentence), docs/PLAN.md (2 release facet, 4/7 M1 skeleton, 7 Spikes), crates/lanmixer/src/lib.rs and main.rs (#![forbid(unsafe_code)]). forbid compiled fine on Windows (no revert); Linux/macOS compile is left to ci-ok. Appendix B untouched. grep 'all three CI OSes' empty. fmt, clippy -D warnings, cargo test --workspace --locked (940 passed, 0 failed), doc -D warnings all green. Unticked: ci-ok on PR.
+
+## [orchestrator] 2026-12-12 22:00 UTC · review
+Gate 2 (Fable, PR #162): APPROVE. The dispatched runs (human-approved): macOS nightly 49030718154 has the jobs `macos-nightly (check)` and `macos-nightly (skeleton)` (the run is red, b1a48d); release dry run 49030720832 has `notices` green, including "Normalize line endings" and "Check notices". The dry run is red only through `ci / deny` on the yanked serde 1.0.229 (not this PR; a separate 0.2.1 story). `ci-ok` and Fuzz are green on the PR.

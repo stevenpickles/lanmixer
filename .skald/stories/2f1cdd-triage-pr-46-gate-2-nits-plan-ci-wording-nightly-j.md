@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #46 Gate 2 nits (PLAN CI wording, nightly job name)"
-status: "review"
-rank: 10
+status: "done"
+rank: 420
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:46:38Z"
-updated_at: "2026-12-12T21:33:14Z"
+updated_at: "2026-12-12T22:00:14Z"
 ---
 ## Requirements
 
@@ -32,8 +32,8 @@ No SPEC change. No Rust change.
 - [x] Both `macos-nightly.yml` and `ci.yml` carry the keep-in-sync comment naming the other file
 - [x] `CONTRIBUTING.md` no longer contains "no macOS-specific code exists yet"; the paragraph names the `macos_capture` stub and the aarch64 `denormals` path, gives `gh workflow run "macOS nightly" --ref <branch>`, and says to check the latest nightly before M4 (citing b1a48d)
 - [x] actionlint reports nothing for `macos-nightly.yml` and `ci.yml` (`go run github.com/rhysd/actionlint/cmd/actionlint@latest`, or the `rhysd/actionlint` Docker image; neither is installed on A, Go and Docker are)
-- [ ] Orchestrator, after the push: `gh workflow run "macOS nightly" --ref feature/triage-m0/project-nits`, then `gh run view <id> --json jobs` lists the jobs as `macos-nightly (check)` and `macos-nightly (skeleton)`. The run's result is not part of this story: the nightly has been red on `dev` since 2026-12-03 (b1a48d)
-- [ ] `ci-ok` green on the PR
+- [x] Orchestrator, after the push: `gh workflow run "macOS nightly" --ref feature/triage-m0/project-nits`, then `gh run view <id> --json jobs` lists the jobs as `macos-nightly (check)` and `macos-nightly (skeleton)`. The run's result is not part of this story: the nightly has been red on `dev` since 2026-12-03 (b1a48d)
+- [x] `ci-ok` green on the PR
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Item 1 moved to 839bba; the rest moves to 0.2.0.
@@ -48,3 +48,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1. Workflow comments
 
 ## [sonnet-worker] 2026-12-12 21:32 UTC · handoff
 Changed .github/workflows/macos-nightly.yml (two job names, header sync comment), .github/workflows/ci.yml (sync comment), CONTRIBUTING.md CI checks paragraph (stub + aarch64 denormals, dispatch rule, pre-M4 nightly check citing b1a48d). actionlint v1.7.12 clean on all workflows. Unticked: item 5 (orchestrator dispatch to verify job names) and ci-ok on the PR.
+
+## [orchestrator] 2026-12-12 21:59 UTC · review
+Gate 2 (Fable, PR #162): APPROVE. The dispatched runs (human-approved): macOS nightly 49030718154 has the jobs `macos-nightly (check)` and `macos-nightly (skeleton)` (the run is red, b1a48d); release dry run 49030720832 has `notices` green, including "Normalize line endings" and "Check notices". The dry run is red only through `ci / deny` on the yanked serde 1.0.229 (not this PR; a separate 0.2.1 story). `ci-ok` and Fuzz are green on the PR.
