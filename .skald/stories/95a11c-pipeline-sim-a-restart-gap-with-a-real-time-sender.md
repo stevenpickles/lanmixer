@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T14:08:02Z"
-updated_at: "2026-12-12T23:35:41Z"
+updated_at: "2026-12-12T23:35:48Z"
 ---
 ## Found by
 
@@ -46,3 +46,16 @@ Gate 1 (Fable): READY, as its own story with its own worker and PR; it does not 
 Files: crates/lanmixer-audio/src/wasapi_core.rs (10 SPEAKER_* constants, MINUS_6_DB, Downmix::new arms and docs, tests), docs/SPEC.md (4.C formula, paragraph, headroom bounds 3.12/4.54/7.24; B.1 provisional row; B.2 untouched). Converter::deliver, Converter::new, classify_capture_format and win_capture.rs untouched.
 Tests: new downmix_6_1_back_centre, downmix_7_1_wide, downmix_height_channels, downmix_7_1_4_full_scale_is_not_normalized; downmix_drops_speakers_outside_the_spec_formula rewritten; the five named existing tests unchanged. cargo test --workspace all green (lanmixer-audio 156 passed), fmt, clippy -D warnings and doc -D warnings clean.
 Unmet: none. Q1 (coefficients and headroom) still open for the human; coefficients implemented as written and marked provisional.
+
+## [sonnet-worker] 2026-12-12 23:35 UTC · question
+Stopped at the stop condition of requirement 3; nothing tuned. Case (vi) as specified (58 ms window after a raise) gives a restart in Streaming (n = 1) but silence 80 ms, NOT above cause + 30 ms (99.7 ms), so `a_real_time_restart_needs_the_priming_term` was not written. Variants tried (seed 1, release):
+
+| drop ms | gap (cause) ms | +underrun | +restarts | +rebuffers | n | T | U | silence | cause+30 | bound |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 58 | 69.7 | 1 | 1 | 0 | 1 | 71.7 | 48.0 | 80 | 99.7 | 229.5 |
+| 70 | 79.9 | 1 | 0 | 0 | 0 | 71.7 | 48.0 | 90 | 109.9 | 109.9 |
+| 100 | 119.7 | 1 | 0 | 0 | 0 | 71.7 | 48.0 | 130 | 149.7 | 149.7 |
+| 58, two raising holds | same as 58 | | | | | | | | | |
+| 70 / 100, two raising holds | same as above | | | | | | | | | |
+
+The stream underruns (fill 71.7 ms, gap 69.7 ms plus jitter) and re-primes from a real-time sender in about cause + 10 ms, so the priming term (T + U + ...) is not exercised: the 58 ms case restarts, but Priming is short because the ring still holds audio. Question for Fable: what impairment (a longer drop with an end-of-timeline restart at higher fill, or a raised target above ~100 ms) would make a real-time refill to T observable, or should the evidence for the n term stay with batch run 241 only? The two raising holds do not raise T further (still 71.7 ms). Kept: the harness drop window, case (vi) in the table with its measured counters (1, 1, 0), module docs, the vector test and doc lines.
