@@ -241,8 +241,10 @@ pushes to `dev` and `main`:
   test (story 123304): the tone sender's pauses from the request to the end
   and the 2 ms monitor's overshoots over the same window (the monitor starts
   just before the request), each as the count of 10 ms or more, the count of
-  20 ms or more and the worst (`worst under 10ms` when the window has no
-  listed pause), then each telemetry sample with the slot's render state and,
+  20 ms or more and the worst. The sender's record is windowed (from the
+  request), so its worst is the worst listed pause, or `worst under 10ms`
+  with none; the monitor's record is taken whole, so its worst is exact and
+  always a number. Then each telemetry sample with the slot's render state and,
   from its render part, `fill_ms`, `target_ms`, `burst_ms`, the trim
   (`delta_ppm`), `underrun`, `rebuffers` and `restarts` (`none` where
   absent). The session test counts a sample as produced after the reopen

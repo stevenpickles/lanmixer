@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T03:37:47Z"
-updated_at: "2026-12-12T23:34:41Z"
+updated_at: "2026-12-12T23:55:23Z"
 ---
 ## Requirements
 
@@ -37,7 +37,7 @@ Gate 1 (Fable, 2026-12-12), checked against `dev` at 09f5733. Part of the one-PR
 - [ ] Item 3: the stopper sleeps 1 s; `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` passes 20 times in a row on A (debug)
 - [x] Items 5 and 6: docs and comment as written; `cargo doc --workspace --no-deps --locked` with `-D warnings` clean
 - [x] Item 7: the new test passes and fails under its mutant (handoff quotes the failing assert)
-- [ ] fmt, clippy `-D warnings`, `cargo test --workspace --locked` (debug and release), doc `-D warnings`
+- [x] fmt, clippy `-D warnings`, `cargo test --workspace --locked` (debug and release), doc `-D warnings`
 
 ## [fable] 2026-12-12 23:16 UTC · decision
 Gate 1 (Fable): READY, 6 of 7 items remain. Stays on 0.2.1: one dead public method removed in lanmixer-protocol, one log text, the rest docs and tests. Decisions: item 1 is a removal, not a `Versioned` parameter (no production caller exists and the new callers would be in `client/session.rs`, which PR #166 edits). Item 2 aligns the wording with the check; checking wakes specifically would be a behaviour change on the network path and is not done. Item 4 closed: the heartbeat interval is not configurable (literal 1000 in `runtime/control.rs`), so the clamp has no configured value to log. Item 7's mutant is also killed by an existing test; the new test pins the unanswered-request path, which had none. Overlap with PR #166: `server/runtime.rs` (its hunks are at lines 52, 192 and 2006-2022; ours at 1394 and 2654) and SPEC 5.1 (its hunk starts at line 1180; ours ends at 1176, four lines above): no textual conflict expected.
