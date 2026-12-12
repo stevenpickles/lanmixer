@@ -1742,10 +1742,16 @@ mod tests {
         assert!(h.out.iter().all(|f| *f == [0.0, 0.0]));
         assert!(h.scratch.levels().iter().all(|&l| l == 0));
         assert_eq!(h.ren.telemetry().render_faults, 1);
+        // The fault skips the ring only to R, not to W: the backlog above R
+        // stays in the ring.
+        let after = h.ren.position().0;
+        assert_eq!(h.ren.ring_pos, after.min(h.w));
+        assert!(h.ren.ring_pos < h.w);
         // The next block resets the ASRC at the current position and fades
         // in from silence.
         let rep = h.block(480);
         assert!(!rep.fault);
+        assert_eq!(rep.r, after, "no raise to W");
         assert_eq!(rep.asrc_reset, Some(rep.r));
         assert_eq!(h.scratch.levels()[0], 1);
         assert_eq!(h.scratch.levels()[95], 96);
@@ -1763,6 +1769,10 @@ mod tests {
     /// as a snapshot taken between ingest's ring write and its `W` store
     /// sees), and a late burst that resumes.
     /// The read phase differs from cycle to cycle. Returns each fade block.
+    /// The worst deviation measured over the watermark cycles is 1.5e-7
+    /// (f32 rounding); the tolerance is under ten times that.
+    const WATERMARK_AUDIO_TOL: f32 = 1.0e-6;
+
     fn watermark_cycles(eps: f64, cycles: usize, lie: i64) -> Vec<BlockReport> {
         let mut h = Hand::new();
         assert!(h.ep.push(IngestEvent::Reset {
@@ -1813,6 +1823,24 @@ mod tests {
             if !rep2.fault {
                 for (k, &l) in h.scratch.levels().iter().take(97).enumerate() {
                     assert_eq!(l, 96u32.saturating_sub(k as u32), "fade frame {k}");
+                }
+                // The audio: DC 0.5 through the fade's levels, for every
+                // frame whose window lies wholly below the published W (the
+                // others read zeros past W in the defence branch).
+                for k in 0..rep2.render_frames as usize {
+                    let p = rep2.r as f64 + rep2.phi + rep2.rho * k as f64;
+                    if p.floor() as u64 + u64::from(rep2.h) > rep2.w {
+                        continue;
+                    }
+                    let want = 0.5 * h.scratch.levels()[k] as f32 / 96.0;
+                    for c in 0..2 {
+                        let dev = (h.out[k][c] - want).abs();
+                        assert!(
+                            dev <= WATERMARK_AUDIO_TOL,
+                            "fade frame {k} ch {c}: {} vs {want}",
+                            h.out[k][c]
+                        );
+                    }
                 }
             }
             fades.push(rep2);
@@ -1924,6 +1952,67 @@ mod tests {
             rep = h.block(push);
         }
         assert_eq!(rep.cause, Some(Cause::Primed));
+        assert_eq!((rep.r, rep.skip), (r_kept, 0.0), "{rep:?}");
+        // The gap's first window comes 324 − 32 frames into the block: a
+        // full fade-in first, then the gap's fade-out ending one frame
+        // before it.
+        let l = h.scratch.levels();
+        for (k, &v) in l.iter().take(96).enumerate() {
+            assert_eq!(v, k as u32 + 1, "fade-in frame {k}");
+        }
+        let first = (0..480)
+            .find(|&k| rep.r + (rep.phi + rep.rho * k as f64).floor() as u64 + 32 >= g)
+            .unwrap();
+        assert_eq!(l[first - 1], 0);
+        assert_eq!(l[first - 2], 1);
+        assert_eq!(l[first - 97], 96);
+        assert_eq!(h.ren.telemetry().render_faults, 0);
+    }
+
+    #[test]
+    fn gap_latched_in_the_fade_block_is_dropped_by_a_direct_reprime() {
+        // Gate 2 N1, c8af7c item 2: as the test above, but the block right
+        // after the re-buffer fade already has the fill at the new target,
+        // so it is itself `Primed`. The stale latch is dropped by
+        // `refill_history`, not by a silent (`n == 0`) block.
+        let mut h = Hand::new();
+        assert!(h.ep.push(IngestEvent::Reset {
+            at: 0,
+            generation: 1,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        for _ in 0..300 {
+            h.block(480);
+        }
+        assert!(h.ren.clock().locked_once());
+        // Next block j: a 48-frame gap 420 frames after R_j (first window
+        // on it about 388 frames in: latched in block j), and a burst rise
+        // that re-buffers in block j.
+        let (rj, _) = h.ren.position();
+        let pre = (rj + 420).checked_sub(h.w).unwrap();
+        assert!(h.fp.push_with(pre as usize, |_| [0.5, 0.5]));
+        h.w += pre;
+        let g = h.w;
+        assert!(h.ep.push(IngestEvent::Gap { at: g, len: 48 }));
+        assert!(h.fp.push_zeros(48));
+        h.w += 48;
+        h.shared.publish_burst(10_000_000, 1_000_000);
+        // c11f29: the clock no longer requests a Streaming re-buffer on a
+        // rise; the PLC path is driven through the test hook.
+        h.ren.request_rebuffer();
+        let rep = h.block(480 - pre - 48);
+        assert_eq!(rep.cause, Some(Cause::Rebuffer));
+        assert_eq!(rep.r, rj);
+        let (r_kept, _) = h.ren.position();
+        // Fill to the new target in the first block after the fade: no
+        // silent block in between, so the entry is the direct Priming
+        // exit of the block itself (not the `n == 0` clearing).
+        let target = h.ren.clock().target_frames().max(611);
+        let push = (r_kept + target).saturating_sub(h.w);
+        let rep = h.block(push);
+        assert_eq!(rep.cause, Some(Cause::Primed), "{rep:?}");
         assert_eq!((rep.r, rep.skip), (r_kept, 0.0), "{rep:?}");
         // The gap's first window comes 324 − 32 frames into the block: a
         // full fade-in first, then the gap's fade-out ending one frame
