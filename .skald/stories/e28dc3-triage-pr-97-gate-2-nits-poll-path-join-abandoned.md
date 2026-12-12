@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-12T22:39:30Z"
+updated_at: "2026-12-12T22:48:37Z"
 ---
 ## Requirements
 
@@ -31,12 +31,12 @@ No hardware. Do not run the 06af49 hardware scripts and do not disable, enable o
 
 ## Acceptance
 
-- [ ] The `Timeout` arm comment in `PendingOpen::resolve` says that only the command channel is closed at that point and that the `opened` channel closes when the `PendingOpen` drops; no other line of `resolve` changes (`git diff` of `win_playback.rs` outside `#[cfg(test)]` shows the comment only)
+- [x] The `Timeout` arm comment in `PendingOpen::resolve` says that only the command channel is closed at that point and that the `opened` channel closes when the `PendingOpen` drops; no other line of `resolve` changes (`git diff` of `win_playback.rs` outside `#[cfg(test)]` shows the comment only)
 - [ ] The three bounds are as in item 2; `cargo test -p lanmixer-audio --locked pending_open` and `cargo test -p lanmixer --locked a_pending_reopen_does_not_pause_the_service_loop` pass on A 10 times in a row (the handoff gives the "service passes" figures printed)
-- [ ] `reopen_failures_log_on_change_and_once_a_minute` (`reopen_log.rs`) passes with its assertions unchanged (its lines at 1, 61, 63 and 64 s are inside the cap)
-- [ ] New unit test `alternating_reopen_failures_are_capped`: attempts every 1 s from 1 s with messages alternating "a", "b": `Some` at 1, 2, 3, 4 and 5 s, `None` from 6 s to 64 s, `Some(60)` at 65 s (the 60 attempts since the line at 5 s), `Some` at 66, 67, 68 and 69 s, `None` at 70 s; and `reopened` still returns every failed attempt since the loss
-- [ ] New unit test `a_capped_window_still_logs_once_a_minute`: after 5 lines of alternating messages in the first 5 s, one unchanged message repeated every 1 s is logged exactly at 65 s
-- [ ] SPEC §6.1, §6.2 and Appendix B.1 state the cap of 5 lines per 60 s; `grep -n "REOPEN_LOG_BURST" crates/lanmixer/src/reopen_log.rs` finds the constant and its doc
+- [x] `reopen_failures_log_on_change_and_once_a_minute` (`reopen_log.rs`) passes with its assertions unchanged (its lines at 1, 61, 63 and 64 s are inside the cap)
+- [x] New unit test `alternating_reopen_failures_are_capped`: attempts every 1 s from 1 s with messages alternating "a", "b": `Some` at 1, 2, 3, 4 and 5 s, `None` from 6 s to 64 s, `Some(60)` at 65 s (the 60 attempts since the line at 5 s), `Some` at 66, 67, 68 and 69 s, `None` at 70 s; and `reopened` still returns every failed attempt since the loss
+- [x] New unit test `a_capped_window_still_logs_once_a_minute`: after 5 lines of alternating messages in the first 5 s, one unchanged message repeated every 1 s is logged exactly at 65 s
+- [x] SPEC §6.1, §6.2 and Appendix B.1 state the cap of 5 lines per 60 s; `grep -n "REOPEN_LOG_BURST" crates/lanmixer/src/reopen_log.rs` finds the constant and its doc
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision

@@ -53,8 +53,9 @@
 //!    is a format that cannot be packetized or has more than 2 channels
 //!    after the backend's downmix. A failed attempt counts
 //!    [`ClientStats::capture_open_failures`] and is logged at WARN when its
-//!    text differs from the previous attempt's, else at most once per 60 s
-//!    with the attempts since the last line (the server's 06af49 rule).
+//!    text differs from the previous attempt's, else at most once per 60 s,
+//!    and at most 5 such lines in any 60 s window, with the attempts since
+//!    the last line (the server's 06af49 rule; `reopen_log`).
 //!    With a watch (for a named device too) a device notification ends
 //!    the wait early: once `events()` differs from its value when the
 //!    previous attempt began and [`NOTIFY_REOPEN_GAP`] (100 ms) has passed
