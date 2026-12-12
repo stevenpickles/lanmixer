@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #153 Gate 2 nits (3c5627 drop re-base: pin the upper bound, the opening drop point and the spacing; SPEC omissions)"
-status: "review"
-rank: 60
+status: "done"
+rank: 480
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T21:19:06Z"
-updated_at: "2026-12-12T22:55:36Z"
+updated_at: "2026-12-12T23:04:52Z"
 ---
 ## Found by
 
@@ -38,7 +38,7 @@ The three new tests go in `crates/lanmixer-dsp/src/clock/tests.rs` after `drop_f
 - [x] Item 4: SPEC §5.6.2 has the G2 9300 µs row and the seed-16 observation with the figures given
 - [x] Item 6: `render_stall.rs` has no doc line over 80 columns in its module doc
 - [x] `git diff dev -- crates/lanmixer-dsp/src/clock.rs` shows nothing from this story; `cargo test -p lanmixer-dsp --lib clock:: -- --nocapture` prints the existing tables as on dev (only the new tests are added)
-- [ ] `cargo fmt --check`, clippy with `-D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass; CI green
+- [x] `cargo fmt --check`, clippy with `-D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass; CI green
 
 ## [fable] 2026-12-12 22:39 UTC · decision
 Gate 1 (Fable), 2026-12-12, against dev at 644bb14: APPROVE as rewritten. Stays on 0.2.1: unit tests, comments and SPEC wording; `clock.rs` is not edited.
@@ -67,3 +67,6 @@ Mutants, each run once and reverted (failing assertion):
 * M5 delete `self.catch_up_drop = false;` from `render_gap`: "a render gap clears the flag".
 
 Unmet: CI (acceptance 10).
+
+## [orchestrator] 2026-12-12 23:04 UTC · review
+Gate 2 (Fable, PR #165): APPROVE; the reviewer re-ran the unit mutants and the release full_prelock_hold with ACQ_CLAMP halved (killed at 5.3 against 2.0); the wrap commit changes no word; clock.rs has only #[doc(hidden)]. CI green on 71e1490 (all 10 checks). Non-blocking findings filed as a3e6f1 (not on 0.2.1).

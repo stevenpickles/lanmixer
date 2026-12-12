@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #151 Gate 2 nits (dcf2fb pre-lock refill: H3 size bound, seam, loaded-run wording, fs_in assert, SPEC wrap)"
-status: "review"
-rank: 70
+status: "done"
+rank: 470
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T20:27:49Z"
-updated_at: "2026-12-12T22:56:02Z"
+updated_at: "2026-12-12T23:04:24Z"
 ---
 ## Found by
 
@@ -43,7 +43,7 @@ Tests, doc comments and SPEC wording only; no change of behaviour. Checked again
 - [x] Item 3: both texts cite a71b96's batch, name the chains that remain with stories 10ae96 and 21ec31, and no longer present the outcome as a prediction
 - [x] Item 4: the "fs_in change" assertion passes and fails on mutant M4 (the `fill_last` clear deleted from the `rate_change` arm; run once, reverted)
 - [x] The `clock_sim` default set and the full pre-lock sets (`full_prelock_hold`, `full_prelock_render_stall`) pass; `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace --locked` pass
-- [ ] CI green
+- [x] CI green
 
 ## [opus-worker] 2026-12-09 00:51 UTC
 a71b96 R5 outcome for item 3 (300 loaded whole-binary runs on A at f0efa7f; details in the note on dcf2fb and in a71b96's handoff): **refuted by the criterion, with a qualification.** 51 attempts with a counted re-buffer under a sender pause or monitor overshoot of 10 ms or more had a `restart (n)` gap within its limit (gaps 10 to 100 ms, limits 117.4 to 618.7 ms), which supports "now ends in a counted re-buffer, so its `n` already gets the priming term". But block 1 had two over-limit `chain` gaps (run 2: 110 ms against 80 ms, `chain (48 underruns)`, `rebuffers 2`; run 21: 90 ms against 80 ms, `chain (18 underruns)`, `rebuffers 0`), both with no starved sender (worst pause 14.0 and 6.2 ms) and after a render-side fill jump, filed as 10ae96. For the rewording: the `CONTRIBUTING.md` sentence ("gives `restart (n)` with the priming term instead of the chain that failed 2 of 200 loaded runs") is supported for the starved-sender case, but neither it nor the `tone_gap_limit` doc comment should imply that over-limit chains no longer occur; 10ae96 names the case that remains. The loaded A of this batch starved the sender less than be2d1b's did (30 to 33 s per run against 40 to 78 s).
@@ -81,3 +81,6 @@ Mutant M1 (`ACQ_CLAMP` 1000e-6), run once and reverted: the new check fails in e
 Mutant M4 (delete `self.fill_last = None;` in the `rate_change` arm of `pre_block`), run once and reverted: "fs_in change" fails (left: Some(1235.0)).
 
 Unmet: CI (acceptance 10).
+
+## [orchestrator] 2026-12-12 23:03 UTC · review
+Gate 2 (Fable, PR #165): APPROVE; the reviewer re-ran the unit mutants and the release full_prelock_hold with ACQ_CLAMP halved (killed at 5.3 against 2.0); the wrap commit changes no word; clock.rs has only #[doc(hidden)]. CI green on 71e1490 (all 10 checks). Non-blocking findings filed as a3e6f1 (not on 0.2.1).

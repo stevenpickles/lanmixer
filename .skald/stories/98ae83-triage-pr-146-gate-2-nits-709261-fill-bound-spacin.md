@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #146 Gate 2 nits (709261 fill bound: spacing latch, reopen state, spacing row, SPEC limit 2)"
-status: "review"
-rank: 50
+status: "done"
+rank: 460
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T13:48:52Z"
-updated_at: "2026-12-12T22:55:08Z"
+updated_at: "2026-12-12T23:03:59Z"
 ---
 ## Found by
 
@@ -34,7 +34,7 @@ Wrap the new SPEC lines at the surrounding paragraph's width (at most 78 columns
 - [x] Item 4: SPEC §5.6.3 Limits (2) has the stale-fill sentence with the figures and their source as given
 - [x] `git diff dev -- crates/lanmixer-dsp/src/clock.rs` is empty for this story's items; the `clock_sim` and `pipeline_sim` default sets pass
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass
-- [ ] CI green
+- [x] CI green
 
 ## [fable] 2026-12-12 22:39 UTC · decision
 Gate 1 (Fable), 2026-12-12, against dev at 644bb14 (d0e2a9 and 10ae96 merged): APPROVE as rewritten. Stays on 0.2.1 as tests and SPEC wording only.
@@ -57,3 +57,6 @@ Files: `crates/lanmixer-dsp/src/clock/tests.rs` (new `fill_bound_spacing_survive
 Mutant M2 (`self.reprimed = false;` in `SlotClock::on_device_open`), run once and reverted: the new test fails with "request 0.53 s after the block that applied the first". On the branch it passes.
 
 Checks: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` (lanmixer-dsp lib 263 passed, clock_sim default 27 passed / 9 ignored, pipeline_sim default 10 passed / 11 ignored) all pass. Unmet: CI not run (acceptance 7).
+
+## [orchestrator] 2026-12-12 23:03 UTC · review
+Gate 2 (Fable, PR #165): APPROVE; the reviewer re-ran the unit mutants and the release full_prelock_hold with ACQ_CLAMP halved (killed at 5.3 against 2.0); the wrap commit changes no word; clock.rs has only #[doc(hidden)]. CI green on 71e1490 (all 10 checks). Non-blocking findings filed as a3e6f1 (not on 0.2.1).
