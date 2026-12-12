@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #96 Gate 2 nit (notices CR normalization strips only trailing CR)"
-status: "backlog"
-rank: 350
+status: "in_progress"
+rank: 50
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-06T20:37:34Z"
-updated_at: "2026-12-12T21:29:02Z"
+updated_at: "2026-12-12T21:31:35Z"
 ---
 ## Requirements
 

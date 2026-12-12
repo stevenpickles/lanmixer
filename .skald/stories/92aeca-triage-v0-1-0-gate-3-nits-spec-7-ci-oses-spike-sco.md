@@ -1,11 +1,12 @@
 ---
 title: "Triage: v0.1.0 Gate 3 nits (SPEC §7 CI OSes, spike scope wording, forbid unsafe, tag-run reruns)"
-status: "backlog"
-rank: 290
+status: "in_progress"
+rank: 30
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-04T15:14:05Z"
-updated_at: "2026-12-12T21:29:01Z"
+updated_at: "2026-12-12T21:30:51Z"
 ---
 ## Requirements
 
