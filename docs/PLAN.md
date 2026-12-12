@@ -39,8 +39,9 @@ Fable review; that review's findings are folded in below.
 * Facets:
   * `epic:` — `m0-project`, `spikes`, `m1-foundation`, `m2-windows`,
     `m3-linux`, `m4-macos`, `m5-ui`, `post-1.0`.
-  * `release:` — M0 + spikes + M1 → `0.1.0` (tag only, no binaries),
-    M2 → `0.2.0` and `0.2.1`, M3 → `0.3.0`, M4 → `0.4.0`, M5 → `1.0.0`.
+  * `release:` — M0 + spikes S1 and S4 + M1 → `0.1.0` (tag only, no binaries),
+    M2 → `0.2.0` and `0.2.1`, M3 + spike S3 → `0.3.0`, M4 + spike S2 → `0.4.0`,
+    M5 → `1.0.0`.
     `0.2.0` is the first part of M2 (human decision 2026-12-04, story
     `9e27ae`): WASAPI playback on A and loopback capture on C, checked by
     the human hearing C through A's DAC. `0.2.1` completes M2 and its
@@ -210,7 +211,7 @@ Items marked **[D]** were human decisions; all were approved (§8). The rest are
 12. **Windows output** renders in the device mix format, which may have
     more than 2 channels or be `WAVEFORMATEXTENSIBLE`. Clients handle
     default-device and format changes by sending `FormatUpdate`. DSCP is
-    best effort; Windows ignores `IP_TOS` without a QoS policy, and the
+    best effort; Windows may ignore `IP_TOS` without a QoS policy, and the
     docs say so.
 13. **PipeWire** requests `node.latency` of about 128/rate; a hardware-less
     sink is timer-clocked at the 1024 quantum by default. Releases link
@@ -268,8 +269,9 @@ The full backlog is in Skald (`skald ls --all`, `skald epics`). Summary:
 
 * **M0 — project** (`epic:m0-project`): SPEC.md v1, repo hygiene,
   workspace skeleton, CI, branch protection (human), release workflow.
-* **Spikes** (`epic:spikes`). These run during M0 and must finish before
-  M1 DSP stories pass Gate 1.
+* **Spikes** (`epic:spikes`). S1 and S4 reported in M0 (they finished before
+  the M1 DSP stories passed Gate 1). S3 reports in M3 (0.3.0) and S2 in M4
+  (0.4.0), each before the capture stories of its milestone pass Gate 1.
   * S1 WASAPI probe: engine periods, loopback chunk sizes with and without
     the keepalive, effect of volume, callback jitter.
   * S2 macOS Process Tap feasibility: CLI vs bundle, TCC under launchd.
@@ -284,7 +286,8 @@ The full backlog is in Skald (`skald ls --all`, `skald epics`). Summary:
   * DSP: ring + channel strip, windowed-sinc resampler, DLL/PI clock
     recovery, stream ingest + PLC, bus + limiter, slot lifecycle.
   * Integration tests, telemetry counters, and a **walking skeleton**: mock
-    client → localhost UDP → server → WAV sink, on all three CI OSes.
+    client → localhost UDP → server → WAV sink, on Windows and Linux in the
+    PR checks and on macOS in the nightly workflow.
 * **M2 — Windows**: WASAPI playback, invalidation recovery, loopback +
   keepalive, `--list-devices`. Also the server control sessions, UDP
   demux, render integration, the client runtime, FormatUpdate handling, a

@@ -12,7 +12,7 @@ updated_at: "2026-12-06T20:22:02Z"
 Follow-up of 1655a2 (Gate 1, 2026-12-06). 1655a2 applies `network.dscp_ef` with `IP_TOS = 0xB8` and checks on A alone, where client and server share one machine and the traffic never reaches a wire. This story checks the mark on real traffic between C and A.
 
 1. With C as client and A as server (release build that contains 1655a2, `dscp_ef = true` on both), capture on A (Npcap is installed; `AdminOnly=0`) at least 100 audio datagrams from C and the control packets in both directions. Record the TOS byte of each direction.
-2. Expected without a QoS policy: `0x00` from a Windows sender (SPEC §4.D). Record what is seen.
+2. Without a QoS policy the result is not known in advance: SPEC §4.D says Windows may ignore `IP_TOS`, but the 1655a2 S3 capture on A's loopback showed `0xB8` with no policy (corrected at Gate 1 of 47e5b3, 2026-12-12; the earlier text expected `0x00`). Record what is seen, `0x00` or `0xB8`, per direction. If the wire carries `0xB8` without a policy, correct README and SPEC §4.D to say so and skip item 3.
 3. Only if the human approves Q1: on the sending machine, in an elevated PowerShell, add a temporary policy (`New-NetQosPolicy -Name lanmixer-test -AppPathNameMatchCondition lanmixer.exe -DSCPAction 46 -NetworkProfile All`), repeat the capture, expect `0xB8`, then remove it (`Remove-NetQosPolicy -Name lanmixer-test`). If it works, put the exact command into the README section that 1655a2 added.
 4. Report as a `--kind handoff` note with `docs/hw-report-template.md`.
 

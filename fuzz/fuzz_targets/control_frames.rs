@@ -1,7 +1,8 @@
 //! `FrameDecoder` must give the same messages and error however the byte
 //! stream is split. Input layout: byte 0 low nibble `n` = number of chunk-size
 //! bytes that follow (0 = feed everything at once); then `n` size bytes
-//! (`b % 65`, used cyclically; 0 feeds an empty slice); the rest is the stream.
+//! (`b % 65`, used cyclically; 0 feeds an empty slice, and a list whose bytes
+//! are all 0 modulo 65 feeds the stream in one piece); the rest is the stream.
 
 #![no_main]
 

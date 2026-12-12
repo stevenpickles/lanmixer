@@ -25,6 +25,8 @@
 //!   with [`MockCaptureParams::elevate`] runs its driver thread at the
 //!   elevated priority of a real capture thread
 //!   ([`crate::thread_priority`]); the client's mock capture sets it.
+//!   [`MockCapture::driver_priority`] reads the outcome, which `start`
+//!   waits for (at most 2 s) and the client logs as `capture_priority=`.
 //!
 //! # Timing model
 //!
@@ -97,7 +99,7 @@ use wav::WavWriter;
 
 use crate::{
     AudioCapture, AudioError, AudioPlayback, CaptureCallback, DeviceInfo, PlaybackCallback,
-    StreamFormat,
+    StreamFormat, thread_priority::Priority,
 };
 
 /// Supported sample rates (SPEC §4.C).
@@ -454,6 +456,16 @@ impl MockCapture {
             block_frames: params.block_frames,
         })
     }
+
+    /// The outcome of the driver thread's elevation (story a567ca): the
+    /// same as [`AudioCapture::driver_priority`]. `None` before
+    /// [`start`](AudioCapture::start), without
+    /// [`MockCaptureParams::elevate`], with virtual pacing, and when the
+    /// driver thread did not report within 2 s of `start`.
+    #[must_use]
+    pub fn driver_priority(&self) -> Option<Priority> {
+        self.stream.priority()
+    }
 }
 
 impl DeviceInfo for MockCapture {
@@ -480,6 +492,9 @@ impl AudioCapture for MockCapture {
     }
     fn stop(&mut self) -> Result<(), AudioError> {
         self.stream.stop()
+    }
+    fn driver_priority(&self) -> Option<Priority> {
+        MockCapture::driver_priority(self)
     }
 }
 

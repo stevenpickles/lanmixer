@@ -9,7 +9,9 @@
 use windows::Win32::Media::Audio::{IAudioClient, IAudioClient3, eRender};
 
 use crate::AudioError;
-use crate::wasapi_core::{EndpointInfo, OsError, PeriodInfo, RawFormat, hns_to_frames};
+use crate::wasapi_core::{
+    EndpointInfo, NO_MIX_FORMAT, OsError, PeriodInfo, RawFormat, hns_to_frames,
+};
 use crate::win_common::{
     ComApartment, Ctx, Endpoint, MixFormat, activate, active_endpoints, device_enumerator,
     shared_mode_engine_period,
@@ -55,8 +57,12 @@ fn describe(ep: &Endpoint) -> EndpointInfo {
                         .map_err(text);
                     (Ok(raw), period)
                 }
-                Err(e) => (Err(text(e)), Err(text(e))),
+                Err(e) => (Err(text(e)), Err(NO_MIX_FORMAT.to_owned())),
             },
+            // Any activation error falls back, not only `E_NOINTERFACE`: a
+            // listing shows what it can, and if `IAudioClient` fails too
+            // its error is printed. The `IAudioClient3` error is dropped
+            // when the fallback succeeds.
             Err(_) => device_period_fallback(&ep.device),
         };
     EndpointInfo {
@@ -75,11 +81,11 @@ fn device_period_fallback(
 ) -> (Result<RawFormat, String>, Result<PeriodInfo, String>) {
     let client: IAudioClient = match activate(device, "IMMDevice::Activate(IAudioClient)") {
         Ok(c) => c,
-        Err(e) => return (Err(text(e)), Err(text(e))),
+        Err(e) => return (Err(text(e)), Err(NO_MIX_FORMAT.to_owned())),
     };
     let raw = match MixFormat::of(&client) {
         Ok(m) => m.raw(),
-        Err(e) => return (Err(text(e)), Err(text(e))),
+        Err(e) => return (Err(text(e)), Err(NO_MIX_FORMAT.to_owned())),
     };
     let mut default_hns = 0i64;
     // SAFETY: live client; the out pointer is a live, writable local.

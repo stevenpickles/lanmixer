@@ -18,7 +18,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# macOS is not a required PR check until M4; see macos-nightly.yml.
+# macOS is not a required PR check until M4; see macos-nightly.yml. The steps
+# of `check` and `skeleton` below are mirrored by the jobs of the same id in
+# macos-nightly.yml (minus the Linux dependency step and the Windows symlink
+# test); change both files together.
 jobs:
   check:
     name: check (${{ matrix.os }})
