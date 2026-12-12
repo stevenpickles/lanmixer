@@ -360,6 +360,29 @@ fn restart_gap_is_within_the_priming_bound() {
     }
 }
 
+/// Story 95a11c: `restart_gap::bound_ms` agrees with `tone_gap_limit`
+/// (`crates/lanmixer/tests/server_runtime.rs`) on the vectors of
+/// `tone_gap_limit_needs_a_stall`, so the two copies of the formula cannot
+/// drift apart.
+#[test]
+fn bound_ms_matches_the_tone_gap_limit_vectors() {
+    // (cause, n, T, U, bound), ms.
+    let vectors: [(f64, u64, f64, f64, f64); 5] = [
+        (50.0, 0, 73.0, 50.0, 80.0),
+        (930.0, 0, 73.0, 50.0, 960.0),
+        (50.0, 1, 22.0, 3.0, 115.0),
+        (69.7, 1, 71.7, 48.0, 229.4),
+        (50.0, 2, 22.0, 3.0, 230.0),
+    ];
+    for (cause, n, t, u, want) in vectors {
+        let got = restart_gap::bound_ms(cause, n, t, u);
+        assert!(
+            (got - want).abs() < 1e-9,
+            "bound_ms({cause}, {n}, {t}, {u}) = {got}, want {want}"
+        );
+    }
+}
+
 /// Story dcf2fb: an unseeded session whose sender delivers in 17 ms
 /// bursts with a pause of 30 to 45 ms every 100 to 300 ms: with the
 /// pre-lock refill, no underrun later than 1 s after the last rise of the

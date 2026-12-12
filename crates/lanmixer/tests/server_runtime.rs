@@ -380,6 +380,10 @@ const LEVEL_WINDOW_MS: f64 = 10.0;
 /// its `n` already gets the priming term; and a single underrun at the
 /// start, which keeps the limit (d89766).
 ///
+/// The formula is written twice: `restart_gap::bound_ms` in
+/// `crates/lanmixer-dsp/tests/pipeline_sim/restart_gap.rs` is the other
+/// copy, pinned to the same vectors by `bound_ms_matches_the_tone_gap_limit_vectors`.
+///
 /// Known limit: telemetry is 1 Hz, so a restart counted anywhere in the
 /// bracket (up to about 2 s wide under load) is credited to the gap.
 fn tone_gap_limit(monitor: Duration, sender: Duration, path: &GapPath) -> Duration {
