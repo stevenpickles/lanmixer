@@ -5,7 +5,7 @@ rank: 810
 tags: ["epic:m1-foundation", "model:opus"]
 blocked_by: []
 created_at: "2026-12-09T01:20:46Z"
-updated_at: "2026-12-09T01:20:46Z"
+updated_at: "2026-12-12T21:22:54Z"
 ---
 ## Requirements
 
@@ -19,11 +19,19 @@ Proposal to check at this story's Gate 1: record the callback's thread CPU time 
 
 The batch gives a clean split for a bound on the count. Total `underrun` per tone attempt, 302 attempts: 1 in 235, 2 in 43, 3 in 9, 4 in 9, 5 in 2, 7 in 1 (run 27, 18 stall events), and then 53 (run 21), 216 (run 124) and 267 (run 2), all three with 0 stall events. With 0 stall events the largest count outside those three is 4. Proposal: fail an attempt whose `underrun` exceeds a small constant plus a term per stall event (for example 8 + 2 per event; check it against the be2d1b and e00bda batches too), as a failure with no retry unless the evidence rule finds a host stall. Put the rule in a pure function with unit tests beside `tone_gap_limit` and `gap_kind`, and print the bound in the `STALLS` line.
 
+**C3. A `single` gap's cause term reads less than the arrival hold the server saw (from d89766, closed here at its Gate 1, 2026-12-12).** Three loaded records of be2d1b (batch run 207 `tone_retry`, regression runs 20 and 141; heavier load than specified, before dcf2fb): a 90 ms gap 10 to 60 ms after the first loud window, limit 80 ms, one `underrun`, no re-buffer or restart, target 22.5 ms and burst 2.6 to 2.7 ms unchanged, fill on the target in the next sample. d89766's decision note reproduces this in `pipeline_sim` as the Stalled restart after an arrival hold of 85 ms (SPEC §5.5.2 check 4; one `underrun` and nothing else by §5.12). The silence was at most the hold plus 10 ms there, so `cause + 30 ms` is right when the cause is the hold. The test takes the larger of the sender's worst pause and the monitor's worst overshoot (32.5 and 33.2 ms in run 207), while delays in series add (the sender's pause, then the server's network thread not running), and nothing measures the arrival hold: one of 50 ms or more ends the timeline and is not in `burst_ms`.
+
+To decide at this story's Gate 1, with C1 (the same question, a descheduled server thread, on the arrival side): whether a `single` or `uncounted` gap (`n = 0`) with the target and burst unchanged across its bracket may take a larger cause, and from what. Candidates: the sum of the sender's worst pause and the monitor's worst overshoot when both are evidence-sized (run 207: 65.7 ms, limit 95.7 ms; check runs 20 and 141 from be2d1b's logs if they still exist); or a measured arrival hold, for example the in-process server's network loop recording its largest inter-arrival time for the test. Leaving the limit and accepting the miss under heavier load is also an answer: 0 such gaps in a71b96's 300 loaded runs. Whatever is chosen, `tone_gap_limit`'s doc comment (it points at d89766) is updated.
+
 C2 would have failed runs 2, 21 and 124 whatever the longest gap was. Until 10ae96's chain has a fix or a decision, a C2 failure under load is that defect, not a new one: name 10ae96 in the failure text.
 
 ## Acceptance
 
-- [ ] Gate 1 decision at claim time: C1's bounds and what the evidence may excuse; C2's formula; whether C1 and C2 go in one PR
+- [ ] Gate 1 decision at claim time: C1's bounds and what the evidence may excuse; C2's formula; C3's rule or the decision to leave the limit; whether C1, C2 and C3 go in one PR
 - [ ] C2: a pure function for the underrun bound with unit tests (named in the Gate 1 note), used by `tone_session`; the `STALLS` line prints the bound; the three batch records (53, 216, 267 with 0 stall events) are unit-test rows that fail, and the rows 4 with 0 events and 7 with 18 events pass
 - [ ] C1: the delay record carries the callback's CPU time; the evidence text names a descheduled callback; unit tests cover a long running callback (not evidence) and a long descheduled one (evidence)
+- [ ] C3: the Gate 1 decision is carried out: either the rule is in `tone_gap_limit` (or beside it) with unit-test rows for run 207 (90 ms, sender 32.5 ms, monitor 33.2 ms, `single`, target and burst unchanged: within the limit) and for a `single` gap of 90 ms with no stall seen (over the limit), or the limit is unchanged and the doc comment says why; the doc comment no longer points at d89766 as open
 - [ ] `cargo test --workspace --locked` passes; a loaded batch of at least 100 runs on A (agent-run, `block.sh` style, no human step) shows no new failure kind, with its table in the handoff
+
+## [fable] 2026-12-12 21:22 UTC · decision
+From d89766's Gate 1 (Fable, 2026-12-12): d89766 is closed into this story as item C3 (Requirements and Acceptance edited). Its three 90 ms start gaps are the Stalled restart after an arrival hold of about 85 ms: SPEC behaviour, one `underrun` by §5.12, reproduced in `pipeline_sim` (table in d89766's decision note). What remains is the tone test's cause term for a `single` gap, which belongs with C1. The release tag is unchanged here: this story is still not on 0.2.1.
