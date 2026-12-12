@@ -2135,6 +2135,7 @@ impl SlotClock {
     /// behaviour before story dcf2fb. This is a test seam: only the
     /// closed-loop simulation calls it, for the rule-off run its
     /// before/after tables compare with; the server never turns it off.
+    #[doc(hidden)]
     #[must_use]
     pub fn with_prelock_refill(mut self, on: bool) -> Self {
         self.prelock_refill = on;
