@@ -1,7 +1,9 @@
 //! The §7 M1 item 5 scenarios, the §5.11 metrics and the per-scenario
 //! checks (aa635f acceptance).
 
-use lanmixer_dsp::clock::{ACQ_CLAMP, TRK_CLAMP, TimelineAction};
+use lanmixer_dsp::clock::{
+    ACQ_CLAMP, FILL_BOUND_HOLD_S, FILL_BOUND_MS, RebufferRule, TRK_CLAMP, TimelineAction,
+};
 use lanmixer_dsp::plc::{Cause, StreamState};
 use lanmixer_dsp::ringbuf::SLOT_RING_FRAMES;
 
@@ -112,6 +114,7 @@ pub fn matrix_config(d: Drift, capture: u32, render: u32, seed: u64) -> Config {
         burst_seed_ns: 0,
         max_target_ms: None,
         render_stalls: Vec::new(),
+        prelock_refill: true,
     }
 }
 
@@ -171,6 +174,7 @@ pub fn event_config(e: EventRun, seed: u64) -> Config {
         burst_seed_ns: 0,
         max_target_ms: None,
         render_stalls: Vec::new(),
+        prelock_refill: true,
     }
 }
 
@@ -303,6 +307,37 @@ pub struct Stats {
     pub overruns: u32,
     pub rebuffers: u32,
     pub reacquires: u64,
+    /// Largest `|e_f|` over the blocks after the first lock in which the
+    /// loop updated, ms (story 709261); `None` without such a block.
+    pub ef_lock_max: Option<f64>,
+    /// One value per stretch of blocks that start in Concealing before the
+    /// first lock (a pre-lock Concealing entry): the largest `target_ms −
+    /// fill_last` over its blocks, ms, where `fill_last` is the fill of the
+    /// last block with a loop update since the last Primed block (the
+    /// pre-lock refill's reference, story dcf2fb); NaN when there was no
+    /// such update.
+    pub prelock_deficits_ms: Vec<f64>,
+    /// Time with `δ` at the acquisition clamp (acquisition blocks), s.
+    pub acq_clamp_s: f64,
+    /// Pre-lock fill-bound measures (story d0e2a9, R2), over the blocks
+    /// before the first lock. The longest stretch of loop updates with the
+    /// PI error `e` (`fill − setpoint`, the setpoint being the target)
+    /// above `FILL_BOUND_MS`, the ring not checked, s; a Start of
+    /// Streaming restarts it and a block without an update leaves it.
+    pub prelock_e_run_s: f64,
+    /// The largest `e` and the largest ring excess (`Blk::ring_excess_ms`)
+    /// over the blocks in which that stretch had reached
+    /// `FILL_BOUND_HOLD_S`, ms; `None` without such a block.
+    pub prelock_e_held_ms: Option<f64>,
+    pub prelock_ring_held_ms: Option<f64>,
+    /// The largest pre-lock hold of the backlog bound itself (`e` above
+    /// the bound and the ring above `PRELOCK_RING_EXCESS_MS`), s.
+    pub prelock_hold_max_s: f64,
+    /// The largest fall of the applied target in one block before the
+    /// first lock (same `fs_in`), ms; 0 without a fall.
+    pub prelock_target_fall_ms: f64,
+    /// Re-buffers applied on the pre-lock backlog bound's request.
+    pub prelock_backlog_rebuffers: u32,
 }
 
 /// Per-block classification for the "after lock" thresholds (§5.11).
@@ -466,8 +501,61 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
         rule: Vec::with_capacity(tr.blocks.len()),
         steady_from: None,
     };
+    // Pre-lock Concealing entries (story dcf2fb): the fill of the last
+    // loop update since the last Primed block, ms, and the open entry's
+    // largest deficit.
+    let mut fill_last: Option<f64> = None;
+    let mut entry: Option<f64> = None;
+    // Pre-lock fill-bound measures (d0e2a9).
+    let mut e_run = 0.0;
+    let mut prev_target: Option<(f64, u32)> = None;
     for (i, b) in tr.blocks.iter().enumerate() {
         let c = cls[i];
+        if !b.locked_once {
+            if b.cause == Some(Cause::Primed) {
+                e_run = 0.0;
+            }
+            if b.pi_updated
+                && let Some(e) = b.fill_err_ms
+            {
+                if e > FILL_BOUND_MS {
+                    e_run += tb;
+                    s.prelock_e_run_s = s.prelock_e_run_s.max(e_run);
+                    if e_run >= FILL_BOUND_HOLD_S - 1e-9 {
+                        let mx = |o: Option<f64>, v: f64| Some(o.map_or(v, |m: f64| m.max(v)));
+                        s.prelock_e_held_ms = mx(s.prelock_e_held_ms, e);
+                        s.prelock_ring_held_ms = mx(s.prelock_ring_held_ms, b.ring_excess_ms);
+                    }
+                } else {
+                    e_run = 0.0;
+                }
+            }
+            s.prelock_hold_max_s = s.prelock_hold_max_s.max(b.hold_s);
+            if let Some((t, fs)) = prev_target
+                && fs == b.fs_in
+            {
+                s.prelock_target_fall_ms = s.prelock_target_fall_ms.max(t - b.target_ms);
+            }
+        }
+        prev_target = Some((b.target_ms, b.fs_in));
+        if b.rebuffered && b.rebuffer_rule == Some(RebufferRule::PrelockBacklog) {
+            s.prelock_backlog_rebuffers += 1;
+        }
+        if b.before == StreamState::Concealing && !b.locked_once {
+            let d = fill_last.map_or(f64::NAN, |f| b.target_ms - f);
+            entry = Some(entry.map_or(d, |e| e.max(d)));
+        } else if let Some(e) = entry.take() {
+            s.prelock_deficits_ms.push(e);
+        }
+        if b.cause == Some(Cause::Primed) {
+            fill_last = None;
+        }
+        if b.pi_updated {
+            fill_last = b.fill_err_ms.map(|e| e + b.setpoint_ms);
+        }
+        if !b.tracking && b.delta.abs() >= ACQ_CLAMP * 0.999_999 {
+            s.acq_clamp_s += tb;
+        }
         if c.refill {
             since_refill = Some(0);
         }
@@ -500,6 +588,10 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
         }
         if b.rebuffered {
             s.rebuffers += 1;
+        }
+        if b.locked_once && b.pi_updated {
+            let e = b.e_f_ms.abs();
+            s.ef_lock_max = Some(s.ef_lock_max.map_or(e, |m: f64| m.max(e)));
         }
         if c.th8 {
             let d = (b.delta - tr.blocks[i - 1].delta).abs() * 1e6 / tb;
@@ -557,6 +649,7 @@ pub fn stats(tr: &Trace, cls: &[Class], th7_mask: Option<&[bool]>) -> (Stats, Th
             s.overruns_warm += 1;
         }
     }
+    s.prelock_deficits_ms.extend(entry);
     s.reacquires = tr.blocks.last().map_or(0, |b| b.reacquires);
     (s, map)
 }

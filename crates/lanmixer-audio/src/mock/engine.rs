@@ -102,8 +102,8 @@ pub struct LastBlock {
 /// `callback` and `write` say which part), the driver was between blocks
 /// and did not run (no block ended after the request, and `driver_exit` is
 /// long), or the driver ended on time and the join returned late (`join`
-/// minus `driver_exit`). The finalize is split into `flush`, `sync` and
-/// `close`.
+/// minus `driver_exit`). The finalize is split into `flush` and `close`
+/// (the file is not synced, story `be2d1b`).
 ///
 /// Written once, by the `stop` that joined the driver and finalized; a
 /// later `stop` (the drop) leaves it. On the virtual clock nothing is
@@ -127,8 +127,6 @@ pub struct StopDelays {
     /// The finalize's buffer flush and size patch writes; zero without a
     /// WAV output.
     pub flush: Duration,
-    /// The finalize's `File::sync_all`; zero without a WAV output.
-    pub sync: Duration,
     /// The finalize's close of the file; zero without a WAV output.
     pub close: Duration,
     /// The driver's [`DriverDelays`], read after the join.
@@ -187,8 +185,8 @@ impl fmt::Display for StopDelays {
         }
         write!(
             f,
-            "lock {:?}; flush {:?}; sync {:?}; close {:?}; driver worst",
-            self.lock, self.flush, self.sync, self.close
+            "lock {:?}; flush {:?}; close {:?}; driver worst",
+            self.lock, self.flush, self.close
         )?;
         for (name, d) in [
             ("wake", self.driver.wake),
@@ -786,6 +784,8 @@ enum Driver {
 pub(super) struct Stream {
     device: Arc<Device>,
     driver: Driver,
+    /// Wall clock only: the driver thread elevates itself (story 36c322).
+    elevate: bool,
 }
 
 impl Stream {
@@ -825,13 +825,23 @@ impl Stream {
                 Self {
                     device,
                     driver: Driver::Virtual(clock.clone()),
+                    elevate: false,
                 }
             }
             None => Self {
                 device: make(0),
                 driver: Driver::Wall(None),
+                elevate: false,
             },
         }
+    }
+
+    /// With `true`, a wall-clock driver thread raises its own priority
+    /// ([`crate::thread_priority::elevate_current_thread`]) before its loop
+    /// and keeps it until the thread ends; a failure is not fatal. The
+    /// virtual driver has no thread and ignores it.
+    pub(super) fn set_elevate(&mut self, elevate: bool) {
+        self.elevate = elevate;
     }
 
     /// Panics if the current thread is running this stream's own callback
@@ -864,10 +874,16 @@ impl Stream {
 
         if let Driver::Wall(thread) = &mut self.driver {
             let device = Arc::clone(&self.device);
+            let elevate = self.elevate;
             match thread::Builder::new()
                 .name("lanmixer-mock-audio".into())
-                .spawn(move || wall_thread(&device))
-            {
+                .spawn(move || {
+                    // Before the loop (the call may allocate); the guard
+                    // reverts the elevation when this thread ends. The
+                    // outcome is not reported: this thread does not log.
+                    let _priority = elevate.then(crate::thread_priority::elevate_current_thread);
+                    wall_thread(&device);
+                }) {
                 Ok(handle) => *thread = Some(handle),
                 Err(e) => {
                     let old = mem::replace(&mut lock(&self.device.state).phase, Phase::Idle);
@@ -934,7 +950,6 @@ impl Stream {
                 last_block: device.last_block(),
                 lock: Duration::from_nanos(finalize_ns.saturating_sub(joined_ns)),
                 flush: times.flush,
-                sync: times.sync,
                 close: times.close,
                 driver: device.delays(),
             };

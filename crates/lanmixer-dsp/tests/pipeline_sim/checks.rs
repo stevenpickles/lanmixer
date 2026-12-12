@@ -465,6 +465,194 @@ pub fn check_render_stall(case: &crate::render_stall::Case, pt: &PipeTrace) -> R
     run
 }
 
+/// A frames-lost render-stall run (709261): [`check_render_stall`], and
+/// the output below full gain (the concealment level under `F`) after the
+/// stall for at most 2 render blocks plus 2 `F` frames in all: the 2 ms
+/// fade-out, the Priming block and the fade-in of the re-prime.
+pub fn check_render_stall_frames_lost(
+    case: &crate::render_stall::Case,
+    pt: &PipeTrace,
+) -> RunResult {
+    let mut run = check_render_stall(case, pt);
+    let at = (crate::render_stall::STALL_AT_S * 1e9) as u64;
+    let after: Vec<&(u64, u64)> = pt.gaps.iter().filter(|g| g.0 >= at).collect();
+    let below: u64 = after.iter().map(|g| g.1).sum();
+    let limit = 2 * u64::from(pt.tr.cfg.render) + 2 * u64::from(pt.th14.fade_len);
+    run.checks.push(
+        Check::le(
+            "frames below full gain after the stall",
+            below as f64,
+            limit as f64,
+        )
+        .no_margin(),
+    );
+    run.checks.push(Check::eq(
+        "gaps before the stall",
+        pt.gaps.iter().filter(|g| g.0 < at).count() as f64,
+        0.0,
+    ));
+    run.info.push((
+        "below full gain after the stall (frames / ms)",
+        format!("{below} / {:.2}", below as f64 / f64::from(FS_OUT) * 1000.0),
+    ));
+    run.info
+        .push(("gaps after the stall", after.len().to_string()));
+    run
+}
+
+// ------------------------------------------- pre-lock frames-lost stall
+
+/// The pre-lock frames-lost stall (story d0e2a9): its length, s, ...
+pub const PRELOCK_FL_LEN_S: f64 = 0.3;
+/// ... and its start after the first Primed block of the run without a
+/// stall, s.
+pub const PRELOCK_FL_AT_S: f64 = 1.0;
+/// Output below full gain around the re-prime, at most, frames (709261
+/// measured 574 at 48 kHz).
+pub const PRELOCK_FL_BELOW_MAX: u64 = 600;
+/// TH-6, s (§5.11).
+const TH6_S: f64 = 15.0;
+
+/// The pre-lock frames-lost run (story d0e2a9) on the real path: the
+/// loss-free matrix cell 48 kHz +100 ppm, 480/480, 60 s, with DC audio,
+/// and one 0.3 s frames-lost stall placed 1.0 s after the first Primed
+/// block of the same seed's `clock_sim` run without a stall (a stall
+/// changes no RNG draw). Returns the config, that first Primed block and
+/// the lock of the run without a stall, s.
+pub fn prelock_frames_lost_cell(seed: u64) -> (PipeConfig, f64, Option<f64>) {
+    let mut cfg = scenarios::matrix_config(Drift::Plus100, 480, 480, seed);
+    cfg.duration_s = crate::render_stall::DURATION_S;
+    let base = sim::run(&cfg);
+    let secs = |ns: u64| ns as f64 / 1e9;
+    let primed = base
+        .blocks
+        .iter()
+        .find(|b| b.cause == Some(lanmixer_dsp::plc::Cause::Primed))
+        .map(|b| secs(b.t_ns))
+        .expect("the run without a stall primes");
+    let lock = base
+        .blocks
+        .iter()
+        .find(|b| b.locked_once)
+        .map(|b| secs(b.t_ns));
+    cfg.render_stalls = vec![sim::RenderStall {
+        at_s: primed + PRELOCK_FL_AT_S,
+        len_s: PRELOCK_FL_LEN_S,
+        pattern: sim::StallPattern::FramesLost,
+    }];
+    let pc = PipeConfig {
+        sim: cfg,
+        impair: Impair::None,
+        signal: Signal::Dc(DC),
+        strip_gain_db: 0.0,
+        record: false,
+    };
+    (pc, primed, lock)
+}
+
+/// The pre-lock frames-lost run's checks: the stall came before the lock
+/// of the run without it, one re-buffer (by the pre-lock backlog bound),
+/// no underrun, the output below full gain for at most
+/// [`PRELOCK_FL_BELOW_MAX`] frames from the stall on and never before it,
+/// the first lock within TH-6 of the first Primed block, TH-13, TH-14 on
+/// DC and `render_faults == 0`.
+pub fn check_prelock_frames_lost(
+    pt: &PipeTrace,
+    primed_s: f64,
+    base_lock_s: Option<f64>,
+) -> RunResult {
+    let tr = &pt.tr;
+    let (s, _) = scenarios::stats(tr, &scenarios::classify(tr, None), None);
+    let at_s = primed_s + PRELOCK_FL_AT_S;
+    let at = (at_s * 1e9) as u64;
+    let below: u64 = pt.gaps.iter().filter(|g| g.0 >= at).map(|g| g.1).sum();
+    let rule_ok = tr
+        .blocks
+        .iter()
+        .filter(|b| b.rebuffered)
+        .all(|b| b.rebuffer_rule == Some(lanmixer_dsp::clock::RebufferRule::PrelockBacklog));
+    let cs = sim::run(&tr.cfg);
+    let timing_equal = tr.blocks.len() == cs.blocks.len()
+        && tr
+            .blocks
+            .iter()
+            .zip(&cs.blocks)
+            .all(|(x, y)| x.t_ns == y.t_ns);
+    let peak = pt.out_peak / harness::ceiling();
+    let bound = th14_bound(pt.th14.fade_len, tr.cfg.fs_in);
+    let mut c = vec![
+        Check::yes("harness: timing = clock_sim", timing_equal),
+        Check::yes(
+            "stall before the lock without it",
+            base_lock_s.is_none_or(|l| l >= at_s),
+        ),
+        Check::eq("rebuffers", pt.rebuffers as f64, 1.0),
+        Check::yes("re-buffer by the backlog bound", rule_ok),
+        Check::eq("underrun", pt.underrun as f64, 0.0),
+        Check::eq("reacquires", pt.reacquires as f64, 0.0),
+        Check::le(
+            "frames below full gain after the stall",
+            below as f64,
+            PRELOCK_FL_BELOW_MAX as f64,
+        )
+        .no_margin(),
+        Check::eq(
+            "gaps before the stall",
+            pt.gaps.iter().filter(|g| g.0 < at).count() as f64,
+            0.0,
+        ),
+        Check::le("TH-6 lock (s)", s.lock_s.unwrap_or(f64::INFINITY), TH6_S),
+        Check::le("TH-9 |delta|/clamp", s.th9_ratio, 1.0).no_margin(),
+        Check::yes("TH-13 finite", pt.out_finite),
+        Check::le("TH-13 |out|/ceiling", peak, 1.0).no_margin(),
+        Check::le("TH-14 DC step", pt.th14.max_step, bound).no_margin(),
+        zero_excess(pt),
+        level_alignment(pt, tr.cfg.fs_in),
+        Check::eq("render_faults", pt.render_faults as f64, 0.0),
+        level_step(pt),
+    ];
+    c.push(reported(
+        "TH-14 zeroed-window peak / DC",
+        pt.th14.zero_peak / f64::from(DC),
+    ));
+    let label = format!(
+        "pipeline pre-lock stall {:.0}ms@{PRELOCK_FL_AT_S:.1}s frames lost {} C480 B480",
+        PRELOCK_FL_LEN_S * 1000.0,
+        Drift::Plus100.name()
+    );
+    let lock_s = s.lock_s;
+    let mut run = scenarios::result(&tr.cfg, label, s, c);
+    let rebuf_at = tr
+        .blocks
+        .iter()
+        .find(|b| b.rebuffered)
+        .map(|b| b.t_ns as f64 / 1e9 - at_s - PRELOCK_FL_LEN_S);
+    run.info = vec![
+        ("first Primed (s)", format!("{primed_s:.3}")),
+        (
+            "no-stall lock at (s)",
+            scenarios::fmt_opt(base_lock_s.map(|l| l - primed_s), 2),
+        ),
+        ("lock (s)", scenarios::fmt_opt(lock_s, 2)),
+        ("rebuf after stall end (s)", scenarios::fmt_opt(rebuf_at, 3)),
+        (
+            "below full gain after the stall (frames / ms)",
+            format!("{below} / {:.2}", below as f64 / f64::from(FS_OUT) * 1000.0),
+        ),
+        ("TH-13 |out|/ceiling", format!("{peak:.4}")),
+        (
+            "TH-14 step / bound",
+            format!("{:.6} / {bound:.6}", pt.th14.max_step),
+        ),
+        (
+            "underrun/rebuffers",
+            format!("{}/{}", pt.underrun, pt.rebuffers),
+        ),
+        ("render_faults", pt.render_faults.to_string()),
+    ];
+    run
+}
+
 // ------------------------------------------------------------ TH-1, TH-2
 
 #[derive(Debug, Clone)]

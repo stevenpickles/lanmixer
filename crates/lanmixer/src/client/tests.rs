@@ -1390,6 +1390,11 @@ enum Step {
     /// A capture that never reports a fault but whose `stop` fails (a
     /// fault that raced a requested stop).
     StopFails,
+    /// A 48 kHz stereo capture (480-frame blocks) on the endpoint with this
+    /// ID (story 95f520).
+    OpenOn(&'static str),
+    /// `AudioError::Os` after 150 ms (a slow failing open).
+    SlowOsError,
 }
 
 /// A scripted opener: the steps in order (the last one repeats), the time
@@ -1427,10 +1432,23 @@ impl Script {
                 *steps.front().expect("a step")
             }
         };
+        let mut id = "script";
         let (rate, ch, block, fail_start, fail_stop) = match step {
             Step::Open(r, c, b) => (r, c, b, false, false),
             Step::StartFails => (FS, CH, 480, true, false),
             Step::StopFails => (FS, CH, 480, false, true),
+            Step::OpenOn(on) => {
+                id = on;
+                (FS, CH, 480, false, false)
+            }
+            Step::SlowOsError => {
+                thread::sleep(Duration::from_millis(150));
+                return Err(AudioError::Os {
+                    call: "IMMDevice::Activate",
+                    code: 0x8889_0004_u32 as i32,
+                    message: "AUDCLNT_E_DEVICE_INVALIDATED (slow)".to_owned(),
+                });
+            }
             Step::Unsupported => {
                 return Err(AudioError::UnsupportedFormat(
                     "mix format: 16-bit PCM, 48000 Hz, 2 channels".to_owned(),
@@ -1461,6 +1479,7 @@ impl Script {
         let index = self.opened.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(ScriptCapture {
             inner,
+            id,
             index,
             faults: Arc::clone(&self.faults),
             fail_start,
@@ -1483,6 +1502,8 @@ impl Script {
 /// a WASAPI loopback whose device was invalidated.
 struct ScriptCapture {
     inner: MockCapture,
+    /// The endpoint ID ([`DeviceInfo::id`]), also its name.
+    id: &'static str,
     index: usize,
     faults: Arc<AtomicUsize>,
     fail_start: bool,
@@ -1491,10 +1512,10 @@ struct ScriptCapture {
 
 impl DeviceInfo for ScriptCapture {
     fn name(&self) -> &str {
-        "script"
+        self.id
     }
     fn id(&self) -> &str {
-        "script"
+        self.id
     }
     fn is_default(&self) -> bool {
         false
@@ -1990,6 +2011,7 @@ fn run_client_thread(
             &stop,
             &mut err,
             timing,
+            None,
         );
         (code, String::from_utf8(err).expect("utf-8"))
     })
@@ -2404,4 +2426,544 @@ fn capture_lost_sends_the_remaining_frames_with_eos_then_the_marker() {
     assert_eq!((hs[10].frame_count, hs[10].flags), (1, FLAG_END_OF_STREAM));
     assert!(datagrams[10..].iter().all(|d| *d == datagrams[10]));
     assert_eq!(next_seq, 111);
+}
+
+// ---------------------------------------------------------------------------
+// Following the default endpoint and device notifications (story 95f520)
+// ---------------------------------------------------------------------------
+
+use lanmixer_audio::device_watch::DeviceSignal;
+
+use super::supervisor::{CaptureEvent, CaptureWatch, DefaultFollow, spawn_supervisor};
+use crate::reopen_log::ReopenTrigger;
+
+/// A signal whose default render endpoint is `default` (as
+/// `DeviceWatch::start` leaves it).
+fn signal_on(default: Option<&str>) -> Arc<DeviceSignal> {
+    let signal = Arc::new(DeviceSignal::new());
+    signal.notify(default.map(str::to_owned));
+    signal
+}
+
+fn some(id: &str) -> Option<String> {
+    Some(id.to_owned())
+}
+
+/// A supervised client with a watch on `signal`, connected and welcomed,
+/// streaming for 400 ms.
+fn start_watched(
+    server: &FakeServer,
+    script: &Arc<Script>,
+    timing: RetryTiming,
+    signal: &Arc<DeviceSignal>,
+    follow_default: bool,
+) -> (Client, FakeConn) {
+    let client = Client::start_supervised_full(
+        client_params(server, 100),
+        script.opener(),
+        Some(CaptureWatch {
+            signal: Arc::clone(signal),
+            follow_default,
+        }),
+        timing,
+        super::sender::SAFETY_PARK,
+    )
+    .expect("client start");
+    let mut conn = server.accept(Duration::from_secs(3)).expect("connect");
+    let _ = conn.hello();
+    conn.welcome(server.udp_port(), 200);
+    let (_, other) = conn.serve_collect(Duration::from_millis(400), server);
+    assert!(other.is_empty(), "{other:?}");
+    (client, conn)
+}
+
+/// Stops `client` while `conn` answers; expects `goodbye shutdown`.
+fn stop_watched(client: Client, mut conn: FakeConn) {
+    let server_side = thread::spawn(move || conn.serve_pings(Duration::from_secs(3)).1);
+    client.stop().expect("stop");
+    assert_eq!(
+        expect_goodbye(server_side.join().expect("server side")).reason,
+        GoodbyeReason::Shutdown
+    );
+}
+
+/// The `format_update`s among `other`; panics on any other message.
+fn format_updates(other: &[(ControlMessage, usize)]) -> Vec<FormatUpdate> {
+    other
+        .iter()
+        .map(|(m, _)| match m {
+            ControlMessage::FormatUpdate(f) => f.clone(),
+            m => panic!("unexpected {m:?}"),
+        })
+        .collect()
+}
+
+/// The capture counters of a snapshot.
+fn capture_counters(s: &ClientStatsSnapshotAlias) -> (u64, u64, u64, u64, u64) {
+    (
+        s.capture_faults,
+        s.capture_reopens,
+        s.capture_open_failures,
+        s.capture_default_follows,
+        s.format_updates,
+    )
+}
+
+/// The guard alone: no default or the same ID keeps the capture; a new
+/// default is left for once while opens miss it; a later one is followed.
+#[test]
+fn default_follow_guard() {
+    let mut f = DefaultFollow::default();
+    assert!(!f.leave(None, "A"));
+    assert!(!f.leave(Some("A"), "A"));
+    assert!(f.leave(Some("B"), "A"), "a new default is followed");
+    assert!(
+        !f.leave(Some("B"), "A"),
+        "not left again for the same default"
+    );
+    assert!(!f.leave(None, "A"));
+    assert!(
+        !f.leave(Some("B"), "A"),
+        "no default between does not clear it"
+    );
+    assert!(f.leave(Some("C"), "A"), "a later default is followed");
+    assert!(!f.leave(Some("C"), "C"), "landed: the guard clears");
+    assert!(f.leave(Some("B"), "C"), "so B is followed again");
+}
+
+/// R3: a default change re-inits the capture on the same session: the
+/// capture-lost ending, `format_update` at epoch 1, new-epoch datagrams.
+#[test]
+fn default_change_reinits_the_capture_and_sends_format_update() {
+    let server = FakeServer::new();
+    let signal = signal_on(Some("A"));
+    let script = Script::new(&[Step::OpenOn("A"), Step::OpenOn("B")]);
+    let (client, mut conn) = start_watched(&server, &script, RetryTiming::default(), &signal, true);
+    assert_eq!(script.calls().len(), 1, "the default equals the capture");
+    let t = Instant::now();
+    signal.notify(some("B"));
+    let got = serve_until(
+        &mut conn,
+        Duration::from_millis(500),
+        "format_update",
+        |o| !o.is_empty(),
+    );
+    let within = t.elapsed();
+    eprintln!("format_update {within:?} after the default change");
+    let (_, rest) = conn.serve_collect(Duration::from_millis(300), &server);
+    assert!(rest.is_empty(), "{rest:?}");
+    let updates: Vec<FormatUpdate> = got
+        .into_iter()
+        .map(|m| match m {
+            ControlMessage::FormatUpdate(f) => f,
+            m => panic!("unexpected {m:?}"),
+        })
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        (updates[0].session_id, updates[0].stream_epoch),
+        (server.session_id, 1)
+    );
+    let all = decoded(&server);
+    let first_new = all
+        .iter()
+        .position(|(h, _)| h.stream_epoch == 1)
+        .expect("new-epoch datagrams");
+    let (old, new) = all.split_at(first_new);
+    let marker_seq = assert_capture_lost_ending(old);
+    let hs: Vec<Header> = new.iter().map(|(h, _)| *h).collect();
+    assert!(hs.iter().all(|h| h.stream_epoch == 1), "nothing old after");
+    assert_contiguous(&hs, marker_seq.wrapping_add(1), 0);
+    assert!(hs.len() > 100, "{} new-epoch datagrams", hs.len());
+    let s = client.stats();
+    eprintln!("{s:?}");
+    assert_eq!((s.connect_attempts, s.sessions), (1, 1));
+    assert_eq!(capture_counters(&s), (0, 1, 0, 1, 1));
+    assert_eq!(s.last_capture_reopen_trigger, Some(ReopenTrigger::Default));
+    assert_eq!(script.calls().len(), 2);
+    stop_watched(client, conn);
+}
+
+/// R4: a named device ignores a default change.
+#[test]
+fn named_device_ignores_a_default_change() {
+    let server = FakeServer::new();
+    let signal = signal_on(Some("A"));
+    let script = Script::new(&[Step::OpenOn("A"), Step::OpenOn("B")]);
+    let (client, mut conn) =
+        start_watched(&server, &script, RetryTiming::default(), &signal, false);
+    let before = client.stats();
+    signal.notify(some("B"));
+    let (_, other) = conn.serve_collect(Duration::from_millis(300), &server);
+    assert!(other.is_empty(), "no format_update: {other:?}");
+    let all = decoded(&server);
+    assert!(
+        all.iter().all(|(h, _)| h.stream_epoch == 0 && h.flags == 0),
+        "no EOS"
+    );
+    assert_eq!(script.calls().len(), 1, "the opener ran once");
+    let s = client.stats();
+    assert_eq!(capture_counters(&s), capture_counters(&before));
+    assert_eq!(capture_counters(&s), (0, 0, 0, 0, 0));
+    stop_watched(client, conn);
+}
+
+/// R3: the same default, or none, keeps the capture.
+#[test]
+fn an_equal_or_missing_default_keeps_the_capture() {
+    let server = FakeServer::new();
+    let signal = signal_on(Some("A"));
+    let script = Script::new(&[Step::OpenOn("A"), Step::OpenOn("B")]);
+    let (client, mut conn) = start_watched(&server, &script, RetryTiming::default(), &signal, true);
+    signal.notify(some("A"));
+    let (_, other) = conn.serve_collect(Duration::from_millis(300), &server);
+    assert!(other.is_empty(), "{other:?}");
+    signal.notify(None);
+    let (_, other) = conn.serve_collect(Duration::from_millis(300), &server);
+    assert!(other.is_empty(), "{other:?}");
+    assert_eq!(signal.default_changes(), 2, "None was a default change");
+    let all = decoded(&server);
+    assert!(all.iter().all(|(h, _)| h.stream_epoch == 0 && h.flags == 0));
+    assert_eq!(script.calls().len(), 1);
+    assert_eq!(capture_counters(&client.stats()), (0, 0, 0, 0, 0));
+    stop_watched(client, conn);
+}
+
+/// R3: a reopen of "default" that lands on another endpoint is not left
+/// again for the same default; a later default is followed.
+#[test]
+fn a_reopen_that_misses_the_default_is_not_left_again() {
+    let server = FakeServer::new();
+    let signal = signal_on(Some("A"));
+    // Every open lands on "A".
+    let script = Script::new(&[Step::OpenOn("A")]);
+    let (client, mut conn) = start_watched(&server, &script, RetryTiming::default(), &signal, true);
+    signal.notify(some("B"));
+    let (_, other) = conn.serve_collect(Duration::from_millis(500), &server);
+    assert_eq!(format_updates(&other).len(), 1, "one re-init: {other:?}");
+    assert_eq!(script.calls().len(), 2);
+    signal.notify(some("C"));
+    let (_, other) = conn.serve_collect(Duration::from_millis(500), &server);
+    let updates = format_updates(&other);
+    assert_eq!(updates.len(), 1, "C is followed once: {other:?}");
+    assert_eq!(updates[0].stream_epoch, 2);
+    assert_eq!(script.calls().len(), 3);
+    let s = client.stats();
+    assert_eq!(capture_counters(&s), (0, 2, 0, 2, 2));
+    stop_watched(client, conn);
+}
+
+/// R3: a default change while the capture is away is checked after the
+/// reopen: one that lands on the new default is kept (one re-init in
+/// all); one that lands on the old endpoint is left once for it. In that
+/// case the second re-init follows the first within a poll, so the session
+/// may see both before it announces either (fc1f21: one `format_update`
+/// per capture generation it finds, 1 or 2 here); the capture counters
+/// show the two re-inits.
+#[test]
+fn a_default_change_while_the_capture_is_away_is_checked_after_the_reopen() {
+    for (lands_on, follows) in [("B", 0u64), ("A", 1)] {
+        let server = FakeServer::new();
+        let signal = signal_on(Some("A"));
+        let script = Script::new(&[Step::OpenOn("A"), Step::OsError, Step::OpenOn(lands_on)]);
+        let timing = RetryTiming {
+            first_retry: Duration::from_millis(300),
+            ..FAST
+        };
+        let (client, mut conn) = start_watched(&server, &script, timing, &signal, true);
+        script.fault();
+        wait_until(Duration::from_secs(2), "the failed reopen", || {
+            client.stats().capture_open_failures == 1
+        });
+        signal.notify(some("B"));
+        let (_, other) = conn.serve_collect(Duration::from_millis(800), &server);
+        let updates = format_updates(&other);
+        let s = client.stats();
+        eprintln!(
+            "lands on {lands_on}: {} format_updates; {s:?}",
+            updates.len()
+        );
+        if follows == 0 {
+            assert_eq!(updates.len(), 1, "{other:?}");
+        } else {
+            assert!((1..=2).contains(&updates.len()), "{other:?}");
+        }
+        assert_eq!(
+            (
+                s.capture_faults,
+                s.capture_reopens,
+                s.capture_open_failures,
+                s.capture_default_follows
+            ),
+            (1, 1 + follows, 1, follows),
+            "lands on {lands_on}"
+        );
+        // Nothing more: the reopen on "A" is not left again for "B".
+        assert_eq!(script.calls().len(), 3 + follows as usize);
+        assert!(decoded(&server).last().is_some_and(|(h, _)| h.flags == 0));
+        stop_watched(client, conn);
+    }
+}
+
+/// R3: a fault and a default change seen in one poll: the fault path runs
+/// alone; the reopen lands on the new default and is kept.
+#[test]
+fn a_fault_and_a_default_change_together_reinit_once() {
+    let server = FakeServer::new();
+    let signal = signal_on(Some("A"));
+    let script = Script::new(&[Step::OpenOn("A"), Step::OpenOn("B")]);
+    let (client, mut conn) = start_watched(&server, &script, FAST, &signal, true);
+    // The fault first: whichever poll sees the change sees the fault too.
+    script.fault();
+    signal.notify(some("B"));
+    let (_, other) = conn.serve_collect(Duration::from_millis(600), &server);
+    assert_eq!(format_updates(&other).len(), 1, "{other:?}");
+    let all = decoded(&server);
+    let first_new = all
+        .iter()
+        .position(|(h, _)| h.stream_epoch == 1)
+        .expect("new epoch");
+    assert_capture_lost_ending(&all[..first_new]);
+    let s = client.stats();
+    assert_eq!(capture_counters(&s), (1, 1, 0, 0, 1));
+    assert_eq!(s.last_capture_reopen_trigger, Some(ReopenTrigger::Poll));
+    stop_watched(client, conn);
+}
+
+/// A capture thread alone (no session), for the wait tests.
+struct Bare {
+    sup: Option<super::supervisor::Supervisor>,
+    stats: Arc<super::ClientStats>,
+    events: std::sync::mpsc::Receiver<CaptureEvent>,
+}
+
+impl Bare {
+    fn start(script: &Arc<Script>, timing: RetryTiming, watch: Option<CaptureWatch>) -> Self {
+        let stats = Arc::new(super::ClientStats::default());
+        let (tx, events) = std::sync::mpsc::channel();
+        let (sup, _link) =
+            spawn_supervisor(script.opener(), 1, Arc::clone(&stats), tx, timing, watch)
+                .unwrap_or_else(|e| panic!("first open: {e}"));
+        Self {
+            sup: Some(sup),
+            stats,
+            events,
+        }
+    }
+
+    fn stats(&self) -> ClientStatsSnapshotAlias {
+        self.stats.snapshot()
+    }
+
+    /// `(lost, ready)` events so far.
+    fn count_events(&self) -> (usize, usize) {
+        let (mut lost, mut ready) = (0, 0);
+        for e in self.events.try_iter() {
+            match e {
+                CaptureEvent::Lost => lost += 1,
+                CaptureEvent::Ready(_) => ready += 1,
+            }
+        }
+        (lost, ready)
+    }
+
+    fn stop(mut self) -> Duration {
+        let t = Instant::now();
+        self.sup.take().expect("running").stop();
+        t.elapsed()
+    }
+}
+
+/// 30 s retries: only a notification (or a stop) can end the wait.
+const SLOW: RetryTiming = RetryTiming {
+    poll: Duration::from_millis(50),
+    first_retry: Duration::from_secs(30),
+    retry: Duration::from_secs(30),
+};
+
+fn watch(signal: &Arc<DeviceSignal>, follow_default: bool) -> Option<CaptureWatch> {
+    Some(CaptureWatch {
+        signal: Arc::clone(signal),
+        follow_default,
+    })
+}
+
+/// R5: an event ends a 30 s retry wait once the gap has passed, for
+/// `"default"` and for a named device.
+#[test]
+fn a_notification_ends_the_retry_wait() {
+    for follow_default in [true, false] {
+        let signal = signal_on(Some("A"));
+        let script = Script::new(&[Step::OpenOn("A"), Step::OsError, Step::OpenOn("A")]);
+        let bare = Bare::start(&script, SLOW, watch(&signal, follow_default));
+        script.fault();
+        wait_until(Duration::from_secs(2), "the failed reopen", || {
+            bare.stats().capture_open_failures == 1
+        });
+        // The same default: an event, not a default change.
+        signal.notify(some("A"));
+        wait_until(Duration::from_secs(2), "the reopen", || {
+            bare.stats().capture_reopens == 1
+        });
+        let calls = script.calls();
+        assert_eq!(calls.len(), 3);
+        let after = calls[2] - calls[1];
+        eprintln!(
+            "follow_default={follow_default}: next attempt {after:?} after the failed one began"
+        );
+        assert!(
+            (Duration::from_millis(100)..=Duration::from_millis(400)).contains(&after),
+            "{after:?}"
+        );
+        let s = bare.stats();
+        assert_eq!(
+            s.last_capture_reopen_trigger,
+            Some(ReopenTrigger::Notification)
+        );
+        assert_eq!(capture_counters(&s), (1, 1, 1, 0, 0));
+        assert_eq!(bare.count_events(), (1, 1));
+        bare.stop();
+    }
+}
+
+/// R5: a burst of events begins at most one attempt per gap, and an event
+/// during a slow failing attempt begins one attempt after it.
+#[test]
+fn notifications_begin_at_most_one_attempt_per_gap() {
+    let signal = signal_on(Some("A"));
+    let script = Script::new(&[Step::OpenOn("A"), Step::OsError]);
+    let bare = Bare::start(&script, SLOW, watch(&signal, true));
+    script.fault();
+    wait_until(Duration::from_secs(2), "the failed reopen", || {
+        bare.stats().capture_open_failures == 1
+    });
+    let t = Instant::now();
+    for _ in 0..10 {
+        signal.notify(some("A"));
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep((t + Duration::from_millis(400)).saturating_duration_since(Instant::now()));
+    let calls = script.calls();
+    let offsets: Vec<Duration> = calls[1..]
+        .iter()
+        .map(|c| c.saturating_duration_since(t))
+        .collect();
+    eprintln!("attempts at {offsets:?} after the burst began");
+    let burst = calls[2..].iter().filter(|c| **c >= t).count();
+    assert!((1..=4).contains(&burst), "{burst} attempts: {offsets:?}");
+    for w in calls[1..].windows(2) {
+        assert!(w[1] - w[0] >= Duration::from_millis(100), "{offsets:?}");
+    }
+    bare.stop();
+
+    // A slow (150 ms) failing open with an event during it.
+    let signal = signal_on(Some("A"));
+    let script = Script::new(&[
+        Step::OpenOn("A"),
+        Step::OsError,
+        Step::SlowOsError,
+        Step::OsError,
+    ]);
+    let bare = Bare::start(&script, SLOW, watch(&signal, true));
+    script.fault();
+    wait_until(Duration::from_secs(2), "the failed reopen", || {
+        bare.stats().capture_open_failures == 1
+    });
+    signal.notify(some("A"));
+    wait_until(Duration::from_secs(2), "the slow attempt", || {
+        script.calls().len() == 3
+    });
+    thread::sleep(Duration::from_millis(50));
+    signal.notify(some("A"));
+    thread::sleep(Duration::from_millis(500));
+    let calls = script.calls();
+    assert_eq!(calls.len(), 4, "one attempt after the slow one");
+    let after = calls[3] - calls[2];
+    eprintln!("after the slow attempt: {after:?}");
+    assert!(
+        (Duration::from_millis(150)..Duration::from_millis(300)).contains(&after),
+        "{after:?}"
+    );
+    bare.stop();
+}
+
+/// R5, R7: without a watch the 30 s wait is not ended by anything but a
+/// stop; with a watch a stop still ends it within 200 ms.
+#[test]
+fn no_watch_keeps_the_fc1f21_schedule() {
+    for with_watch in [false, true] {
+        let signal = signal_on(Some("A"));
+        let script = Script::new(&[Step::OpenOn("A"), Step::OsError]);
+        let w = if with_watch {
+            watch(&signal, true)
+        } else {
+            None
+        };
+        let bare = Bare::start(&script, SLOW, w);
+        script.fault();
+        wait_until(Duration::from_secs(2), "the failed reopen", || {
+            bare.stats().capture_open_failures == 1
+        });
+        signal.notify(some("B"));
+        thread::sleep(Duration::from_millis(300));
+        let want = if with_watch { 3 } else { 2 };
+        assert_eq!(script.calls().len(), want, "with_watch={with_watch}");
+        let took = bare.stop();
+        eprintln!("with_watch={with_watch}: stop in {took:?}");
+        assert!(took < Duration::from_millis(200), "{took:?}");
+    }
+}
+
+/// R6: the `trigger` of the `capture reopened` line.
+#[test]
+fn capture_reopened_names_its_trigger() {
+    let signal = signal_on(Some("A"));
+    let script = Script::new(&[
+        Step::OpenOn("A"),
+        Step::OpenOn("A"),
+        Step::OpenOn("B"),
+        Step::OsError,
+        Step::OpenOn("B"),
+    ]);
+    let timing = RetryTiming {
+        poll: Duration::from_millis(10),
+        ..SLOW
+    };
+    let bare = Bare::start(&script, timing, watch(&signal, true));
+    // A fault: the at-once attempt is `poll`.
+    script.fault();
+    wait_until(Duration::from_secs(2), "reopen 1", || {
+        bare.stats().capture_reopens == 1
+    });
+    assert_eq!(
+        bare.stats().last_capture_reopen_trigger,
+        Some(ReopenTrigger::Poll)
+    );
+    // A default change: `default`.
+    signal.notify(some("B"));
+    wait_until(Duration::from_secs(2), "reopen 2", || {
+        bare.stats().capture_reopens == 2
+    });
+    assert_eq!(
+        bare.stats().last_capture_reopen_trigger,
+        Some(ReopenTrigger::Default)
+    );
+    // A fault, a failed attempt, then a notification: `notification`.
+    script.fault();
+    script.fault();
+    wait_until(Duration::from_secs(2), "the failed reopen", || {
+        bare.stats().capture_open_failures == 1
+    });
+    signal.notify(some("B"));
+    wait_until(Duration::from_secs(2), "reopen 3", || {
+        bare.stats().capture_reopens == 3
+    });
+    assert_eq!(
+        bare.stats().last_capture_reopen_trigger,
+        Some(ReopenTrigger::Notification)
+    );
+    let s = bare.stats();
+    assert_eq!(capture_counters(&s), (2, 3, 1, 1, 0));
+    assert_eq!(bare.count_events(), (3, 3));
+    bare.stop();
 }

@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 
 use lanmixer_dsp::clock::{
     ArrivalClock, ArrivalHook, ClockShared, DLL_RATE_BOUND, Mode, PostBlockInput, PreBlockInput,
-    RenderDll, SlotClock, TimelineAction,
+    RebufferRule, RenderDll, SlotClock, TimelineAction,
 };
 use lanmixer_dsp::ingest::{
     Arrival, ArrivalPre, ArrivalSink, IngestCounters, IngestOutcome, SlotIngest, SlotSnapshot,
@@ -179,6 +179,10 @@ pub struct Config {
     /// Render-side stalls (a00397; a list since 9a7ea3), in time order;
     /// empty for none.
     pub render_stalls: Vec<RenderStall>,
+    /// The pre-lock refill request (§5.5.2; story dcf2fb) is on: `true`
+    /// everywhere except in the rule-off runs of the before/after tables
+    /// (`SlotClock::with_prelock_refill`).
+    pub prelock_refill: bool,
 }
 
 impl Config {
@@ -698,6 +702,56 @@ pub struct Blk {
     pub lock_sigma: f64,
     #[allow(dead_code)]
     pub d_hat: f64,
+    /// `SlotClock::ring_excess_ms()` after `post_block`: the raw ring above
+    /// the applied target, `W − (R + φ) − target_frames`, ms (story d0e2a9).
+    pub ring_excess_ms: f64,
+    /// `SlotClock::fill_bound_hold_s()` after `post_block`, s: the
+    /// post-lock fill-bound hold, or before the first lock the pre-lock
+    /// backlog bound's hold (d0e2a9).
+    pub hold_s: f64,
+    /// The rule of this block's re-buffer request
+    /// (`SlotClock::rebuffer_rule`); with `rebuffered`, the rule whose
+    /// request the block applied.
+    pub rebuffer_rule: Option<RebufferRule>,
+    /// At a Primed block: the start-of-Streaming skip applied and the skip
+    /// the fill asked for (`fill − target_frames`), input frames (d0e2a9:
+    /// the skip is limited only by `W_low`); the `skip` and `excess` of
+    /// 10ae96's [`PrimeSkip`] for the same block. `None` elsewhere, and in
+    /// the `pipeline_sim` harness.
+    pub prime_skip: Option<(f64, f64)>,
+}
+
+/// What the fill reading of one block saw (story 10ae96), in step with
+/// `Trace::blocks`; returned by [`run_with_readings`] only, so that the
+/// `pipeline_sim` harness, which builds its own `Blk`s, is unchanged.
+#[derive(Debug, Clone, Copy)]
+pub struct Reading {
+    /// The DLL fill `PreBlock::fill_frames` of step 4 (at the block-start
+    /// position), input frames (story 10ae96); `None` while either DLL has
+    /// no point.
+    pub fill_frames: Option<f64>,
+    /// The ring fill `W − (R + φ)` at the block start, input frames (story
+    /// 10ae96): what the DLL fill estimates.
+    pub ring_frames: f64,
+    /// `SlotClock::fill_bound_hold_s()` as `pre_block` read it, s (story
+    /// 10ae96): at or above `FILL_BOUND_HOLD_S` in a block with a re-buffer
+    /// request, the request is the fill bound's.
+    pub fill_bound_hold_s: f64,
+    /// At a Primed block (story 10ae96): the start-of-Streaming skip's
+    /// inputs `fill − target_frames` and `avail − W_low` (input frames;
+    /// the second may be negative) and the skip taken.
+    pub prime: Option<PrimeSkip>,
+}
+
+/// The start-of-Streaming skip of one Primed block (story 10ae96).
+#[derive(Debug, Clone, Copy)]
+pub struct PrimeSkip {
+    /// `fill − target_frames`, input frames.
+    pub excess: f64,
+    /// `avail − W_low`, input frames.
+    pub room: f64,
+    /// The skip `prime_skip` returned, input frames.
+    pub skip: f64,
 }
 
 /// A marked datagram.
@@ -808,8 +862,13 @@ impl ArrivalSink for Probe<'_> {
 }
 
 /// Runs one scenario.
-#[allow(clippy::too_many_lines)]
 pub fn run(cfg: &Config) -> Trace {
+    run_with_readings(cfg).0
+}
+
+/// Runs one scenario and returns the per-block [`Reading`]s too.
+#[allow(clippy::too_many_lines)]
+pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
     let fs_in = f64::from(cfg.fs_in);
     let b = cfg.render;
     let tb = cfg.tb_s();
@@ -836,7 +895,9 @@ pub fn run(cfg: &Config) -> Trace {
         epoch: 0,
     };
     let mut render = RenderDll::new(FS_OUT);
-    let mut slot = SlotClock::new(FS_OUT, None).with_max_target_ms(cfg.max_target_ms);
+    let mut slot = SlotClock::new(FS_OUT, None)
+        .with_max_target_ms(cfg.max_target_ms)
+        .with_prelock_refill(cfg.prelock_refill);
     let mut plc = PlcCore::new(FS_OUT);
 
     let mut tr = Trace {
@@ -869,6 +930,7 @@ pub fn run(cfg: &Config) -> Trace {
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
     let mut next_poll = 0u64;
     let mut resume_primed = false;
+    let mut readings: Vec<Reading> = Vec::new();
     let mut j: u64 = 0;
     while let Some(t_w) = timing.wake(j) {
         // ---- network thread: every datagram that arrived by t_w, and the
@@ -995,9 +1057,11 @@ pub fn run(cfg: &Config) -> Trace {
                 h: H,
                 r: read,
                 phi,
+                w,
             },
         );
         let burst = clock.load_burst();
+        let fill_bound_hold_s = slot.fill_bound_hold_s();
         let plan = plc.block(&BlockInput {
             w,
             r: read,
@@ -1018,13 +1082,16 @@ pub fn run(cfg: &Config) -> Trace {
             read = s.to;
             phi = s.phi;
         }
+        let mut prime = None;
         if plan.cause == Some(Cause::Primed) {
             let avail = w.saturating_sub(read);
-            let skip = prime_skip(
-                pre.fill_frames.unwrap_or(0.0) - pre.target_frames as f64,
-                avail,
-                plc.w_low(b, H),
-            );
+            let excess = pre.fill_frames.unwrap_or(0.0) - pre.target_frames as f64;
+            let skip = prime_skip(excess, avail, plc.w_low(b, H));
+            prime = Some(PrimeSkip {
+                excess,
+                room: avail as f64 - plc.w_low(b, H) as f64,
+                skip,
+            });
             let s = phi + skip;
             read += s.floor() as u64;
             phi = s - s.floor();
@@ -1122,6 +1189,16 @@ pub fn run(cfg: &Config) -> Trace {
             pi_e_avg_ms: slot.pi().error_average(),
             lock_sigma: slot.lock_statistic(),
             d_hat: slot.drift_estimate(),
+            ring_excess_ms: slot.ring_excess_ms(),
+            hold_s: slot.fill_bound_hold_s(),
+            rebuffer_rule: slot.rebuffer_rule(),
+            prime_skip: prime.map(|p| (p.skip, p.excess)),
+        });
+        readings.push(Reading {
+            fill_frames: pre.fill_frames,
+            ring_frames: w as f64 - (r0 as f64 + phi0),
+            fill_bound_hold_s,
+            prime,
         });
         y += u64::from(b);
         j += 1;
@@ -1140,5 +1217,5 @@ pub fn run(cfg: &Config) -> Trace {
     tr.last_burst = clock.load_burst();
     tr.w_low = plc.w_low(b, H);
     tr.catch_up_ends.clone_from(&timing.catch_up_ends);
-    tr
+    (tr, readings)
 }

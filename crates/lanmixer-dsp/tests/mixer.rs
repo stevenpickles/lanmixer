@@ -532,6 +532,40 @@ fn render_gap_under_no_alloc() {
     assert_eq!(w.render_faults(i), 0);
 }
 
+/// 709261: the fill bound of SPEC §5.6.3 on the real `Mixer` path, without
+/// allocation. After the first lock the device stops for 300 ms and its
+/// frames are lost (a WASAPI-style loop: the next callback comes at the
+/// end of the stall, the period follows from there), leaving a backlog of
+/// about 300 ms. Every callback runs `Mixer::process` under
+/// `assert_no_alloc` (`World::callback`); the clock re-primes the slot once
+/// (one `rebuffers`, no `underrun`) and resumes in tracking.
+#[test]
+fn render_fill_bound_under_no_alloc() {
+    let mut w = World::new(1, 48_000, 2, 480);
+    let (i, _) = w.admit(antiphase(0.25));
+    w.run_ms(5000.0);
+    let tel = |w: &World| w.mixer.renderer(i).unwrap().telemetry();
+    let clock = |w: &World| w.mixer.renderer(i).unwrap().clock().clone();
+    assert!(clock(&w).locked_once(), "locked before the stall");
+    assert_eq!((tel(&w).rebuffers, tel(&w).underrun), (0, 0));
+    w.idle_ms(300.0);
+    let mut reprime = None;
+    for k in 0..300 {
+        w.callback();
+        if reprime.is_none() && tel(&w).rebuffers > 0 {
+            reprime = Some(k);
+        }
+    }
+    let k = reprime.expect("a fill-bound re-prime");
+    assert!(k <= 150, "re-primed {k} callbacks after the stall");
+    let t = tel(&w);
+    assert_eq!((t.rebuffers, t.underrun, t.render_faults), (1, 0, 0));
+    assert_eq!(t.state, Some(StreamState::Streaming));
+    let c = clock(&w);
+    assert_eq!(c.mode(), lanmixer_dsp::clock::Mode::Tracking);
+    assert!(c.pi().filtered_error().abs() < 1.0, "back on the setpoint");
+}
+
 /// 9d75c4: as [`render_gap_under_no_alloc`], with a catch-up that pauses.
 /// After a 2 s stall the overdue blocks fire 1000 µs apart, with one 6 ms
 /// pause after 100 of them (half of those overdue at the end of the stall).

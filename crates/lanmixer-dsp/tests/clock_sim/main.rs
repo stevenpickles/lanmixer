@@ -17,33 +17,69 @@
 //!   −21 ppm in the default run; seeds 1 to 20 in the full set
 //!   (`full_holds`).
 //! * Render-stall runs (story a00397, `render_stall.rs`): seed 1 of the
-//!   2 s stall with overdue blocks 100 µs apart in the default run; seeds 1
-//!   to 20 of every catch-up and frames-lost case in the full set
-//!   (`full_render_stall`).
+//!   2 s stall with overdue blocks 100 µs apart and (story 709261) seed 1
+//!   of the 0.3 s frames-lost stall in the default run; seeds 1 to 20 of
+//!   every catch-up and frames-lost case in the full set
+//!   (`full_render_stall`), the frames-lost stalls of 0.15 to 1 s asserted
+//!   with one fill-bound re-prime, the 2 s one with none.
 //! * Irregular render-stall runs (story 9d75c4, `render_stall.rs`): seed 1
 //!   of the 2 s stall with overdue blocks 1000 µs apart and one 6 ms pause
 //!   in the default run (`render_stall_2s_irregular_catch_up`); seeds 1 to
-//!   20 of the twelve irregular cases in the full set
+//!   20 of the fourteen irregular cases in the full set
 //!   (`full_render_stall_irregular`), four of them with a pause of
 //!   `pause_len` or more (story 87c19f; render 128 at 300 µs with 5 and
 //!   50 ms pauses, render 480 at 8000 µs with a 70 ms pause) and two of
 //!   those with a second such pause before the first is won back (story
 //!   7e8817; render 128 at 300 µs with 50 ms pauses after 200 and 210
 //!   overdue blocks, render 480 at 8000 µs with 70 ms pauses after 100 and
-//!   120).
+//!   120), and two with a pause shorter than `pause_len` in a slow catch-up
+//!   (story 3c5627, the drop re-base; render 480 at 8000 µs with a 30 ms
+//!   pause after 100 overdue blocks, render 128 at 1500 µs with a 20 ms
+//!   pause after 300).
 //! * Pre-lock render-stall runs (story 9a7ea3, `prelock_stall.rs`): seed 1
 //!   of the 115 ms stall 1.0 s after the first Primed block in the default
 //!   run; seeds 1 to 20 of the asserted set (every run judged) and the
 //!   printed-only cases in the full set (`full_prelock_render_stall`); the
 //!   asserted set includes four Priming cases (story 045908: render start
 //!   0.0 s, a stall between two render blocks while the slot is in
-//!   Priming).
+//!   Priming). The PR #74 row (stalls after network holds) is asserted
+//!   with the bounds of the pre-lock hold case H2 (story dcf2fb). The
+//!   frames-lost stalls (story d0e2a9) are re-primed by the pre-lock
+//!   backlog bound: seed 1 of 115 ms at 1.0 s in the default run
+//!   (`prelock_frames_lost_115ms`); eight cases asserted with bounds (a) to
+//!   (g) and 20, 50 and 99 ms printed in the full set.
+//! * Every margins report also prints the pre-lock backlog bound's
+//!   measures per scenario (story d0e2a9, R2): pre-lock stretches with the
+//!   PI error above 10 ms for 0.5 s of loop updates, the ring excess in
+//!   them, the rule's own hold and the largest pre-lock target fall.
+//! * Pre-lock hold runs (story dcf2fb, `prelock_hold.rs`): network holds
+//!   before the first lock on an unseeded session, each run with and
+//!   without the pre-lock refill; seed 1 of H2 (three 40 ms holds) in the
+//!   default run (`prelock_hold_40ms_x3`); seeds 1 to 20 of H1 to H5 in the
+//!   full set (`full_prelock_hold`).
+//! * Re-buffer chain runs (story 10ae96, `rebuffer_chain.rs`): 48 kHz
+//!   +100 ppm, capture 48, render 480; short render stalls caught up
+//!   100 µs apart with network holds (29 cells, every one asserted with
+//!   the healthy bounds: no fill-bound re-prime, at most 2 underruns in
+//!   the 10 s chain window, `|Ŷ − Y|` ≤ 0.25 ms, the DLL fill within
+//!   ±1 ms of the ring relative to its own 10 to 30 s mean), and two
+//!   printed-only R2 cases (the 3c5627 limit G2, with and without a 16 ms
+//!   hold at 20 s) that measure the underrun chain after a fill-bound
+//!   re-prime on a wrong reading. Seed 1 of the 50 ms stall with the hold
+//!   at its start in the default run
+//!   (`rebuffer_chain_50ms_stall_16ms_hold`); seeds 1 to 20 of all cases
+//!   in the full set (`full_rebuffer_chain`).
+//! * Every report ends with the pre-lock Concealing entries per scenario
+//!   (story dcf2fb, R1): the deficit `target − fill` that the pre-lock
+//!   refill compares with its threshold.
 //!
 //! Each run's seed is `seed ^ FNV-1a(scenario name)`. Results are printed
 //! as fixed-width tables under `--nocapture`.
 
 mod holds;
+mod prelock_hold;
 mod prelock_stall;
+mod rebuffer_chain;
 mod render_stall;
 mod report;
 mod rng;
@@ -166,8 +202,11 @@ fn render_stall_2s_catch_up_100us() {
     assert_passed(&refs);
 }
 
-/// a00397: every catch-up case (bounds (a) to (e), TH-9, TH-11) and both
-/// frames-lost cases (bound (a); the rest is printed), seeds 1 to 20.
+/// a00397: every catch-up case (bounds (a) to (e), TH-9, TH-11) and the
+/// frames-lost cases, seeds 1 to 20: within the ring (0.15, 0.3, 0.5 and
+/// 1 s; 0.3 s at 44.1 kHz and render 128 and 1024) the same bounds with
+/// exactly one re-buffer, the fill-bound re-prime (709261, bound (f)); the
+/// 2 s stall bound (a) and no re-buffer, the rest printed.
 #[test]
 #[ignore = "full set: run in release by the clock-sim CI job"]
 fn full_render_stall() {
@@ -186,6 +225,20 @@ fn full_render_stall() {
     }
     report::render_stall_summary(&all, &mut out);
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    assert_passed(&refs);
+}
+
+/// 709261: seed 1 of the 0.3 s frames-lost render stall: one fill-bound
+/// re-prime, then the bounds of a catch-up.
+#[test]
+fn render_stall_300ms_frames_lost() {
+    let case = render_stall::frames_lost_reference();
+    let rs = render_stall_runs(&case, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    report::event_table(&case.name(), &rs, &mut out);
+    let refs: Vec<&RunResult> = rs.iter().collect();
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");
     assert_passed(&refs);
@@ -224,6 +277,80 @@ fn full_render_stall_irregular() {
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");
     assert_passed(&refs);
+}
+
+fn rebuffer_chain_runs(
+    case: &rebuffer_chain::Case,
+    seeds: &[u64],
+    parallel: bool,
+) -> Vec<rebuffer_chain::Chain> {
+    run_all(seeds, parallel, |&s| {
+        rebuffer_chain::measure(&sim::run_with_readings(&rebuffer_chain::config(case, s)))
+    })
+}
+
+/// Panics with the healthy-bound failures (story 10ae96 R3) of `runs`.
+fn assert_healthy(runs: &[(&rebuffer_chain::Case, &[rebuffer_chain::Chain])]) {
+    let mut msg = String::new();
+    for (case, cs) in runs {
+        for c in *cs {
+            for e in c.failures() {
+                msg.push_str(&format!("\n  {} seed {}: {e}", case.name, c.seed));
+            }
+        }
+    }
+    assert!(msg.is_empty(), "rebuffer-chain healthy bounds failed:{msg}");
+}
+
+/// 10ae96: seed 1 of one 50 ms render stall caught up back to back with a
+/// 16 ms network hold at its start (48 kHz +100 ppm, capture 48, render
+/// 480): locked at 30 s, every stall caught up and every hold applied,
+/// then the healthy bounds of R3 (at most 2 underruns in the chain
+/// window, `|Ŷ − Y|` ≤ 0.25 ms, no fill-bound re-prime, and the reading
+/// error `fill − (W − (R + φ))` within ±1 ms of the run's own mean over
+/// 10 to 30 s).
+#[test]
+fn rebuffer_chain_50ms_stall_16ms_hold() {
+    let case = rebuffer_chain::reference();
+    let cs = rebuffer_chain_runs(&case, &DEFAULT_SEEDS, false);
+    let mut out = String::new();
+    rebuffer_chain::table(&[(&case, &cs)], &mut out);
+    println!("{out}");
+    assert_healthy(&[(&case, &cs)]);
+}
+
+/// 10ae96: seeds 1 to 20 of the 29 R1 cells and of R2 (the G2 limit of
+/// 3c5627). Every R1 cell asserts the healthy bounds of R3 except those in
+/// [`rebuffer_chain::PRINTED`]; R2 is printed only.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_rebuffer_chain() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(rebuffer_chain::Case, Vec<rebuffer_chain::Chain>)> = rebuffer_chain::r1_cases()
+        .into_iter()
+        .chain(rebuffer_chain::r2_cases())
+        .map(|c| {
+            let cs = rebuffer_chain_runs(&c, &seeds, true);
+            (c, cs)
+        })
+        .collect();
+    let mut out = String::new();
+    rebuffer_chain::summary(&all, &mut out);
+    out.push('\n');
+    let runs: Vec<(&rebuffer_chain::Case, &[rebuffer_chain::Chain])> =
+        all.iter().map(|(c, cs)| (c, cs.as_slice())).collect();
+    rebuffer_chain::table(&runs, &mut out);
+    out.push('\n');
+    for (c, cs) in all.iter().filter(|(c, _)| c.r2) {
+        rebuffer_chain::r2_answers(&c.name, cs, &mut out);
+        rebuffer_chain::r2_phases(&c.name, cs, &mut out);
+    }
+    println!("{out}");
+    let asserted: Vec<(&rebuffer_chain::Case, &[rebuffer_chain::Chain])> = runs
+        .into_iter()
+        .filter(|(c, _)| !c.r2 && !rebuffer_chain::PRINTED.contains(&c.name.as_str()))
+        .collect();
+    assert_healthy(&asserted);
 }
 
 fn prelock_runs(
@@ -266,14 +393,33 @@ fn prelock_render_stall_115ms() {
     assert_passed(&refs);
 }
 
+/// d0e2a9: seed 1 of one 115 ms frames-lost render stall 1.0 s after the
+/// first Primed block, before the first lock: one re-prime by the pre-lock
+/// backlog bound (bounds (a) to (g)).
+#[test]
+fn prelock_frames_lost_115ms() {
+    let case = prelock_stall::frames_lost_reference();
+    let base = prelock_stall::base(case.drift, case.render, case.render_start_s, 1);
+    let all = vec![(case.clone(), vec![prelock_stall::run(&case, &base)])];
+    let rs = prelock_report(&all);
+    assert!(
+        all[0].1[0].m.judged,
+        "the reference case is a pre-lock case"
+    );
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
 /// 9a7ea3: the pre-lock render-stall asserted set (bounds (a) to (d) on
-/// judged runs) and the printed-only cases, seeds 1 to 20.
+/// judged runs) and the printed-only cases, seeds 1 to 20; d0e2a9: the
+/// frames-lost cases (bounds (a) to (g); eight asserted, three printed).
 #[test]
 #[ignore = "full set: run in release by the clock-sim CI job"]
 fn full_prelock_render_stall() {
     let cases: Vec<prelock_stall::Case> = prelock_stall::asserted_cases()
         .into_iter()
         .chain(prelock_stall::printed_cases())
+        .chain(prelock_stall::frames_lost_cases())
         .collect();
     // The runs without a stall, one per (scenario, render block, seed).
     let mut cells: Vec<(Drift, u32, f64, u64)> = Vec::new();
@@ -315,6 +461,88 @@ fn full_prelock_render_stall() {
         if !seeds.is_empty() {
             unjudged.push_str(&format!(
                 "\n  {}: not judged (the run without a stall locked before the stall), seeds {}",
+                c.name(),
+                seeds.join(", ")
+            ));
+        }
+    }
+    assert!(
+        unjudged.is_empty(),
+        "unjudged runs of asserted cases:{unjudged}"
+    );
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
+fn prelock_hold_runs(
+    case: &prelock_hold::Case,
+    seeds: &[u64],
+    parallel: bool,
+) -> Vec<prelock_hold::HoldRun> {
+    run_all(seeds, parallel, |&s| {
+        prelock_hold::run(case, &prelock_hold::base(case, s))
+    })
+}
+
+fn prelock_hold_report(all: &[(prelock_hold::Case, Vec<prelock_hold::HoldRun>)]) -> Vec<RunResult> {
+    let mut out = String::new();
+    for (c, hs) in all {
+        let rs: Vec<RunResult> = hs.iter().map(|h| h.r.clone()).collect();
+        report::event_table(&c.name(), &rs, &mut out);
+    }
+    prelock_hold::summary(all, &mut out);
+    let rs: Vec<RunResult> = all
+        .iter()
+        .flat_map(|(_, hs)| hs.iter().map(|h| h.r.clone()))
+        .collect();
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    rs
+}
+
+/// dcf2fb: seed 1 of H2, three 40 ms network holds before the first lock
+/// on an unseeded session: one re-buffer, no underrun 1 s after the last
+/// target rise, TH-6.
+#[test]
+fn prelock_hold_40ms_x3() {
+    let case = prelock_hold::reference();
+    let all = vec![(
+        case.clone(),
+        prelock_hold_runs(&case, &DEFAULT_SEEDS, false),
+    )];
+    let rs = prelock_hold_report(&all);
+    assert!(all[0].1[0].judged, "the reference case is a pre-lock case");
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
+/// dcf2fb: H1 to H5, seeds 1 to 20, each with and without the pre-lock
+/// refill; the bounds asserted on H1 to H4 (every run judged), TH-9 and
+/// `rebuffers <= underrun` on H5.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_prelock_hold() {
+    let seeds: Vec<u64> = FULL_SEEDS.collect();
+    let all: Vec<(prelock_hold::Case, Vec<prelock_hold::HoldRun>)> = prelock_hold::cases()
+        .into_iter()
+        .map(|c| {
+            let hs = prelock_hold_runs(&c, &seeds, true);
+            (c, hs)
+        })
+        .collect();
+    let rs = prelock_hold_report(&all);
+    let mut unjudged = String::new();
+    for (c, hs) in all.iter().filter(|(c, _)| c.asserted) {
+        let seeds: Vec<String> = hs
+            .iter()
+            .filter(|h| !h.judged)
+            .map(|h| h.r.seed.to_string())
+            .collect();
+        if !seeds.is_empty() {
+            unjudged.push_str(&format!(
+                "
+  {}: not judged (the run without holds locked before the first hold), seeds {}",
                 c.name(),
                 seeds.join(", ")
             ));
@@ -592,6 +820,7 @@ fn long_outage_probe() {
     }
     report::outage_summary(&all, &mut out);
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
+    report::ef_after_lock(&refs, &mut out);
     println!("{out}");
     assert_passed(&refs);
 }

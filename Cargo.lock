@@ -225,6 +225,7 @@ version = "0.2.0"
 dependencies = [
  "lanmixer-testkit",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

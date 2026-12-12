@@ -22,10 +22,12 @@
 //! released, `CoUninitialize` last. Nothing COM crosses threads, so there
 //! is no `unsafe impl Send`. The thread:
 //!
-//! 1. opens the stream (endpoint, the period chain of decision D6,
-//!    `SetEventHandle`, `GetBufferSize`), prefills the whole buffer with
-//!    silence, registers MMCSS "Pro Audio" and sets FTZ/DAZ, then reports
-//!    the [`OpenInfo`] (or the error) to `open`;
+//! 1. registers MMCSS "Pro Audio", sets FTZ/DAZ and opens the stream
+//!    (endpoint, the period chain of decision D6, `SetEventHandle`,
+//!    `GetBufferSize`, the whole buffer prefilled with silence); a stream
+//!    below the engine default period is measured first (the consumption
+//!    check below), then it reports the [`OpenInfo`] (or the error) to
+//!    `open`;
 //! 2. waits for `start`'s callback, calls `IAudioClient::Start` and runs
 //!    the render loop;
 //! 3. after the loop: `IAudioClient::Stop`, then releases everything,
@@ -45,6 +47,24 @@
 //! Between waits the loop does not allocate, lock or log; the pure loop is
 //! `wasapi_core::run_render_loop`.
 //!
+//! # The consumption check (story e96666, SPEC §6.1)
+//!
+//! Some endpoints take frames faster than their nominal rate at their
+//! advertised minimum period (the measured case: 128 frames every 2 ms at
+//! 48 kHz, one third too fast). So a stream initialized below the engine
+//! default period is started on the backend thread before it is handed
+//! over, renders silence through the ordinary wake for
+//! `PERIOD_CHECK_WINDOW_NS` (200 ms) and is judged by
+//! `wasapi_core::open_checked`: when it consumed more than 10 % above the
+//! nominal rate it is released and a stream at the default period
+//! (`IAudioClient::Initialize`) is opened and measured the same way;
+//! [`OpenInfo::refused_period`] then says so. When that one runs fast too,
+//! the open fails with [`AudioError::DeviceRate`]. A passing stream is
+//! stopped, reset and prefilled again, so `start` sees it as without the
+//! check. A stream at the default period or above is not measured. The
+//! start, measure, stop and reset sequence is `win_common::check_consumption`,
+//! which the loopback keepalive's open uses too (story 36d3c4).
+//!
 //! # Stop and faults (decision D4)
 //!
 //! `stop` sets an atomic stop flag, which the loop checks after every wake,
@@ -55,9 +75,11 @@
 //! Any failed call in the loop (for example `AUDCLNT_E_DEVICE_INVALIDATED`
 //! on unplug) ends the loop and sets the fault flag, which
 //! [`AudioPlayback::is_faulted`] reads. The owner then calls `stop`, which
-//! returns the error, and reopens (every 1 s, without blocking; see the
-//! server runtime). Reopening on device notifications and following the
-//! default endpoint (`IMMNotificationClient`) is story e89c32.
+//! returns the error, and reopens (every 1 s, or at once on a device
+//! notification, without blocking; see the server runtime). The
+//! notifications come from [`DeviceWatch`](crate::device_watch::DeviceWatch),
+//! which the server also uses to follow the default endpoint; this stream
+//! itself never watches the endpoints.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,14 +90,18 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::E_POINTER;
-use windows::Win32::Media::Audio::{AUDCLNT_BUFFERFLAGS_SILENT, IAudioRenderClient, eRender};
+use windows::Win32::Media::Audio::{
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient,
+    IAudioRenderClient, IMMDevice, eRender,
+};
 
 use crate::wasapi_core::{
-    LoopParams, OsError, RenderDevice, classify_render_format, run_render_loop, wait_timeout_ms,
+    Consumption, InitPath, LoopParams, OsError, PeriodOpener, RawFormat, Refused, RenderDevice,
+    StreamPeriod, classify_render_format, open_checked, run_render_loop, wait_timeout_ms,
 };
 use crate::win_common::{
-    AbortOnPanic, ComApartment, Ctx, Event, Mmcss, SharedStream, device_enumerator,
-    init_shared_event, select_endpoint,
+    AbortOnPanic, ComApartment, Ctx, Event, Mmcss, SharedStream, check_consumption,
+    device_enumerator, init_default_period, init_shared_event, prefill_silence, select_endpoint,
 };
 use crate::{
     AudioError, AudioPlayback, DeviceInfo, PlaybackCallback, StreamFormat, denormals, monotonic_ns,
@@ -115,6 +141,27 @@ pub struct OpenInfo {
     /// MMCSS "Pro Audio" registration of the render thread: `Ok`, or the
     /// error (not fatal).
     pub mmcss: Result<(), String>,
+    /// `Some` when the stream at a period below the engine default ran
+    /// fast in the open-time check and this stream is at the default
+    /// period instead (story e96666, SPEC §6.1).
+    pub refused_period: Option<RefusedPeriod>,
+}
+
+/// A period the open refused because the endpoint consumed audio more than
+/// 10 % faster than its nominal rate there: the render stream's
+/// ([`OpenInfo::refused_period`], story e96666) and the loopback
+/// keepalive's
+/// ([`KeepaliveInfo::refused_period`](crate::win_capture::KeepaliveInfo::refused_period),
+/// story 36d3c4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RefusedPeriod {
+    /// The refused period, frames.
+    pub period_frames: u32,
+    /// It was the engine minimum (else the locked current engine period).
+    pub minimum: bool,
+    /// What the endpoint consumed at that period, frames per second.
+    pub consumed_fps: u32,
 }
 
 /// A WASAPI shared-mode render stream. See the [module docs](self).
@@ -446,58 +493,151 @@ struct RenderStream {
     params: LoopParams,
 }
 
+/// The render format rule as the period chain's `check`.
+fn check_render_format(raw: &RawFormat) -> Result<(), AudioError> {
+    classify_render_format(raw)
+        .map(|_| ())
+        .map_err(|e| AudioError::UnsupportedFormat(e.to_string()))
+}
+
+/// An initialized, prefilled, stopped stream of the open, before the
+/// [`RenderStream`] is assembled. Field order is drop order (render client
+/// before audio client).
+struct Initialized {
+    render: IAudioRenderClient,
+    shared: SharedStream,
+    format: StreamFormat,
+    buffer_frames: u32,
+    params: LoopParams,
+}
+
+/// The WASAPI side of [`open_checked`]: every stream signals `event`,
+/// which outlives them all.
+struct Opener<'a> {
+    device: &'a IMMDevice,
+    event: &'a Event,
+}
+
+impl Opener<'_> {
+    /// Event handle, render client, buffer size and prefill on an
+    /// initialized `shared`.
+    fn finish(&self, shared: SharedStream) -> Result<Initialized, AudioError> {
+        let format = classify_render_format(&shared.format.raw())
+            .map_err(|e| AudioError::UnsupportedFormat(e.to_string()))?;
+        // SAFETY: live, initialized event-driven client; the handle stays
+        // valid until the client is released: `event` outlives the opener
+        // and every stream it returns (declared before them in
+        // `open_stream`, and RenderStream drops `shared` before `event`).
+        unsafe { shared.client.SetEventHandle(self.event.handle()) }
+            .ctx("IAudioClient::SetEventHandle")?;
+        // SAFETY: live, initialized client; GetService returns a new
+        // reference-counted interface.
+        let render: IAudioRenderClient = unsafe { shared.client.GetService() }
+            .ctx("IAudioClient::GetService(IAudioRenderClient)")?;
+        // SAFETY: live, initialized client.
+        let buffer_frames =
+            unsafe { shared.client.GetBufferSize() }.ctx("IAudioClient::GetBufferSize")?;
+        prefill_silence(&render, buffer_frames)?;
+        let params = LoopParams {
+            buffer_frames,
+            timeout_ms: wait_timeout_ms(shared.period_frames, format.sample_rate),
+        };
+        Ok(Initialized {
+            render,
+            shared,
+            format,
+            buffer_frames,
+            params,
+        })
+    }
+}
+
+impl PeriodOpener for Opener<'_> {
+    type Stream = Initialized;
+
+    fn open_chain(&mut self) -> Result<Initialized, AudioError> {
+        let shared = init_shared_event(self.device, 0, &check_render_format)?;
+        self.finish(shared)
+    }
+
+    fn open_default(&mut self, refused: &Refused) -> Result<Initialized, AudioError> {
+        let shared = init_default_period(
+            self.device,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            &check_render_format,
+            |default| InitPath::DefaultAfterFast {
+                default,
+                refused: refused.period_frames,
+                minimum: refused.minimum,
+                consumed_fps: refused.consumed_fps,
+                rate: refused.rate,
+            },
+        )?;
+        self.finish(shared)
+    }
+
+    fn period(&self, s: &Initialized) -> StreamPeriod {
+        StreamPeriod {
+            period_frames: s.shared.period_frames,
+            default_frames: s.shared.default_frames,
+            minimum: matches!(s.shared.path, InitPath::Minimum { .. }),
+            rate: s.format.sample_rate,
+        }
+    }
+
+    fn measure(&mut self, s: &mut Initialized) -> Result<Consumption, AudioError> {
+        let mut device = Device {
+            client: &s.shared.client,
+            render: &s.render,
+            event: self.event,
+            channels: usize::from(s.format.channels),
+        };
+        check_consumption(&s.shared.client, self.event, &mut device, s.params, || {
+            prefill_silence(&s.render, s.buffer_frames)
+        })
+    }
+}
+
 /// Opens the stream for `request` on the calling thread, which must have
 /// COM initialized ([`ComApartment`]) and becomes the render thread
 /// (MMCSS is registered on it).
 fn open_stream(request: &str) -> Result<(RenderStream, OpenInfo), AudioError> {
-    let en = device_enumerator()?;
-    let endpoint = select_endpoint(&en, eRender, request)?;
-    let check = |raw: &_| {
-        classify_render_format(raw)
-            .map(|_| ())
-            .map_err(|e| AudioError::UnsupportedFormat(e.to_string()))
-    };
-    let event = Event::new()?;
-    let shared = init_shared_event(&endpoint.device, 0, &check)?;
-    let raw = shared.format.raw();
-    let format =
-        classify_render_format(&raw).map_err(|e| AudioError::UnsupportedFormat(e.to_string()))?;
-    // SAFETY: live, initialized event-driven client; the handle stays
-    // valid until the client is released: `event` is declared before
-    // `shared` (error paths drop `shared` first) and RenderStream drops
-    // `shared` before `event`.
-    unsafe { shared.client.SetEventHandle(event.handle()) }.ctx("IAudioClient::SetEventHandle")?;
-    // SAFETY: live, initialized client; GetService returns a new
-    // reference-counted interface.
-    let render: IAudioRenderClient = unsafe { shared.client.GetService() }
-        .ctx("IAudioClient::GetService(IAudioRenderClient)")?;
-    // SAFETY: live, initialized client.
-    let buffer_frames =
-        unsafe { shared.client.GetBufferSize() }.ctx("IAudioClient::GetBufferSize")?;
-    // Prefill the whole buffer with silence (decision D5): the flag alone
-    // makes the engine treat the frames as silence; no sample is written.
-    // SAFETY: the stream is initialized and not started, so the whole
-    // buffer is free; the returned pointer is not used.
-    unsafe { render.GetBuffer(buffer_frames) }.ctx("IAudioRenderClient::GetBuffer(prefill)")?;
-    // SAFETY: releases exactly the frames just obtained.
-    unsafe { render.ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) }
-        .ctx("IAudioRenderClient::ReleaseBuffer(prefill)")?;
+    // MMCSS and FTZ/DAZ first, so the consumption check wakes as the
+    // render loop will.
     let (mmcss, mmcss_result) = Mmcss::pro_audio();
     denormals::enable();
+    let en = device_enumerator()?;
+    let endpoint = select_endpoint(&en, eRender, request)?;
+    // Declared before every stream, so it outlives them (see
+    // `Opener::finish`).
+    let event = Event::new()?;
+    let mut opener = Opener {
+        device: &endpoint.device,
+        event: &event,
+    };
+    let (s, refused) = open_checked(&mut opener, &endpoint.name)?;
+    let Initialized {
+        render,
+        shared,
+        format,
+        buffer_frames,
+        params,
+    } = s;
     let info = OpenInfo {
         name: endpoint.name,
         id: endpoint.id,
         is_default: endpoint.is_default,
         format,
-        mix_format: raw.to_string(),
+        mix_format: shared.format.raw().to_string(),
         period_frames: shared.period_frames,
         buffer_frames,
         init: shared.path.to_string(),
         mmcss: mmcss_result.map_err(|e| AudioError::from(e).to_string()),
-    };
-    let params = LoopParams {
-        buffer_frames,
-        timeout_ms: wait_timeout_ms(shared.period_frames, format.sample_rate),
+        refused_period: refused.map(|r| RefusedPeriod {
+            period_frames: r.period_frames,
+            minimum: r.minimum,
+            consumed_fps: r.consumed_fps,
+        }),
     };
     let stream = RenderStream {
         render,
@@ -569,7 +709,7 @@ fn serve(
         return Exit::idle();
     }
     let _ = reply.send(Ok(()));
-    let mut device = Device { stream: &stream };
+    let mut device = Device::of(&stream);
     let result = run_render_loop(
         &mut device,
         stream.params,
@@ -588,9 +728,23 @@ fn serve(
     }
 }
 
-/// The WASAPI side of the render loop.
+/// The WASAPI side of the render loop (and of the consumption check).
 struct Device<'a> {
-    stream: &'a RenderStream,
+    client: &'a IAudioClient,
+    render: &'a IAudioRenderClient,
+    event: &'a Event,
+    channels: usize,
+}
+
+impl<'a> Device<'a> {
+    fn of(stream: &'a RenderStream) -> Self {
+        Self {
+            client: &stream.shared.client,
+            render: &stream.render,
+            event: &stream.event,
+            channels: stream.channels,
+        }
+    }
 }
 
 impl RenderDevice for Device<'_> {
@@ -598,20 +752,19 @@ impl RenderDevice for Device<'_> {
 
     #[inline]
     fn wait(&mut self, timeout_ms: u32) -> Result<bool, OsError> {
-        self.stream.event.wait(timeout_ms)
+        self.event.wait(timeout_ms)
     }
 
     #[inline]
     fn padding(&mut self) -> Result<u32, OsError> {
         // SAFETY: live, started client; no pointer arguments.
-        unsafe { self.stream.shared.client.GetCurrentPadding() }
-            .ctx("IAudioClient::GetCurrentPadding")
+        unsafe { self.client.GetCurrentPadding() }.ctx("IAudioClient::GetCurrentPadding")
     }
 
     fn write(&mut self, frames: u32, fill: &mut dyn FnMut(&mut [f32])) -> Result<(), OsError> {
-        let render = &self.stream.render;
+        let render = self.render;
         let samples = (frames as usize)
-            .checked_mul(self.stream.channels)
+            .checked_mul(self.channels)
             .ok_or(OsError {
                 call: "IAudioRenderClient::GetBuffer (size overflow)",
                 code: E_POINTER.0,
@@ -846,7 +999,7 @@ mod tests {
         eprintln!("opened: {info:#?}");
         // SAFETY: live, initialized, prefilled client on this thread.
         unsafe { stream.shared.client.Start() }.expect("Start");
-        let mut device = Device { stream: &stream };
+        let mut device = Device::of(&stream);
         let mut last = 0u64;
         let mut backwards = false;
         let mut cb = |out: &mut [f32], b: &BlockInfo| {

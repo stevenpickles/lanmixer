@@ -173,6 +173,7 @@ fn mock(
         block_sizes: BlockSizes::Fixed,
         jitter_ns: 0,
         seed: 0,
+        elevate: false,
     }
 }
 

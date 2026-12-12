@@ -727,10 +727,19 @@ fn gap_during_a_restarted_window_starts_over() {
 /// rows (exact 48 kHz line, 2 s stall, from the true end); returns the
 /// printed table and the rows that fail.
 fn judge_irregular(rows: &[(&'static str, u64, Comeback)]) -> (String, Vec<&'static str>) {
+    judge_irregular_stall(rows, 2000)
+}
+
+/// [`judge_irregular`] after a stall of `stall_ms` ms (3c5627: a catch-up
+/// near the period needs a short stall to end within the run).
+fn judge_irregular_stall(
+    rows: &[(&'static str, u64, Comeback)],
+    stall_ms: u64,
+) -> (String, Vec<&'static str>) {
     let mut table = String::new();
     let mut failed = Vec::new();
     for &(what, block, comeback) in rows {
-        let (blocks, gap) = gap_blocks_with(48_000.0, block, 2000 * MS, comeback);
+        let (blocks, gap) = gap_blocks_with(48_000.0, block, stall_ms * MS, comeback);
         let end = true_end(&blocks, gap);
         let o = outcome(&blocks, gap, end);
         table.push_str(&format!(
@@ -769,11 +778,12 @@ fn pauses(spacing_us: u64, p: &[(u64, u64)]) -> Comeback {
 /// [`irregular_catch_up_keeps_the_device_line`]; also two pauses of
 /// `pause_len` or more where the second comes after the first is won back.
 /// Since 7e8817 also a second pause of `pause_len` or more before the first
-/// is won back (the pause re-base on credit). The residual rows (a pause
-/// shorter than `pause_len` in a slow catch-up, story 3c5627; three pauses
-/// before the first is won back; a second pause on the block where the
-/// first is won back exactly) are printed, not asserted (SPEC §5.6.2, the
-/// *Limit* bullets).
+/// is won back (the pause re-base on credit). Since 3c5627 also a pause
+/// shorter than `pause_len` in a slow catch-up (the drop re-base). The
+/// residual rows (three pauses before the first is won back; a second
+/// pause on the block where the first is won back exactly, with the next
+/// block closer than `S/2`; and the 3c5627 gaps G1 to G3) are printed, not
+/// asserted (SPEC §5.6.2, the *Limit* bullets).
 #[test]
 fn second_pause_keeps_the_device_line() {
     let rows = [
@@ -930,43 +940,97 @@ fn second_pause_keeps_the_device_line() {
             480,
             pauses(8000, &[(100, 70), (120, 70)]),
         ),
-    ];
-    let residual = [
+        // A pause shorter than `pause_len` in a slow catch-up (3c5627): the
+        // point after the pause is a drop point, and the next block, about
+        // a spacing later, re-bases the window (the drop re-base). Before
+        // 3c5627 these closed the window on a late point (`Ŷ − Y` at +1 s
+        // −399.9, −402.0, −403.0, −734.3, −746.4 and −1058.1 ms; the 10 ms
+        // row passed). Then the pause one to four blocks later, two short
+        // pauses, a short and a long pause in both orders, and the second
+        // pause on the block where the first is won back exactly (a refused
+        // pause point is a drop point too).
         (
-            "residual 480, 9000 us, 20 ms after 100",
+            "short 480, 9000 us, 20 ms after 100",
             480,
             pauses(9000, &[(100, 20)]),
         ),
         (
-            "residual 480, 9000 us, 30 ms after 100",
+            "short 480, 9000 us, 30 ms after 100",
             480,
             pauses(9000, &[(100, 30)]),
         ),
         (
-            "residual 480, 9000 us, 45 ms after 100",
+            "short 480, 9000 us, 45 ms after 100",
             480,
             pauses(9000, &[(100, 45)]),
         ),
         (
-            "residual 480, 8000 us, 30 ms after 100",
+            "short 480, 8000 us, 30 ms after 100",
             480,
             pauses(8000, &[(100, 30)]),
         ),
         (
-            "residual 480, 8000 us, 45 ms after 100",
+            "short 480, 8000 us, 45 ms after 100",
             480,
             pauses(8000, &[(100, 45)]),
         ),
         (
-            "residual 128, 1500 us, 10 ms after 300",
+            "short 128, 1500 us, 10 ms after 300",
             128,
             pauses(1500, &[(300, 10)]),
         ),
         (
-            "residual 128, 1500 us, 20 ms after 300",
+            "short 128, 1500 us, 20 ms after 300",
             128,
             pauses(1500, &[(300, 20)]),
         ),
+        (
+            "short 480, 9000 us, 30 ms after 101",
+            480,
+            pauses(9000, &[(101, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 102",
+            480,
+            pauses(9000, &[(102, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 103",
+            480,
+            pauses(9000, &[(103, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 104",
+            480,
+            pauses(9000, &[(104, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 100 and 110",
+            480,
+            pauses(9000, &[(100, 30), (110, 30)]),
+        ),
+        (
+            "short 128, 1500 us, 20 ms after 300 and 310",
+            128,
+            pauses(1500, &[(300, 20), (310, 20)]),
+        ),
+        (
+            "short 480, 9000 us, 30 ms after 100, 70 ms after 110",
+            480,
+            pauses(9000, &[(100, 30), (110, 70)]),
+        ),
+        (
+            "short 480, 9000 us, 70 ms after 100, 30 ms after 110",
+            480,
+            pauses(9000, &[(100, 70), (110, 30)]),
+        ),
+        (
+            "short 480, 9000 us, 70 ms after 100 and 161",
+            480,
+            pauses(9000, &[(100, 70), (161, 70)]),
+        ),
+    ];
+    let residual = [
         // Three pauses of `pause_len` or more before the first is won back
         // (7e8817): the credit is spent at the second, the third is
         // refused the re-base (no gain yet) and is not draining.
@@ -982,21 +1046,54 @@ fn second_pause_keeps_the_device_line() {
         ),
         // A second pause whose predecessor is on the best point of the
         // first re-base, the block where the backlog of the first pause is
-        // won back exactly (7e8817): the same points as a uniform burst.
+        // won back exactly (7e8817), and the next block closer than `S/2`
+        // (no drop re-base): the same points as a uniform burst.
         (
             "residual 128, 300 us, 50 ms after 200 and 221",
             128,
             pauses(300, &[(200, 50), (221, 50)]),
         ),
+        // G3 (3c5627): a third short pause before the best point has gained
+        // half a period on the best point at the first (the credit is
+        // spent at the second).
         (
-            "residual 480, 9000 us, 70 ms after 100 and 161",
+            "residual G3 480, 9000 us, 20 ms after 100, 102 and 104",
             480,
-            pauses(9000, &[(100, 70), (161, 70)]),
+            pauses(9000, &[(100, 20), (102, 20), (104, 20)]),
+        ),
+    ];
+    // G1 and G2 (3c5627), after a 400 ms stall so that a catch-up near the
+    // period ends within the run. G1: a pause below
+    // `CATCH_UP_DROP_SPACINGS·S` in a catch-up slower than about 0.91·S per
+    // block is no drop point. G2: near the *Limit* speed the window is due
+    // at the drop point itself and closes there.
+    let residual_short = [
+        (
+            "residual G1 480, 9300 us, 14 ms after 30 (400 ms stall)",
+            480,
+            pauses(9300, &[(30, 14)]),
+        ),
+        (
+            "residual G1 480, 9100 us, 14 ms after 30 (400 ms stall)",
+            480,
+            pauses(9100, &[(30, 14)]),
+        ),
+        (
+            "residual G2 480, 9400 us, 45 ms after 26 (400 ms stall)",
+            480,
+            pauses(9400, &[(26, 45)]),
+        ),
+        (
+            "residual G2 480, 9300 us, 45 ms after 24 (400 ms stall)",
+            480,
+            pauses(9300, &[(24, 45)]),
         ),
     ];
     let (table, failed) = judge_irregular(&rows);
-    let (res_table, res_failed) = judge_irregular(&residual);
-    println!("{table}{res_table}residual rows outside the bounds: {res_failed:?}");
+    let (res_table, mut res_failed) = judge_irregular(&residual);
+    let (short_table, short_failed) = judge_irregular_stall(&residual_short, 400);
+    res_failed.extend(short_failed);
+    println!("{table}{res_table}{short_table}residual rows outside the bounds: {res_failed:?}");
     assert!(failed.is_empty(), "failed: {failed:?}\n{table}");
 }
 
@@ -1007,7 +1104,10 @@ fn second_pause_keeps_the_device_line() {
 /// the first re-base, as on a uniform burst device). With the predecessor
 /// test of Gate 1 (half a period behind the best point) 1 to 11 positions
 /// failed per row, about one period of backlog around that block; before
-/// 7e8817 every position up to it failed.
+/// 7e8817 every position up to it failed. Since 3c5627 the 480 frame rows
+/// at 8000 and 9000 µs fail nowhere (they failed at 131 and 161): the
+/// refused pause point is a drop point and the next block, a spacing
+/// later, re-bases on credit.
 #[test]
 fn second_pause_fails_only_where_the_first_is_won_back() {
     let cfgs: [(u64, u64, u64, u64, u64); 6] = [
@@ -1212,6 +1312,16 @@ fn burst_callbacks_leave_the_catch_up() {
 
 /// Mixed bursts: a point again at most this long after the gap block, s
 /// (7e8817). Before 7e8817 0.056 to 0.31 s at 0 and 300 µs start jitter.
+/// The bound holds for the 40 rows of [`mixed_bursts_leave_the_catch_up`]
+/// only: two patterns of the Gate 2 probes at 5 ms start jitter, printed
+/// there as margin rows, are at 0.5939 s (`[16, 13, 8]` at 256 frames,
+/// 0.2697 s before 7e8817) and 0.6335 s (`[21, 7, 16, 17]` at 128 frames,
+/// the same before). Story 3c5627 (the drop re-base) re-checked them:
+/// unchanged, 0.5939 s and 0.6335 s. It moved five of the 40 rows, a burst
+/// followed by single callbacks (a drop point, then a callback a spacing
+/// later): `[8, 1, 1, 1]` at 128 frames 0.0560, 0.0560 and 0.0562 s to
+/// 0.1147, 0.1148 and 0.1156 s (0, 300 and 3000 µs), `[6, 1, 1]` at 480
+/// frames 0.2200 and 0.2200 s to 0.3000 and 0.3002 s (0 and 300 µs).
 const MIXED_BURST_AGAIN_S: f64 = 0.6;
 
 /// A device that delivers its callbacks in bursts whose sizes cycle
@@ -1267,6 +1377,13 @@ fn mixed_burst_run(sizes: &[u64], block: u64, jitter: u64) -> Option<f64> {
 /// use it).
 /// 5 at 960 frames runs without jitter only: with jitter some of its 100 ms
 /// burst intervals are render gaps (SPEC §5.6.2).
+/// Two margin rows follow the 40, printed and not asserted (2dab45):
+/// `[16, 13, 8]` at 256 frames and `[21, 7, 16, 17]` at 128 frames, both at
+/// 5 ms start jitter, measured 0.5939 s and 0.6335 s (the second is over
+/// [`MIXED_BURST_AGAIN_S`] and was the same before 7e8817). Story 3c5627
+/// re-checked them (unchanged); its drop re-base moved the five rows named
+/// at [`MIXED_BURST_AGAIN_S`] (`[8, 1, 1, 1]` at 128 frames, `[6, 1, 1]` at
+/// 480 frames with 0 and 300 µs), all still within the bound.
 #[test]
 fn mixed_bursts_leave_the_catch_up() {
     let patterns: [(&[u64], u64); 14] = [
@@ -1304,6 +1421,15 @@ fn mixed_bursts_leave_the_catch_up() {
                 failed.push((sizes, block, jitter / US));
             }
         }
+    }
+    // Margin rows (2dab45): the two latest patterns of the Gate 2 probes of
+    // 7e8817, printed, not asserted, not counted in `rows`.
+    for (sizes, block) in [(&[16u64, 13, 8][..], 256u64), (&[21, 7, 16, 17][..], 128)] {
+        let after = mixed_burst_run(sizes, block, 5 * MS);
+        table.push_str(&format!(
+            "margin bursts {sizes:?}, B{block}, start jitter 5000 us: point again {} s\n",
+            after.map_or("never".to_string(), |a| format!("{a:.4}"))
+        ));
     }
     println!("{table}");
     assert_eq!(rows, 40);
@@ -1399,6 +1525,333 @@ fn pause_credit_state_is_cleared() {
     }
     assert!(d.has_point(), "the window closes");
     assert_eq!((d.dll.catch_up_prev, d.dll.catch_up_credit_used), (None, 0));
+}
+
+/// The drop flag (3c5627) is cleared at a render gap, a re-phase, a
+/// re-initialisation and a device (re)open, as the other catch-up state is.
+#[test]
+fn drop_flag_is_cleared() {
+    let (blocks, gap) = gap_blocks_with(48_000.0, 480, 2000 * MS, pauses(9000, &[(100, 20)]));
+    let mut d = RenderDll::new(48_000);
+    let mut at = None;
+    for (i, b) in blocks.iter().enumerate() {
+        d.on_block(b.t, b.y);
+        if d.dll.catch_up_drop {
+            at = Some(i);
+            break;
+        }
+    }
+    let i = at.expect("a drop point");
+    assert!(i > gap);
+    assert_eq!(d.dll.phase(), DllPhase::CatchUp);
+
+    let mut g = d.clone();
+    g.on_block(blocks[i].t + 300 * MS, blocks[i].y + 480);
+    assert_eq!(g.dll.phase(), DllPhase::CatchUp);
+    assert!(!g.dll.catch_up_drop, "a new gap clears the flag");
+    let mut r = d.clone();
+    r.dll.rephase();
+    assert!(!r.dll.catch_up_drop, "a re-phase clears the flag");
+    let mut r = d.clone();
+    r.dll.reinit(48_000.0);
+    assert!(!r.dll.catch_up_drop, "a re-initialisation clears the flag");
+    let mut r = d.clone();
+    r.on_device_open(48_000);
+    assert!(!r.dll.catch_up_drop, "a device open clears the flag");
+}
+
+/// The drop re-base (3c5627) shares the pause credit (the lesson of 2dab45:
+/// behaviour rows do not pin the credit). 480 frames, 9000 µs, 20 ms pauses
+/// (below `pause_len`, `CATCH_UP_DROP_SPACINGS·S` or more) after 100, 102
+/// and 104 overdue blocks: at the block after each pause point, the first
+/// re-bases by the gain test (the reference is its point, the pause best
+/// point is the best point, no credit used), the second on credit (the
+/// reference is its point, one credit used, the pause best point
+/// unchanged), the third is refused (the reference is not its point, still
+/// one credit used). A second row (pauses after 100, 114 and 128) pins the
+/// renewal: the third re-bases by the gain test because the re-base on
+/// credit left the pause best point where it was. The flag is false after a
+/// back-to-back successor (a
+/// burst of 4 callbacks at 480 frames after a frames-lost gap: its first
+/// callback is a drop point) and after the window closes.
+#[test]
+fn drop_re_base_shares_the_pause_credit() {
+    let (blocks, gap) = gap_blocks_with(
+        48_000.0,
+        480,
+        2000 * MS,
+        pauses(9000, &[(100, 20), (102, 20), (104, 20)]),
+    );
+    let mut d = RenderDll::new(48_000);
+    let mut seen = 0;
+    let mut pb_first = None;
+    let mut closed = false;
+    for i in 0..blocks.len() {
+        let b = blocks[i];
+        let pb_before = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        d.on_block(b.t, b.y);
+        if i <= gap + 1 {
+            continue;
+        }
+        if d.dll.phase() != DllPhase::CatchUp {
+            assert!(!d.dll.catch_up_drop, "the close clears the flag");
+            closed = true;
+            break;
+        }
+        // The block after a pause point (an interval of 15 ms or more).
+        if blocks[i - 1].t - blocks[i - 2].t < 15 * MS {
+            continue;
+        }
+        let rf = d.dll.catch_up_ref.map(|p| p.t);
+        let pb = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        let used = d.dll.catch_up_credit_used;
+        seen += 1;
+        match seen {
+            1 => {
+                assert_eq!(rf, Some(b.t), "first: a re-base");
+                assert_eq!(
+                    pb,
+                    d.dll.best.map(|p| (p.t, p.x)),
+                    "first: by the gain test"
+                );
+                assert_eq!(used, 0, "first: no credit");
+                pb_first = pb;
+            }
+            2 => {
+                assert_eq!(rf, Some(b.t), "second: a re-base");
+                assert_eq!(used, 1, "second: on credit");
+                assert_eq!(pb, pb_before, "second: the pause best point is unchanged");
+                assert_eq!(pb, pb_first, "second: still the first one's");
+            }
+            3 => {
+                assert_ne!(rf, Some(b.t), "third: no re-base");
+                assert_eq!(used, 1, "third: no second credit");
+                assert_eq!(pb, pb_first, "third: the pause best point is unchanged");
+            }
+            _ => {}
+        }
+    }
+    assert!(seen >= 3, "three pause points seen: {seen}");
+    assert!(closed, "the window closes");
+
+    // Renewal: pauses after 100, 114 and 128. The second comes when the
+    // best point has gained less than half a period on the first's pause
+    // best point (on credit, which leaves that point where it is); the third
+    // when it has gained more, so it re-bases by the gain test and renews
+    // the credit. A re-base on credit that also moved the pause best point
+    // would refuse the third (seen as `(false, 1, false)`).
+    let (blocks, gap) = gap_blocks_with(
+        48_000.0,
+        480,
+        2000 * MS,
+        pauses(9000, &[(100, 20), (114, 20), (128, 20)]),
+    );
+    let mut d = RenderDll::new(48_000);
+    let mut events = Vec::new();
+    for (i, &b) in blocks.iter().enumerate() {
+        let pb_before = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        d.on_block(b.t, b.y);
+        if i <= gap + 1 {
+            continue;
+        }
+        if d.dll.phase() != DllPhase::CatchUp {
+            break;
+        }
+        if blocks[i - 1].t - blocks[i - 2].t >= 15 * MS {
+            events.push((
+                d.dll.catch_up_ref.map(|p| p.t) == Some(b.t),
+                d.dll.catch_up_credit_used,
+                d.dll.catch_up_pause_best.map(|p| (p.t, p.x)) != pb_before,
+            ));
+        }
+    }
+    assert_eq!(
+        events,
+        [(true, 0, true), (true, 1, false), (true, 0, true)],
+        "(re-base, credits used, pause best point moved) after each pause point"
+    );
+
+    // Bursts of 4 callbacks (50 µs apart) at 480 frames after a 500 ms
+    // frames-lost gap: the first callback of a burst is a drop point once
+    // the window is open; its back-to-back successor clears the flag.
+    let period = 480.0 / 48_000.0;
+    let mut d = RenderDll::new(48_000);
+    let (mut start, mut gapped, mut j) = (0.0f64, false, 0u64);
+    let (mut drops, mut cleared, mut seen_gap) = (0, 0, false);
+    'run: loop {
+        if !gapped && start * 1e9 >= GAP_AT as f64 {
+            start += 0.5;
+            gapped = true;
+        }
+        for k in 0..4u64 {
+            let t = (start * 1e9) as u64 + k * 50 * US;
+            if t >= GAP_RUN || (d.dll.phase() == DllPhase::Live && seen_gap) {
+                break 'run;
+            }
+            let was = d.dll.catch_up_drop;
+            let win = d.dll.catch_up_win;
+            d.on_block(t, j * 480);
+            seen_gap |= d.dll.phase() == DllPhase::CatchUp;
+            if d.dll.catch_up_drop {
+                assert_eq!(k, 0, "only the first callback of a burst is a drop point");
+                drops += 1;
+            }
+            if was && k == 1 {
+                assert!(!d.dll.catch_up_drop, "a back-to-back successor clears it");
+                assert_eq!(d.dll.catch_up_win, win, "and does not restart the window");
+                cleared += 1;
+            }
+            j += 1;
+        }
+        start += 4.0 * period;
+    }
+    assert!(
+        drops > 0 && cleared == drops,
+        "drops {drops}, cleared {cleared}"
+    );
+}
+
+/// Credit renewal (7e8817, 2dab45): the pause credit is spent by a second
+/// close pause (a re-base on credit leaves the pause best point where it
+/// was) and comes back only with a gain-test re-base, which moves the pause
+/// best point. Two mutations are pinned that no behavioural row tells
+/// apart: a re-base on credit that also moves the pause best point
+/// (assertion 2), and a gain-test re-base that does not renew the credit
+/// (assertion 3); a draining restart that renews it fails here too. 128
+/// frames, 300 µs, 70 ms after 200, 230 and 270 overdue blocks (each
+/// 70 ms pause costs about 30 overdue blocks at 300 µs, so the second
+/// comes just before the first is won back, when the best point has moved
+/// by less than half a period (the
+/// 50 ms, 210 form of the residual rows leaves it on the pause best point
+/// and cannot tell the mutation apart), and the third after both are won
+/// back).
+#[test]
+fn pause_credit_is_renewed_only_by_a_gain_re_base() {
+    let (blocks, _) = gap_blocks_with(
+        48_000.0,
+        128,
+        2000 * MS,
+        pauses(300, &[(200, 70), (230, 70), (270, 70)]),
+    );
+    let mut d = RenderDll::new(48_000);
+    let mut pb0: Option<(u64, f64)> = None;
+    let mut second: Option<usize> = None;
+    let mut third: Option<usize> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let before = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        d.on_block(b.t, b.y);
+        let after = d.dll.catch_up_pause_best.map(|p| (p.t, p.x));
+        let used = d.dll.catch_up_credit_used;
+        if d.dll.phase() != DllPhase::CatchUp {
+            assert!(pb0.is_none(), "the window stays open");
+            continue;
+        }
+        match (pb0, second, third) {
+            (None, _, _) => {
+                if after.is_some() {
+                    // 1. The first gain-test re-base.
+                    assert_eq!(used, 0);
+                    pb0 = after;
+                    seen.insert(1);
+                }
+            }
+            (Some(pb), None, _) => {
+                if used == 1 {
+                    // 2. The second pause, on credit: the pause best point
+                    // stays and the reference is this block's point.
+                    let best = d.dll.best.map(|p| (p.t, p.x));
+                    assert_ne!(best, Some(pb), "the best point has moved a little");
+                    assert_eq!(after, Some(pb), "a re-base on credit keeps the point");
+                    assert_eq!(d.dll.catch_up_ref.map(|p| p.t), Some(b.t));
+                    second = Some(i);
+                    seen.insert(2);
+                } else {
+                    assert_eq!(after, before, "no re-base before the second pause");
+                }
+            }
+            (Some(pb), Some(_), None) => {
+                if after != before {
+                    // 3. The third pause: a gain-test re-base.
+                    let a = after.expect("a point");
+                    assert!(a.0 > pb.0, "the pause best point moved later");
+                    assert_eq!(used, 0, "the credit is renewed");
+                    assert_eq!(d.dll.catch_up_ref.map(|p| p.t), Some(b.t));
+                    third = Some(i);
+                    seen.insert(3);
+                } else {
+                    assert_eq!(used, 1, "the credit stays spent until then");
+                }
+            }
+            _ => {}
+        }
+        if third.is_some() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 3, "all three pause points seen: {seen:?}");
+}
+
+/// The limit of one credit (SPEC §5.6.2 *Limit (third pause)*, 2dab45): a
+/// third close pause, before the best point has gained half a period on
+/// that of the first, gets no second credit: the count is the literal 1
+/// before the pause and the pause is not a re-base (the reference is not
+/// its point, the count does not reach 2). The 128 frame row then closes
+/// the window on a late point, which clears the count; in the 480 frame
+/// row the window stays open with the count at 1. With a second credit the
+/// count would be 2. The two three-pause residual rows
+/// of [`second_pause_keeps_the_device_line`] (printed there, not asserted).
+/// Whoever changes the credit on purpose changes this test with it.
+#[test]
+fn third_close_pause_gets_no_second_credit() {
+    let rows: [(&str, u64, Comeback); 2] = [
+        (
+            "128, 300 us, 50 ms after 200, 205 and 210",
+            128,
+            pauses(300, &[(200, 50), (205, 50), (210, 50)]),
+        ),
+        (
+            "480, 9000 us, 70 ms after 100, 120 and 140",
+            480,
+            pauses(9000, &[(100, 70), (120, 70), (140, 70)]),
+        ),
+    ];
+    for (name, block, comeback) in rows {
+        let (blocks, _) = gap_blocks_with(48_000.0, block, 2000 * MS, comeback);
+        let mut d = RenderDll::new(48_000);
+        let mut credit_at = None;
+        let mut third = None;
+        for (i, b) in blocks.iter().enumerate() {
+            let before = d.dll.catch_up_credit_used;
+            d.on_block(b.t, b.y);
+            let Some(c) = credit_at else {
+                if d.dll.phase() == DllPhase::CatchUp && d.dll.catch_up_credit_used == 1 {
+                    credit_at = Some(i);
+                }
+                continue;
+            };
+            // The first pause point after the second pause, on credit.
+            if i > c && b.t - blocks[i - 1].t >= 20 * MS {
+                assert_eq!(before, 1, "{name}: the count is the literal 1");
+                assert_ne!(
+                    d.dll.catch_up_ref.map(|p| p.t),
+                    Some(b.t),
+                    "{name}: no re-base"
+                );
+                // Refused: the count stays 1, or the window closes on a
+                // late point and clears it (the 128 frame row).
+                if d.dll.phase() == DllPhase::CatchUp {
+                    assert_eq!(d.dll.catch_up_credit_used, 1, "{name}: no second credit");
+                } else {
+                    assert_eq!(d.dll.catch_up_credit_used, 0, "{name}: closed");
+                }
+                third = Some(i);
+                break;
+            }
+        }
+        assert!(credit_at.is_some(), "{name}: a re-base on credit");
+        assert!(third.is_some(), "{name}: a third pause point");
+    }
 }
 
 #[test]
@@ -2307,6 +2760,15 @@ struct Rig {
     off: f64,
     arrival_point: bool,
     last_pre: Option<PreBlock>,
+    /// Closed loop (709261): after each block `off` moves by the frames
+    /// the drift brought in less the extra frames the trim consumed,
+    /// `(fs_in / fs_out)·B·(drift − δ_used)`, so the loop works a fill
+    /// error off as it would on a real stream.
+    closed: bool,
+    /// The ring `W − R` less the fill the arrival line gives (d0e2a9): 0
+    /// puts the ring on the reading (`W = R + target + off`); `−off` keeps
+    /// the ring on the target while the reading is `off` above it.
+    ring_dev: f64,
 }
 
 const B: u32 = 480;
@@ -2333,6 +2795,8 @@ impl Rig {
             off: 0.0,
             arrival_point: true,
             last_pre: None,
+            closed: false,
+            ring_dev: 0.0,
         }
     }
 
@@ -2351,6 +2815,9 @@ impl Rig {
             h: 32,
             r: self.r,
             phi: self.phi,
+            w: (self.r as f64 + self.clock.target_frames() as f64 + self.off + self.ring_dev)
+                .max(0.0)
+                .round() as u64,
         }
     }
 
@@ -2382,6 +2849,11 @@ impl Rig {
             phi: self.phi,
             final_segment_pending: final_pending,
         });
+        if self.closed {
+            let nominal = f64::from(self.fs_in) / f64::from(self.fs_out);
+            let used = pre.rho / nominal - 1.0;
+            self.off += nominal * f64::from(self.b) * (self.drift - used);
+        }
         self.state = after;
         self.r += self.skip + u64::from(self.b);
         self.skip = 0;
@@ -2542,6 +3014,7 @@ fn clocks_ready_needs_both_points() {
             h: 32,
             r: 0,
             phi: 0.0,
+            w: 0,
         },
     );
     assert!(!p.clocks_ready && p.fill_frames.is_none());
@@ -2627,7 +3100,10 @@ fn one_long_interval_in_streaming_raises_the_target_without_reacquire() {
 
 #[test]
 fn concealing_requests_a_rebuffer_while_the_setpoint_lags_by_1_ms() {
-    // Never before the first lock.
+    // Not by this rule before the first lock: there the setpoint is the
+    // target. A rise of the target in Concealing is the pre-lock refill's
+    // (dcf2fb): 1 ms is not enough for it, the 10.5 ms of `raise_burst`
+    // is.
     let mut g = Rig::new();
     g.prime();
     g.stream(5);
@@ -2637,9 +3113,14 @@ fn concealing_requests_a_rebuffer_while_the_setpoint_lags_by_1_ms() {
         false,
         false,
     );
+    g.shared.publish_burst(11_000_000, 10_000_000);
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.clock.target_frames() >= 1235 + 48);
+    assert_eq!(g.gap(), 0.0, "the setpoint follows the target");
+    assert!(!g.pre().rebuffer, "no re-buffer for a 1 ms rise");
     g.raise_burst();
     g.block(StreamState::Concealing, None, false, false);
-    assert!(!g.pre().rebuffer, "no re-buffer before the first lock");
+    assert!(g.pre().rebuffer, "the pre-lock refill");
 
     // After lock: the target rises in Concealing, the setpoint (frozen)
     // is far below: a re-buffer request.
@@ -2763,6 +3244,10 @@ fn a_fall_ramps_the_setpoint_down_in_tracking() {
     let mut prev = g.clock.setpoint_frames();
     assert!(prev > 2266.0);
     while g.clock.setpoint_frames() > 1235.0 {
+        // The fill follows the setpoint, as the loop keeps it (with the
+        // fill on the target it would be 21.5 ms off: a fill-bound
+        // re-prime, 709261).
+        g.off = g.clock.setpoint_frames() - g.clock.target_frames() as f64;
         g.stream(1);
         let sp = g.clock.setpoint_frames();
         assert!(sp < prev && prev - sp <= SP_STEP + 1e-9, "{prev} -> {sp}");
@@ -3011,6 +3496,7 @@ fn non_finite_inputs_leave_rho_nominal() {
             h: 32,
             r: g.r,
             phi: 0.0,
+            w: g.r,
         },
     );
     assert!(!p.clocks_ready);
@@ -3238,6 +3724,7 @@ fn seqlock_reader_is_bounded_and_keeps_the_previous_snapshot() {
             h: 32,
             r: g.r,
             phi: 0.0,
+            w: g.r,
         },
     );
     assert!(p.clocks_ready);
@@ -3250,4 +3737,730 @@ fn w_low_delta_margin_uses_the_acquisition_clamp() {
     // acquisition clamp (tracking's 500 ppm is smaller).
     let ppm = (ACQ_CLAMP.max(TRK_CLAMP) * 1e6).round() as u32;
     assert_eq!(ppm, crate::plc::W_LOW_DELTA_MAX_PPM);
+}
+
+// ---- Fill bound (709261) ----------------------------------------------------
+
+/// Frames of `ms` at 48 kHz.
+fn ms48(ms: f64) -> f64 {
+    ms * 48.0
+}
+
+/// A locked closed-loop rig at +100 ppm (the Gate 1 model's drift).
+fn locked_closed() -> Rig {
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.lock();
+    g.stream(100);
+    g.closed = true;
+    g
+}
+
+/// Streams until the clock requests a re-buffer or `max_s` passes; the
+/// requesting block ran as a Streaming block (not yet applied). Returns
+/// the request's time after `t0`, s.
+fn stream_until_request(g: &mut Rig, t0: u64, max_s: f64) -> Option<f64> {
+    let n = (max_s * 100.0).round() as u32;
+    for _ in 0..n {
+        g.stream(1);
+        if g.pre().rebuffer {
+            return Some((g.t() - 10 * MS - t0) as f64 / 1e9);
+        }
+    }
+    None
+}
+
+#[test]
+fn fill_bound_small_steps_are_left_to_the_loop() {
+    for d in [0.93, -0.93, 5.0, -5.0, 9.0, -9.0] {
+        let mut g = locked_closed();
+        g.off += ms48(d);
+        let t0 = g.t();
+        let mut peak: f64 = 0.0;
+        for _ in 0..6000 {
+            g.stream(1);
+            assert!(!g.pre().rebuffer, "step {d} ms: request");
+            assert!(g.clock.fill_bound_hold_s() == 0.0, "step {d} ms: held");
+            peak = peak.max(g.clock.pi().filtered_error().abs());
+        }
+        assert_eq!(g.t() - t0, 60_000 * MS);
+        assert!(peak > 0.5 * d.abs(), "step {d} ms: peak e_f {peak}");
+        assert_eq!(g.clock.mode(), Mode::Tracking);
+    }
+}
+
+#[test]
+fn fill_bound_large_steps_request_a_reprime() {
+    for d in [
+        12.0, -12.0, 20.0, -20.0, 50.0, 150.0, -150.0, 300.0, -300.0, 1000.0,
+    ] {
+        let mut g = locked_closed();
+        g.off += ms48(d);
+        let t0 = g.t();
+        let t = stream_until_request(&mut g, t0, 5.0).unwrap_or(f64::INFINITY);
+        let max = if d.abs() >= 50.0 { 1.0 } else { 3.0 };
+        assert!(t >= 0.5 && t <= max, "step {d} ms: first request at {t} s");
+        assert!(g.clock.fill_bound_hold_s() >= FILL_BOUND_HOLD_S);
+        // Repeated until applied: the PLC applies it in the next block.
+        g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+        assert!(g.pre().rebuffer, "step {d} ms: request repeated");
+        let trim = g.clock.pi().integrator();
+        // Priming: no request; then the aligned exit (the skip, or the
+        // ring refilled to the target) puts the fill on the target, with
+        // the loop's own effect left out from here.
+        g.closed = false;
+        g.off = 0.0;
+        g.block(StreamState::Priming, None, false, false);
+        assert!(!g.pre().rebuffer, "step {d} ms: request in Priming");
+        g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+        assert!(!g.pre().rebuffer);
+        assert_eq!(
+            g.clock.setpoint_frames(),
+            g.clock.target_frames() as f64,
+            "step {d} ms"
+        );
+        assert_eq!(g.clock.mode(), Mode::Tracking, "step {d} ms");
+        close(g.clock.delta(), trim, 1e-9);
+        close(g.clock.pi().integrator(), trim, 1e-9);
+        close(g.clock.pi().filtered_error(), 0.0, 1e-6);
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "step {d} ms");
+        // And no further request: the fill is back on the setpoint.
+        for _ in 0..1500 {
+            g.stream(1);
+            assert!(!g.pre().rebuffer, "step {d} ms: second request");
+        }
+    }
+}
+
+#[test]
+fn fill_bound_never_requests_before_the_first_lock() {
+    // The reading 300 ms above the target with the ring on the target, so
+    // the pre-lock backlog bound (d0e2a9) does not request either.
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.off = ms48(300.0);
+    g.ring_dev = -g.off;
+    g.prime();
+    for k in 0..3000 {
+        g.stream(1);
+        assert!(!g.pre().rebuffer, "block {k}");
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    }
+    assert!(!g.clock.locked_once());
+    assert!(g.clock.pi().filtered_error() > 250.0);
+    // Concealing before the lock: no request either.
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer);
+}
+
+#[test]
+fn fill_bound_ramp_and_frozen_blocks_do_not_count() {
+    // A 30 ms target rise and fall after the lock, the fill on the
+    // setpoint (ramped at 0.05 ms/s): no request although the fill is up
+    // to 30 ms from the target.
+    let mut g = Rig::new();
+    g.lock();
+    g.shared.publish_burst(32_000_000, 10_000_000);
+    let follow = |g: &mut Rig, n: u32| {
+        for _ in 0..n {
+            g.off = g.clock.setpoint_frames() - g.clock.target_frames() as f64;
+            g.stream(1);
+            assert!(!g.pre().rebuffer);
+            assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+        }
+    };
+    follow(&mut g, 1);
+    assert_eq!(g.clock.target_frames(), 1235 + 1440, "30 ms rise");
+    let mut widest: f64 = 0.0;
+    while g.gap() > 0.0 {
+        follow(&mut g, 1);
+        widest = widest.max(g.gap());
+    }
+    assert!(widest > ms48(29.0), "gap {widest}");
+    g.shared.publish_burst(10_000_000, 10_000_000);
+    while g.clock.target_frames() != 1235 {
+        follow(&mut g, 1);
+    }
+    while g.gap() < 0.0 {
+        follow(&mut g, 1);
+        widest = widest.max(-g.gap());
+    }
+    assert_eq!(g.clock.setpoint_frames(), 1235.0);
+
+    // Frozen blocks neither add to nor clear the hold.
+    let mut g = Rig::new();
+    g.lock();
+    g.off = ms48(20.0);
+    while g.clock.fill_bound_hold_s() < 0.1 {
+        g.stream(1);
+    }
+    let held = g.clock.fill_bound_hold_s();
+    assert!(held < FILL_BOUND_HOLD_S);
+    // With the fill on the setpoint these blocks would clear it.
+    g.off = 0.0;
+    g.block(StreamState::Streaming, None, false, true);
+    assert_eq!(g.clock.fill_bound_hold_s(), held, "final segment pending");
+    g.arrival_point = false;
+    g.block(StreamState::Streaming, None, false, false);
+    assert_eq!(g.clock.fill_bound_hold_s(), held, "no arrival point");
+    g.arrival_point = true;
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert_eq!(g.clock.fill_bound_hold_s(), held, "Concealing");
+    g.off = ms48(20.0);
+    g.block(StreamState::Streaming, Some(Cause::Resumed), false, false);
+    close(g.clock.fill_bound_hold_s(), held + 0.01, 1e-12);
+    while g.clock.fill_bound_hold_s() < FILL_BOUND_HOLD_S {
+        assert!(!g.pre().rebuffer);
+        g.stream(1);
+    }
+    // Requested in Streaming and in Concealing (the setpoint is on the
+    // target: not the c11f29 refill request), not in Priming or Idle.
+    let c = g.clock.clone();
+    let snap = (g.t_ns, g.y, g.r);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    assert!(g.pre().rebuffer, "Streaming");
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.pre().rebuffer, "Concealing");
+    assert_eq!(g.gap(), 0.0);
+    for state in [StreamState::Priming, StreamState::Idle] {
+        g.clock = c.clone();
+        (g.t_ns, g.y, g.r) = snap;
+        g.state = state;
+        g.block(state, None, false, false);
+        assert!(!g.pre().rebuffer, "{state:?}");
+        assert!(g.clock.fill_bound_hold_s() >= FILL_BOUND_HOLD_S);
+    }
+    // A device reopen and a new generation clear the hold.
+    g.clock = c.clone();
+    g.clock.on_device_open(48_000);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "device reopen");
+    g.clock = c;
+    (g.t_ns, g.y, g.r) = snap;
+    g.generation = Some(2);
+    g.state = StreamState::Priming;
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "new generation");
+}
+
+#[test]
+fn fill_bound_requests_are_spaced() {
+    let mut g = Rig::new();
+    g.lock();
+    g.off = ms48(50.0);
+    let t0 = g.t();
+    let first = stream_until_request(&mut g, t0, 2.0).expect("first request");
+    assert!(first <= 1.0, "first request at {first} s");
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let applied = g.t() - 10 * MS;
+    // The error is held across the Primed block (no skip applied).
+    g.prime();
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=11.0).contains(&t),
+        "second request {t} s after the block that applied the first"
+    );
+    // The hold itself was long reached: only the spacing held it back.
+    assert!(g.clock.fill_bound_hold_s() > 9.0);
+    // A request made in Concealing counts as well: applied there, it
+    // restarts the spacing.
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let applied = g.t() - 10 * MS;
+    g.prime();
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=11.0).contains(&t),
+        "third at {t} s"
+    );
+}
+
+// ---- Pre-lock refill (dcf2fb) ------------------------------------------------
+
+/// A primed, not yet locked rig whose loop has updated (with a non-zero
+/// trim from a 3-frame error), and whose last Streaming block saw the fill
+/// `deficit` frames below the target. Returns the trim that block left.
+fn prelock_short(deficit: f64) -> (Rig, f64) {
+    let mut g = Rig::new();
+    g.off = 3.0;
+    g.prime();
+    g.stream(20);
+    g.off = -deficit;
+    g.stream(1);
+    assert!(!g.clock.locked_once());
+    let trim = g.clock.delta();
+    assert!(trim != 0.0);
+    (g, trim)
+}
+
+/// The fill of the last loop update is the fill the request compares with.
+fn fill_last_deficit(g: &Rig) -> f64 {
+    g.clock.target_frames() as f64 - g.clock.fill_last.expect("a loop update")
+}
+
+#[test]
+fn prelock_refill_requests_in_concealing_below_the_target() {
+    // 5 ms is the threshold itself (with a 1e-6 frame margin for the
+    // render DLL's rounding of the fill).
+    for d in [5.0, 20.0, 40.0] {
+        let (mut g, trim) = prelock_short(ms48(d) + 1e-6);
+        close(fill_last_deficit(&g), ms48(d), 1e-5);
+        // The underrun block starts in Streaming: no request.
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        assert!(!g.pre().rebuffer, "{d} ms: Streaming");
+        // The first block that starts in Concealing requests; the PLC
+        // applies it there (Concealing → Priming, R kept).
+        g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+        assert!(g.pre().rebuffer, "{d} ms: first Concealing block");
+        // Frozen since the Streaming block: the trim is the last one.
+        assert_eq!(g.clock.delta(), trim);
+        // Priming: no request. The aligned exit puts the fill on the
+        // target: the same-session re-prime before a lock (§5.6.3).
+        g.off = 0.0;
+        g.block(StreamState::Priming, None, false, false);
+        assert!(!g.pre().rebuffer, "{d} ms: Priming");
+        g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+        assert!(!g.pre().rebuffer, "{d} ms: Primed block");
+        assert_eq!(
+            g.clock.setpoint_frames(),
+            g.clock.target_frames() as f64,
+            "{d} ms"
+        );
+        assert_eq!(g.clock.mode(), Mode::Acquisition, "{d} ms");
+        assert!(!g.clock.locked_once());
+        // δ = I = the last trim; the Primed block's update has zero error.
+        close(g.clock.delta(), trim, 1e-9);
+        close(g.clock.pi().integrator(), trim, 1e-9);
+        // The old fill is gone: the reference is now the Primed block's
+        // own fill, on the target.
+        close(fill_last_deficit(&g), 0.0, 1e-6);
+        // A later underrun at the same target does not request again.
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        g.block(StreamState::Concealing, None, false, false);
+        assert!(!g.pre().rebuffer, "{d} ms: second underrun at the target");
+    }
+}
+
+#[test]
+fn prelock_refill_leaves_small_deficits_and_other_states() {
+    // Below the threshold: the loop makes it up.
+    for d in [0.0, 2.0, 4.9] {
+        let (mut g, _) = prelock_short(ms48(d));
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        for k in 0..20 {
+            g.block(StreamState::Concealing, None, false, false);
+            assert!(!g.pre().rebuffer, "{d} ms, block {k}");
+        }
+    }
+    // 40 ms below the target, but the block does not start in Concealing.
+    for state in [
+        StreamState::Streaming,
+        StreamState::Priming,
+        StreamState::Stalled,
+        StreamState::Idle,
+    ] {
+        let (mut g, _) = prelock_short(ms48(40.0));
+        g.state = state;
+        g.block(state, None, false, false);
+        assert!(!g.pre().rebuffer, "{state:?}");
+    }
+    // No loop update since the last Start of Streaming: a re-prime whose
+    // Primed block is frozen (a final segment pending) clears the 40 ms
+    // reference, and the underrun after it does not request.
+    let (mut g, _) = prelock_short(ms48(40.0));
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    g.block(StreamState::Priming, None, false, false);
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, true);
+    assert_eq!(g.clock.fill_last, None);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        true,
+    );
+    g.raise_burst();
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.clock.target_frames() as f64 >= 1235.0 + ms48(10.0));
+    assert!(!g.pre().rebuffer, "no update since the Start of Streaming");
+    // The fill 40 ms above the target: no request.
+    let (mut g, _) = prelock_short(-ms48(40.0));
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer, "fill above the target");
+}
+
+#[test]
+fn prelock_refill_ends_at_the_first_lock() {
+    let locked = || {
+        let mut g = Rig::new();
+        g.drift = 60e-6;
+        g.lock();
+        g.stream(5);
+        g
+    };
+    // Locked, the last update 40 ms below the setpoint (= the target):
+    // neither c11f29 D4 (the setpoint is on the target) nor the fill bound
+    // (one block) requests, and the pre-lock refill no longer does.
+    let mut g = locked();
+    g.off = -ms48(40.0);
+    g.stream(1);
+    close(fill_last_deficit(&g), ms48(40.0), 1e-5);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer, "after the first lock");
+    // D4 still requests on a rise of the target in Concealing.
+    g.raise_burst();
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(g.pre().rebuffer, "c11f29 D4");
+
+    // An output device reopen, or a new generation, arms the pre-lock
+    // rule again: the next session's first underrun 40 ms below the
+    // target requests.
+    let rearmed = |g: &mut Rig, what: &str| {
+        g.prime();
+        g.stream(5);
+        assert!(!g.clock.locked_once(), "{what}");
+        g.off = -ms48(40.0);
+        g.stream(1);
+        g.block(
+            StreamState::Concealing,
+            Some(Cause::LowWatermark),
+            false,
+            false,
+        );
+        g.block(StreamState::Concealing, None, false, false);
+        assert!(g.pre().rebuffer, "{what}");
+    };
+    let mut g = locked();
+    g.clock.on_device_open(48_000);
+    g.render.on_device_open(48_000);
+    assert_eq!(g.clock.fill_last, None, "device reopen");
+    g.block(StreamState::Priming, Some(Cause::Reset), false, false);
+    rearmed(&mut g, "device reopen");
+    let mut g = locked();
+    g.state = StreamState::Priming;
+    g.generation = Some(2);
+    g.block(StreamState::Priming, None, false, false);
+    assert_eq!(g.clock.fill_last, None, "new generation");
+    rearmed(&mut g, "new generation");
+}
+
+#[test]
+fn prelock_refill_can_be_turned_off() {
+    let (mut g, _) = prelock_short(ms48(40.0));
+    g.clock = g.clock.clone().with_prelock_refill(false);
+    g.block(
+        StreamState::Concealing,
+        Some(Cause::LowWatermark),
+        false,
+        false,
+    );
+    g.block(StreamState::Concealing, None, false, false);
+    assert!(!g.pre().rebuffer);
+}
+
+// ---- Pre-lock backlog bound (d0e2a9) -----------------------------------------
+
+/// A primed rig at +100 ppm whose loop has updated 20 times and not locked.
+fn prelock_rig() -> Rig {
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.prime();
+    g.stream(20);
+    assert!(!g.clock.locked_once());
+    g
+}
+
+/// Streams `secs` of blocks and asserts that none requests a re-buffer and
+/// the hold stays 0.
+fn no_prelock_request(g: &mut Rig, secs: u32, what: &str) {
+    for k in 0..secs * 100 {
+        g.stream(1);
+        assert!(!g.pre().rebuffer, "{what}: request in block {k}");
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "{what}: held, block {k}");
+    }
+}
+
+#[test]
+fn prelock_backlog_requests_after_the_hold() {
+    let mut g = prelock_rig();
+    g.closed = true;
+    // +50 ms in the reading and in the ring (a frames-lost backlog).
+    g.off += ms48(50.0);
+    let t0 = g.t();
+    let t = stream_until_request(&mut g, t0, 5.0).expect("a request");
+    assert!(
+        (FILL_BOUND_HOLD_S - 0.02..=FILL_BOUND_HOLD_S + 0.02).contains(&t),
+        "first request {t} s after the step"
+    );
+    assert_eq!(g.state, StreamState::Streaming);
+    assert!(!g.clock.locked_once());
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    close(g.clock.ring_excess_ms(), 49.0, 1.5);
+    // Repeated until the PLC applies it (Streaming → Priming, R kept).
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    assert!(g.pre().rebuffer);
+    let trim = g.clock.pi().delta();
+    assert!(trim > 0.9 * ACQ_CLAMP, "trim {trim}");
+    // The aligned exit skips the backlog to the target; the stream resumes
+    // in acquisition with δ = I = the last trim (unchanged rules). The
+    // loop's own effect is left out until the Primed block.
+    g.closed = false;
+    g.off = 0.0;
+    g.block(StreamState::Priming, None, false, false);
+    assert!(!g.pre().rebuffer);
+    g.block(StreamState::Streaming, Some(Cause::Primed), false, false);
+    assert!(!g.pre().rebuffer);
+    assert_eq!(g.clock.mode(), Mode::Acquisition);
+    close(g.clock.delta(), trim, 1e-9);
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    g.closed = true;
+    // No second request, and the loop locks.
+    no_prelock_request(&mut g, 10, "after the re-prime");
+    assert!(g.clock.locked_once());
+}
+
+#[test]
+fn prelock_backlog_needs_the_ring() {
+    // A reading 50 ms above the target with the ring on the target (the
+    // reading error of 21ec31 and 10ae96): the clamp follows it, no request.
+    let mut g = prelock_rig();
+    g.off += ms48(50.0);
+    g.ring_dev = -g.off;
+    for k in 0..1000 {
+        g.stream(1);
+        assert!(!g.pre().rebuffer, "block {k}");
+        assert_eq!(g.clock.fill_bound_hold_s(), 0.0, "block {k}");
+        assert!(g.clock.ring_excess_ms().abs() <= 1.0);
+        assert!(g.clock.pi().filtered_error() > FILL_BOUND_MS);
+    }
+    assert!(!g.clock.locked_once());
+}
+
+#[test]
+fn prelock_backlog_ignores_a_deficit() {
+    // −50 ms in the reading and the ring.
+    let mut g = prelock_rig();
+    g.closed = true;
+    g.off -= ms48(50.0);
+    no_prelock_request(&mut g, 10, "-50 ms");
+    // A 40 ms target rise in Streaming, the fill left where it was.
+    let mut g = prelock_rig();
+    g.closed = true;
+    let before = g.clock.target_frames();
+    g.shared.publish_burst(50_000_000, 10_000_000);
+    g.stream(1);
+    let rise = g.clock.target_frames() as f64 - before as f64;
+    assert!(rise >= ms48(40.0), "rise {rise}");
+    assert!(g.clock.ring_excess_ms() < -39.0);
+    g.off -= rise;
+    no_prelock_request(&mut g, 10, "target rise");
+}
+
+#[test]
+fn prelock_backlog_below_the_bound() {
+    // +9 ms in the reading and the ring, held there (open loop).
+    let mut g = prelock_rig();
+    g.off += ms48(9.0);
+    no_prelock_request(&mut g, 10, "+9 ms");
+    close(g.clock.ring_excess_ms(), 9.0, 0.1);
+}
+
+/// A pre-lock rig whose hold has just reached [`FILL_BOUND_HOLD_S`] on a
+/// +50 ms backlog; the next block that starts in Streaming requests.
+fn prelock_held() -> Rig {
+    let mut g = prelock_rig();
+    g.off += ms48(50.0);
+    while g.clock.fill_bound_hold_s() < FILL_BOUND_HOLD_S {
+        g.stream(1);
+        assert!(!g.pre().rebuffer);
+    }
+    g
+}
+
+#[test]
+fn prelock_backlog_not_in_concealing() {
+    let g0 = prelock_held();
+    let held = g0.clock.fill_bound_hold_s();
+    // Starts in Concealing, Priming, Stalled or Idle: no request, and the
+    // frozen block leaves the hold.
+    for state in [
+        StreamState::Concealing,
+        StreamState::Priming,
+        StreamState::Stalled,
+        StreamState::Idle,
+    ] {
+        let mut g = clone_rig(&g0);
+        g.state = state;
+        g.block(state, None, false, false);
+        assert!(!g.pre().rebuffer, "{state:?}");
+        assert_eq!(g.clock.fill_bound_hold_s(), held, "{state:?}");
+    }
+    // Concealing, then resumed: the resume block starts in Concealing (no
+    // request), the next one in Streaming requests.
+    let mut g = clone_rig(&g0);
+    g.state = StreamState::Concealing;
+    g.block(StreamState::Streaming, Some(Cause::Resumed), false, false);
+    assert!(!g.pre().rebuffer);
+    g.stream(1);
+    assert!(g.pre().rebuffer);
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    // And straight from the held state in Streaming.
+    let mut g = clone_rig(&g0);
+    g.stream(1);
+    assert!(g.pre().rebuffer);
+}
+
+/// A copy of the rig with its own shared words (same DLL and burst).
+fn clone_rig(g: &Rig) -> Rig {
+    let shared = ClockShared::new();
+    let (o, p) = g.shared.load_burst();
+    shared.publish_burst(o, p);
+    Rig {
+        shared,
+        render: g.render.clone(),
+        clock: g.clock.clone(),
+        r: g.r,
+        phi: g.phi,
+        state: g.state,
+        generation: g.generation,
+        fs_in: g.fs_in,
+        fs_out: g.fs_out,
+        b: g.b,
+        skip: g.skip,
+        t_ns: g.t_ns,
+        y: g.y,
+        drift: g.drift,
+        off: g.off,
+        arrival_point: g.arrival_point,
+        last_pre: g.last_pre,
+        closed: g.closed,
+        ring_dev: g.ring_dev,
+    }
+}
+
+#[test]
+fn prelock_backlog_shares_the_spacing() {
+    // A pre-lock request applied, the backlog still there after the
+    // re-prime (no skip, open loop): the next request 10 s of render time
+    // after the block that applied the first.
+    let mut g = prelock_held();
+    g.stream(1);
+    assert!(g.pre().rebuffer);
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    let applied = g.t() - 10 * MS;
+    g.prime();
+    // Cleared at the Start of Streaming; the Primed block's own update
+    // (still 50 ms above) counts again.
+    close(g.clock.fill_bound_hold_s(), 0.01, 1e-12);
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=FILL_REPRIME_SPACING_S + 0.02).contains(&t),
+        "second request {t} s after the block that applied the first"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::PrelockBacklog));
+    assert!(g.clock.fill_bound_hold_s() > 9.0);
+
+    // The loop locks in between: the post-lock fill bound waits for the
+    // same spacing.
+    let mut g = prelock_held();
+    g.stream(1);
+    g.block(StreamState::Priming, Some(Cause::Rebuffer), true, false);
+    let applied = g.t() - 10 * MS;
+    g.off = 0.0;
+    g.prime();
+    while !g.clock.locked_once() {
+        g.stream(1);
+        assert!(!g.pre().rebuffer);
+        assert!(g.t() - applied < 8_000 * MS, "no lock within 8 s");
+    }
+    g.off = ms48(50.0);
+    let t = stream_until_request(&mut g, applied, 12.0).unwrap_or(f64::INFINITY);
+    assert!(
+        (FILL_REPRIME_SPACING_S..=FILL_REPRIME_SPACING_S + 0.02).contains(&t),
+        "post-lock request {t} s after the block that applied the pre-lock one"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::FillBound));
+}
+
+#[test]
+fn prelock_backlog_hold_resets_at_the_lock() {
+    // The block in which the loop locks sets the hold to 0 even if it was
+    // running (the lock needs |ē| < 0.01 ms, so a real run reaches it with
+    // the hold already 0; the reset is pinned by setting it by hand).
+    let mut g = Rig::new();
+    g.drift = 100e-6;
+    g.prime();
+    loop {
+        let mut next = clone_rig(&g);
+        next.stream(1);
+        if next.clock.locked_once() {
+            break;
+        }
+        g = next;
+    }
+    g.clock.over_s = 0.3;
+    g.stream(1);
+    assert!(g.clock.locked_once());
+    assert_eq!(g.clock.fill_bound_hold_s(), 0.0);
+    // The post-lock rule then holds from 0 on e_f: a +50 ms step requests
+    // after its own hold, not 0.2 s later.
+    g.stream(100);
+    g.off = ms48(50.0);
+    let t0 = g.t();
+    let t = stream_until_request(&mut g, t0, 2.0).expect("a request");
+    assert!(
+        (FILL_BOUND_HOLD_S..=1.0).contains(&t),
+        "request {t} s after the step"
+    );
+    assert_eq!(g.clock.rebuffer_rule(), Some(RebufferRule::FillBound));
 }
