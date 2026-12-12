@@ -5,7 +5,7 @@ rank: 470
 tags: ["epic:m1-core", "model:opus"]
 blocked_by: []
 created_at: "2026-12-12T20:18:05Z"
-updated_at: "2026-12-12T21:13:09Z"
+updated_at: "2026-12-12T21:13:55Z"
 ---
 ## Requirements
 
@@ -112,3 +112,6 @@ Decisions:
 * **Status:** left in backlog, tagged `model:opus`, no release tag. It is ready to claim as written whenever the orchestrator ranks it; it touches the same code as `21ec31` and `e4d313`, so it should not run alongside them.
 
 No question for the human. For the orchestrator: if the 0.2.1 release notes list known limits, this one fits in one line next to Limits (2) ("a 20 to 99 ms frames-lost render stall before the first lock delays the lock to 22 to 29 s; no underrun").
+
+## [orchestrator] 2026-12-12 21:13 UTC · decision
+Orchestrator: Gate 1's decision accepted. 259949 leaves 0.2.1. The 0.2.1 release notes' known limits get the line: "a 20 to 99 ms frames-lost render stall before the first lock delays the lock to 22 to 29 s; no underrun". Do not run this story alongside 21ec31 or e4d313 (same code).
