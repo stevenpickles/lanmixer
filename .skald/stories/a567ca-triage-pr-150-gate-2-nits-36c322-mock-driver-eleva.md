@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #150 Gate 2 nits (36c322 mock driver elevation: report the outcome, a test that sees it, SPEC §5.1)"
-status: "in_progress"
-rank: 40
+status: "review"
+rank: 80
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T20:06:27Z"
-updated_at: "2026-12-12T22:46:54Z"
+updated_at: "2026-12-12T23:01:28Z"
 ---
 ## Found by
 
@@ -31,9 +31,9 @@ The worker may wire items 1 to 3 differently if the acceptance holds as written;
 - [x] `mock_capture_elevate_flag_keeps_delivery` asserts the outcome as in item 5; run once with `stream.set_elevate(params.elevate)` removed (`mock.rs:447`) and once with the `elevate.then(...)` line removed, it fails each time; both reverted, both failures quoted in the handoff
 - [x] New test in `crates/lanmixer/src/client/tests.rs`, `capture_priority_is_reported`: `start_capture` on a wall-clock `MockCapture` with `elevate: true` leaves `stats.snapshot().capture_priority` at `Some(Elevated)` or `Some(Failed(_))` on Windows and `Some(Unsupported)` elsewhere; with `elevate: false` it is `None`
 - [x] `binaries_reach_a_streaming_summary` (`crates/lanmixer/tests/skeleton.rs`): the client's `session started` line contains `capture_priority=ok` or `capture_priority=failed` on Windows and `capture_priority=unsupported` elsewhere (checked on every OS, before the children are killed)
-- [ ] `cargo test -p lanmixer-audio --locked --test mock` passes on A 5 times in a row (the start handoff adds no flake)
+- [x] `cargo test -p lanmixer-audio --locked --test mock` passes on A 5 times in a row (the start handoff adds no flake)
 - [x] SPEC §5.1 and §6.5 and the four module docs of item 6 name the mock driver and `capture_priority=`; `grep -n "The outcome is not reported" crates/lanmixer-audio/src/mock/engine.rs` prints nothing
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision
 Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. The mock driver and the client's log; no real device and no real-time path (the store is before the driver's loop).
@@ -46,3 +46,11 @@ Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. The
 - `none` covers the loopback capture, whose own MMCSS outcome is already on `capture opened`.
 
 Size: small to medium (about 3 hours); the largest of the five.
+
+## [sonnet-worker] 2026-12-12 23:01 UTC · handoff
+Handoff (sonnet-worker), commit "Mock capture driver reports its priority".
+Files: lanmixer-audio lib.rs (AudioCapture::driver_priority, default None), mock.rs (MockCapture::driver_priority), mock/engine.rs (Device.priority AtomicU64, sync_channel(1) handoff, 2 s wait after the state lock is released), thread_priority.rs docs, tests/mock.rs; lanmixer client/mod.rs (ClientStats::capture_priority + snapshot), supervisor.rs (start_capture stores it), session.rs (`capture_priority=` after sender_priority), client/tests.rs (`capture_priority_is_reported`), tests/skeleton.rs (field pin, any OS; NO_COLOR=1 on children), docs/SPEC.md §5.1, §6.5.
+Mutation checks, both fail and were reverted: without `stream.set_elevate(params.elevate)` -> panic at tests/mock.rs:1292 `None`; with `elevate.then(` replaced by `false.then(` -> same panic at :1292 `None` (after 2.01 s, the start wait).
+`cargo test -p lanmixer-audio --locked --test mock` x5 on A: 36 passed each time (0.82 to 0.97 s). No concurrent failures.
+The skeleton test passes on Windows with capture_priority=ok.
+Unmet: nothing. Decision note: ScriptCapture (test wrapper) does not forward driver_priority; not needed.

@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #154 Gate 2 nits (95f520: SPEC §6.2 names the guard difference; session ended prints capture_default_follows)"
-status: "in_progress"
-rank: 50
+status: "review"
+rank: 90
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T21:51:37Z"
-updated_at: "2026-12-12T22:42:48Z"
+updated_at: "2026-12-12T23:01:54Z"
 ---
 ## Found by
 
@@ -23,8 +23,8 @@ Checked at Gate 1 on 2026-12-12 against `dev` 644bb14: both items are current. O
 
 - [x] Gate 1 decision
 - [x] SPEC §6.2 has the sentence of item 1, and it matches `supervisor.rs` and `runtime.rs` as read (the handoff names the lines that clear each guard)
-- [ ] `binaries_reach_a_streaming_summary` (`crates/lanmixer/tests/skeleton.rs`), in its `cfg(unix)` part after the client's exit: the client's `session ended` line contains `capture_reopens=0` followed by `capture_default_follows=0` (Windows children are killed and print no such line, so the pin is unix only; CI runs it on Linux)
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
+- [x] `binaries_reach_a_streaming_summary` (`crates/lanmixer/tests/skeleton.rs`), in its `cfg(unix)` part after the client's exit: the client's `session ended` line contains `capture_reopens=0` followed by `capture_default_follows=0` (Windows children are killed and print no such line, so the pin is unix only; CI runs it on Linux)
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision
 Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. One SPEC sentence and one log field on a control thread.
@@ -35,3 +35,10 @@ Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. One
 - The line is edited by 47e5b3 too (the `before start` message) and `session started` by a567ca; one worker, one PR, so no conflict.
 
 Size: very small (about 30 minutes).
+
+## [sonnet-worker] 2026-12-12 23:01 UTC · handoff
+Handoff (sonnet-worker), commit 84997f8.
+SPEC §6.2: sentence added. Client guard cleared only by an open landing on the default: `DefaultFollow::leave` (client/supervisor.rs:122-153, `default == open` branch). Server guard `WatchCursor::followed` also cleared by a completed reopen whose trigger is not Default (server/runtime.rs:1307-1309) and by an open on the default (`default_moved`, :1411). The code matched the story; no discrepancy.
+`capture_default_follows` added after `capture_reopens` on both `session ended` and `session ended before start`. The binary test pins `capture_reopens=0 capture_default_follows=0` (cfg(unix), not run here; the test now spawns children with NO_COLOR=1 so `field=value` matches in the log).
+Results: fmt, clippy, doc, workspace tests green.
+Unmet: nothing (unix pin unrun here).

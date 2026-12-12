@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #97 Gate 2 nits (timeout-arm comment, test margins, cap on reopen-failure lines)"
-status: "in_progress"
-rank: 30
+status: "review"
+rank: 70
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-12T22:48:37Z"
+updated_at: "2026-12-12T23:01:04Z"
 ---
 ## Requirements
 
@@ -32,12 +32,12 @@ No hardware. Do not run the 06af49 hardware scripts and do not disable, enable o
 ## Acceptance
 
 - [x] The `Timeout` arm comment in `PendingOpen::resolve` says that only the command channel is closed at that point and that the `opened` channel closes when the `PendingOpen` drops; no other line of `resolve` changes (`git diff` of `win_playback.rs` outside `#[cfg(test)]` shows the comment only)
-- [ ] The three bounds are as in item 2; `cargo test -p lanmixer-audio --locked pending_open` and `cargo test -p lanmixer --locked a_pending_reopen_does_not_pause_the_service_loop` pass on A 10 times in a row (the handoff gives the "service passes" figures printed)
+- [x] The three bounds are as in item 2; `cargo test -p lanmixer-audio --locked pending_open` and `cargo test -p lanmixer --locked a_pending_reopen_does_not_pause_the_service_loop` pass on A 10 times in a row (the handoff gives the "service passes" figures printed)
 - [x] `reopen_failures_log_on_change_and_once_a_minute` (`reopen_log.rs`) passes with its assertions unchanged (its lines at 1, 61, 63 and 64 s are inside the cap)
 - [x] New unit test `alternating_reopen_failures_are_capped`: attempts every 1 s from 1 s with messages alternating "a", "b": `Some` at 1, 2, 3, 4 and 5 s, `None` from 6 s to 64 s, `Some(60)` at 65 s (the 60 attempts since the line at 5 s), `Some` at 66, 67, 68 and 69 s, `None` at 70 s; and `reopened` still returns every failed attempt since the loss
 - [x] New unit test `a_capped_window_still_logs_once_a_minute`: after 5 lines of alternating messages in the first 5 s, one unchanged message repeated every 1 s is logged exactly at 65 s
 - [x] SPEC §6.1, §6.2 and Appendix B.1 state the cap of 5 lines per 60 s; `grep -n "REOPEN_LOG_BURST" crates/lanmixer/src/reopen_log.rs` finds the constant and its doc
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision
 Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS after a split; what remains stays on 0.2.1 and is retagged model:sonnet (the opus part moved out). No hardware, no change to the open or reopen behaviour.
@@ -50,3 +50,11 @@ Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS after a split; what remains stays 
 - Item 7 moved to a note on 3d1352 (the hardware story that runs those scripts, owner:human): after the disable/enable cycle, confirm the endpoint is an active render endpoint again and the default endpoint is unchanged. The scripts live in the orchestrator's scratchpad, not in the repository, and an agent must not disable a device.
 
 Size: small (about 2 hours).
+
+## [sonnet-worker] 2026-12-12 23:00 UTC · handoff
+Handoff (sonnet-worker), commit 732c3d5.
+Files: lanmixer-audio win_playback.rs (Timeout-arm comment; two 50 ms bounds -> 1 s), lanmixer server/runtime.rs (stub delay 500 ms -> 2 s, final until 5 s; docs; re-export REOPEN_LOG_BURST), reopen_log.rs (REOPEN_LOG_BURST = 5, window_began/window_lines, 2 new tests), client/supervisor.rs doc, docs/SPEC.md §6.1, §6.2, Appendix B.1 (one combined row).
+Rule detail: the open window keeps its count until the next logged line replaces it (a line 60 s or more after the window began); a 60 s expiry of the count would log at 61 s, against the story's table (None through 64 s).
+Tests: reopen_failures_log_on_change_and_once_a_minute unchanged and passing; alternating_reopen_failures_are_capped and a_capped_window_still_logs_once_a_minute pass.
+10x on A (`pending_open` in lanmixer-audio, and `a_pending_reopen_does_not_pause_the_service_loop`): 10/10 passed. Service passes printed: 44 in 450.08 to 450.48 ms every run (10 runs: 450.084, 450.133, 450.155, 450.167, 450.191, 450.256, 450.352, 450.407, 450.437, 450.483 ms). No concurrent cargo/sim failures seen.
+Unmet: nothing.

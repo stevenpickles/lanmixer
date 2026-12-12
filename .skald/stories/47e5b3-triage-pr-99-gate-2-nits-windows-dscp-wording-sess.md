@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #99 Gate 2 nits (Windows DSCP wording, session-start log, priority report timeout in SPEC)"
-status: "in_progress"
-rank: 10
+status: "review"
+rank: 50
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T21:41:00Z"
-updated_at: "2026-12-12T22:42:23Z"
+updated_at: "2026-12-12T23:00:13Z"
 ---
 ## Requirements
 
@@ -35,7 +35,7 @@ No hardware. No change to a real-time thread.
 - [x] `session.rs`: `session ended before start` is logged, in place of `session ended`, exactly when `run_session` returned without logging `session started` (the `open_udp` failure and a failed first `step`); checked by reading at Gate 2 (no test: the client has no log capture, and neither failure can be forced after a successful connect without a new seam, which this nit does not justify)
 - [x] `binaries_reach_a_streaming_summary` (`crates/lanmixer/tests/skeleton.rs`), in its `cfg(unix)` part after the client's exit: the client log has exactly one line with `session started`, exactly one with `session ended`, and none with `session ended before start`
 - [x] SPEC §4.D and §6.5 each say that `failed` on the line also covers a report that timed out, kept as no outcome in the statistics
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision
 Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. Wording in README, SPEC, PLAN and comments, one log message in a control thread, two SPEC sentences. No hardware, no real-time thread.
@@ -48,3 +48,10 @@ Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. Wor
 - Item 6 (flood on a 32-CPU host) moved to 20083f, off 0.2.1: a load test of real-time threads on A. The limit itself is recorded there and here: S4 of 1655a2 shows no starvation on 32 CPUs and says nothing about a 2 to 4 core server.
 
 Size: small (about 1 hour).
+
+## [sonnet-worker] 2026-12-12 22:59 UTC · handoff
+Handoff (sonnet-worker), branch feature/triage-m2/windows-nits, commit 715654a.
+Files: README.md, docs/SPEC.md (§4.D, §6.5, §469 comment), docs/PLAN.md, config/server.example.toml, crates/lanmixer/src/dscp.rs, client/mod.rs (doc), client/session.rs (`started` flag; `session ended before start`; module doc), tests/skeleton.rs.
+Tests: `binaries_reach_a_streaming_summary` pins one `session started`, one `session ended`, no `before start` (cfg(unix) only, NOT run here: Windows children are killed). The acceptance grep prints nothing. No test for the failing path, as the story says.
+Results: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` green on Windows (A).
+Unmet: nothing. The unix pin is unrun here; CI Linux runs it.

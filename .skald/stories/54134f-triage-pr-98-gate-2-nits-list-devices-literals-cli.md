@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #98 Gate 2 nits (list-devices literals, CLI test body, SPEC wording)"
-status: "in_progress"
-rank: 20
+status: "review"
+rank: 60
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T20:48:51Z"
-updated_at: "2026-12-12T22:50:42Z"
+updated_at: "2026-12-12T23:00:39Z"
 ---
 ## Requirements
 
@@ -33,7 +33,7 @@ No hardware beyond what CI and `cargo test` on A already run (the listing is rea
 - [x] New unit test in `wasapi_core.rs`, `a_missing_mix_format_is_not_repeated_on_the_period_line`: an `EndpointInfo` with `format: Err("X")` and `period: Err(NO_MIX_FORMAT.to_owned())` prints `    mix format: unavailable (X)` then `    engine period (frames): unavailable (no mix format)`; `grep -c "Err(text(e)), Err(text(e))" crates/lanmixer-audio/src/win_devices.rs` prints 0
 - [x] `win_devices.rs` has the fallback comment of item 3; `docs/SPEC.md` §3.1 says "differ" (no "valid bits are fewer") and names `unavailable (no mix format)`
 - [x] `list_devices` in `config.rs` has no tuple arm with an unread key or value; `list_devices_with_test_backends_uses_no_device`, `list_devices_prints_the_stub_off_windows` and `list_devices_still_validates_the_config_first` pass unchanged in what they assert
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision
 Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. Read-only listing code, one test, SPEC wording. No hardware beyond the by-name test run on A; no device is opened.
@@ -46,3 +46,11 @@ Gate 1 (Fable, 2026-12-12, dev 644bb14): PASS, stays on 0.2.1, model:sonnet. Rea
 - Item 7 closed, not done: `RawFormat` and `Extensible` stay public for `EndpointInfo.format`. The crate is not published, a listing-specific struct would copy five fields, and `mix_format_text` would need both.
 
 Size: small (about 2 hours).
+
+## [sonnet-worker] 2026-12-12 23:00 UTC · handoff
+Handoff (sonnet-worker), commit 5e23846.
+Files: lanmixer-audio wasapi_core.rs (format_listing with \n escapes; NO_MIX_FORMAT; new test a_missing_mix_format_is_not_repeated_on_the_period_line), win_devices.rs (fallback comment; three Err(NO_MIX_FORMAT) uses; `grep -c "Err(text(e)), Err(text(e))"` = 0), lanmixer config.rs (list_devices matches a local enum Listing), tests/config_cli.rs (six multi-line literals rewritten; body check `check_listing_body`), docs/SPEC.md §3.1 ("differ"; `unavailable (no mix format)`).
+Greps: `grep -nE '^"[,;)]*$'` prints nothing for config_cli.rs and wasapi_core.rs. The three format_listing tests pass with their text unchanged.
+list_devices_lists_render_endpoints_on_windows on A: exit 0 branch for both examples, listing is 9 lines each (heading plus 2 endpoints, 4 lines each).
+Results: fmt, clippy, doc, workspace tests green.
+Unmet: nothing.
