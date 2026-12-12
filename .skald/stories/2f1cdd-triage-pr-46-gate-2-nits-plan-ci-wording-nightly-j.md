@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #46 Gate 2 nits (PLAN CI wording, nightly job name)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:46:38Z"
-updated_at: "2026-12-12T21:30:08Z"
+updated_at: "2026-12-12T21:33:14Z"
 ---
 ## Requirements
 
@@ -28,10 +28,10 @@ No SPEC change. No Rust change.
 
 ## Acceptance
 
-- [ ] `grep -c "(macos-latest)" .github/workflows/macos-nightly.yml` prints 0, and the file has `name: macos-nightly (check)` and `name: macos-nightly (skeleton)`; `git diff` of the file shows only those two lines and the header comment
-- [ ] Both `macos-nightly.yml` and `ci.yml` carry the keep-in-sync comment naming the other file
-- [ ] `CONTRIBUTING.md` no longer contains "no macOS-specific code exists yet"; the paragraph names the `macos_capture` stub and the aarch64 `denormals` path, gives `gh workflow run "macOS nightly" --ref <branch>`, and says to check the latest nightly before M4 (citing b1a48d)
-- [ ] actionlint reports nothing for `macos-nightly.yml` and `ci.yml` (`go run github.com/rhysd/actionlint/cmd/actionlint@latest`, or the `rhysd/actionlint` Docker image; neither is installed on A, Go and Docker are)
+- [x] `grep -c "(macos-latest)" .github/workflows/macos-nightly.yml` prints 0, and the file has `name: macos-nightly (check)` and `name: macos-nightly (skeleton)`; `git diff` of the file shows only those two lines and the header comment
+- [x] Both `macos-nightly.yml` and `ci.yml` carry the keep-in-sync comment naming the other file
+- [x] `CONTRIBUTING.md` no longer contains "no macOS-specific code exists yet"; the paragraph names the `macos_capture` stub and the aarch64 `denormals` path, gives `gh workflow run "macOS nightly" --ref <branch>`, and says to check the latest nightly before M4 (citing b1a48d)
+- [x] actionlint reports nothing for `macos-nightly.yml` and `ci.yml` (`go run github.com/rhysd/actionlint/cmd/actionlint@latest`, or the `rhysd/actionlint` Docker image; neither is installed on A, Go and Docker are)
 - [ ] Orchestrator, after the push: `gh workflow run "macOS nightly" --ref feature/triage-m0/project-nits`, then `gh run view <id> --json jobs` lists the jobs as `macos-nightly (check)` and `macos-nightly (skeleton)`. The run's result is not part of this story: the nightly has been red on `dev` since 2026-12-03 (b1a48d)
 - [ ] `ci-ok` green on the PR
 
@@ -45,3 +45,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1. Workflow comments
 - Item 2 kept, adapted: the workflow now has two jobs, so both are renamed (`macos-nightly (check)`, `macos-nightly (skeleton)`), job ids unchanged. Only `ci-ok` is a required check, so the rename cannot break branch protection; nothing else cites the old names.
 - Item 3 kept and corrected: "only an empty stub module" would be wrong today, because the aarch64 `denormals` path is real code that only the nightly builds. The dispatch advice therefore covers `target_arch = "aarch64"` too.
 - Item 4 kept. Found while checking: the nightly has failed on every scheduled run since 2026-12-03 (latest 49010227428 on 2026-12-12: `a_pending_reopen_does_not_pause_the_service_loop` in `check`, `two_clients_mix_to_the_wav` "gate missed twice" in `skeleton`). b1a48d (0.4.0) already tracks this with the human's decision not to block releases before M4, so the "check before M4" line cites b1a48d and the acceptance does not require a green dispatch.
+
+## [sonnet-worker] 2026-12-12 21:32 UTC · handoff
+Changed .github/workflows/macos-nightly.yml (two job names, header sync comment), .github/workflows/ci.yml (sync comment), CONTRIBUTING.md CI checks paragraph (stub + aarch64 denormals, dispatch rule, pre-M4 nightly check citing b1a48d). actionlint v1.7.12 clean on all workflows. Unticked: item 5 (orchestrator dispatch to verify job names) and ci-ok on the PR.

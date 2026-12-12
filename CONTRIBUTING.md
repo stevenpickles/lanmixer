@@ -264,11 +264,25 @@ jobs on a tagged commit (`ci / check (...)` and so on in that run). Job names
 and `ci-ok` are unchanged on pull requests and pushes.
 
 macOS is not part of the PR checks for now: GitHub's macOS runner queue added
-15 to 45 minutes and manual reruns to merges, and no macOS-specific code
-exists yet. Instead, `.github/workflows/macos-nightly.yml` (name `macOS
-nightly`) runs the same fmt, clippy, test, doc and `skeleton` steps on
-`macos-latest` nightly and on demand (`workflow_dispatch`); it is not part of
-`ci-ok`.
+15 to 45 minutes and manual reruns to merges. Little macOS-specific code
+exists yet: the empty `macos_capture` stub module
+(`crates/lanmixer-audio/src/macos_capture.rs`, one doc line) and the aarch64
+path of `denormals` (`crates/lanmixer-audio/src/denormals.rs`), which only
+this workflow compiles and tests. Instead,
+`.github/workflows/macos-nightly.yml` (name `macOS nightly`; jobs
+`macos-nightly (check)` and `macos-nightly (skeleton)`) runs the same fmt,
+clippy, test, doc and `skeleton` steps on `macos-latest` nightly and on demand
+(`workflow_dispatch`); it is not part of `ci-ok`. The steps of its two jobs
+mirror the jobs of the same id in `ci.yml`; change both files together.
+
+A PR that touches `cfg(target_os = "macos")` or `cfg(target_arch =
+"aarch64")` code dispatches the workflow on its branch, `gh workflow run
+"macOS nightly" --ref <branch>`, and cites the run in the PR. Before the M4
+epic starts, check that the latest nightly on `dev` is green (`gh run list
+--workflow "macOS nightly" --branch dev --limit 1`); story b1a48d (macOS
+nightly red: no-alloc failure in render_host tests) tracks the current red
+nightly.
+
 `macos-latest` becomes a required PR check again (in `ci.yml` and `ci-ok`)
 when the M4 epic (macOS backend, stories 7fcbfa and af9a82) starts.
 
