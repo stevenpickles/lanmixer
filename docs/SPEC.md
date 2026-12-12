@@ -466,7 +466,7 @@ bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
 control_port = 55101            # TCP control channel
 audio_port = 55100              # UDP audio
 mdns_enabled = true             # takes effect in M5
-dscp_ef = true                  # best effort; Windows needs a QoS policy
+dscp_ef = true                  # best effort; Windows may need a QoS policy
 
 [server]
 output_device = "USB DAC"       # "default", or exact/substring friendly name
@@ -1101,9 +1101,11 @@ session kept.
 ### 4.D Socket options and threads
 
 * DSCP EF (`IP_TOS = 0xB8`) on control and audio sockets when
-  `dscp_ef = true`. This is best effort. **Windows ignores `IP_TOS`
+  `dscp_ef = true`. This is best effort. **Windows may ignore `IP_TOS`
   without a QoS policy** (Group Policy "Policy-based QoS"), which the
-  user documentation states. A failure to set the option is logged once
+  user documentation states. On A's loopback the packets carried `0xB8`
+  with no policy (story `1655a2 (Network thread priority (MMCSS) and DSCP EF marking, server and client)`, S3); a real wire is not measured yet (story
+  `3ad29e (Verify DSCP EF marking on the wire between C and A)`). A failure to set the option is logged once
   per process at `warn` (one latch for all sockets) and is never fatal.
   Marked sockets: the server's TCP listener and UDP socket (before
   `bind`), every accepted control stream (marked explicitly, not left to
@@ -1120,7 +1122,9 @@ session kept.
   task "Pro Audio"; failure is logged and not fatal). The thread never
   logs: it elevates itself before its loop and hands the outcome to the
   host thread, which logs it on the `server listening` line
-  (`net_priority=ok|unsupported|failed`, a failure also as one `warn`). It uses a blocking
+  (`net_priority=ok|unsupported|failed`, a failure also as one `warn`).
+  `failed` also stands for a thread that did not report within the wait
+  (one `warn`); the statistics keep that as "no outcome". It uses a blocking
   receive without a timeout (on Windows a receive timeout can lose data).
   The server sends a wake datagram to the socket every **5 ms**, so the
   thread services stall timers and slot commands even when no traffic
@@ -4350,7 +4354,9 @@ counter and gauge above under its name.
   Audio" through `lanmixer_audio::thread_priority`, set once per session
   before the loop; other OSes unsupported until 907c1a and 7fcbfa). It
   hands the outcome to the session thread, which logs it on the
-  `session started` line (`sender_priority=ok|unsupported|failed`); a
+  `session started` line (`sender_priority=ok|unsupported|failed`; `failed`
+  also stands for a thread that did not report in time, which the
+  statistics keep as "no outcome"); a
   failure is a `warn` once per process and is not fatal. It drains all
   available frames as one block, applies the packetizer (§4.B.6), and
   sends with `sendto` to `<server control IP>:udp_port`.

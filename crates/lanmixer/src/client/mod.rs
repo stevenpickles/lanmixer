@@ -116,7 +116,8 @@ pub struct ClientStats {
     pub stream_resets: AtomicU64,
     /// TCP connection attempts.
     pub connect_attempts: AtomicU64,
-    /// `server_welcome`s received.
+    /// `server_welcome`s received (also when the session then fails before
+    /// `session started`).
     pub sessions: AtomicU64,
     /// `pong`s received.
     pub pongs: AtomicU64,

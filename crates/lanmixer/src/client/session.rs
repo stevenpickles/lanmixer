@@ -19,7 +19,10 @@
 //!    `heartbeat_interval_ms`, the first ping right away. No `pong` for
 //!    3 × the interval since the last one (or since the welcome) ends the
 //!    session with `goodbye timeout`. A session without a capture (it was
-//!    lost and is not back yet) sends pings only.
+//!    lost and is not back yet) sends pings only. The summary line
+//!    after the session is `session ended` when `session started` was
+//!    logged and `session ended before start` when the audio socket or the
+//!    first `step` failed first; `sessions` counts the welcome either way.
 //! 4. A server `goodbye`, EOF, an I/O error or a protocol error ends the
 //!    session; the sender stops without `END_OF_STREAM` (the server has
 //!    released the slot or is about to). A stop request instead finishes
@@ -316,6 +319,7 @@ fn attempt(
         Err(end) => return end,
     };
     stats.sessions.fetch_add(1, Ordering::Relaxed);
+    let mut started = false;
     let end = run_session(
         conn,
         &welcome,
@@ -325,19 +329,31 @@ fn attempt(
         side,
         stats,
         stop,
+        &mut started,
     );
     let s = stats.snapshot();
-    info!(
-        session_id = welcome.session_id,
-        datagrams_sent = s.datagrams_sent,
-        send_errors = s.send_errors,
-        dropped_frames = s.dropped_frames,
-        capture_faults = s.capture_faults,
-        capture_reopens = s.capture_reopens,
-        capture_open_failures = s.capture_open_failures,
-        format_updates = s.format_updates,
-        "session ended"
-    );
+    // Same fields either way; only the message differs, so a summary
+    // never reads as the end of a session whose start was not logged.
+    macro_rules! summary {
+        ($msg:literal) => {
+            info!(
+                session_id = welcome.session_id,
+                datagrams_sent = s.datagrams_sent,
+                send_errors = s.send_errors,
+                dropped_frames = s.dropped_frames,
+                capture_faults = s.capture_faults,
+                capture_reopens = s.capture_reopens,
+                capture_open_failures = s.capture_open_failures,
+                format_updates = s.format_updates,
+                $msg
+            )
+        };
+    }
+    if started {
+        summary!("session ended");
+    } else {
+        summary!("session ended before start");
+    }
     end
 }
 
@@ -628,6 +644,7 @@ fn run_session(
     side: &mut CaptureSide,
     stats: &Arc<ClientStats>,
     stop: &AtomicBool,
+    started: &mut bool,
 ) -> AttemptEnd {
     let sid = Some(w.session_id);
     let (socket, dscp_udp) = match open_udp(cfg.bind_ip, cfg.dscp_ef) {
@@ -667,6 +684,7 @@ fn run_session(
         dscp_ef = %dscp_tcp.and(dscp_udp).label(),
         "session started"
     );
+    *started = true;
 
     let interval = Duration::from_millis(u64::from(w.heartbeat_interval_ms));
     let loss = interval * HEARTBEAT_LOSS_INTERVALS;

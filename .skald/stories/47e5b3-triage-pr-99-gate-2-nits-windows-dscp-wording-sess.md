@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T21:41:00Z"
-updated_at: "2026-12-12T22:38:42Z"
+updated_at: "2026-12-12T22:42:23Z"
 ---
 ## Requirements
 
@@ -31,10 +31,10 @@ No hardware. No change to a real-time thread.
 
 ## Acceptance
 
-- [ ] `grep -rn "sends the packets unmarked\|Windows ignores \`IP_TOS\`\|Windows needs a QoS policy\|has no effect without a QoS policy\|ignores it on the wire without" README.md docs config crates` prints nothing; SPEC §4.D cites `1655a2` S3 and `3ad29e`; `docs/SPEC.md` and `config/server.example.toml` carry the same `dscp_ef` comment
-- [ ] `session.rs`: `session ended before start` is logged, in place of `session ended`, exactly when `run_session` returned without logging `session started` (the `open_udp` failure and a failed first `step`); checked by reading at Gate 2 (no test: the client has no log capture, and neither failure can be forced after a successful connect without a new seam, which this nit does not justify)
-- [ ] `binaries_reach_a_streaming_summary` (`crates/lanmixer/tests/skeleton.rs`), in its `cfg(unix)` part after the client's exit: the client log has exactly one line with `session started`, exactly one with `session ended`, and none with `session ended before start`
-- [ ] SPEC §4.D and §6.5 each say that `failed` on the line also covers a report that timed out, kept as no outcome in the statistics
+- [x] `grep -rn "sends the packets unmarked\|Windows ignores \`IP_TOS\`\|Windows needs a QoS policy\|has no effect without a QoS policy\|ignores it on the wire without" README.md docs config crates` prints nothing; SPEC §4.D cites `1655a2` S3 and `3ad29e`; `docs/SPEC.md` and `config/server.example.toml` carry the same `dscp_ef` comment
+- [x] `session.rs`: `session ended before start` is logged, in place of `session ended`, exactly when `run_session` returned without logging `session started` (the `open_udp` failure and a failed first `step`); checked by reading at Gate 2 (no test: the client has no log capture, and neither failure can be forced after a successful connect without a new seam, which this nit does not justify)
+- [x] `binaries_reach_a_streaming_summary` (`crates/lanmixer/tests/skeleton.rs`), in its `cfg(unix)` part after the client's exit: the client log has exactly one line with `session started`, exactly one with `session ended`, and none with `session ended before start`
+- [x] SPEC §4.D and §6.5 each say that `failed` on the line also covers a report that timed out, kept as no outcome in the statistics
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked`; `ci-ok` green on the PR
 
 ## [fable] 2026-12-12 22:37 UTC · decision
