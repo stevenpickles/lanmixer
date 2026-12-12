@@ -2562,7 +2562,7 @@ fn device_loss_session(
 /// every 100 ms), five runs each, the device lost once the session is
 /// Streaming and the samples polled for the session test's 5 s. Prints each
 /// `REOPEN` line and a table: the time from the loss to the first Streaming
-/// sample after the reopen, the samples read 2 s or later that are not
+/// sample after the reopen, the samples stamped after the reopen that are not
 /// Streaming, `underrun` and `restarts` before the loss and at the end, and
 /// the largest `|delta_ppm|` after the reopen. It asserts only that each
 /// record is complete. Run it alone on an idle host:

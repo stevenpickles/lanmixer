@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T03:37:47Z"
-updated_at: "2026-12-12T23:55:23Z"
+updated_at: "2026-12-12T23:59:02Z"
 ---
 ## Requirements
 
@@ -34,7 +34,7 @@ Gate 1 (Fable, 2026-12-12), checked against `dev` at 09f5733. Part of the one-PR
 
 - [x] Item 1: `goodbye_reason` is gone from `lanmixer-protocol` (`grep -rn "fn goodbye_reason" crates` is empty); `cargo test -p lanmixer-protocol --locked` passes
 - [x] Item 2: SPEC §5.1 and the `warn!` text say "no receive has returned"; `the_wake_check_needs_a_returned_receive` unchanged and passing
-- [ ] Item 3: the stopper sleeps 1 s; `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` passes 20 times in a row on A (debug)
+- [x] Item 3: the stopper sleeps 1 s; `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` passes 20 times in a row on A (debug)
 - [x] Items 5 and 6: docs and comment as written; `cargo doc --workspace --no-deps --locked` with `-D warnings` clean
 - [x] Item 7: the new test passes and fails under its mutant (handoff quotes the failing assert)
 - [x] fmt, clippy `-D warnings`, `cargo test --workspace --locked` (debug and release), doc `-D warnings`
@@ -47,3 +47,6 @@ Files: lanmixer-protocol control.rs (goodbye_reason removed) and control_tests.r
 Results: protocol tests pass; server::runtime lib tests pass (36); doc -D warnings clean.
 Item 7 mutant (`_ if slot.meter_discard > 0`): new test FAILS at tests.rs:700 `left: Some(MeterReading { peak: [0.1, 0.1], .. }) right: None`; meters_follow_the_render_part fails too.
 UNMET: acceptance item 3 (20 runs in a row of shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives on A) not run: it is a timing run and needs the orchestrator's go (READY FOR A). The change itself is made; it passed once in the runtime lib run.
+
+## [sonnet-worker] 2026-12-12 23:59 UTC · handoff
+Update (coordinator GO on A): shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives, debug lib test binary, 20 consecutive runs: 20 passed, 0 failed. Acceptance item 3 ticked.
