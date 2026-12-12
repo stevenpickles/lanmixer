@@ -868,6 +868,18 @@ fn open_loopback(device: &str) -> Result<Box<dyn AudioCapture>, AudioError> {
         keepalive_mmcss = %mmcss(&i.keepalive.mmcss),
         "capture opened (WASAPI loopback with silent keepalive)"
     );
+    if let Some(r) = &i.keepalive.refused_period {
+        tracing::warn!(
+            device = %i.name,
+            refused_period_frames = r.period_frames,
+            refused_minimum = r.minimum,
+            consumed_fps = r.consumed_fps,
+            fs_in = i.format.sample_rate,
+            keepalive_period_frames = i.keepalive.period_frames,
+            "loopback keepalive: the endpoint consumed audio too fast at its smaller period; \
+             using its default period"
+        );
+    }
     Ok(Box::new(capture))
 }
 

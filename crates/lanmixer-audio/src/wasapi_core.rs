@@ -862,8 +862,9 @@ impl Refused {
     }
 }
 
-/// The streams [`open_checked`] orders: the WASAPI render open in
-/// `win_playback`, fakes in the tests.
+/// The streams [`open_checked`] orders: the WASAPI render opens in
+/// `win_playback` and the loopback keepalive in `win_capture`, fakes in
+/// the tests.
 pub(crate) trait PeriodOpener {
     /// An initialized, prefilled, stopped stream. Dropping it releases it.
     type Stream;

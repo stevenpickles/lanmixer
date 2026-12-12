@@ -27,6 +27,7 @@ Hardware run only; no code change expected.
 - [ ] A's DAC opens with `period_frames=336` and `init=IAudioClient3 at the minimum period (336)`, with no fallback warning, in the hardware test and in the server run; the measured open duration is recorded.
 - [ ] The 60 s server run has `underrun`, `rebuffers`, `reacquires` and `render_faults` 0, `state=streaming` and `|fill_ms − target_ms|` ≤ 1.0 from 15 s on.
 - [ ] SPEC §6.1's measured notes get the DAC's check result (the measured rate at 336) and open duration.
+- [ ] Loopback on the DAC (moved from 36d3c4 H2): `LANMIXER_HW_LOOPBACK="Mesh Card" cargo test -p lanmixer-audio --release --locked --lib -- --ignored --nocapture wasapi_hw_loopback` passes (all three tests) with `period_frames: 336`, `keepalive.period_frames: 336`, `keepalive.refused_period: None`; the keepalive open duration is recorded, and SPEC §6.2's "not yet measured, afeb67" notes are replaced with the measured values.
 - [ ] C: one open line recorded, period 480, no check (may be ticked at the next C session; does not block anything).
 
 ## [orchestrator] 2026-12-08 20:58 UTC · decision
