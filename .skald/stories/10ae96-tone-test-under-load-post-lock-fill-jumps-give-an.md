@@ -1,12 +1,12 @@
 ---
 title: "Triage: the underrun chain after a fill-bound re-prime on a wrong fill reading, reproduced in clock_sim or not (a71b96 runs 2, 124)"
-status: "review"
-rank: 10
+status: "done"
+rank: 390
 tags: ["epic:m1-core", "model:opus"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-09T00:50:21Z"
-updated_at: "2026-12-09T02:06:01Z"
+updated_at: "2026-12-12T20:07:28Z"
 ---
 ## Requirements
 
@@ -522,3 +522,9 @@ Results:
 * `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` all pass.
 
 For the release question, the cost stands: about 4 to 9 underruns a second for 9 to 23 s in the sim, and about 25 a second for 10 s in the records. The origin of the wrong reading is open, and in most seeds what ends the chain is not determined.
+
+## [orchestrator] 2026-12-12 20:06 UTC · decision
+Orchestrator decisions and Gate 2 close:
+- `read_err` bound: the orchestrator approved judging the reading error from the run's own 10-30 s mean (the `dev` column), since the raw statistic sits at about +0.47 ms and reaches about 1.03 ms in undisturbed runs. Gate 2 confirmed it loses no detection power against the 10 ms threshold of interest.
+- Release (human, 2026-12-12, via AskUserQuestion): "Ship, document it (Recommended)". 0.2.1 ships with SPEC Â§5.6.3 Limits (2) as a documented limit; 10ae96 stays off 0.2.1; e4d313 is ranked first for the next release. The 0.2.1 release notes must name this limit and that it may be new with the fill bound (709261).
+- Gate 2 (Fable): round 1 CHANGES REQUIRED (R2 mechanism), round 2 APPROVE at 2ec8b13; CI green on all jobs. Remaining nit: a SPEC Limits (2) line is not re-wrapped (cosmetic).
