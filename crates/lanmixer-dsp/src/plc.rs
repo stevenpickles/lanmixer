@@ -369,7 +369,7 @@ pub struct BlockPlan {
     /// Streaming is entered and left in the same block. There are two
     /// cases: a resume from Concealing (debt covered) with a
     /// foreign-generation `Reset`, or an end of timeline at or below the
-    /// position, at the front, whose fade from level 0 ends at once; and a
+    /// position at the front, whose fade from level 0 ends at once; and a
     /// final segment after a re-buffer short enough to end in its entry
     /// block (see [`Cause::FinalSegment`]). Consumers refill the history
     /// whenever the flag is set, whatever `after` is.
