@@ -746,6 +746,25 @@ fn positions_near_u64_max_saturate_without_panic() {
             check(a, last, what);
         }
     };
+    // At R = u64::MAX the position no longer advances, no more input is
+    // wanted, and a block rendered then is exactly silent; only `reset`
+    // leaves the state, and it works as usual. Checked on a clone, so the
+    // monotonic `next_input` check of the caller is not disturbed.
+    let saturated = |a: &Asrc, what: &str| {
+        let mut a = a.clone();
+        assert_eq!(a.position().0, u64::MAX, "{what}");
+        assert_eq!(a.input_needed(BLOCK, 2.0), 0, "{what}");
+        let mut out = [[9.0f32; 2]; BLOCK];
+        a.process(&k, 2.0, &[], None, &mut out).unwrap();
+        assert!(out.iter().all(|f| *f == [0.0, 0.0]), "{what}: not silent");
+        assert_eq!(a.position().0, u64::MAX, "{what}");
+        a.reset(&k, 1000, 0.0);
+        assert_eq!(a.position(), (1000, 0.0), "{what}");
+        let need = a.input_needed(BLOCK, 2.0);
+        assert!(need > 0, "{what}");
+        a.process(&k, 2.0, &input[..need], None, &mut out).unwrap();
+        assert!(out.iter().all(|f| f[0].is_finite()), "{what}");
+    };
     let mut a = Asrc::new(BLOCK);
     let mut last = 0;
     a.reset(&k, 0, 0.0);
@@ -754,6 +773,7 @@ fn positions_near_u64_max_saturate_without_panic() {
     assert_eq!(a.next_input(), u64::MAX - h + 1);
     check(&a, &mut last, "seek to MAX");
     run(&mut a, &mut last, 2, "blocks at MAX");
+    saturated(&a, "blocks at MAX");
     for start in [u64::MAX - 10, u64::MAX - 600, u64::MAX - 2000] {
         let mut a = Asrc::new(BLOCK);
         let mut last = 0;
@@ -761,6 +781,7 @@ fn positions_near_u64_max_saturate_without_panic() {
         check(&a, &mut last, "reset");
         run(&mut a, &mut last, 3, "blocks from near MAX");
         assert_eq!(a.position().0, u64::MAX);
+        saturated(&a, "blocks from near MAX");
         a.seek(u64::MAX, 0.25).unwrap();
         check(&a, &mut last, "final seek");
     }

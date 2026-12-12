@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #49 Gate 2 nits (ASRC u64::MAX edge, SPEC §5.7 wording)"
-status: "in_progress"
-rank: 40
+status: "review"
+rank: 30
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T21:17:32Z"
-updated_at: "2026-12-12T21:52:46Z"
+updated_at: "2026-12-12T21:58:13Z"
 ---
 ## Requirements
 
@@ -20,10 +20,10 @@ Old items 1 and 2 were moved to fcf759 and old item 4 to 839bba; both are done a
 
 ## Acceptance
 
-- [ ] `cargo test -p lanmixer-dsp --test asrc positions_near_u64_max_saturate_without_panic` passes with the assertions of item 2
-- [ ] Every statement of the new doc note is asserted by that test (the handoff note maps each sentence to its assertion), including "silence" if the note says it
-- [ ] `git diff dev -- crates/lanmixer-dsp/src/asrc.rs` has doc-comment lines only
-- [ ] `cargo doc -p lanmixer-dsp --no-deps` builds without a new warning
+- [x] `cargo test -p lanmixer-dsp --test asrc positions_near_u64_max_saturate_without_panic` passes with the assertions of item 2
+- [x] Every statement of the new doc note is asserted by that test (the handoff note maps each sentence to its assertion), including "silence" if the note says it
+- [x] `git diff dev -- crates/lanmixer-dsp/src/asrc.rs` has doc-comment lines only
+- [x] `cargo doc -p lanmixer-dsp --no-deps` builds without a new warning
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -34,3 +34,14 @@ Gate 1 (Fable), 2026-12-12, batch: APPROVE, rewritten. Stays on 0.2.1.
 - Items 1, 2 and 4 went to fcf759 and 839bba (done); checked in the code (`drop_front` line 537, the monotonicity assert in the test).
 - Item 3 (doc note on `Asrc` at R = u64::MAX) is still open. The finding's claim "outputs silence" is not verified by any test, and with R stuck the output is not obviously zero. So the requirement is: the note says only what the existing saturation test is extended to assert; "silence" only if asserted. No behaviour change, so no release risk.
 - Size: small (a doc paragraph and a few assertions).
+
+## [sonnet-worker] 2026-12-12 21:57 UTC · handoff
+Files: crates/lanmixer-dsp/src/asrc.rs (doc paragraph on `Asrc`, doc-comment lines only), crates/lanmixer-dsp/tests/asrc.rs (`positions_near_u64_max_saturate_without_panic`, +21 lines).
+Silence check (as the story required): a block rendered by `process` with the 0 frames `input_needed` asks for, at R = u64::MAX, is exactly 0.0 in every sample, in the "blocks at MAX" run and in all three "blocks from near MAX" runs (probed with a 9.0 prefill; all 4 cases gave [0.0, 0.0] for first and last frame). The note therefore says "silence" and the test asserts it. Mechanism: the window start is beyond the buffered frames, so `render` falls back to `[0.0; 2]`.
+Note-to-assertion map (closure `saturated`, called after the "blocks at MAX" run and after each "blocks from near MAX" run, on a clone so the caller's next_input monotonic check is undisturbed):
+- "R no longer advances once at u64::MAX": position().0 == u64::MAX before and after the extra block.
+- "input_needed returns 0": assert_eq!(a.input_needed(BLOCK, 2.0), 0).
+- "blocks rendered from there are exactly silent": out == [0.0, 0.0] for every frame.
+- "only reset leaves that state": after reset(&k, 1000, 0.0): position() == (1000, 0.0), input_needed > 0, one process call with that many frames succeeds and is finite.
+- "cannot be reached in practice" and "guard so a corrupt index cannot panic": rationale, not asserted (the test itself runs the saturated path without panic).
+Results: `cargo test -p lanmixer-dsp --test asrc` 17 passed, 1 ignored (timing); `RUSTDOCFLAGS="-D warnings" cargo doc -p lanmixer-dsp --no-deps` clean. Item 2 assertion held as written (no extra block needed). Workspace gates run once for the PR; see the final gate commit.
