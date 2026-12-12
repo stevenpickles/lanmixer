@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #150 Gate 2 nits (36c322 mock driver elevation: report the outcome, a test that sees it, SPEC §5.1)"
-status: "review"
-rank: 80
+status: "done"
+rank: 490
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T20:06:27Z"
-updated_at: "2026-12-12T23:01:28Z"
+updated_at: "2026-12-12T23:12:32Z"
 ---
 ## Found by
 
@@ -54,3 +54,6 @@ Mutation checks, both fail and were reverted: without `stream.set_elevate(params
 `cargo test -p lanmixer-audio --locked --test mock` x5 on A: 36 passed each time (0.82 to 0.97 s). No concurrent failures.
 The skeleton test passes on Windows with capture_priority=ok.
 Unmet: nothing. Decision note: ScriptCapture (test wrapper) does not forward driver_priority; not needed.
+
+## [orchestrator] 2026-12-12 23:12 UTC · review
+Gate 2 (Fable, PR #166): APPROVE, no blocking findings; mutants re-checked (set_elevate removed; reopen window count forced off); Linux CI ran the unix-only binary pins. CI green on 4c3a4a5. Non-blocking findings filed as fabce7 (release:0.2.1, mainly the reopen-log cap wording: windows start at a logged line, so up to 8 lines can come in a row across a boundary).

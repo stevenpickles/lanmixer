@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #99 Gate 2 nits (Windows DSCP wording, session-start log, priority report timeout in SPEC)"
-status: "review"
-rank: 50
+status: "done"
+rank: 460
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T21:41:00Z"
-updated_at: "2026-12-12T23:00:13Z"
+updated_at: "2026-12-12T23:11:15Z"
 ---
 ## Requirements
 
@@ -55,3 +55,6 @@ Files: README.md, docs/SPEC.md (§4.D, §6.5, §469 comment), docs/PLAN.md, conf
 Tests: `binaries_reach_a_streaming_summary` pins one `session started`, one `session ended`, no `before start` (cfg(unix) only, NOT run here: Windows children are killed). The acceptance grep prints nothing. No test for the failing path, as the story says.
 Results: fmt, clippy -D warnings, doc -D warnings, `cargo test --workspace --locked` green on Windows (A).
 Unmet: nothing. The unix pin is unrun here; CI Linux runs it.
+
+## [orchestrator] 2026-12-12 23:10 UTC · review
+Gate 2 (Fable, PR #166): APPROVE, no blocking findings; mutants re-checked (set_elevate removed; reopen window count forced off); Linux CI ran the unix-only binary pins. CI green on 4c3a4a5. Non-blocking findings filed as fabce7 (release:0.2.1, mainly the reopen-log cap wording: windows start at a logged line, so up to 8 lines can come in a row across a boundary).

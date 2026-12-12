@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #97 Gate 2 nits (timeout-arm comment, test margins, cap on reopen-failure lines)"
-status: "review"
-rank: 70
+status: "done"
+rank: 480
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-12T23:01:04Z"
+updated_at: "2026-12-12T23:12:06Z"
 ---
 ## Requirements
 
@@ -58,3 +58,6 @@ Rule detail: the open window keeps its count until the next logged line replaces
 Tests: reopen_failures_log_on_change_and_once_a_minute unchanged and passing; alternating_reopen_failures_are_capped and a_capped_window_still_logs_once_a_minute pass.
 10x on A (`pending_open` in lanmixer-audio, and `a_pending_reopen_does_not_pause_the_service_loop`): 10/10 passed. Service passes printed: 44 in 450.08 to 450.48 ms every run (10 runs: 450.084, 450.133, 450.155, 450.167, 450.191, 450.256, 450.352, 450.407, 450.437, 450.483 ms). No concurrent cargo/sim failures seen.
 Unmet: nothing.
+
+## [orchestrator] 2026-12-12 23:11 UTC · review
+Gate 2 (Fable, PR #166): APPROVE, no blocking findings; mutants re-checked (set_elevate removed; reopen window count forced off); Linux CI ran the unix-only binary pins. CI green on 4c3a4a5. Non-blocking findings filed as fabce7 (release:0.2.1, mainly the reopen-log cap wording: windows start at a logged line, so up to 8 lines can come in a row across a boundary).

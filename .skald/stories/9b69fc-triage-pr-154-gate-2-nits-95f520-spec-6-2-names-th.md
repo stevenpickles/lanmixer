@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #154 Gate 2 nits (95f520: SPEC §6.2 names the guard difference; session ended prints capture_default_follows)"
-status: "review"
-rank: 90
+status: "done"
+rank: 500
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T21:51:37Z"
-updated_at: "2026-12-12T23:01:54Z"
+updated_at: "2026-12-12T23:12:58Z"
 ---
 ## Found by
 
@@ -42,3 +42,6 @@ SPEC §6.2: sentence added. Client guard cleared only by an open landing on the 
 `capture_default_follows` added after `capture_reopens` on both `session ended` and `session ended before start`. The binary test pins `capture_reopens=0 capture_default_follows=0` (cfg(unix), not run here; the test now spawns children with NO_COLOR=1 so `field=value` matches in the log).
 Results: fmt, clippy, doc, workspace tests green.
 Unmet: nothing (unix pin unrun here).
+
+## [orchestrator] 2026-12-12 23:12 UTC · review
+Gate 2 (Fable, PR #166): APPROVE, no blocking findings; mutants re-checked (set_elevate removed; reopen window count forced off); Linux CI ran the unix-only binary pins. CI green on 4c3a4a5. Non-blocking findings filed as fabce7 (release:0.2.1, mainly the reopen-log cap wording: windows start at a logged line, so up to 8 lines can come in a row across a boundary).

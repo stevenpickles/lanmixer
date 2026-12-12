@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #98 Gate 2 nits (list-devices literals, CLI test body, SPEC wording)"
-status: "review"
-rank: 60
+status: "done"
+rank: 470
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-06T20:48:51Z"
-updated_at: "2026-12-12T23:00:39Z"
+updated_at: "2026-12-12T23:11:41Z"
 ---
 ## Requirements
 
@@ -54,3 +54,6 @@ Greps: `grep -nE '^"[,;)]*$'` prints nothing for config_cli.rs and wasapi_core.r
 list_devices_lists_render_endpoints_on_windows on A: exit 0 branch for both examples, listing is 9 lines each (heading plus 2 endpoints, 4 lines each).
 Results: fmt, clippy, doc, workspace tests green.
 Unmet: nothing.
+
+## [orchestrator] 2026-12-12 23:11 UTC · review
+Gate 2 (Fable, PR #166): APPROVE, no blocking findings; mutants re-checked (set_elevate removed; reopen window count forced off); Linux CI ran the unix-only binary pins. CI green on 4c3a4a5. Non-blocking findings filed as fabce7 (release:0.2.1, mainly the reopen-log cap wording: windows start at a logged line, so up to 8 lines can come in a row across a boundary).
