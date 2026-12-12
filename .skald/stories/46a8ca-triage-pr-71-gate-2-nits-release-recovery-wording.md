@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #71 Gate 2 nits (release recovery wording, temp-file trap)"
-status: "in_progress"
+status: "review"
 rank: 20
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T13:00:18Z"
-updated_at: "2026-12-12T21:30:29Z"
+updated_at: "2026-12-12T21:33:58Z"
 ---
 ## Requirements
 
@@ -30,12 +30,12 @@ No SPEC change.
 
 ## Acceptance
 
-- [ ] The section names the artifacts `release-notes`, `notices` and `dist` and their 7-day retention
-- [ ] It distinguishes "Re-run failed jobs" (needs the artifacts) from "Re-run all jobs" (makes them again), with the `gh run rerun` form of each
-- [ ] It says a flaky CI failure on the tag run is fixed by "Re-run failed jobs" and that nothing is published before the `release` job (92aeca item 4)
-- [ ] "re-push the tag" appears only as delete-and-push-again on the same commit, done by the human, and no sentence in the section contradicts "Do not move tags"
-- [ ] "tag moved" and "does not resolve to a commit" are separate bullets, each quoting the message in `release.yml`
-- [ ] The commit for this story touches only `CONTRIBUTING.md` and `.skald/`; no line in the section is longer than 79 columns
+- [x] The section names the artifacts `release-notes`, `notices` and `dist` and their 7-day retention
+- [x] It distinguishes "Re-run failed jobs" (needs the artifacts) from "Re-run all jobs" (makes them again), with the `gh run rerun` form of each
+- [x] It says a flaky CI failure on the tag run is fixed by "Re-run failed jobs" and that nothing is published before the `release` job (92aeca item 4)
+- [x] "re-push the tag" appears only as delete-and-push-again on the same commit, done by the human, and no sentence in the section contradicts "Do not move tags"
+- [x] "tag moved" and "does not resolve to a commit" are separate bullets, each quoting the message in `release.yml`
+- [x] The commit for this story touches only `CONTRIBUTING.md` and `.skald/`; no line in the section is longer than 79 columns
 - [ ] `ci-ok` green on the PR
 
 ## [claude] 2026-12-02 20:49 UTC · decision
@@ -47,3 +47,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS for items 1, 2 and 4, which stay o
 - Items 1, 2, 4: all still apply (CONTRIBUTING.md:445-456). Added `notices` to the artifact list: it exists since 8e59a3, has the same 7-day retention, and `build` needs it on a "Re-run failed jobs". Added the 30-day re-run limit as the only case where the tag is deleted and pushed again, on the same commit, which reconciles "re-push the tag" with "do not move tags".
 - 92aeca item 4 (flaky CI job on the tag run: re-run failed jobs, never touch the tag) is the same paragraph, so it is written here and ticked there.
 - Item 3 (`trap 'rm -f "$err"' EXIT` and stderr text in the `::error::` annotation, release.yml:460-479) is declined, not deferred. The step runs only in the `release` job, which a dry run skips, so the first execution of any edit would be the real v0.2.1 tag run. The gain is cosmetic: the runner is thrown away after the job, so the temp file needs no trap, and the stderr text is already printed to the log by `cat "$err"` on the next line. Not worth an unexercised change to the publishing step.
+
+## [sonnet-worker] 2026-12-12 21:33 UTC · handoff
+Changed only CONTRIBUTING.md 'Recovering from a failed release': first bullet rewritten (artifacts release-notes/notices/dist, 7 days; rerun --failed vs rerun all; flaky CI; delete-and-push on same commit only after 30 days, by the human); third bullet split into 'The tag moved; not releasing.' and 'Tag vX.Y.Z does not resolve to a commit.'. No line over 79 columns. Item 3 declined at Gate 1. ci-ok unticked (post-PR).

@@ -456,18 +456,35 @@ that tag. It works for releases from `v0.2.1`; `v0.2.0` has no attestation.
 The release job creates a draft, uploads assets, then publishes. If a run
 fails part-way, a draft release may be left behind; nothing is public.
 
-- Fix the cause, then re-run the failed `Release` run (or the failed job).
-  Re-running depends on the `dist` workflow artifact, which is kept for 7
-  days; after that, re-push the tag instead.
-  Before creating the release the job deletes a leftover draft for the tag
-  (never the tag itself) and carries on.
+- Fix the cause, then re-run the failed `Release` run.
+  - "Re-run failed jobs" (`gh run rerun <run-id> --failed`) keeps the jobs
+    that passed and uses their workflow artifacts: `release-notes` (every
+    release) and, from `v0.2.0`, `notices` and `dist`. Each is kept 7 days
+    (`retention-days: 7` in `release.yml`).
+  - After 7 days, or whenever an artifact is gone, use "Re-run all jobs"
+    (`gh run rerun <run-id>`): `plan`, `ci`, `notices` and `build` run again
+    and make the artifacts again. It does not need the old artifacts.
+  - If a flaky CI job failed the tag run, "Re-run failed jobs" is the fix.
+    Nothing is published before the `release` job, so there is never a
+    reason to touch the tag for this.
+  - Only if the run can no longer be re-run at all (GitHub allows re-runs
+    for 30 days after the first attempt): the human deletes the tag on the
+    remote and pushes it again on the same commit
+    (`git push origin :refs/tags/vX.Y.Z`, then `git push origin vX.Y.Z`),
+    which starts a new run. This is not "moving" the tag: it points at the
+    same commit.
+  - Before creating the release the job deletes a leftover draft for the
+    tag (never the tag itself) and carries on.
 - If a published release for the tag already exists, the job fails on
   purpose. Delete or edit that release by hand if it is wrong.
-- If the job fails with "tag moved", or with "tag does not resolve to a
-  commit", the tag no longer points at the commit
-  the run was triggered for. Do not move tags to force it through: delete the
-  bad tag and push a new one (a new patch version if the old one was ever
-  public), after fixing what moved it.
+- If the job fails with "The tag moved; not releasing.", the tag now points
+  at a different commit than the one the run was triggered for.
+- If the job fails with "Tag vX.Y.Z does not resolve to a commit.", the tag
+  was re-created pointing at something that is not a commit (a tree or
+  blob, or a tag of a tag). This is not a moved tag.
+  For both: do not move tags to force it through. Delete the bad tag and
+  push a new one (a new patch version if the old one was ever public),
+  after fixing what changed it.
 - A re-run that rebuilds makes a new zip with a new digest and a new
   attestation. Dry runs make no attestation. An earlier build of
   the same tag that was never published (for example before a re-run) also
