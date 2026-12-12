@@ -2641,7 +2641,15 @@ and makes the loop warble.
       0.4 s stall: 20 of 20 seeds fail, 75 to 107 underruns, 1 to 2
       re-primes; at 9100 µs, 14 ms after 100, 2 s stall: 1 of 20 seeds
       fails (214 underruns, no re-prime); G2 480 at 9400 µs, 45 ms after
-      26, 0.4 s stall: 20 of 20, 78 to 139 underruns, 1 to 3 re-primes.
+      26, 0.4 s stall: 20 of 20, 78 to 139 underruns, 1 to 3 re-primes;
+      G2 at 9300 µs, 45 ms after 24: 20 of 20 seeds fail, 79 to 145 underruns,
+      1 to 3 re-primes. A case outside the failing ones: 480 at 9000 µs with
+      30 ms pauses after 100 and 110 (2 s stall) keeps `Ŷ` on the line in 20
+      of 20 seeds (0.015 ms), but one seed (16) misses bound (b) after the 18
+      s catch-up: `|e_f|` 0.60 ms against 0.5 ms from +5 s, back within 0.5 ms
+      after 8.57 s, 1 underrun. That is the loop's recovery after a long
+      catch-up, not the DLL. The case is not in CI (figures from story
+      `3c5627`, not re-run).
       Not a regression (the rule before `3c5627` fails these too).
     * *Limit (third pause).* A third pause of `pause_len` or more before
       the best point has gained half a period on the best point at the

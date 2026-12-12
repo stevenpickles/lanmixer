@@ -6,7 +6,7 @@ tags: ["epic:m1-core", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-08T21:19:06Z"
-updated_at: "2026-12-12T22:42:03Z"
+updated_at: "2026-12-12T22:46:03Z"
 ---
 ## Found by
 
@@ -30,13 +30,13 @@ The three new tests go in `crates/lanmixer-dsp/src/clock/tests.rs` after `drop_f
 ## Acceptance
 
 - [x] Gate 1 decision
-- [ ] Item 1: `drop_point_then_a_long_interval_does_not_re_base` passes and fails on M1
-- [ ] Item 2: `window_opening_drop_point_re_bases` passes and fails on M2
-- [ ] Item 3: `drop_point_needs_one_and_a_half_spacings` passes, fails on M3a (1.1) at the 14 ms assertion and on M3b (2.0) at the 16 ms assertion
-- [ ] Item 5: the direct `render_gap()` assertion fails on M5; the comment explains the `on_block` case
-- [ ] Each mutant was run once and reverted; the handoff names it with the failing assertion's message
-- [ ] Item 4: SPEC §5.6.2 has the G2 9300 µs row and the seed-16 observation with the figures given
-- [ ] Item 6: `render_stall.rs` has no doc line over 80 columns in its module doc
+- [x] Item 1: `drop_point_then_a_long_interval_does_not_re_base` passes and fails on M1
+- [x] Item 2: `window_opening_drop_point_re_bases` passes and fails on M2
+- [x] Item 3: `drop_point_needs_one_and_a_half_spacings` passes, fails on M3a (1.1) at the 14 ms assertion and on M3b (2.0) at the 16 ms assertion
+- [x] Item 5: the direct `render_gap()` assertion fails on M5; the comment explains the `on_block` case
+- [x] Each mutant was run once and reverted; the handoff names it with the failing assertion's message
+- [x] Item 4: SPEC §5.6.2 has the G2 9300 µs row and the seed-16 observation with the figures given
+- [x] Item 6: `render_stall.rs` has no doc line over 80 columns in its module doc
 - [ ] `git diff dev -- crates/lanmixer-dsp/src/clock.rs` shows nothing from this story; `cargo test -p lanmixer-dsp --lib clock:: -- --nocapture` prints the existing tables as on dev (only the new tests are added)
 - [ ] `cargo fmt --check`, clippy with `-D warnings`, `cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` pass; CI green
 
