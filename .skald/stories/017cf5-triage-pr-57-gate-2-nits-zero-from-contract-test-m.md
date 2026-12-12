@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #57 Gate 2 nits (zero_from contract test, mock test comments, SPEC wrap)"
-status: "review"
-rank: 10
+status: "done"
+rank: 420
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T23:01:35Z"
-updated_at: "2026-12-12T22:08:10Z"
+updated_at: "2026-12-12T22:25:30Z"
 ---
 ## Requirements
 
@@ -43,3 +43,6 @@ Files: crates/lanmixer-dsp/src/plc.rs only. New test `event_at_or_below_r_during
 Results: `cargo test -p lanmixer-dsp --lib plc::` 59 passed.
 Mutant: line 1028 changed to `self.zero_from.or(front_at.map(|a| a.max(r)))`: new test FAILED (Rebuffer case, zero_from Some(144) vs at = R - 1), the other 58 tests including `event_during_a_latched_fade_publishes_zero_from` passed. Reverted; diff confirmed free of the mutant.
 Workspace-wide fmt/clippy/test/doc gates are run once for the PR; see the final gate commit.
+
+## [orchestrator] 2026-12-12 22:25 UTC · review
+Gate 2 (Fable, PR #164): round 1 CHANGES REQUIRED (901ac0 doc note overstated saturation), round 2 APPROVE at 5cd40af; mutants re-checked by the reviewer. 99844c item 2 was reworded to the reviewer's narrow-mutant text (Fable's wording, orchestrator-approved). CI green on 5cd40af (all 10 checks).

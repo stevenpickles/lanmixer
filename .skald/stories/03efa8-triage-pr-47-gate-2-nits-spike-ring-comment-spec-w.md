@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #47 Gate 2 nits (spike ring comment, SPEC wrap)"
-status: "review"
-rank: 20
+status: "done"
+rank: 430
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T20:00:47Z"
-updated_at: "2026-12-12T22:08:10Z"
+updated_at: "2026-12-12T22:25:54Z"
 ---
 ## Requirements
 
@@ -38,3 +38,6 @@ Gate 1 (Fable), 2026-12-12, batch: APPROVE, rewritten. Stays on 0.2.1.
 
 ## [sonnet-worker] 2026-12-12 21:55 UTC · handoff
 Files: spikes/s4-clock-asrc/src/sim.rs (5 comment lines above RING_CAPACITY, value unchanged), docs/SPEC.md §5.3.1 (frame ring bullet re-wrapped, no changed word: `git diff --word-diff=porcelain` shows only the line break). Longest line of the bullet is 76 characters. `cargo fmt --check` in spikes/s4-clock-asrc passes. No other file changed.
+
+## [orchestrator] 2026-12-12 22:25 UTC · review
+Gate 2 (Fable, PR #164): round 1 CHANGES REQUIRED (901ac0 doc note overstated saturation), round 2 APPROVE at 5cd40af; mutants re-checked by the reviewer. 99844c item 2 was reworded to the reviewer's narrow-mutant text (Fable's wording, orchestrator-approved). CI green on 5cd40af (all 10 checks).

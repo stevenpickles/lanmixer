@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #58 Gate 2 nits (pin settle/recovery windows in harness unit test, §7 wording)"
-status: "review"
-rank: 50
+status: "done"
+rank: 460
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T01:10:01Z"
-updated_at: "2026-12-12T22:08:00Z"
+updated_at: "2026-12-12T22:27:07Z"
 ---
 ## Requirements
 
@@ -57,3 +57,6 @@ Mutants (each applied alone, test FAILED, then reverted from a saved copy; scena
 - M3a `settle_frames = 4 * FS_OUT`: FAILED (line 139, settle peak 12 vs 13).
 - M3b settle bound 16.0 -> 20.0: FAILED (line 173, 17 ppm no longer fails).
 Results: `cargo test --release --locked -p lanmixer-dsp --test clock_sim` (default set) 28 passed, 9 ignored; `cargo test --workspace --locked` all green; fmt, clippy -D warnings, doc -D warnings clean.
+
+## [orchestrator] 2026-12-12 22:26 UTC · review
+Gate 2 (Fable, PR #164): round 1 CHANGES REQUIRED (901ac0 doc note overstated saturation), round 2 APPROVE at 5cd40af; mutants re-checked by the reviewer. 99844c item 2 was reworded to the reviewer's narrow-mutant text (Fable's wording, orchestrator-approved). CI green on 5cd40af (all 10 checks).

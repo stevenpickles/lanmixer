@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #45 Gate 2 nits (PLC test strength, plan docs)"
-status: "review"
-rank: 40
+status: "done"
+rank: 450
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:31:34Z"
-updated_at: "2026-12-12T22:08:11Z"
+updated_at: "2026-12-12T22:26:42Z"
 ---
 ## Requirements
 
@@ -47,3 +47,6 @@ Tests: `foreign_reset_does_not_block_rebuffer_in_streaming` strengthened. Scenar
 Mutant (the story's literal one: `plan.rebind.is_none()` replaced by `true` at the Priming exit): not distinguishing, because it breaks every test that uses `Rig::streaming` (its own assert at line 1232 that the rebind block holds Priming), so the old test failed with it as well. A narrower mutant that drops the guard only for a foreign-generation Reset (`plan.rebind.is_none_or(|b| b.generation == 2)`): OLD test (dev) PASSED, NEW test FAILED at the item 1 assertion (`p.after == Priming`, left Streaming, line 2184); `th14_seeded_random_sequences` also failed ("Primed in a rebind block"). Reverted, diff confirmed free of mutants.
 Results: `cargo test -p lanmixer-dsp --lib plc::` 60 passed; `RUSTDOCFLAGS="-D warnings" cargo doc -p lanmixer-dsp --no-deps` clean. Workspace gates run once for the PR; see the final gate commit.
 Unmet: the story's mutant check wording ("with the B1 guard removed ... before this story's change it passed") is not literally achievable; the narrower foreign-Reset mutant above shows the intended improvement.
+
+## [orchestrator] 2026-12-12 22:26 UTC · review
+Gate 2 (Fable, PR #164): round 1 CHANGES REQUIRED (901ac0 doc note overstated saturation), round 2 APPROVE at 5cd40af; mutants re-checked by the reviewer. 99844c item 2 was reworded to the reviewer's narrow-mutant text (Fable's wording, orchestrator-approved). CI green on 5cd40af (all 10 checks).

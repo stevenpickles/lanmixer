@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #49 Gate 2 nits (ASRC u64::MAX edge, SPEC §5.7 wording)"
-status: "review"
-rank: 30
+status: "done"
+rank: 440
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T21:17:32Z"
-updated_at: "2026-12-12T22:13:39Z"
+updated_at: "2026-12-12T22:26:18Z"
 ---
 ## Requirements
 
@@ -55,3 +55,6 @@ Updated sentence-to-assertion map (test positions_near_u64_max_saturate_without_
 - "blocks rendered are exactly silent": `saturated` renders a block and asserts every frame == [0.0, 0.0], in the same three places.
 - "only reset leaves that state": reset(1000, 0.0) then position == (1000, 0.0), input_needed > 0, one process call succeeds.
 - Rationale sentences (not reachable in practice, guard against panic): not asserted.
+
+## [orchestrator] 2026-12-12 22:25 UTC · review
+Gate 2 (Fable, PR #164): round 1 CHANGES REQUIRED (901ac0 doc note overstated saturation), round 2 APPROVE at 5cd40af; mutants re-checked by the reviewer. 99844c item 2 was reworded to the reviewer's narrow-mutant text (Fable's wording, orchestrator-approved). CI green on 5cd40af (all 10 checks).
