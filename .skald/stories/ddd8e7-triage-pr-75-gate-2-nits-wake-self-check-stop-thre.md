@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #75 Gate 2 nits (wake self-check, stop_threads return, 997 counter in SPEC)"
-status: "ready"
-rank: 860
+status: "in_progress"
+rank: 40
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-02T16:26:15Z"
-updated_at: "2026-12-12T23:18:02Z"
+updated_at: "2026-12-12T23:22:39Z"
 ---
 ## Requirements
 

@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #59 Gate 2 nits (renderer test strength, zeros-past-W doc bound)"
-status: "ready"
-rank: 850
+status: "in_progress"
+rank: 30
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-02T02:43:23Z"
-updated_at: "2026-12-12T23:17:31Z"
+updated_at: "2026-12-12T23:22:14Z"
 ---
 ## Requirements
 

@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #147 Gate 2 nits (123304 reopen records: bursty cutoff, Pauses::since test, reopen-before-stop branch)"
-status: "ready"
-rank: 890
+status: "in_progress"
+rank: 70
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-08T13:56:51Z"
-updated_at: "2026-12-12T23:19:37Z"
+updated_at: "2026-12-12T23:23:53Z"
 ---
 ## Found by
 

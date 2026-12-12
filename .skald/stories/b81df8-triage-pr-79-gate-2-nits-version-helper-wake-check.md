@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #79 Gate 2 nits (version helper, wake-check wording, test margins)"
-status: "ready"
-rank: 840
+status: "in_progress"
+rank: 20
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-03T03:37:47Z"
-updated_at: "2026-12-12T23:17:02Z"
+updated_at: "2026-12-12T23:21:49Z"
 ---
 ## Requirements
 

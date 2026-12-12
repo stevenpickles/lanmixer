@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #81 Gate 2 nits (nominal-0 DLL, unit test reach, mock drift limit)"
-status: "ready"
-rank: 830
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-03T13:12:15Z"
-updated_at: "2026-12-12T23:16:37Z"
+updated_at: "2026-12-12T23:21:24Z"
 ---
 ## Requirements
 
