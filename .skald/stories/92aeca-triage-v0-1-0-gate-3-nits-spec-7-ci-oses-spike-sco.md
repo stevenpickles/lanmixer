@@ -1,12 +1,12 @@
 ---
 title: "Triage: v0.1.0 Gate 3 nits (SPEC §7 CI OSes, spike scope wording, forbid unsafe, tag-run reruns)"
-status: "in_progress"
+status: "review"
 rank: 30
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-04T15:14:05Z"
-updated_at: "2026-12-12T21:30:51Z"
+updated_at: "2026-12-12T21:39:50Z"
 ---
 ## Requirements
 
@@ -30,11 +30,11 @@ Not actionable (recorded only): archived stories 29e9b7, 30bf95 and 995537 have 
 
 ## Acceptance
 
-- [ ] `grep -n "all three CI OSes" docs/SPEC.md docs/PLAN.md` prints nothing; the three places say Windows and Linux in the PR checks, macOS nightly until M4
-- [ ] SPEC §7 M0, PLAN §7 Spikes and PLAN §2 say S1 and S4 were done in M0 / 0.1.0, S3 goes with 0.3.0 and S2 with 0.4.0; Appendix B is unchanged
-- [ ] `crates/lanmixer/src/lib.rs` and `src/main.rs` carry `#![forbid(unsafe_code)]`, and SPEC §2 lists `lanmixer` with the crates that forbid `unsafe`; or the item is reverted with the compile error in the handoff
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass on A
-- [ ] Item 4: the 46a8ca text is in the same PR
+- [x] `grep -n "all three CI OSes" docs/SPEC.md docs/PLAN.md` prints nothing; the three places say Windows and Linux in the PR checks, macOS nightly until M4
+- [x] SPEC §7 M0, PLAN §7 Spikes and PLAN §2 say S1 and S4 were done in M0 / 0.1.0, S3 goes with 0.3.0 and S2 with 0.4.0; Appendix B is unchanged
+- [x] `crates/lanmixer/src/lib.rs` and `src/main.rs` carry `#![forbid(unsafe_code)]`, and SPEC §2 lists `lanmixer` with the crates that forbid `unsafe`; or the item is reverted with the compile error in the handoff
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` pass on A
+- [x] Item 4: the 46a8ca text is in the same PR
 - [ ] `ci-ok` green on the PR (this is the Linux compile check for item 3)
 
 ## [fable] 2026-12-12 21:29 UTC · decision
@@ -45,3 +45,6 @@ Gate 1 (Fable, 2026-12-12, dev 8277d17): PASS, stays on 0.2.1. SPEC/PLAN wording
 - Item 3: the precondition ("decide where the WASAPI backend lives first") is met; it lives in `lanmixer-audio`, and `crates/lanmixer` has no `unsafe`. The attribute goes on both crate roots (lib and bin). It has no runtime effect and is checked by the compiler, so it is safe for 0.2.1. A branch in flight that adds `unsafe` to this crate would fail CI at merge, which is the point. Integration tests are separate crates and are not covered.
 - Item 4: written in 46a8ca to avoid two stories editing one paragraph.
 - macOS cannot be compile-checked in the PR for item 3; the crate has no macOS-only code, and the nightly would show it.
+
+## [sonnet-worker] 2026-12-12 21:39 UTC · handoff
+Changed docs/SPEC.md (7 intro, 3.6, M0 spikes, 2 tree comment and unsafe sentence), docs/PLAN.md (2 release facet, 4/7 M1 skeleton, 7 Spikes), crates/lanmixer/src/lib.rs and main.rs (#![forbid(unsafe_code)]). forbid compiled fine on Windows (no revert); Linux/macOS compile is left to ci-ok. Appendix B untouched. grep 'all three CI OSes' empty. fmt, clippy -D warnings, cargo test --workspace --locked (940 passed, 0 failed), doc -D warnings all green. Unticked: ci-ok on PR.
