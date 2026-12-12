@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #58 Gate 2 nits (pin settle/recovery windows in harness unit test, §7 wording)"
-status: "in_progress"
-rank: 30
+status: "review"
+rank: 50
 tags: ["epic:m1-core", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T01:10:01Z"
-updated_at: "2026-12-12T21:52:20Z"
+updated_at: "2026-12-12T22:08:00Z"
 ---
 ## Requirements
 
@@ -30,13 +30,13 @@ Dropped at Gate 1:
 
 ## Acceptance
 
-- [ ] `cargo test -p lanmixer-dsp --test clock_sim th7_windows_synthetic` passes in a default (not `--ignored`) run and takes under 5 s in a debug build
-- [ ] Mutant M1, recorded in the handoff note and reverted: in `stats`, with `|| since_refill.is_some_and(|f| f < recovery_frames)` removed from `settle`, the test fails
-- [ ] Mutant M2, recorded and reverted: in `classify`, with `refill` set on the block with `b.rebuffered` instead, the test fails
-- [ ] Mutant M3, recorded and reverted: with `settle_frames` changed to `4 * u64::from(FS_OUT)`, and separately with the "TH-7 settle peak" bound changed from 16.0 to 20.0, the test fails
-- [ ] The comment of item 2 is in `classify` and names 48eec6; `git diff dev -- crates/lanmixer-dsp/tests/clock_sim/scenarios.rs` has comment lines only (and visibility changes, if the test needs `th7_checks`)
-- [ ] `cargo test --release --locked -p lanmixer-dsp --test clock_sim` (default set) passes; the full `--ignored` set is left to CI
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+- [x] `cargo test -p lanmixer-dsp --test clock_sim th7_windows_synthetic` passes in a default (not `--ignored`) run and takes under 5 s in a debug build
+- [x] Mutant M1, recorded in the handoff note and reverted: in `stats`, with `|| since_refill.is_some_and(|f| f < recovery_frames)` removed from `settle`, the test fails
+- [x] Mutant M2, recorded and reverted: in `classify`, with `refill` set on the block with `b.rebuffered` instead, the test fails
+- [x] Mutant M3, recorded and reverted: with `settle_frames` changed to `4 * u64::from(FS_OUT)`, and separately with the "TH-7 settle peak" bound changed from 16.0 to 20.0, the test fails
+- [x] The comment of item 2 is in `classify` and names 48eec6; `git diff dev -- crates/lanmixer-dsp/tests/clock_sim/scenarios.rs` has comment lines only (and visibility changes, if the test needs `th7_checks`)
+- [x] `cargo test --release --locked -p lanmixer-dsp --test clock_sim` (default set) passes; the full `--ignored` set is left to CI
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 
 ## [claude] 2026-12-02 20:49 UTC · decision
 Human decision 2026-12-02 (made directly in the orchestrator session): only items that affect correctness or the SPEC's accuracy stay in 0.1.0. Item 2 moved to 839bba; the rest moves to 0.2.0.
@@ -47,3 +47,13 @@ Gate 1 (Fable), 2026-12-12, batch: APPROVE, rewritten. Stays on 0.2.1; do it las
 - Item 2 went to 839bba (done; SPEC §7 line 4425 names the window).
 - Item 3's wording was wrong for today's code: a re-buffer applied in Concealing can exit Priming in the same block (plan `rebuffered`, cause `Primed`, `after` Streaming). There `classify` ends the exclusion on that block but opens the recovery window one block later (`!b.rebuffered`), so that block is judged steady (rule 5) where SPEC §5.11 says rule 4. Strict side, hides no failure. The comment now has to describe both cases; the difference itself is new story 48eec6 (backlog, no release tag, blocked by this story). The worker must not change `classify` or pin the one-block case.
 - Size: medium (a test module of about 150-250 lines and a comment).
+
+## [sonnet-worker] 2026-12-12 22:07 UTC · handoff
+Files: crates/lanmixer-dsp/tests/clock_sim/th7_windows.rs (new, `th7_windows_synthetic`), main.rs (`mod th7_windows;`), scenarios.rs (comment above the `refill` assignment in `classify`, naming 48eec6; `th7_checks` made `pub`, nothing else; no code change in `classify` or `stats`).
+Test: synthetic Trace (a 1 s `sim::run` of matrix_config(Plus100, 480, 480, 1) with `blocks` replaced by hand-built `Blk`s, all fields filled by a helper; setpoint == target; J = 10 lock switch, K = J + 800 re-buffer, Priming K+1..K+4, Primed K+5). Asserts: lock switch only at J; settle window (12 ppm at J and 13 at J+499 -> settle peak 13, steady peak 0; 12 at J+500 -> steady peak 12); th7_n == steady block count; settle bound (17 -> settle peak 17 and "TH-7 settle peak" fails; 15 passes); refill only at K+5, after_lock false for K..K+4 and true at K+5; recovery window end (12 at K+5+1499 -> settle; at K+5+1500 -> steady); recovery bound (17 at K+5+700 -> settle peak 17, not in peak or rms, check fails); 500 ppm in K..K+4 changes no TH-7 figure. Peaks compared at 1e-6 ppm. Runs in 0.12 s (debug), default (not ignored).
+Mutants (each applied alone, test FAILED, then reverted from a saved copy; scenarios.rs diff afterwards is the comment and `pub` only):
+- M1 `|| since_refill...` removed from `settle`: FAILED (th7_windows.rs line 188, the th7_n count of the re-buffer trace).
+- M2 `refill = b.rebuffered`: FAILED (line 182, refill block list is not [K+5]).
+- M3a `settle_frames = 4 * FS_OUT`: FAILED (line 139, settle peak 12 vs 13).
+- M3b settle bound 16.0 -> 20.0: FAILED (line 173, 17 ppm no longer fails).
+Results: `cargo test --release --locked -p lanmixer-dsp --test clock_sim` (default set) 28 passed, 9 ignored; `cargo test --workspace --locked` all green; fmt, clippy -D warnings, doc -D warnings clean.
