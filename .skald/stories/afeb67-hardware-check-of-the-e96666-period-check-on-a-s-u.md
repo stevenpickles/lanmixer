@@ -1,12 +1,12 @@
 ---
 title: "Hardware check of the e96666 period check on A's USB DAC (minimum 336) and one open line on C"
-status: "review"
-rank: 50
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet"]
+status: "ready"
+rank: 910
+tags: ["epic:m2-windows", "hw:win-c", "model:sonnet"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:24Z"
-updated_at: "2026-12-13T16:29:16Z"
+updated_at: "2026-12-13T16:37:25Z"
 ---
 ## Found by
 
@@ -66,7 +66,7 @@ Every endpoint on C has minimum = default = 480, so no check may run. Record the
 - [x] A, server runs: in all three runs the open line has `device=Speakers (Mesh Card)`, `period_frames=336` and `init=IAudioClient3 at the minimum period (336)`, and no `consumed audio too fast` WARN follows; the three open durations are recorded and each is below 1.0 s.
 - [x] A, run 1 (60 s, one mock client at -60 dBFS, master -60 dB): `underrun`, `rebuffers`, `reacquires` and `render_faults` are 0, `state=streaming`, and `|fill_ms − target_ms|` ≤ 1.0 on every telemetry line from 15 s after the first `state=streaming` line; the wake log has no `# dropped`, and its measured rate is within 47,900 to 48,100 frames/s. Hardware report (docs/hw-report-template.md) in a note, with the wake interval and padding numbers of Requirements 4.
 - [x] A, loopback on the DAC (moved from 36d3c4 H2): the three `wasapi_hw_loopback*` tests pass with `LANMIXER_HW_LOOPBACK="Speakers (Mesh Card)"`, with `period_frames: 336`, `keepalive.period_frames: 336`, `keepalive.refused_period: None`; the open duration printed by `wasapi_hw_loopback_open_and_drop_without_start` is recorded.
-- [ ] SPEC §6.1 has the Mesh Card bullet of Requirements 6 (check result, measured rate at 336, open durations) and §6.2 has the measured values in place of both "not yet measured, afeb67" notes; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`; CI green.
+- [x] SPEC §6.1 has the Mesh Card bullet of Requirements 6 (check result, measured rate at 336, open durations) and §6.2 has the measured values in place of both "not yet measured, afeb67" notes; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`; CI green.
 - [x] Hygiene note: every server logged a `state_dir` under the scratchpad (the `burst memory` line); the pids started and the check that none is left; no setting was changed.
 - [ ] C (next C session; does not block the PR and is not ticked by the A worker): one `capture opened` line recorded with `keepalive_period_frames=480` and no `consumed audio too fast` WARN.
 
@@ -176,3 +176,6 @@ A part done; acceptance 8 waits for C.
 
 ## [opus-worker] 2026-12-13 16:29 UTC
 Gate 2 (PR #174, APPROVE), non-blocking item fixed, 2026-12-13, text only: the SPEC §6.1 Mesh Card bullet now leads with the least-squares rate, **48,000.6 frames/s** (it agrees with 3e2d19's 48,000.59 between steps). The 48,001.5 of the report above comes from counting from the first wake: the first interval after the prefill was 5.84 ms (then 6.99 ms), which adds about 56 frames over 64 s; counted from the second record the rate is 48,000.6 as well. Both are inside the 47,900 to 48,100 bound, so acceptance 4 stands.
+
+## [orchestrator] 2026-12-13 16:36 UTC · review
+Gate 2 (Fable, PR #174): APPROVE after round 2. The reviewer recomputed every number from the raw logs; round 1's one finding (lead with the least-squares 48,000.6 frames/s) is fixed in 5521555. CI green (10 checks). The A part is done; per Gate 1 the story goes back to ready without `hw:win-a` and closes when acceptance 8 is recorded at the next C session.
