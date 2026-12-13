@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:sonnet"]
 blocked_by: ["c59652"]
 assignee: "opus-worker"
 created_at: "2026-12-13T00:24:08Z"
-updated_at: "2026-12-13T16:19:33Z"
+updated_at: "2026-12-13T16:29:01Z"
 ---
 ## Found by
 
@@ -247,3 +247,14 @@ Handoff (opus-worker). Hardware run done in the shared slot of 2026-12-13 (GO 14
 - **Result: reproduced, render side (H1); H4 supported.** 6 common-mode events in R1 (+1 in the pilot), each joined to a 1 ms (48-frame, one USB packet) render line step 12 to 15 min apart, in Q, A and L alike; fill about −0.8 / +0.9 ms, trim about −120 ppm, 80 to 93 s; no counter moved. Follow-up filed: `66ca91` (ready, `epic:m2-windows`, `model:opus`, `hw:win-a`, no release tag).
 - Acceptance 1 to 5 and 7 ticked. **Acceptance 6** (SPEC bullet; diff only SPEC and `.skald/`; CI green): the SPEC part is done and the diff checked; CI has not run (not pushed), so it is left for Gate 2.
 - Q1 (will A be silent): not answered by the user; they were told audio on A goes through the device under test and were not asked to keep A silent. The data show no second stream (padding 402 at every wake); recorded in the hardware report. Scripts and raw data: `scratchpad\3e2d19\`.
+
+## [opus-worker] 2026-12-13 16:29 UTC
+Correction after Gate 2 (PR #175, CHANGES REQUIRED), 2026-12-13. Text only, no new run. It corrects the analysis, decision and handoff notes above; those are left as written.
+
+1. **No step was taken back.** All six R1 steps and the pilot step are lasting +1 ms steps. Against a 48,000.588 frames/s line the R1 phase is a staircase 7.1 → 8.1 → 9.1 → 10.1 → 11.1 → 12.1 → 13.1 ms (10 s medians; the reviewer's 7.11 → 8.10 → 9.11 → 10.13 → 11.09 → 12.10 → 13.09). The two I called "pulses" (15:02, 15:14) **toggled** before they held. At 15:02:10.337 +1 ms; 2.8 s later back; then toggling until 15:02:33.157 (115 wake intervals off 7 ms: 58 of about 6 ms, 57 of about 8 ms), +1 ms from then on. At 15:14:47.202 +1 ms; back after 3.6 s; +1 ms again from about +7.6 s; toggling until 15:15:09.853 (91 intervals: 46 early, 45 late). My check looked only ±6 s around the step and `analyze.py` keeps one candidate per 5 s cluster, which hid the return. So "four lasting steps add 4 ms" is wrong: **six lasting steps add 6 ms** in 75 min (about 1.3 ppm).
+2. The smaller response at those two (−0.48 / −0.56 ms, about −105 ppm, about 37 s) comes from the step arriving twice and partly cancelling the ringing; it is not a separate "pulse" shape. "Matches the 2026-12-05 event" is weakened: that event is of the same kind; whether it was a toggling step is not known.
+3. **Not the designed response.** The §5.6.3 model gives, for a 0.9 ms step, a raw fill trough of −0.49 ms, +106 / −74 ppm and 55 s to ±8 ppm. Measured for 1 ms at the render side: overshoot +0.90 to +0.94 ms, trim swings about 120–124 / 103–108 / 72–78 / 40–51 ppm, back within ±8 ppm 86 to 96 s after the step. 66ca91 now requires a `clock_sim` or model run of a 1.0 ms render-side step before option 1 (accept and document) can be chosen.
+4. Other wording: a step is "a wake 1.00 ms early (5.96 to 6.01 ms) with padding unchanged", a step of "1 ms (48 frames, the size of one USB packet)", not "exactly one USB packet" or "took 48 frames at once". "Late wake" means ≥ 10.5 ms only; the 8 ms intervals are toggles. Spacing 12.3 to 15.5 min. The rate between steps was 48,000.58 to 48,000.59 frames/s in Q and A and 48,000.54 after the 16:08 step (last 7 min, full load). In both S1 processes the first step came about 100 s after the open (pilot 104 s, R1 95 s).
+5. The verdicts stand: H1 ruled in (7 of 7 events have a +1 ms render line step in the join window), H2 and H3 ruled out, H4 supported. The decision ("Reproduced, render side (H1)", follow-up 66ca91) stands.
+
+Changed: SPEC §6.1 Mesh Card bullet (steps lasting, toggling, the measured wake, rates per segment, the trim swings in both directions); 66ca91's body (the corrections above, the detector must cope with tens of toggles over about 20 s, the clock_sim precondition for option 1, the first step about 100 s after open; the empty `## Requirements` heading before `## Found by` removed).
