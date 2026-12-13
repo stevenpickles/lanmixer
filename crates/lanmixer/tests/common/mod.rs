@@ -1304,3 +1304,10 @@ impl Drop for ReopenWatch<'_> {
         self.stop.store(true, Ordering::Release);
     }
 }
+
+/// The GitHub Actions warning annotation for a retry, when `github_actions`
+/// is true (the `GITHUB_ACTIONS` variable is set), else `None`. The tests
+/// print it beside their `RETRY` line so a retry shows in the job summary.
+pub fn retry_warning(title: &str, why: &str, github_actions: bool) -> Option<String> {
+    github_actions.then(|| format!("::warning title={title}::{why}"))
+}

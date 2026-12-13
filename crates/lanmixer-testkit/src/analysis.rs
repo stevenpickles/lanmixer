@@ -620,7 +620,9 @@ pub fn max_spur_db(signal: &[f64], fs: f64, f_lo: f64, f_hi: f64, exclude: &[f64
 /// [`tone_level_db`] does on the record; also if `nominal` or `search_hz` is
 /// not finite, if `search_hz` is not positive, if the search range leaves
 /// 0..=fs/2 or holds no bin, and if the strongest bin is not a local
-/// maximum (the tone sits at or beyond the edge of the search range).
+/// maximum (the tone sits at or beyond the edge of the search range). A tie
+/// of the strongest bin with one neighbour is a tone half-way between the
+/// two bins, not a failure.
 pub fn tone_frequency_hz(signal: &[f64], fs: f64, nominal: f64, search_hz: f64) -> f64 {
     assert!(
         nominal.is_finite() && search_hz.is_finite() && search_hz > 0.0,
@@ -639,18 +641,25 @@ pub fn tone_frequency_hz(signal: &[f64], fs: f64, nominal: f64, search_hz: f64) 
     for p in [a, b, c] {
         check_power(p, "peak");
     }
+    let f = (k as f64 + parabola_offset(a, b, c)) * s.bin_hz();
+    assert!(f.is_finite(), "frequency estimate is not finite ({f})");
+    f
+}
+
+/// The offset in bins, within +/-0.5, of the vertex of the parabola through
+/// the log of the linear powers `a`, `b`, `c` of three adjacent bins at
+/// -1, 0 and 1. `b` must be a local maximum; a tie with one neighbour is
+/// accepted and gives exactly -0.5 (tie with `a`) or 0.5 (tie with `c`).
+fn parabola_offset(a: f64, b: f64, c: f64) -> f64 {
     assert!(
-        b > a && b > c,
-        "the strongest bin within {nominal} +/- {search_hz} Hz is not a local maximum \
+        b >= a && b >= c && (b > a || b > c),
+        "the strongest bin is not a local maximum \
          (the tone is at or beyond the edge of the search range)"
     );
     let [a, b, c] = [a.ln(), b.ln(), c.ln()];
-    // The vertex of the parabola through (-1, a), (0, b), (1, c); within
-    // +/-0.5 bins because b is the largest.
-    let offset = 0.5 * (a - c) / (a - 2.0 * b + c);
-    let f = (k as f64 + offset) * s.bin_hz();
-    assert!(f.is_finite(), "frequency estimate is not finite ({f})");
-    f
+    // The vertex of the parabola through (-1, a), (0, b), (1, c); the
+    // denominator is negative while b is a local maximum.
+    0.5 * (a - c) / (a - 2.0 * b + c)
 }
 
 #[cfg(test)]
@@ -1174,6 +1183,20 @@ mod tests {
     fn tone_frequency_search_below_dc_panics() {
         tone_frequency_hz(&sine(FS, 997.0, 0.1, N), FS, 3.0, 5.0);
     }
+
+    #[test]
+    fn parabola_offset_of_a_tie_is_half_a_bin() {
+        assert_eq!(parabola_offset(1.0, 1.0, 0.25), -0.5);
+        assert_eq!(parabola_offset(0.25, 1.0, 1.0), 0.5);
+        assert_eq!(parabola_offset(0.5, 1.0, 0.5), 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a local maximum")]
+    fn parabola_offset_of_a_plateau_panics() {
+        parabola_offset(1.0, 1.0, 1.0);
+    }
+
     #[test]
     #[should_panic(expected = "singular")]
     fn sine_fit_singular_panics() {

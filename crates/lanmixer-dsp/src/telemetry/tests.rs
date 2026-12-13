@@ -1,13 +1,15 @@
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use lanmixer_testkit::no_alloc::assert_no_alloc;
 
 use super::*;
 use crate::channel::{ChannelStrip, StripParams};
-use crate::slot::{ControlSlots, GateAction, NetSlots, RenderSlots, SlotTable};
+use crate::slot::{
+    ControlSlots, GateAction, METER_DISCARD_AFTER_REBIND, NetSlots, RenderSlots, SlotTable,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -272,6 +274,10 @@ fn a_write_during_a_read_forces_a_retry() {
 #[test]
 fn seqlock_two_threads_never_tear() {
     const WRITES: u64 = 200_000;
+    // The writer goes on past WRITES until the reader has seen two distinct
+    // nonzero values of `k` (so reader and writer certainly overlapped), but
+    // for at most this many writes.
+    const CAP: u64 = 50 * WRITES;
     let start = Instant::now();
     let (mut c, _n, r) = table(1);
     let g = admit(&mut c, 1);
@@ -279,10 +285,15 @@ fn seqlock_two_threads_never_tear() {
     assert_eq!(slot.gate(), GateAction::Bind(g));
 
     let done = Arc::new(AtomicBool::new(false));
+    // The number of distinct nonzero `k` the reader has seen.
+    let seen = Arc::new(AtomicU64::new(0));
     let writer = {
         let done = Arc::clone(&done);
+        let seen = Arc::clone(&seen);
         std::thread::spawn(move || {
-            for k in 1..=WRITES {
+            let mut writes = 0;
+            for k in 1..=CAP {
+                writes = k;
                 let x = k as f64;
                 slot.publish_telemetry(
                     false,
@@ -306,8 +317,12 @@ fn seqlock_two_threads_never_tear() {
                         target_capped: k % 2 == 0,
                     },
                 );
+                if k >= WRITES && seen.load(Ordering::Acquire) >= 2 {
+                    break;
+                }
             }
             done.store(true, Ordering::Release);
+            writes
         })
     };
     let (mut ok, mut misses, mut last) = (0u64, 0u64, 0u64);
@@ -345,6 +360,9 @@ fn seqlock_two_threads_never_tear() {
                     assert_eq!(s.state, Some(want), "torn at {k}");
                 }
                 assert!(k >= last, "went backwards");
+                if k != last && k != 0 {
+                    seen.fetch_add(1, Ordering::Release);
+                }
                 last = k;
                 ok += 1;
             }
@@ -354,12 +372,17 @@ fn seqlock_two_threads_never_tear() {
             break;
         }
     }
-    writer.join().expect("writer");
+    let writes = writer.join().expect("writer");
     let end = c.telemetry(0).expect("slot").render.expect("render");
-    assert_eq!(end.underrun, WRITES);
-    assert!(ok > 0, "reads: {ok}, misses: {misses}");
+    assert_eq!(end.underrun, writes);
+    let distinct = seen.load(Ordering::Acquire);
+    assert!(
+        distinct >= 2,
+        "the reader saw {distinct} distinct nonzero values of k (reads {ok}, misses {misses}, \
+         writes {writes}): reader and writer did not overlap"
+    );
     eprintln!(
-        "seqlock stress: {WRITES} writes, {ok} reads, {misses} misses, {:?}",
+        "seqlock stress: {writes} writes, {ok} reads, {misses} misses, {distinct} distinct, {:?}",
         start.elapsed()
     );
 }
@@ -617,6 +640,40 @@ fn meters_follow_the_render_part() {
         process();
     }
     let m = c.telemetry(0).expect("slot").meters.expect("answered");
+    assert_eq!(m.peak, [0.5, 0.25]);
+}
+
+#[test]
+fn meters_wait_for_the_render_part() {
+    let (mut c, _n, mut r) = table(1);
+    let (mut strip, reader) = ChannelStrip::new_metered(48_000);
+    c.set_meter_reader(0, reader).expect("slot");
+    let g = admit(&mut c, 1);
+    strip.reset_to(StripParams::default());
+    let mut process = || {
+        let mut block = [[0.5f32, -0.25]; 64];
+        strip.process(&mut block);
+    };
+    // The render side has not polled the gate and published nothing for the
+    // generation. Read 1 arms the request; reads 2 and 3 are answered and
+    // discarded after the rebind; read 4 is answered and past the discard,
+    // so only the missing render part withholds it.
+    for read in 1..=METER_DISCARD_AFTER_REBIND + 2 {
+        if read > 1 {
+            process();
+        }
+        let t = c.telemetry(0).expect("slot");
+        assert_eq!(t.render, None, "read {read}");
+        assert_eq!(t.meters, None, "read {read}");
+    }
+    // The gate binds and the render part is published.
+    let rs = r.get_mut(0).expect("slot");
+    assert_eq!(rs.gate(), GateAction::Bind(g));
+    rs.publish_telemetry(false, &sample(0));
+    process();
+    let t = c.telemetry(0).expect("slot");
+    assert!(t.render.is_some());
+    let m = t.meters.expect("answered, with a render part");
     assert_eq!(m.peak, [0.5, 0.25]);
 }
 

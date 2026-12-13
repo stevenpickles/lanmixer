@@ -761,6 +761,25 @@ fn at_most_4_connections_await_hello() {
     assert!(h.mgr.accept(Ipv4Addr::LOCALHOST).is_some());
 }
 
+#[test]
+fn parked_admissions_do_not_count_toward_the_await_hello_cap() {
+    let mut h = harness(2);
+    h.render.set_device_open(true); // no valve
+    h.connect(hello(1, "a"));
+    // The same client again on a new connection: parked, and with no ack
+    // and no advance of the virtual time it stays parked.
+    let parked = h.accept();
+    h.hello(parked, hello(1, "a"));
+    assert_eq!(h.mgr.phase(parked), Some(ConnPhase::Parked));
+    // Four more connections fill AwaitHello; the parked one is not among them.
+    for _ in 0..4 {
+        assert!(h.mgr.accept(Ipv4Addr::LOCALHOST).is_some());
+    }
+    assert_eq!(h.mgr.awaiting_hello(), 4);
+    assert_eq!(h.mgr.accept(Ipv4Addr::LOCALHOST), None);
+    assert_eq!(h.mgr.phase(parked), Some(ConnPhase::Parked));
+}
+
 // ----- session messages --------------------------------------------------------
 
 #[test]
@@ -1313,6 +1332,7 @@ fn chunk(rng: &mut Rng, session_id: Option<u32>) -> Vec<u8> {
 fn arbitrary_byte_streams_never_panic_and_keep_invariants() {
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
     let (mut welcomes, mut goodbyes, mut pongs) = (0u32, BTreeSet::new(), 0u32);
+    let (mut most_parked, mut supersedes) = (0usize, 0usize);
     for _case in 0..150 {
         let max_clients = 1 + rng.below(3) as usize;
         let mut h = harness(max_clients);
@@ -1362,11 +1382,70 @@ fn arbitrary_byte_streams_never_panic_and_keep_invariants() {
                     h.stall(i, g, t);
                 }
                 10 if rng.below(40) == 0 => h.mgr.shutdown(),
+                // Directed: the hello of a live session repeated on new
+                // connections. The first parks (replacing the session), the
+                // second supersedes the parked one.
+                11 if rng.below(8) == 0 => {
+                    let live: Vec<ConnId> = conns
+                        .iter()
+                        .copied()
+                        .filter(|c| h.mgr.session(*c).is_some())
+                        .collect();
+                    if !live.is_empty() {
+                        let s = h.mgr.session(*rng.pick(&live)).unwrap();
+                        let mut again = hello(0, &s.client_name);
+                        again.client_uuid.clone_from(&s.client_uuid);
+                        let mut pair = Vec::new();
+                        for _ in 0..2 {
+                            if let Some(c) = h.mgr.accept(Ipv4Addr::from(rng.next() as u32)) {
+                                conns.push(c);
+                                pair.push(c);
+                                h.mgr.on_bytes(
+                                    c,
+                                    &encode_frame(&ControlMessage::ClientHello(again.clone()))
+                                        .unwrap(),
+                                );
+                            }
+                        }
+                        // The second hello supersedes the first's parked
+                        // connection: the first is gone, the second parked.
+                        if let [first, second] = pair[..] {
+                            assert_eq!(h.mgr.phase(first), None, "superseded parked connection");
+                            assert_eq!(h.mgr.phase(second), Some(ConnPhase::Parked));
+                            supersedes += 1;
+                        }
+                    }
+                }
                 _ => {
                     h.advance(rng.below(1_200) as u32);
                     h.mgr.poll();
                 }
             }
+
+            // No leak: every Active slot belongs to a connection's session,
+            // and the parked and total connections stay bounded.
+            let active = (0..max_clients)
+                .filter(|&i| h.mgr.mixer().slots().status(i).unwrap().state == SlotState::Active)
+                .count();
+            let sessions = conns
+                .iter()
+                .filter(|c| h.mgr.session(**c).is_some())
+                .count();
+            assert_eq!(active, sessions, "Active slots against live sessions");
+            let parked = conns
+                .iter()
+                .filter(|c| h.mgr.phase(**c) == Some(ConnPhase::Parked))
+                .count();
+            assert!(
+                parked <= max_clients,
+                "{parked} parked connections, max_clients {max_clients}"
+            );
+            most_parked = most_parked.max(parked);
+            assert!(
+                h.mgr.connection_count() <= MAX_AWAIT_HELLO + 2 * max_clients,
+                "{} connections, max_clients {max_clients}",
+                h.mgr.connection_count()
+            );
 
             // Every sent frame decodes (checked in take); nothing is sent to
             // a connection after its Close.
@@ -1417,6 +1496,11 @@ fn arbitrary_byte_streams_never_panic_and_keep_invariants() {
         "welcomes {welcomes}, pongs {pongs}"
     );
     assert_eq!(goodbyes.len(), 8, "every reason is sent: {goodbyes:?}");
+    assert!(most_parked > 0, "no step saw a parked connection");
+    assert!(
+        supersedes > 0,
+        "no directed step superseded a parked connection"
+    );
 }
 
 #[test]

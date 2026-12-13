@@ -51,6 +51,17 @@ fn strip_matches(g: u32, p: &StripParams) -> bool {
     p.pan == 0.0 && ((centi == base && !p.muted) || (centi == base - 1 && p.muted))
 }
 
+/// A strip load in any gate state: a `Some` is the bound generation's
+/// command, never another generation's (`bound` 0 has no command).
+fn check_strip(index: usize, bound: u32, p: Option<StripParams>) {
+    if let Some(p) = p {
+        assert!(
+            bound != 0 && strip_matches(bound, &p),
+            "slot {index} bound {bound}: {p:?}"
+        );
+    }
+}
+
 fn check_snapshot(index: usize, s: &SlotSnapshot) {
     if s.state != SlotState::Active {
         return;
@@ -127,28 +138,36 @@ fn three_thread_lifecycle_stress() {
                 for (i, slot) in render.iter_mut().enumerate() {
                     let action = assert_no_alloc(|| slot.gate());
                     match action {
-                        GateAction::Off => {}
+                        GateAction::Off => {
+                            // The control thread may already have stored
+                            // the next generation's strip, ahead of its
+                            // state_gen: the tag check must give None.
+                            let p = assert_no_alloc(|| slot.strip());
+                            check_strip(i, bound[i], p);
+                        }
                         GateAction::Bind(g) => {
                             assert!(g > bound[i], "slot {i}: Bind({g}) after {}", bound[i]);
                             bound[i] = g;
                             binds += 1;
-                            // Published before state_gen and not reusable
-                            // before this thread acks: must be there.
+                            // With the device open (no valve): published
+                            // before state_gen and not reusable before this
+                            // thread acks, so it must be there.
                             let p = assert_no_alloc(|| slot.strip());
                             let p = p.unwrap_or_else(|| panic!("slot {i}: no strip at Bind({g})"));
                             assert!(strip_matches(g, &p), "slot {i} g {g}: {p:?}");
                         }
                         GateAction::Run(g) => {
                             assert_eq!(bound[i], g, "slot {i}: Run({g}) before Bind");
-                            if let Some(p) = assert_no_alloc(|| slot.strip()) {
-                                assert!(strip_matches(g, &p), "slot {i} g {g}: {p:?}");
-                            }
+                            let p = assert_no_alloc(|| slot.strip());
+                            check_strip(i, bound[i], p);
                         }
                         GateAction::Release(g) => {
                             if released[i] != g {
                                 released[i] = g;
                                 hold[i] = rng.next() % 4;
                             }
+                            let p = assert_no_alloc(|| slot.strip());
+                            check_strip(i, bound[i], p);
                             // An ack for any other generation is refused.
                             assert!(!assert_no_alloc(|| slot.ack(g.wrapping_add(1))));
                             if hold[i] == 0 {

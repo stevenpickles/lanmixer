@@ -65,7 +65,8 @@ use common::{
     Overshoots, Pauses, ReopenRecord, ReopenSample, ReopenWatch, SENDER_STALL, STALL, SetOnDrop,
     ToneCounts, WIN, after_reopen, driver_text, evidence_bounds, host_stall_or_sender,
     ingest_verdict, levels, monitor_stalls, not_streaming_after_reopen, print_reopen, print_stalls,
-    read_wav, reopen_line, rms, scratch, stall_events, stop_server, test_label, wait_for,
+    read_wav, reopen_line, retry_warning, rms, scratch, stall_events, stop_server, test_label,
+    wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -777,6 +778,13 @@ fn raw_socket_session_writes_the_tone_to_the_wav() {
             "raw_socket_session_writes_the_tone_to_the_wav: RETRY: {}; {evidence}",
             miss.cause_text()
         );
+        if let Some(w) = retry_warning(
+            "server_runtime retry",
+            &format!("{}; {evidence}", miss.cause_text()),
+            std::env::var_os("GITHUB_ACTIONS").is_some(),
+        ) {
+            let _ = writeln!(std::io::stderr(), "{w}");
+        }
         if let Err(again) = tone_session("tone_retry", Drive::Gate) {
             panic!(
                 "missed twice: {} ({evidence}), then {} ({}; {})",
@@ -2220,6 +2228,17 @@ fn monitor_mean_period_is_the_mean_sleep() {
     };
     assert_eq!(o.mean_period(), Some(us(17_500)));
     assert_eq!(Overshoots::default().mean_period(), None);
+}
+
+/// Story 5fdf58: the retry's `::warning` annotation is written only under
+/// GitHub Actions.
+#[test]
+fn retry_warning_only_under_github_actions() {
+    assert_eq!(
+        retry_warning("t", "why", true),
+        Some("::warning title=t::why".to_owned())
+    );
+    assert_eq!(retry_warning("t", "why", false), None);
 }
 
 #[test]

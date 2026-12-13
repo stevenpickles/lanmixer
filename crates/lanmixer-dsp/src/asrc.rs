@@ -398,6 +398,14 @@ struct Binding {
 /// `buf[0..fill]` holds input frames `R − H + 1 ..` (`next_input` is
 /// `R − H + 1 + fill`). Frames below the index given to the last
 /// [`Asrc::reset`] read as zero.
+///
+/// Positions saturate at `u64::MAX` instead of wrapping. Once `R` has
+/// reached `u64::MAX` it no longer advances. Once the window is full (at
+/// most one more block, which can still take up to `H − 1` frames and
+/// render signal), [`Asrc::input_needed`] returns 0 and the blocks rendered
+/// are exactly silent; only [`Asrc::reset`] leaves that state. It cannot be
+/// reached in practice (2^64 frames is about 3 million years at 192 kHz).
+/// The guard exists so that a corrupt index cannot panic the render thread.
 #[derive(Debug, Clone)]
 pub struct Asrc {
     max_out: usize,
