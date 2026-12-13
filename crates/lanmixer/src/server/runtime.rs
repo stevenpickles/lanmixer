@@ -8,7 +8,7 @@
 //! | host (the caller of [`Server::run`]; `main` in the CLI) | [`RenderHost`]: open, 10 ms service passes and the reopen attempts (1 s poll or a device notification; begun and polled, never waited for) while no device is open, device loss, following the default endpoint, shutdown | 10 ms |
 //! | `lanmixer-control` | the TCP listener and connections, [`SessionManager`] over [`MixerState`], the slot polls, the 1 Hz telemetry summary | 5 ms tick |
 //! | `lanmixer-net` | the UDP socket, every slot's ingest, arrival clock and ingest telemetry publisher, the global drop counters; elevated priority (`lanmixer_audio::thread_priority`, Windows: MMCSS "Pro Audio") | blocking receive; poll pass at most every 5 ms |
-//! | `lanmixer-wake` | the socket that wakes the network thread's receive ([`net::Waker`]) | 5 ms |
+//! | `lanmixer-wake` | the socket that wakes the network thread's receive ([`net::Waker`]) and the record of its own sleeps ([`net::WakeRecord`], story 498115) | 5 ms |
 //! | WAV driver (inside `WavSink`) | the render callback (`Mixer::process`) | `block_frames` |
 //! | `lanmixer-wasapi-render` (inside `WasapiPlayback`, Windows) | all COM work and the render callback (`Mixer::process`), MMCSS "Pro Audio" | the device period |
 //! | `lanmixer-device-watch` (inside [`DeviceWatch`], Windows, `wasapi` backend) | the `IMMNotificationClient` registration and the default render endpoint lookups; writes the [`DeviceSignal`] | woken by device notifications |
@@ -118,6 +118,14 @@
 //! warn (they are logged at shutdown). Nothing of this runs on the network
 //! thread.
 //!
+//! The wake thread records its own sleeps (story 498115, [`net::WakeRecord`]:
+//! sleeps completed, time slept, sleeps late by [`net::WAKE_INTERVAL`] or
+//! more, worst overshoot, time outside the sleep). [`RuntimeStats`] carries
+//! it as [`RuntimeStats::wake_timer`] beside [`RuntimeStats::wakes_sent`],
+//! so a test can tell wakes sent late from receives returning late; the
+//! `server stopped` line gives the sleeps, the mean sleep and the worst
+//! overshoot. It feeds no check of the server.
+//!
 //! # Shutdown (decision 9)
 //!
 //! [`StopSignal::stop`] (Ctrl-C in the CLI, or [`ServerHandle::shutdown`])
@@ -174,7 +182,7 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tracing::{error, info, warn};
 
 use self::control::{Control, RuntimeEnv};
-use self::net::{NetIngest, NetStats, NetStop, Waker};
+use self::net::{NetIngest, NetStats, NetStop, WakeStats, Waker};
 use super::burst_memory::BurstMemory;
 use super::burst_state::{self, LoadOutcome, Saver};
 use super::mixer_state::MixerState;
@@ -354,6 +362,11 @@ pub struct RuntimeStats {
     /// Wakes of the network thread that could not be sent
     /// ([`Waker::send_failures`]); logged at shutdown if not 0.
     pub wake_send_failures: u64,
+    /// Wakes of the network thread sent, by the wake thread and by the stop
+    /// ([`Waker::wakes_sent`]).
+    pub wakes_sent: u64,
+    /// The wake thread's record of its sleeps ([`net::WakeRecord`]).
+    pub wake_timer: WakeStats,
     /// Host service passes run while no device was open.
     pub service_passes: u64,
     /// Successful device opens (the first one included).
@@ -411,6 +424,8 @@ impl Shared {
             network_polls: self.net.polls.load(Ordering::Relaxed),
             recv_io_pending: self.net.io_pending.load(Ordering::Relaxed),
             wake_send_failures: self.waker.send_failures(),
+            wakes_sent: self.waker.wakes_sent(),
+            wake_timer: self.waker.wake_record(),
             service_passes: self.service_passes.load(Ordering::Relaxed),
             device_opens: self.device_opens.load(Ordering::Relaxed),
             wake_check_failed: self.wake_check_failed.load(Ordering::Relaxed),
@@ -1375,6 +1390,9 @@ impl Server {
             net_wakes_sent = net.wakes_sent,
             net_wake_send_failures = net.send_failures,
             wake_join = ?net.wake_join,
+            wake_sleeps = stats.wake_timer.sleeps,
+            wake_mean_sleep = ?stats.wake_timer.mean_sleep().unwrap_or_default(),
+            wake_worst_overshoot = ?stats.wake_timer.worst_overshoot,
             device_stop = ?timings.device_stop,
             device_stop_detail = %DetailOrNone(timings.device_stop_detail.as_ref()),
             render_shutdown = ?timings.render_shutdown,

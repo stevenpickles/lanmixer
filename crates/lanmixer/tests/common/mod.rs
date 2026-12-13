@@ -228,7 +228,8 @@ pub fn stall_events(a: &[(Duration, Duration)], b: &[(Duration, Duration)]) -> u
 /// and is printed with it, but feeds no limit: on an all-core-loaded host
 /// the period exceeded the monitor's mean period by up to 13 ms while the
 /// monitor's sleeps ran on time (story d2a788), so the monitor does not
-/// see what slows the idle loop (the wake thread itself is not measured).
+/// see what slows the idle loop. The wake thread's own record of its sleeps
+/// is printed with it (story 498115) and feeds no limit either.
 pub const IDLE_PERIOD: Duration = Duration::from_millis(20);
 
 // ------------------------------------------------------------ shutdown

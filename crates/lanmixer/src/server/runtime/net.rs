@@ -25,6 +25,21 @@
 //! check (see the parent module) warns once when no receive has returned
 //! about 100 ms after the host loop began ([`NetStats::passes`] below 2).
 //!
+//! # The wake thread's record (story 498115)
+//!
+//! The wake thread times each of its sleeps with two `Instant` reads and
+//! keeps a [`WakeRecord`] in its [`Waker`]: the sleeps completed, the time
+//! slept, the sleeps that returned [`WAKE_INTERVAL`] or more late, the
+//! worst overshoot, and the time outside the sleep (from the end of one
+//! sleep to the start of the next: the wake send and the loop), its sum and
+//! its worst. Only the wake thread writes it, with relaxed atomics; its
+//! loop allocates, locks and logs nothing, and makes no blocking call but
+//! the sleep. The wakes it sent are [`Waker::wakes_sent`], the one count
+//! of wakes (shared with [`NetStop::wakes_sent`]); a [`WakeStats`] read
+//! says whether an idle loop is slow because the wakes leave late or
+//! because receives return late. The network thread does none of this
+//! work.
+//!
 //! # Real-time rules
 //!
 //! The per-datagram path ([`NetIngest::on_datagram`]) and the poll pass
@@ -254,6 +269,92 @@ pub struct Waker {
     source: SocketAddrV4,
     sent: AtomicU64,
     send_failures: AtomicU64,
+    /// The wake thread's record of its sleeps ([`run_wake_timer`]).
+    record: WakeRecord,
+}
+
+/// The wake thread's record of its sleeps (module docs, "The wake thread's
+/// record"). Written only by the wake thread ([`WakeRecord::record`]),
+/// with relaxed atomics; read with [`WakeRecord::read`].
+#[derive(Debug, Default)]
+pub struct WakeRecord {
+    sleeps: AtomicU64,
+    slept_ns: AtomicU64,
+    late: AtomicU64,
+    worst_overshoot_ns: AtomicU64,
+    outside_ns: AtomicU64,
+    worst_outside_ns: AtomicU64,
+}
+
+/// A read of a [`WakeRecord`]. Every field but the two worst values is a
+/// count or a sum, so the difference of two reads covers the time between
+/// them; the worst values are since the wake thread started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WakeStats {
+    /// Sleeps completed.
+    pub sleeps: u64,
+    /// Their summed length, each from just before the sleep call to just
+    /// after it returned.
+    pub slept: Duration,
+    /// Sleeps that returned [`WAKE_INTERVAL`] or more late (lasted twice
+    /// [`WAKE_INTERVAL`] or more).
+    pub late: u64,
+    /// The worst sleep length minus [`WAKE_INTERVAL`].
+    pub worst_overshoot: Duration,
+    /// The summed time outside the sleep: from the end of one sleep to the
+    /// start of the next (the wake send and the loop).
+    pub outside: Duration,
+    /// The worst single time outside the sleep.
+    pub worst_outside: Duration,
+}
+
+impl WakeStats {
+    /// The mean sleep length ([`Self::slept`] over [`Self::sleeps`]);
+    /// `None` with no sleep.
+    #[must_use]
+    pub fn mean_sleep(&self) -> Option<Duration> {
+        let n = u32::try_from(self.sleeps).ok()?;
+        (n > 0).then(|| self.slept / n)
+    }
+}
+
+/// `d` in ns, saturating.
+fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+impl WakeRecord {
+    /// Records one completed sleep of length `slept`, after `outside` spent
+    /// outside the sleep since the previous one ended (zero for the
+    /// first). Only the wake thread calls it; no allocation, lock or log.
+    pub fn record(&self, slept: Duration, outside: Duration) {
+        let (slept, outside) = (nanos(slept), nanos(outside));
+        let interval = nanos(WAKE_INTERVAL);
+        let overshoot = slept.saturating_sub(interval);
+        self.sleeps.fetch_add(1, Ordering::Relaxed);
+        self.slept_ns.fetch_add(slept, Ordering::Relaxed);
+        if overshoot >= interval {
+            self.late.fetch_add(1, Ordering::Relaxed);
+        }
+        self.worst_overshoot_ns
+            .fetch_max(overshoot, Ordering::Relaxed);
+        self.outside_ns.fetch_add(outside, Ordering::Relaxed);
+        self.worst_outside_ns.fetch_max(outside, Ordering::Relaxed);
+    }
+
+    /// The record now. The fields are read one by one, not as one snapshot.
+    #[must_use]
+    pub fn read(&self) -> WakeStats {
+        let ns = |a: &AtomicU64| Duration::from_nanos(a.load(Ordering::Relaxed));
+        WakeStats {
+            sleeps: self.sleeps.load(Ordering::Relaxed),
+            slept: ns(&self.slept_ns),
+            late: self.late.load(Ordering::Relaxed),
+            worst_overshoot: ns(&self.worst_overshoot_ns),
+            outside: ns(&self.outside_ns),
+            worst_outside: ns(&self.worst_outside_ns),
+        }
+    }
 }
 
 /// Where wakes for a socket bound to `audio` go: loopback if it is bound to
@@ -286,6 +387,7 @@ impl Waker {
             source,
             sent: AtomicU64::new(0),
             send_failures: AtomicU64::new(0),
+            record: WakeRecord::default(),
         })
     }
 
@@ -311,6 +413,12 @@ impl Waker {
         self.sent.load(Ordering::Relaxed)
     }
 
+    /// The wake thread's record of its sleeps ([`run_wake_timer`]).
+    #[must_use]
+    pub fn wake_record(&self) -> WakeStats {
+        self.record.read()
+    }
+
     /// Sends one wake. A failure is only counted: the next one replaces it,
     /// and a full receive buffer means data is already waking the loop.
     pub fn wake(&self) {
@@ -333,12 +441,29 @@ impl Waker {
 
 /// Body of the `lanmixer-wake` thread: a wake every [`WAKE_INTERVAL`] until
 /// `done`, which is set only after the network thread has exited (so a lost
-/// stop wake is made up for).
+/// stop wake is made up for). Each sleep is recorded in the waker's
+/// [`WakeRecord`] before its wake is sent.
 pub fn run_wake_timer(waker: &Waker, done: &AtomicBool) {
+    let mut last_end = None;
     while !done.load(Ordering::Acquire) {
-        std::thread::sleep(WAKE_INTERVAL);
-        waker.wake();
+        last_end = Some(wake_once(waker, last_end));
     }
+}
+
+/// One pass of [`run_wake_timer`]: sleep [`WAKE_INTERVAL`], record the
+/// sleep and the time outside it since `last_end` (the end of the previous
+/// sleep; `None` for the first), send one wake. Returns the sleep's end.
+/// No allocation, lock or log; the sleep is its only blocking call.
+fn wake_once(waker: &Waker, last_end: Option<Instant>) -> Instant {
+    let begin = Instant::now();
+    std::thread::sleep(WAKE_INTERVAL);
+    let end = Instant::now();
+    let outside = last_end.map_or(Duration::ZERO, |e| begin.saturating_duration_since(e));
+    waker
+        .record
+        .record(end.saturating_duration_since(begin), outside);
+    waker.wake();
+    end
 }
 
 /// Asks [`run`] to return: sets its stop flag and wakes its receive.
@@ -843,6 +968,77 @@ mod tests {
         assert_eq!(record.send_failures, 0);
         // This thread is not `run`.
         assert!(!record.returned);
+    }
+
+    /// The record sums every sleep and the time outside it, counts a sleep
+    /// late from exactly [`WAKE_INTERVAL`] of overshoot, and keeps the worst
+    /// values.
+    #[test]
+    fn wake_record_sums_sleeps_and_keeps_the_worst() {
+        let r = WakeRecord::default();
+        assert_eq!(r.read(), WakeStats::default());
+        assert_eq!(r.read().mean_sleep(), None);
+        let us = Duration::from_micros;
+        let i = WAKE_INTERVAL;
+        // On time, the first (nothing outside).
+        r.record(i, Duration::ZERO);
+        // Late by exactly the interval: counted late.
+        r.record(i * 2, us(300));
+        // Late by just under the interval: not counted.
+        r.record(i * 2 - Duration::from_nanos(1), us(1_200));
+        // A little late, with a small outside time.
+        r.record(i + us(700), us(40));
+        let s = r.read();
+        assert_eq!(
+            s,
+            WakeStats {
+                sleeps: 4,
+                slept: i * 6 + us(700) - Duration::from_nanos(1),
+                late: 1,
+                worst_overshoot: i,
+                outside: us(1_540),
+                worst_outside: us(1_200),
+            }
+        );
+        assert_eq!(s.mean_sleep(), Some(s.slept / 4));
+        // A shorter sleep (not possible, but harmless) keeps the worst.
+        r.record(Duration::ZERO, Duration::ZERO);
+        let t = r.read();
+        assert_eq!((t.sleeps, t.late), (5, 1));
+        assert_eq!((t.worst_overshoot, t.worst_outside), (i, us(1_200)));
+    }
+
+    /// The real timer records each sleep, never shorter than the interval,
+    /// and sends one wake per sleep; one pass of its loop does not
+    /// allocate.
+    #[test]
+    fn the_wake_timer_records_its_sleeps() {
+        let socket = local_socket();
+        let waker = Arc::new(Waker::new(v4(socket.local_addr().expect("addr"))).expect("waker"));
+        let done = Arc::new(AtomicBool::new(false));
+        let (w, d) = (Arc::clone(&waker), Arc::clone(&done));
+        let timer = std::thread::spawn(move || run_wake_timer(&w, &d));
+        std::thread::sleep(Duration::from_millis(60));
+        done.store(true, Ordering::Release);
+        timer.join().expect("the wake timer");
+        let s = waker.wake_record();
+        assert!(s.sleeps >= 1, "{s:?}");
+        let n = u32::try_from(s.sleeps).expect("a few sleeps");
+        assert!(s.slept >= WAKE_INTERVAL * n, "{s:?}");
+        assert!(s.worst_overshoot <= s.slept, "{s:?}");
+        assert_eq!(
+            waker.wakes_sent() + waker.send_failures(),
+            s.sleeps,
+            "{s:?}"
+        );
+
+        let last_end = Instant::now();
+        assert_no_alloc(|| wake_once(&waker, Some(last_end)));
+        let t = waker.wake_record();
+        assert_eq!(t.sleeps, s.sleeps + 1);
+        assert!(t.slept - s.slept >= WAKE_INTERVAL);
+        assert_eq!(waker.wakes_sent() + waker.send_failures(), t.sleeps);
+        drop(socket);
     }
 
     /// Only the waker's exact source with the exact payload is a wake:
