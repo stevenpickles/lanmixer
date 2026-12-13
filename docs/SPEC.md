@@ -4274,6 +4274,35 @@ counter and gauge above under its name.
     starting or stopping on the endpoint did not move it, and neither
     did a fully loaded host (the render thread runs under MMCSS "Pro
     Audio").
+  * Speakers (Mesh Card) on A (story `3e2d19`, the wake log of a 75 min
+    run, release build; a per-device measurement, not a guarantee). A's
+    USB DAC, `IAudioClient3` at its minimum period of 336 frames, buffer
+    738 frames, 48 kHz f32 stereo, two mock clients at about −120 dBFS,
+    643,311 wakes, no record dropped. Segments as for Realtek above (the
+    30 second-stream opens all got 336 too):
+
+    | Segment | Wake interval p50 / p99 / max (µs) | Late wakes (≥ 10.5 ms) | Timeouts | Wake to write released p99 / max (µs) | Padding at wake |
+    | :--- | :--- | :--- | :--- | :--- | :--- |
+    | Q | 6999.7 / 7070.5 / 8605.2 | 0 | 0 | 60.5 / 2202.0 | 402 frames at every wake |
+    | A | 6999.3 / 7121.2 / 9516.7 | 0 | 0 | 61.0 / 251.2 | 402 frames at every wake |
+    | L | 6999.9 / 7129.5 / 9258.4 | 0 | 0 | 69.8 / 207.3 | 402 frames at every wake |
+
+    Every wake after the first wrote exactly 336 frames, and the buffer
+    never ran dry. Unlike Realtek, the render line is not smooth: it ran
+    at 48,000.58 to 48,000.59 frames/s on `monotonic_ns` (+12.2 ppm)
+    between steps of exactly one USB packet (48 frames, 1 ms). Six steps
+    in 75 min (one in the 5 min pilot), 12 to 15 min apart, in every
+    segment and joined to no second stream, late wake or load: one wake
+    came 1 ms early with the padding unchanged, so the endpoint took 48
+    frames at once; twice a late wake took the packet back about 3 s
+    later. Over the run the line's rate was 48,000.648 frames/s and its
+    envelope range 1.3 ms. Each step moved both slots' fill by about
+    1 ms, and the tracking loop (§5.6.3) answered at its slew limit:
+    fill about −0.8 then +0.9 ms against the setpoint and trim about
+    −120 ppm for 80 to 93 s (−0.5 ms and about −105 ppm for a step taken
+    back), with no underrun or other counter. This is the cause of the
+    common-mode event first seen on this DAC on 2026-12-05; story
+    `66ca91` decides what to do about it.
 
 ### 6.2 Windows client (C): WASAPI loopback
 

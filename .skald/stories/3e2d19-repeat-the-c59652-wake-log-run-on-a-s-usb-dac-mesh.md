@@ -1,12 +1,12 @@
 ---
 title: "Repeat the c59652 wake-log run on A's USB DAC (Mesh Card, period 336)"
-status: "in_progress"
-rank: 10
+status: "review"
+rank: 50
 tags: ["epic:m2-windows", "hw:win-a", "model:sonnet"]
 blocked_by: ["c59652"]
 assignee: "opus-worker"
 created_at: "2026-12-13T00:24:08Z"
-updated_at: "2026-12-13T14:50:13Z"
+updated_at: "2026-12-13T16:19:33Z"
 ---
 ## Found by
 
@@ -91,13 +91,13 @@ SPEC §6.1 "Measured engine periods": one bullet after the Realtek bullet, "Spea
 
 ## Acceptance
 
-- [ ] Scripts: `3e2d19\` holds the changed `run.ps1`, configs and `analyze.py`; the changed `analyze.py` reproduces the c59652 pilot numbers (30265 records, 0 late wakes, 0 steps); all four configs pass `--validate-config`. Note written before the slot.
-- [ ] Pilot (5 min) passed on every criterion of Requirements 4 (`period_frames=336`, 136 to 150 records per second, no `# dropped`, both S2 cycles opened, no S1 WARN or ERROR); result and both S2 open lines in a note.
-- [ ] R1 (75 min, segments Q, A, L) completed on `Speakers (Mesh Card)` at `period_frames=336` and about -120 dBFS with the wake log, `# dropped` absent, no abort condition; hardware report note (docs/hw-report-template.md) with the code commit, UTC start and end, the S1 open line, record count, the 30 S2 open lines summarised, the per-segment tables and the host load per segment.
-- [ ] Analysis note: every common-mode event with its join, or "none" with the counts of S2 transitions, late wakes (≥ 10.5 ms), render line steps and wakes with `frames` other than 336, and the loop's largest response to them; a verdict for each of H1, H2, H3 and H4.
-- [ ] Decision note with one of the three outcomes of Requirements 7; any follow-up story filed and named in it.
+- [x] Scripts: `3e2d19\` holds the changed `run.ps1`, configs and `analyze.py`; the changed `analyze.py` reproduces the c59652 pilot numbers (30265 records, 0 late wakes, 0 steps); all four configs pass `--validate-config`. Note written before the slot.
+- [x] Pilot (5 min) passed on every criterion of Requirements 4 (`period_frames=336`, 136 to 150 records per second, no `# dropped`, both S2 cycles opened, no S1 WARN or ERROR); result and both S2 open lines in a note.
+- [x] R1 (75 min, segments Q, A, L) completed on `Speakers (Mesh Card)` at `period_frames=336` and about -120 dBFS with the wake log, `# dropped` absent, no abort condition; hardware report note (docs/hw-report-template.md) with the code commit, UTC start and end, the S1 open line, record count, the 30 S2 open lines summarised, the per-segment tables and the host load per segment.
+- [x] Analysis note: every common-mode event with its join, or "none" with the counts of S2 transitions, late wakes (≥ 10.5 ms), render line steps and wakes with `frames` other than 336, and the loop's largest response to them; a verdict for each of H1, H2, H3 and H4.
+- [x] Decision note with one of the three outcomes of Requirements 7; any follow-up story filed and named in it.
 - [ ] SPEC §6.1 has the Mesh Card bullet and table of Requirements 7; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`; CI green.
-- [ ] Hygiene note: `--list-devices` after the run equals the one before (same endpoints, same default, same periods); every server logged a `state_dir` under `3e2d19\` (the `burst memory` line); every pid started is gone; no setting was changed; "A FREE" reported.
+- [x] Hygiene note: `--list-devices` after the run equals the one before (same endpoints, same default, same periods); every server logged a `state_dir` under `3e2d19\` (the `burst memory` line); every pid started is gone; no setting was changed; "A FREE" reported.
 
 ## [fable] 2026-12-13 14:48 UTC · decision
 Gate 1 (Fable), 2026-12-13. Verdict: APPROVED WITH CHANGES; the body is rewritten (the empty duplicate Requirements heading is gone). No split and no new story. Not tagged for a release. Blocker c59652 is done (PR #171).
@@ -115,3 +115,135 @@ Gate 1 (Fable), 2026-12-13. Verdict: APPROVED WITH CHANGES; the body is rewritte
 
 ## [fable] 2026-12-13 14:48 UTC · question
 For the human (through the orchestrator), not blocking: the Mesh Card is A's default endpoint, so anything you play on A during the 105 min slot goes through the device under test. Either is fine for the run, but please say which: (a) you keep A silent for the slot, or (b) you play audio on A (then roughly when and what kind). With (b) the run is closer to the 2026-12-05 conditions, and the report names it as an uncontrolled second stream.
+
+## [opus-worker] 2026-12-13 14:52 UTC
+Scripts and configs, before the slot (2026-12-13; no device opened).
+
+- Binary: one release build in the afeb67 worktree (`cargo build --release --locked -p lanmixer`), code commit `af80256` (`git merge-base HEAD origin/dev`, = `origin/dev`). Path: `scratchpad\wt\afeb67\target\release\lanmixer.exe`. The same build is used for both stories.
+- `scratchpad\3e2d19\` holds copies of c59652's `run.ps1`, `ctrlbreak.ps1`, `analyze.py`, `s1.toml`, `s2.toml`, `c997.toml`, `c440.toml` (`c59652\` left as it is). Changes:
+  - `s1.toml`, `s2.toml`: `output_device = "Speakers (Mesh Card)"`, `state_dir` under `3e2d19\state-s1` / `3e2d19\state-s2`. Ports, gains (-60 dB master) and the client configs (997 Hz +100 ppm, 440 Hz -100 ppm, -60 dBFS) unchanged.
+  - `run.ps1`: the S1 open-line check requires `device=Speakers \(Mesh Card\)` and `period_frames=336`, else abort; each S2 cycle adds one `S2 open line (min N): ...` line to `events.txt` (the first `output device opened`, `output device failed` or ERROR line of that S2, colour codes stripped, or `none`). Nothing else changed.
+  - `analyze.py`: the reverse-join list no longer filters late wakes with the 15 ms literal; the late list already holds only wakes at or above 1.5 periods, the period taken from the wake log header. It now also prints the late threshold (1.5 periods) it used. No other 480, 15 ms or Realtek literal is in what it prints or thresholds on (checked by grep); the other definitions are unchanged.
+- Dry check: the changed `analyze.py` on `c59652\pilot` prints 30265 records, 0 dropped, 0 late wakes (threshold 15.00 ms there), 0 render line steps, 0 events; its output differs from the original script's only by the added threshold line.
+- `--validate-config`: `ok` for all four 3e2d19 configs (and afeb67's `s1.toml`, `c997.toml`). Both `run.ps1` files parse with 0 errors.
+
+## [opus-worker] 2026-12-13 15:04 UTC
+Slot GO: the orchestrator gave the GO for the shared afeb67 + 3e2d19 exclusive slot on A at 2026-12-13T14:52:41Z (UTC, when the worker received it). afeb67's A part ran first (14:52:41Z to 14:54:56Z); this story's pilot started at 14:55:10Z.
+
+## [opus-worker] 2026-12-13 15:04 UTC
+Pilot (Requirements 4): **passed**. `run.ps1 -Mode pilot`, 2026-12-13 14:55:10Z to 15:00:18Z (t0 14:55:12.898Z), first attempt, release build of code `af80256` (the run script logs the branch head `a854f87`, the claim commit; same code).
+
+- S1 open line: `output device opened (WASAPI shared mode) device=Speakers (Mesh Card) default=true fs_out=48000 channels=2 period_frames=336 buffer_frames=738 mix_format=32-bit float, 48000 Hz, 2 channels, block align 8 (WAVE_FORMAT_EXTENSIBLE, channel mask 0x3) init=IAudioClient3 at the minimum period (336) mmcss=ok`. No `consumed audio too fast` WARN; S1 logged no WARN or ERROR at all.
+- Both slots `state=streaming` to the end; underrun, rebuffers, reacquires, restarts, render_faults, lost, late all 0.
+- Wake log: 43,226 records, **142.86 per second** over 302.6 s, **no `# dropped`**; wake interval p50 / p99 / max 6999.6 / 7066.9 / 7679.8 µs, 0 late wakes (≥ 10.5 ms), 0 timeouts, padding 402 at every wake but the first (738, prefill), `frames` 336 at every wake but the first (0).
+- S2 cycles: both opened while S1 ran, both at 336 (not the locked-period path), S1 stayed at 336:
+  - min 2 (14:57:13Z): `output device opened (WASAPI shared mode) device=Speakers (Mesh Card) default=true ... period_frames=336 buffer_frames=738 ... init=IAudioClient3 at the minimum period (336) mmcss=ok`
+  - min 3 (14:58:13Z): the same line.
+- `analyze.py` ran end to end on `3e2d19\pilot` (output `3e2d19\pilot-analysis.txt`). Host load mean 3.8 %, max 32.9 %.
+- Not a pass criterion, but recorded: the pilot already showed **one common-mode event**. At 14:56:54.878Z one wake came 6.01 ms after the previous one (1 ms early; padding still 402, `frames` 336), and the render line stepped **+0.977 ms** (largest candidate at 14:56:54.906Z), the first S2 start was 18 s later. From 14:56:55Z both slots' `fill_ms − setpoint_ms` went negative together (−0.82 / −0.79 ms at 14:57:03Z), then rang: +0.89 / +0.94 ms at 14:57:27Z, −0.51 / −0.53 at 14:57:51Z, +0.22 / +0.25 at 14:58:12Z, settled by 14:58:21Z. Trim ran at the slew rate (about 8 ppm/s) to about −120 ppm from its median on both slots. No counter moved. The reverse-join lines for the S2 start at 14:57:13Z (0.94 ms, 110 ppm) are this ringing, not an S2 response. The R1 analysis gives the verdict.
+
+## [opus-worker] 2026-12-13 16:19 UTC
+Hardware report, R1 (Requirements 5).
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro, build 10.0.26300.10253
+Audio device:           Speakers (Mesh Card), USB DAC, A's default render endpoint
+Audio format:           48000 Hz, 2 ch, 32-bit float (WAVE_FORMAT_EXTENSIBLE, mask 0x3); IAudioClient3 at period 336, buffer 738
+lanmixer commit:        af80256 (git merge-base HEAD origin/dev), release build in the afeb67 worktree (its head a854f87 = af80256 + story files)
+Commands run:           scratchpad\3e2d19\run.ps1 -Mode r1 -Bin <afeb67 worktree>\target\release\lanmixer.exe -Out scratchpad\3e2d19\r1
+                        S1: lanmixer --config s1.toml (LANMIXER_WAKE_LOG=r1\wake.log), master -60 dB
+                        C1: c997.toml (mock 997 Hz, -60 dBFS, +100 ppm); C2: c440.toml (mock 440 Hz, -60 dBFS, -100 ppm): about -120 dBFS at the DAC
+                        S2: s2.toml (no clients, -60 dB) at every full minute 35..64 for 30 s; L: 32 busy loops (one per logical processor) 65:00..75:00
+                        typeperf \Processor(_Total)\{% Processor Time, % DPC Time, % Interrupt Time} -si 1
+Duration:               75 min: t0 2026-12-13T15:00:36.895Z (clients started) to 16:15:37Z; S1 started 15:00:34.802Z, stopped 16:15:38.221Z
+
+Telemetry (both slots, all segments)
+  Underruns:            0
+  Overruns:             0
+  Buffer fill:          |fill_ms - setpoint_ms| mean 0.031 to 0.069 ms per slot and segment, max 0.94 ms (in the events below)
+  Target and holds:     slot 0 target 24.33..24.58 ms, slot 1 24.69 ms; setpoint = target; burst_ms max 12.67; target_capped never
+  Re-buffers/re-acq.:   rebuffers 0; reacquires 0; render_faults 0; lost 0; late 0
+  Restarts:             0
+  Trim (ppm):           slot 0 final +89.1 (client +100 ppm), slot 1 final -111.0 (client -100 ppm); excursions to about -120 ppm from the median in each event
+  Added latency:        not measured (not in scope)
+
+Verdict:                PASS as a run (no abort condition, no counter moved); the investigation result is in the analysis note
+```
+
+- **S1 open line:** `output device opened (WASAPI shared mode) device=Speakers (Mesh Card) default=true fs_out=48000 channels=2 period_frames=336 buffer_frames=738 mix_format=32-bit float, 48000 Hz, 2 channels, block align 8 (WAVE_FORMAT_EXTENSIBLE, channel mask 0x3) init=IAudioClient3 at the minimum period (336) mmcss=ok`. S1 logged no WARN or ERROR.
+- **Wake log:** 643,311 records, 142.86 per second over 4503.1 s, **no `# dropped`** (none in the first 5 min, none at all).
+- **S2:** 30 starts, 30 stops; all 30 S2 open lines identical apart from the time: `device=Speakers (Mesh Card) default=true ... period_frames=336 buffer_frames=738 ... init=IAudioClient3 at the minimum period (336) mmcss=ok` (the shared 336 period, not the locked-period path). No S2 logged a WARN or ERROR. S1 stayed at 336.
+- The clients' only WARN lines are at the end (`server goodbye reason=Shutdown`, then `control connect failed`), from stopping S1 first, as in c59652.
+
+Per segment (wake log; late = 1.5 periods = 10.5 ms):
+
+| Segment | Wakes | Wake interval p50 / p99 / max (µs) | Late wakes (≥ 10.5 ms) | Timeouts | Wake to write released p99 / max (µs) | Padding at wake | Frames ≠ 336 | Host load mean / max % CPU, max % DPC, max % interrupt |
+| :--- | --: | :--- | --: | --: | :--- | :--- | --: | :--- |
+| Q (0-35 min, nothing else) | 300,004 | 6999.7 / 7070.5 / 8605.2 | 0 | 0 | 60.5 / 2202.0 | 402 at every wake | 0 | 3.5 / 45.0, 1.7, 1.0 |
+| A (35-65, S2 every minute) | 257,147 | 6999.3 / 7121.2 / 9516.7 | 0 | 0 | 61.0 / 251.2 | 402 at every wake | 0 | 4.0 / 40.5, 0.7, 0.9 |
+| L (65-75, 100 % CPU) | 85,715 | 6999.9 / 7129.5 / 9258.4 | 0 | 0 | 69.8 / 207.3 | 402 at every wake | 0 | 99.9 / 100.0, 0.7, 0.9 |
+
+(445 records outside the segments, before t0 and after 75:00: the first record has padding 738 and frames 0, the prefill; all others 402 and 336.) The padding at wake equals the S1 probe's 402 frames.
+
+Other audio on A: the Mesh Card is A's default endpoint, so anything A played went through the device under test. The user was told this and was **not asked to keep A silent**; whether anything played is not known. Nothing in the data shows a second stream: padding was 402 at every wake and no event is joined to anything but a render line step. During the slot a new render endpoint, "DELL U3225QE (NVIDIA High Definition Audio)", became active (it is in the listing after the run and not in the one before); the worker did not cause it.
+
+Files: `scratchpad\3e2d19\r1\` (events.txt, s1.log, wake.log, load.csv, s2-*.log, c*.log), `r1-analysis.txt`, `r1-steps-detail.txt`, `r1-rates.txt`.
+
+## [opus-worker] 2026-12-13 16:19 UTC
+Analysis (Requirements 6; c59652 Requirements 4 with late wake = 10.5 ms; `analyze.py` output in `scratchpad\3e2d19\r1-analysis.txt`).
+
+**Common-mode events: 6 in R1** (telemetry lines analysed 4,471, from 15:01:07Z), plus 1 in the pilot. **Every one is joined to a render line step, and every render line step gives one.**
+
+| Onset (UTC) | Seg | Render line step in join window | Wake at the step | Peak fill − setpoint, slot 0 / 1 | First trough, slot 0 | Trim dev, slot 0 / 1 | Duration | S2 / late / load > 50 % in window |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | --: | :--- |
+| 15:02:12.117 | Q | −1.000 ms at 15:02:13.215 (a +1 ms pulse: early wake 15:02:10.337, taken back 15:02:13.173) | 6.000 ms, then 7.996 ms | −0.48 / −0.49 ms | −0.48 at 15:02:13 | −104 / −107 ppm | 37 s | none / none / none |
+| 15:14:49.118 | Q | −1.000 ms at 15:14:50.814 (pulse: early 15:14:47.202, back 15:14:50.822) | 6.008, then 8.010 ms | −0.56 / −0.56 | −0.56 at 15:14:51 | −102 / −101 | 36 s | none |
+| 15:27:12.119 | Q | +0.993 ms at 15:27:10.439 | 5.973 ms | +0.94 / +0.90 | −0.83 at 15:27:18 | −120 / −124 | 90 s | none |
+| 15:39:32.116 | A | +0.993 ms at 15:39:29.984 | 5.987 ms | +0.91 / +0.90 | −0.79 at 15:39:37 | −120 / −120 | 80 s | none (S2 stopped 15:39:07, next start 15:39:37) |
+| 15:53:03.118 | A | +0.995 ms at 15:53:01.456 | 5.964 ms | +0.91 / +0.90 | −0.78 at 15:53:08 | −121 / −119 | 93 s | none (S2 start 15:52:37, stop 15:53:07) |
+| 16:08:33.117 | L | +0.999 ms at 16:08:29.847 | 5.994 ms | +0.90 / +0.93 | −0.76 at 16:08:38 | −124 / −123 | 92 s | none / none / 100 % (all of L) |
+| pilot 14:56:56.121 | P | +0.977 ms at 14:56:54.906 | 6.010 ms | +0.89 / +0.94 | −0.82 at 14:57:02 | −120 / −122 | 83 s | none |
+
+- **Mechanism.** At each step one wake came 1 ms early (about 6.0 ms after the one before instead of 7.0 ms), with padding still 402 and 336 frames written: the endpoint took one extra USB packet (48 frames = 1.000 ms at 48 kHz) at once. The server's render reads the slots one packet early, so both slots' fill drops by about 1 ms together, and the tracking loop answers at the 8 ppm/s slew: a trough of about −0.8 ms, an overshoot of about +0.9 ms 30 s after the step, settled after 80 to 93 s. This is the designed §5.6.3 response to a fill step of about 1 ms (the SPEC model gives +106 / −74 ppm and 55 s to ±8 ppm for 0.9 ms). In two cases (15:02, 15:14) a late wake (8.0 ms) took the packet back 2.8 s and 3.6 s later; the fill moved only −0.48 / −0.56 ms, with an overshoot of +0.33 / +0.29 ms. The analysis script's step finder keeps the largest candidate per 5 s cluster, so it lists these as −1.000 ms; the start of each pulse is the +1 ms early wake. **The pulse shape matches the 2026-12-05 event** (both slots about −0.5 ms, trim about −100 / +60 ppm).
+- **Steps:** +1 ms every 12.3 to 15.5 min (6 in 75 min of R1, 1 in the 5 min pilot), in Q, A and L alike. Between steps the render line ran at a steady 48,000.58 to 48,000.59 frames/s on QPC (+12.2 ppm; `r1-rates.txt`); the whole-run least-squares rate is 48,000.648 frames/s with an envelope range of 1.76 to 3.08 ms. The four lasting steps add 4 ms in 75 min (about 1 ms per 12.5 min, about 1.3 ppm), which looks like one packet slipped whenever two clocks that differ by about 1.3 ppm drift a packet apart. That is an interpretation, not a measurement of the driver.
+- **No other stimulus mattered:** 0 late wakes (≥ 10.5 ms) in all 643,311 wakes (max interval 9.52 ms), 0 timeouts, 0 wakes with padding 0, 0 wakes with `frames` ≠ 336 (except the prefill). The 60 S2 transitions: largest response in the 40 s after each was 0.01 to 0.03 ms and 3 to 16 ppm, except where the window overlapped a step's event (15:39:07 to 15:40:37 and 15:52:36 to 15:54:07, the same 0.78 to 0.91 ms / 110 to 121 ppm as the events; no S2 transition lay in an event's join window of −10 s to +2 s). Full CPU load (L) changed nothing (max interval 9.26 ms, callback p99 69.8 µs).
+- Single-slot excursion lines: 53, all within an event or the 90 s after it (one slot crosses 0.25 ms or 25 ppm a line before the other); none elsewhere.
+- Counters: no underrun, overrun, rebuffer, reacquire, restart, render fault, lost or late on either slot.
+
+**Verdicts**
+
+- **H1 (render line step) — ruled in** for all 7 events: each has a render line step of 1 ms in its join window, at least the size of the fill step and in the direction that explains it (the endpoint took 48 frames early, so the fill dropped).
+- **H2 (late wake, no line step) — ruled out:** no late wake at all on the DAC at 336.
+- **H3 (render side clean) — ruled out:** the render side is not clean in any event window.
+- **H4 (something specific to the DAC, its USB path or the 336-frame period) — supported:** events in Q, A and L on the Mesh Card; none on Realtek in the same design (c59652: 0 steps, 0 events in 75 min). The steps are a property of this endpoint (USB packet slips), not of a second stream or host load.
+- The stimulus reaches TH-10 (peak |fill − setpoint| 0.94 ms > 0.5 ms) and TH-7 (trim −120 ppm), for 1.5 min every 12 to 15 min.
+
+Limits: one run on one DAC. Whether it is the period (336), the USB path or this DAC's driver is not separated (a run at 480 on the same DAC would separate the period); a run to confirm needs a new slot.
+
+## [opus-worker] 2026-12-13 16:19 UTC · decision
+Decision (Requirements 7): **Reproduced, render side (H1).** The 2026-12-05 common-mode event is a render line step on "Speakers (Mesh Card)": the endpoint occasionally takes one extra USB packet (48 frames, 1 ms) at once, about every 12 to 15 min, sometimes taking it back after about 3 s. The tracking loop answers it as designed (§5.6.3 slewed response), so both slots' fill swing about −0.8 / +0.9 ms with the trim at about −120 ppm for 80 to 93 s (−0.5 ms and about −105 ppm for the short pulses, which is the 2026-12-05 shape). No underrun or other counter moved. Seen 7 times in 80 min (pilot and R1), in all segments, never on Realtek.
+
+Filed **66ca91** (USB DAC render line slips one 48-frame packet every 12 to 15 min; tracking loop answers with a 1 ms fill transient): `epic:m2-windows`, `model:opus`, `hw:win-a`, no release tag (the orchestrator decides the release). It holds the event data, the cause and the options (accept and document; detect a render-side phase step and re-phase instead of slewing; a clock-model change). Nothing is fixed here.
+
+The event was seen 7 times in this one run, so a confirming second run is not needed to establish it; any further run on the Mesh Card (for example at 480 to separate the period from the USB path, or to check a change from 66ca91) needs a new slot and the orchestrator's word.
+
+No threshold, constant or behaviour changes in this story; SPEC §6.1 gets the Mesh Card measurement only.
+
+## [opus-worker] 2026-12-13 16:19 UTC
+Hygiene (slot of 2026-12-13, GO 14:52:41Z, "A FREE" sent at 16:16Z; shared with afeb67).
+
+- `--list-devices` (read-only) before (14:52:41Z) and after (16:15:47Z): `Speakers (Mesh Card)` is the default (`*`) in both, 48000 Hz 2 ch f32, engine period default 480, fundamental 1, min 336, max 480, with the same id; `Speakers (Realtek(R) Audio)` the same in both (480 only). One difference: the list after the run also has `DELL U3225QE (NVIDIA High Definition Audio)` (480 only), an endpoint that became active during the slot (a monitor's HDMI audio; the worker did not cause it, it is not the default, and nothing opened it). Same endpoints otherwise, same default, same periods. Files `scratchpad\afeb67\list-before.txt`, `scratchpad\3e2d19\list-after.txt`.
+- State: every server logged a `state_dir` under `3e2d19\`: pilot S1 `no burst memory state file; starting empty path=.../scratchpad/3e2d19/state-s1\burst-memory.toml`; R1 S1 `burst memory loaded path=.../scratchpad/3e2d19/state-s1\burst-memory.toml entries=2`; all 32 S2 instances (2 pilot, 30 R1) `.../scratchpad/3e2d19/state-s2\burst-memory.toml`. Nothing touched `%LOCALAPPDATA%\lanmixer`.
+- Processes: 76 pids started across the slot (afeb67: 4 servers/clients; pilot: typeperf, S1, 2 clients, 2 S2; R1: typeperf, S1, 2 clients, 30 S2, 32 busy loops), each stopped by its own pid (Ctrl-Break helper, busy loops and typeperf by Kill). A check by pid at 16:16:01Z found **0 of 76 alive**. The `cargo test` hardware runs were foreground commands that ended.
+- No device, default endpoint, format, network, firewall, service or Defender setting was changed; no unplug, PnP cycle or UAC prompt. Only the Mesh Card was opened, by name; no test opened "default".
+
+## [opus-worker] 2026-12-13 16:19 UTC · handoff
+Handoff (opus-worker). Hardware run done in the shared slot of 2026-12-13 (GO 14:52:41Z, A FREE 16:16Z); no abort.
+
+- Files changed: `docs/SPEC.md` (§6.1 "Measured engine periods": the Mesh Card bullet and per-segment table after the Realtek bullet), `.skald/` (this story; new story `66ca91`). No code change. `git diff --stat origin/dev...HEAD`: only those two paths.
+- Code commit measured: `af80256` (= `origin/dev`), one release build shared with afeb67.
+- Pilot passed (period 336, 142.86 records/s, no drop, both S2 at 336, no S1 WARN/ERROR). R1 ran 75 min (t0 15:00:36.9Z) with 643,311 wakes, none dropped, 0 late wakes at 10.5 ms, 0 timeouts, padding 402 at every wake, 336 frames at every wake, 30/30 S2 opens at 336.
+- **Result: reproduced, render side (H1); H4 supported.** 6 common-mode events in R1 (+1 in the pilot), each joined to a 1 ms (48-frame, one USB packet) render line step 12 to 15 min apart, in Q, A and L alike; fill about −0.8 / +0.9 ms, trim about −120 ppm, 80 to 93 s; no counter moved. Follow-up filed: `66ca91` (ready, `epic:m2-windows`, `model:opus`, `hw:win-a`, no release tag).
+- Acceptance 1 to 5 and 7 ticked. **Acceptance 6** (SPEC bullet; diff only SPEC and `.skald/`; CI green): the SPEC part is done and the diff checked; CI has not run (not pushed), so it is left for Gate 2.
+- Q1 (will A be silent): not answered by the user; they were told audio on A goes through the device under test and were not asked to keep A silent. The data show no second stream (padding 402 at every wake); recorded in the hardware report. Scripts and raw data: `scratchpad\3e2d19\`.
