@@ -2472,8 +2472,10 @@ fn capture_lost_sends_the_remaining_frames_with_eos_then_the_marker() {
 
 use lanmixer_audio::device_watch::DeviceSignal;
 
-use super::supervisor::{CaptureEvent, CaptureWatch, DefaultFollow, spawn_supervisor};
-use crate::reopen_log::ReopenTrigger;
+use super::supervisor::{
+    CaptureEvent, CaptureWatch, DefaultFollow, Wait, attempt_wait, spawn_supervisor,
+};
+use crate::reopen_log::{NOTIFY_REOPEN_GAP, ReopenTrigger};
 
 /// A signal whose default render endpoint is `default` (as
 /// `DeviceWatch::start` leaves it).
@@ -2826,6 +2828,44 @@ fn watch(signal: &Arc<DeviceSignal>, follow_default: bool) -> Option<CaptureWatc
     })
 }
 
+/// How much shorter than [`NOTIFY_REOPEN_GAP`] a gap between two recorded
+/// calls may be. The supervisor spaces attempts from the instant it reads
+/// before the opener call, and `Script::open` records later on the same
+/// thread; a preemption in between shortens the recorded gap. The exact
+/// gap is pinned by `a_notification_attempt_waits_the_whole_gap`.
+const CALL_RECORD_SLACK: Duration = Duration::from_millis(20);
+
+/// The decision of the wait between attempts, without a clock: a
+/// notification begins an attempt only once the whole gap has passed
+/// since the previous one began.
+#[test]
+fn a_notification_attempt_waits_the_whole_gap() {
+    let t0 = Instant::now();
+    let next = t0 + Duration::from_secs(30);
+    let poll = Some(Duration::from_millis(50));
+    let ms = Duration::from_millis;
+    let gap = NOTIFY_REOPEN_GAP;
+    let us1 = Duration::from_micros(1);
+    let decide = |now: Instant, notified: bool, poll: Option<Duration>| {
+        attempt_wait(now, next, t0, notified, poll)
+    };
+    assert_eq!(decide(t0 + gap - us1, true, poll), Wait::Park(us1));
+    assert_eq!(
+        decide(t0 + gap, true, poll),
+        Wait::Begin(ReopenTrigger::Notification)
+    );
+    assert_eq!(decide(t0 + ms(10), true, poll), Wait::Park(ms(50)));
+    assert_eq!(decide(t0 + ms(10_000), false, poll), Wait::Park(ms(50)));
+    for notified in [true, false] {
+        assert_eq!(
+            decide(next, notified, poll),
+            Wait::Begin(ReopenTrigger::Poll)
+        );
+        let now = t0 + ms(10_000);
+        assert_eq!(decide(now, notified, None), Wait::Park(next - now));
+    }
+}
+
 /// R5: an event ends a 30 s retry wait once the gap has passed, for
 /// `"default"` and for a named device.
 #[test]
@@ -2850,7 +2890,7 @@ fn a_notification_ends_the_retry_wait() {
             "follow_default={follow_default}: next attempt {after:?} after the failed one began"
         );
         assert!(
-            (Duration::from_millis(100)..=Duration::from_millis(400)).contains(&after),
+            (NOTIFY_REOPEN_GAP - CALL_RECORD_SLACK..=Duration::from_millis(400)).contains(&after),
             "{after:?}"
         );
         let s = bare.stats();
@@ -2882,15 +2922,17 @@ fn notifications_begin_at_most_one_attempt_per_gap() {
     }
     thread::sleep((t + Duration::from_millis(400)).saturating_duration_since(Instant::now()));
     let calls = script.calls();
-    let offsets: Vec<Duration> = calls[1..]
-        .iter()
-        .map(|c| c.saturating_duration_since(t))
-        .collect();
-    eprintln!("attempts at {offsets:?} after the burst began");
+    // Relative to the failed attempt before the burst, so no gap is hidden
+    // by saturating at the burst's begin.
+    let offsets: Vec<Duration> = calls[1..].iter().map(|c| *c - calls[1]).collect();
+    eprintln!("attempts at {offsets:?} after the first retry's call");
     let burst = calls[2..].iter().filter(|c| **c >= t).count();
     assert!((1..=4).contains(&burst), "{burst} attempts: {offsets:?}");
     for w in calls[1..].windows(2) {
-        assert!(w[1] - w[0] >= Duration::from_millis(100), "{offsets:?}");
+        assert!(
+            w[1] - w[0] >= NOTIFY_REOPEN_GAP - CALL_RECORD_SLACK,
+            "{offsets:?}"
+        );
     }
     bare.stop();
 

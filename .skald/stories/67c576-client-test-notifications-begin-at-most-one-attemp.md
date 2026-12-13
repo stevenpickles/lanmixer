@@ -1,12 +1,12 @@
 ---
 title: "Client test: notifications_begin_at_most_one_attempt_per_gap saw a 96.6 ms gap on CI"
-status: "in_progress"
-rank: 20
+status: "review"
+rank: 60
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-12T23:50:18Z"
-updated_at: "2026-12-13T00:25:49Z"
+updated_at: "2026-12-13T00:40:12Z"
 ---
 ## Found by
 
@@ -76,10 +76,10 @@ No SPEC change. No change to the server (`server/runtime.rs` counts attempts and
 
 ## Acceptance
 
-- [ ] Cause recorded (Gate 1 note): the client spaces attempts from `began`, read in `Capture::reopen` before the opener call; `Script::open` records later on the same thread; the production gap cannot be below 100 ms
-- [ ] R1: `wait_attempt` loops over a pure decision function; `a_notification_attempt_waits_the_whole_gap` passes with the six cases listed
-- [ ] R2: both threaded tests use `NOTIFY_REOPEN_GAP - CALL_RECORD_SLACK` (20 ms, with its doc comment) as the lower bound; the failing test prints unsaturated call times; no other bound changed
-- [ ] R3: the handoff note gives the reproduction's result (old assertion: failures of 20 and the gaps; new assertion: 20 of 20 pass) and, for each of M1 to M4, the tests that failed
+- [x] Cause recorded (Gate 1 note): the client spaces attempts from `began`, read in `Capture::reopen` before the opener call; `Script::open` records later on the same thread; the production gap cannot be below 100 ms
+- [x] R1: `wait_attempt` loops over a pure decision function; `a_notification_attempt_waits_the_whole_gap` passes with the six cases listed
+- [x] R2: both threaded tests use `NOTIFY_REOPEN_GAP - CALL_RECORD_SLACK` (20 ms, with its doc comment) as the lower bound; the failing test prints unsaturated call times; no other bound changed
+- [x] R3: the handoff note gives the reproduction's result (old assertion: failures of 20 and the gaps; new assertion: 20 of 20 pass) and, for each of M1 to M4, the tests that failed
 - [ ] R4: 200 of 200 loops of the two threaded tests pass on A; smallest and largest gap recorded
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass on A; CI green
 
@@ -99,3 +99,18 @@ Decisions:
 5. 200 loops on A of both threaded tests, from one built binary.
 
 No questions for the human.
+
+## [sonnet-worker] 2026-12-13 00:39 UTC · handoff
+Files: `client/supervisor.rs` (pure `attempt_wait` and `Wait`; `wait_attempt` loops over it, behaviour identical), `client/tests.rs` (`a_notification_attempt_waits_the_whole_gap` with the six cases; `CALL_RECORD_SLACK` (20 ms, documented) in both threaded tests, `NOTIFY_REOPEN_GAP` used instead of 100 ms; the failing test now prints call times relative to calls[1]). No SPEC or server change.
+
+Reproduction (18 ms busy-wait in `Script::open` when one call is recorded, not committed; debug build on this Windows machine, 20 runs of `notifications_begin_at_most_one_attempt_per_gap`): dev's assertion (`>= 100 ms`): 20 of 20 failed, gaps 82.8 to 95.2 ms. R2's assertion (`>= 80 ms`): 20 of 20 passed, gaps 82.2 to 97.9 ms.
+
+Mutants (each alone, `cargo test --workspace`):
+* M1 (`now > gap_end`): fails `a_notification_attempt_waits_the_whole_gap` only.
+* M2 (gap end `began + gap/2`): fails `a_notification_attempt_waits_the_whole_gap`, `a_notification_ends_the_retry_wait`, `notifications_begin_at_most_one_attempt_per_gap`.
+* M3 (no gap test): fails the same three.
+* M4 (`NOTIFY_REOPEN_GAP` = 50 ms): fails `a_notification_attempt_waits_the_whole_gap` and `server::runtime::tests::notifications_neither_overlap_nor_storm_reopens`. It does NOT fail the two threaded tests: R2 makes their bound `NOTIFY_REOPEN_GAP - CALL_RECORD_SLACK`, so it follows the mutated constant (gaps seen 59 to 65 ms, bound 30 ms). The story's expectation that M4 fails them conflicts with "use NOTIFY_REOPEN_GAP"; I followed R2 and did not tune. Fix if wanted: a literal 100 ms in the tests' bound.
+
+Checks: fmt, clippy -D warnings, doc -D warnings clean; `cargo test --workspace --locked` all pass (lanmixer lib 208 passed).
+
+Unmet: R4 (200 loops on A) not run, waiting for the go; and CI green.
