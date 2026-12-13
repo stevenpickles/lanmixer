@@ -1,12 +1,12 @@
 ---
 title: "Hardware checks for fc1f21 on A: loopback capture rate change and device away"
-status: "in_progress"
+status: "review"
 rank: 20
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["fc1f21"]
 assignee: "opus-worker"
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-13T19:31:44Z"
+updated_at: "2026-12-13T21:39:16Z"
 ---
 ## Requirements
 
@@ -33,12 +33,12 @@ SPEC: no change expected; a contradiction with Â§6.2 is a bug story against fc
 ## Acceptance
 
 - [ ] Rate change, each direction (pair l): the client logs "capture faulted; re-initializing", then "capture reopened" with the new `fs_in` within 3 s, then "format_update sent" with `stream_epoch` one higher; the server logs "format_update accepted" with that `fs_in` and epoch; first `state=streaming` within 15 s of that line; settled; `wrong_epoch` rises by at most 50 per change
-- [ ] Original format restored and confirmed after H3 (`endpoints.ps1 -Cmd format` equals the reading before the session; `--list-devices` shows the original mix rate)
-- [ ] Device away (pair l): "capture faulted; re-initializing"; "capture reopen failed" lines follow SPEC Â§6.2 (at least one; the same message not twice within 60 s; at most 5 in any 60 s); the reopen line's `failed_attempts` is between `away_ms / 5000 - 1` and `2 x (2 + away_ms / 5000)` (the schedule "at once, 1 s, then every 5 s" gives about `2 + away_ms / 5000`; notifications may add a few); "capture reopened" within 6 s of the endpoint's return in `endpoint-watch.txt` (the time and `trigger` recorded); then "format_update sent" (48000 Hz, next epoch) and "format_update accepted"
-- [ ] Session kept (pairs l and f, whole run): each client log has exactly one "session started" and no "reconnecting", "session ended" or "no pong" line before the stop; each server log has exactly one "session admitted"
-- [ ] Default endpoint (pair f): after the unplug a "capture opened" line names the endpoint Windows made the default, followed by "format_update sent"; when the Mesh Card is the default again a "capture opened" line names Speakers (Mesh Card), followed by "format_update sent"; the server is `state=streaming` 15 s after each
-- [ ] Hardware report note (`docs/hw-report-template.md`) with log excerpts and times; the Mesh Card listed again and the defaults as before the session (shared with 3d1352)
-- [ ] Any failure filed as a bug story against fc1f21's code (after one rerun of that check with its pair alone, see the run sheet)
+- [x] Original format restored and confirmed after H3 (`endpoints.ps1 -Cmd format` equals the reading before the session; `--list-devices` shows the original mix rate)
+- [x] Device away (pair l): "capture faulted; re-initializing"; "capture reopen failed" lines follow SPEC Â§6.2 (at least one; the same message not twice within 60 s; at most 5 in any 60 s); the reopen line's `failed_attempts` is between `away_ms / 5000 - 1` and `2 x (2 + away_ms / 5000)` (the schedule "at once, 1 s, then every 5 s" gives about `2 + away_ms / 5000`; notifications may add a few); "capture reopened" within 6 s of the endpoint's return in `endpoint-watch.txt` (the time and `trigger` recorded); then "format_update sent" (48000 Hz, next epoch) and "format_update accepted"
+- [x] Session kept (pairs l and f, whole run): each client log has exactly one "session started" and no "reconnecting", "session ended" or "no pong" line before the stop; each server log has exactly one "session admitted"
+- [x] Default endpoint (pair f): after the unplug a "capture opened" line names the endpoint Windows made the default, followed by "format_update sent"; when the Mesh Card is the default again a "capture opened" line names Speakers (Mesh Card), followed by "format_update sent"; the server is `state=streaming` 15 s after each
+- [x] Hardware report note (`docs/hw-report-template.md`) with log excerpts and times; the Mesh Card listed again and the defaults as before the session (shared with 3d1352)
+- [x] Any failure filed as a bug story against fc1f21's code (after one rerun of that check with its pair alone, see the run sheet)
 
 ## [fable] 2026-12-13 19:30 UTC · decision
 Gate 1 (Fable, 2026-12-13): APPROVE to run now, no split. Requirements and Acceptance rewritten; no code or SPEC change. Blocker fc1f21 is done.
@@ -73,3 +73,44 @@ Restore and confirm: the format by the human at H3, confirmed from the registry 
 Fallbacks: no 44100 Hz entry -> another Â§4.C rate at the same bit depth, or (one entry only) the rate checks on Realtek afterwards, 2 more human steps; a criterion that fails in the combined run is rerun once with its pair alone (2 more human steps) before a bug story is filed, and a pass alone after a fail with four streams is still filed as a finding.
 
 Not judged: fill against TH-10 (Mesh Card 1 ms render-line steps, 66ca91, SPEC Â§5.11). The WASAPI servers write a wake log so that a step inside a settle window can be told from a fault.
+
+## [opus-worker] 2026-12-13 21:38 UTC · handoff
+Hardware report, c7b228 (fc1f21 loopback capture recovery), pair l (WAV server, loopback client capture_device = "Mesh Card") and pair f (WAV server, loopback client capture_device = "default").
+
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro 10.0.26300
+Audio device:           Speakers (Mesh Card), USB DAC, Windows USB Audio class driver, id {0.0.0.00000000}.{b0a206e8-f418-4f7d-84f3-abaab66b0e92}; default render endpoint for roles 0/1/2 (A has no capture endpoint: capture roles "none (0x80070490)")
+Audio format:           mix 48000 Hz, 2 ch, 32-bit float (stored Default Format "32 bit, 48000 Hz (Studio Quality)": tag 0xFFFE, 32 valid bits); IAudioClient3 at the minimum period 336 frames (7.000 ms), buffer 738; at 44100 Hz: period 309 (7.007 ms), buffer 678
+lanmixer commit:        origin/dev 96eedbd, release build (`cargo build --release --locked -p lanmixer`); worktree HEAD 6a52654 (.skald only, "code differs from origin/dev: False")
+Commands run:           run sheet scratchpad\hw-a-session\RUNSHEET.md: `session.ps1 -Cmd start -Tag main` (pairs n, d, l, f on 127.0.0.1, scratch state_dir run\state-<pair>, wake logs on n and d), `endpoints.ps1 -Cmd watch|defaults|format`, `lanmixer --list-devices`, `analyze.py`, `wake.py`; stop by pid (`session.ps1 -Cmd stop`)
+Duration:               main session 19:34:34Z - 21:31:03Z (the human steps took 19:37-19:41; the rest is steady running while the H6 answer was relayed)
+Human steps (UTC):      H1 read format "32 bit, 48000 Hz (Studio Quality)"; H2 Apply "32 bit, 44100 Hz (Studio Quality)" -> loss lines 19:37:09.88; H3 Apply "32 bit, 48000 Hz (Studio Quality)" -> 19:38:35.10; H4 unplug -> 19:39:57.34 (watch DeviceState 0x4 at 19:39:57.379); H5 replug -> watch 0x1 at 19:41:33.506; H6 green tick on Speakers (Mesh Card) (Windows restored it; H6b not needed)
+Label correction:       the run sheet named the 44.1 kHz entry "32 bit, 44100 Hz (CD Quality)"; the list on A labels it "32 bit, 44100 Hz (Studio Quality)" (CD Quality is 16 bit, 44100 Hz). That entry was used.
+Single-pair rerun:      not done (coordinator decision). The one failure (settle at 44.1 kHz on all four pairs) matches a device-level pattern in the n wake log: a +1 ms wake interval about every 1.02 s (period 309 frames = 7.007 ms on 1 ms USB frames; 82 odd intervals in that open against 3-7 at 48 kHz). The other three pairs running alongside would not cause that pattern. A rerun of one pair alone is the first acceptance item of bug story 20b6ac.
+End state:              defaults (six lines), `--list-devices` and the stored format equal the "before" files after H6 and again after the smoke; no lanmixer process left; %LOCALAPPDATA%\lanmixer does not exist (untouched); the two loopback WAV files (2.5 GB each) were deleted at the stop.
+
+Telemetry (pair l server / pair f server, whole run, 6988 lines each)
+  Underruns:            1 / 1 (both at 19:37:10.76, the H2 change; none later)
+  Overruns:             0 / 0
+  Buffer fill:          while Streaming 22.06-73.86 ms / 22.16-61.59 ms (target rose to 60.6 ms after H2 and 73.0 ms after the replug on l, then came back down to 23.6 ms by the stop)
+  Target and holds:     target_ms 22.96-73.00 / 22.96-60.73; burst_ms max 49.27 / 36.98; target_capped never true
+  Re-buffers/re-acq.:   rebuffers 0; reacquires 0 (both)
+  Restarts:             0 (both)
+  Trim (ppm):           final +11.4 / +13.9
+  Added latency:        not measured
+  Other:                wrong_epoch 0 throughout (both); duplicate rose 0 -> 6 (l) and 0 -> 8 (f) in steps of 2 at the format changes
+
+Acceptance
+1. Rate change (pair l): FAIL (one sub-item: settle at 44.1 kHz).
+   H2: client 19:37:09.893 WARN "capture faulted; re-initializing ... GetNextPacketSize 0x88890004", 19:37:10.144 "capture reopened fs_in=44100 capture_block_frames=309 failed_attempts=0 away_ms=251 trigger=poll" (0.252 s), 19:37:10.145 "format_update sent stream_epoch=1 fs_in=44100"; server 19:37:10.146 "format_update accepted fs_in=44100 channels=2 epoch=1". First Streaming 0.6 s. Settle +15..+40 s: streaming, counters unchanged, delta_ppm -39.76 .. 34.81 = 74.6 ppm > 20 -> FAIL (slow swing with a period of about 20 s; bug 20b6ac). wrong_epoch +0.
+   H3: faulted 19:38:35.118, "capture reopened fs_in=48000 away_ms=255 trigger=poll" 19:38:35.374 (0.256 s), "format_update sent stream_epoch=2", server accepted 48000 epoch 2 at 19:38:35.378. First Streaming 0.4 s. Settle: 9.85 .. 15.36 = 5.5 ppm -> pass. wrong_epoch +0.
+2. Format restored: PASS (shared with 3d1352: format-after-rate = format-before; --list-devices 48000 Hz on the Mesh Card).
+3. Device away (pair l): PASS. Faulted 19:39:57.366. "capture reopen failed ... no active render endpoint matches "Mesh Card"" at 19:39:57.372 (attempts=1) and 19:40:58.513 (attempts=13): 2 lines, 61.1 s apart. Watch 0x1 at 19:41:33.506; "capture reopened fs_in=48000 failed_attempts=20 away_ms=96369 trigger=notification" at 19:41:33.735 (0.229 s after the return, limit 6 s). failed_attempts 20 is inside [96369/5000 - 1 = 18.3, 2 x (2 + 19.3) = 42.5]. "format_update sent stream_epoch=3 fs_in=48000" 19:41:33.736; server accepted 48000 epoch 3 at 19:41:33.739. First Streaming 1.0 s; settle 10.63 .. 14.79 = 4.2 ppm.
+4. Session kept: PASS. l and f clients: one "session started" each (19:34:37.089 / 19:34:37.100), no "reconnecting" or "no pong"; "session ended" only at the stop (21:31:00.33 / 21:31:01.01). Servers: one "session admitted" each, gen=1 only.
+5. Default endpoint (pair f): PASS. Unplug: faulted 19:39:57.366, "capture opened ... device=DELL U3225QE (NVIDIA High Definition Audio) default=true fs_in=48000" 19:39:57.401 (trigger=poll, away_ms=35), "format_update sent stream_epoch=3" 19:39:57.404, server accepted epoch 3 at 19:39:57.406; streaming at +15 s (settle 4.32 .. 17.94 = 13.6 ppm). Return: 19:41:33.514 "default capture device changed; reopening ... new_default={0.0.0.00000000}.{b0a206e8-...}", "capture opened device=Speakers (Mesh Card)" 19:41:33.736 (trigger=default, away_ms=221), "format_update sent stream_epoch=4", accepted at 19:41:33.740; streaming at +15 s (settle 5.2 ppm). Windows restored the default (H6b not needed). Pair f at H2 has the same 44.1 kHz settle swing as l (75.1 ppm); item 5 does not judge it.
+6. This note; the Mesh Card listed again with the same id and the defaults as before (shared with 3d1352): PASS.
+7. Failure filed: 20b6ac (no release tag, for triage); the single-pair rerun was not done (see above) and is 20b6ac's first acceptance item.
+
+Also seen (not judged, no story filed): while client 0 is `state=idle` during the away period, the l server's telemetry `fill_ms` grows by 1000 ms per second (433.77 at 19:39:57.76 up to 95435.07 at 19:41:32.76), then drops to 19.86 in priming. It looks like the reported fill counts the missing time while no packets arrive; cosmetic, but analyze scripts that take a max fill over the whole log must skip idle lines.
+
+Verdict:                FAIL (one sub-item: settle at 44.1 kHz, bug 20b6ac); everything else PASS

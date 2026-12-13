@@ -1,12 +1,12 @@
 ---
 title: "Hardware check for e89c32 on A: a returning output device is reopened by its notification"
-status: "in_progress"
+status: "review"
 rank: 30
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["e89c32"]
 assignee: "opus-worker"
 created_at: "2026-12-08T14:06:46Z"
-updated_at: "2026-12-13T19:31:54Z"
+updated_at: "2026-12-13T21:39:27Z"
 ---
 ## Requirements
 
@@ -30,11 +30,11 @@ SPEC: no change expected; `trigger=poll` on the return, or a default that is not
 
 ## Acceptance
 
-- [ ] Named device (pair n): after the replug the server logs "output device reopened" with `device=Speakers (Mesh Card)` and `trigger=notification`; exactly one "session admitted" and one `gen` in the whole run (no reconnect); first `state=streaming` within 15 s of the reopen line; settled
-- [ ] `output_device = "default"` (pair d), device away: a "default output device changed; reopening" or "output device lost" line, then "output device reopened" naming another endpoint (name and `trigger` recorded), and client 0 is `state=streaming` on it 15 s later
-- [ ] `output_device = "default"` (pair d), device back: once the Mesh Card is the default again (by Windows or by the human at H6b, recorded which), "default output device changed; reopening", then "output device reopened" with `device=Speakers (Mesh Card)`; exactly one "session admitted" and one `gen` in the whole run
-- [ ] The time from the endpoint's return in `endpoint-watch.txt` to pair n's "output device reopened" is recorded (expected under 1 s), with `failed_attempts`; if `trigger=poll` shows instead, the failed-attempt lines are recorded and a bug story is filed against e89c32's code
-- [ ] Hardware report note (`docs/hw-report-template.md`) with log excerpts and times; the Mesh Card listed again and the defaults as before the session (shared with 3d1352)
+- [x] Named device (pair n): after the replug the server logs "output device reopened" with `device=Speakers (Mesh Card)` and `trigger=notification`; exactly one "session admitted" and one `gen` in the whole run (no reconnect); first `state=streaming` within 15 s of the reopen line; settled
+- [x] `output_device = "default"` (pair d), device away: a "default output device changed; reopening" or "output device lost" line, then "output device reopened" naming another endpoint (name and `trigger` recorded), and client 0 is `state=streaming` on it 15 s later
+- [x] `output_device = "default"` (pair d), device back: once the Mesh Card is the default again (by Windows or by the human at H6b, recorded which), "default output device changed; reopening", then "output device reopened" with `device=Speakers (Mesh Card)`; exactly one "session admitted" and one `gen` in the whole run
+- [x] The time from the endpoint's return in `endpoint-watch.txt` to pair n's "output device reopened" is recorded (expected under 1 s), with `failed_attempts`; if `trigger=poll` shows instead, the failed-attempt lines are recorded and a bug story is filed against e89c32's code
+- [x] Hardware report note (`docs/hw-report-template.md`) with log excerpts and times; the Mesh Card listed again and the defaults as before the session (shared with 3d1352)
 
 ## [fable] 2026-12-13 19:30 UTC · decision
 Gate 1 (Fable, 2026-12-13): APPROVE to run now, no split. Requirements and Acceptance rewritten; no code or SPEC change. Blocker e89c32 is done.
@@ -68,3 +68,39 @@ Restore and confirm: the format by the human at H3, confirmed from the registry 
 Fallbacks: no 44100 Hz entry -> another Â§4.C rate at the same bit depth, or (one entry only) the rate checks on Realtek afterwards, 2 more human steps; a criterion that fails in the combined run is rerun once with its pair alone (2 more human steps) before a bug story is filed, and a pass alone after a fail with four streams is still filed as a finding.
 
 Not judged: fill against TH-10 (Mesh Card 1 ms render-line steps, 66ca91, SPEC Â§5.11). The WASAPI servers write a wake log so that a step inside a settle window can be told from a fault.
+
+## [opus-worker] 2026-12-13 21:38 UTC · handoff
+Hardware report, cae983 (e89c32 returning output endpoint), pair n (output_device = "Mesh Card") and pair d (WASAPI server output_device = "default", mock client 1499 Hz -120 dBFS +100 ppm).
+
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro 10.0.26300
+Audio device:           Speakers (Mesh Card), USB DAC, Windows USB Audio class driver, id {0.0.0.00000000}.{b0a206e8-f418-4f7d-84f3-abaab66b0e92}; default render endpoint for roles 0/1/2 (A has no capture endpoint: capture roles "none (0x80070490)")
+Audio format:           mix 48000 Hz, 2 ch, 32-bit float (stored Default Format "32 bit, 48000 Hz (Studio Quality)": tag 0xFFFE, 32 valid bits); IAudioClient3 at the minimum period 336 frames (7.000 ms), buffer 738; at 44100 Hz: period 309 (7.007 ms), buffer 678
+lanmixer commit:        origin/dev 96eedbd, release build (`cargo build --release --locked -p lanmixer`); worktree HEAD 6a52654 (.skald only, "code differs from origin/dev: False")
+Commands run:           run sheet scratchpad\hw-a-session\RUNSHEET.md: `session.ps1 -Cmd start -Tag main` (pairs n, d, l, f on 127.0.0.1, scratch state_dir run\state-<pair>, wake logs on n and d), `endpoints.ps1 -Cmd watch|defaults|format`, `lanmixer --list-devices`, `analyze.py`, `wake.py`; stop by pid (`session.ps1 -Cmd stop`)
+Duration:               main session 19:34:34Z - 21:31:03Z (the human steps took 19:37-19:41; the rest is steady running while the H6 answer was relayed)
+Human steps (UTC):      H1 read format "32 bit, 48000 Hz (Studio Quality)"; H2 Apply "32 bit, 44100 Hz (Studio Quality)" -> loss lines 19:37:09.88; H3 Apply "32 bit, 48000 Hz (Studio Quality)" -> 19:38:35.10; H4 unplug -> 19:39:57.34 (watch DeviceState 0x4 at 19:39:57.379); H5 replug -> watch 0x1 at 19:41:33.506; H6 green tick on Speakers (Mesh Card) (Windows restored it; H6b not needed)
+Label correction:       the run sheet named the 44.1 kHz entry "32 bit, 44100 Hz (CD Quality)"; the list on A labels it "32 bit, 44100 Hz (Studio Quality)" (CD Quality is 16 bit, 44100 Hz). That entry was used.
+Single-pair rerun:      not done (coordinator decision). The one failure (settle at 44.1 kHz on all four pairs) matches a device-level pattern in the n wake log: a +1 ms wake interval about every 1.02 s (period 309 frames = 7.007 ms on 1 ms USB frames; 82 odd intervals in that open against 3-7 at 48 kHz). The other three pairs running alongside would not cause that pattern. A rerun of one pair alone is the first acceptance item of bug story 20b6ac.
+End state:              defaults (six lines), `--list-devices` and the stored format equal the "before" files after H6 and again after the smoke; no lanmixer process left; %LOCALAPPDATA%\lanmixer does not exist (untouched); the two loopback WAV files (2.5 GB each) were deleted at the stop.
+
+Telemetry (pair n server / pair d server, whole run)
+  Underruns:            1 / 1 (both at 19:39:57.95, the unplug)
+  Overruns:             0 / 0
+  Buffer fill:          while Streaming 23.74-25.55 / 22.42-28.04 ms (d on the DELL monitor ran at period 480, buffer 1056)
+  Target and holds:     target_ms 24.62-24.71 / 23.12-28.02; burst_ms max 12.22 / 12.10; target_capped never true
+  Re-buffers/re-acq.:   rebuffers 0; reacquires 0 (both)
+  Restarts:             0 (both)
+  Trim (ppm):           final +88.0 / +88.5 (client set +100 ppm)
+  Added latency:        not measured
+
+Acceptance
+1. Named device (pair n): PASS. After the replug, 19:41:33.726 "output device reopened key=server.output_device device=Speakers (Mesh Card) fs_out=48000 trigger=notification failed_attempts=96 away_ms=96389". One "session admitted" (19:34:36.803), gen=1 only in the whole run. First Streaming 0.2 s; settle +15..+40 s 84.58 .. 90.26 = 5.7 ppm, counters unchanged.
+2. Default, device away (pair d): PASS. 19:39:57.338 "default output device changed; reopening", 19:39:57.390 "output device opened (WASAPI shared mode) device=DELL U3225QE (NVIDIA High Definition Audio) default=true fs_out=48000 period_frames=480", 19:39:57.392 "output device reopened device=DELL U3225QE (NVIDIA High Definition Audio) trigger=default failed_attempts=0 away_ms=53". Client 0 streaming 15 s later (first Streaming 0.6 s; settle 84.39 .. 93.58 = 9.2 ppm). Windows chose the DELL monitor (not Realtek).
+3. Default, device back (pair d): PASS. Windows made the Mesh Card the default again by itself (H6 green tick; H6b not needed). 19:41:33.481 "default output device changed; reopening", 19:41:33.734 "output device reopened device=Speakers (Mesh Card) fs_out=48000 trigger=default failed_attempts=0 away_ms=249". One "session admitted" (19:34:36.820), gen=1 only. Settle 5.3 ppm.
+4. Return time (pair n): PASS. Watch DeviceState 0x00000001 at 19:41:33.506 -> "output device reopened" 19:41:33.726 = 0.220 s (expected under 1 s), trigger=notification, failed_attempts=96. The two "reopen failed" lines during the away (19:39:57.357 attempts=1, 19:40:57.719 attempts=60) are recorded in the 3d1352 note. No bug story needed.
+5. This note; the Mesh Card listed again with the same id and the defaults as before (shared with 3d1352): PASS.
+
+Pairs n and d at the H2 rate change (44.1 kHz) did not meet the settle rule (48.3 and 64.3 ppm); that is judged under 3d1352 and filed as 20b6ac; cae983's items do not cover it.
+
+Verdict:                PASS

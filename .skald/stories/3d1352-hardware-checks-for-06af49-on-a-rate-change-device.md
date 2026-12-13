@@ -1,12 +1,12 @@
 ---
 title: "Hardware checks for 06af49 on A: rate change, device away, Mesh Card"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-13T19:31:33Z"
+updated_at: "2026-12-13T21:39:06Z"
 ---
 ## Requirements
 
@@ -29,13 +29,13 @@ SPEC: no change expected. A measured behaviour that contradicts Â§6.1 is a bug
 ## Acceptance
 
 - [ ] Rate change, each direction (48000 -> 44100 at H2, 44100 -> 48000 at H3): pair n's server logs "output device lost", then "output device reopened" with the new `fs_out` within 3 s; exactly one "session admitted" and one `gen` for client 0 in the whole run; first `state=streaming` within 15 s of the reopen line; settled
-- [ ] Original format restored and confirmed: `endpoints.ps1 -Cmd format` after H3 equals the reading before the session, and `--list-devices` shows the original mix rate on Speakers (Mesh Card)
-- [ ] Device away (H4-H5): the reopen line's `away_ms` is at least 65000; telemetry lines at 1 Hz throughout (largest gap at most 1.5 s); "output device reopen failed" lines follow SPEC Â§6.1 (at least one; the same message not twice within 60 s; at most 5 lines in any 60 s); "output device reopened" within 3 s of the endpoint's return in `endpoint-watch.txt`, with `failed_attempts` recorded; one session, one `gen`; first `state=streaming` within 15 s; settled
-- [ ] After the replug: Speakers (Mesh Card) is listed with its original id and format, and the default render and capture endpoints of every role equal the values before the session (set back by the human at H6b if Windows did not; recorded which)
-- [ ] `LANMIXER_HW_DAC="Mesh Card"` `cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`: all 8 tests pass (output saved)
-- [ ] 60 s smoke on the Mesh Card (pair n alone): from 15 s after the start no `underrun`, `rebuffers`, `reacquires` or `render_faults` moves and the log has no WARN or ERROR line
-- [ ] Hardware report note (`docs/hw-report-template.md`) with the commit, commands, log excerpts with times and the numbers above; at the end no lanmixer process of the session runs
-- [ ] Any failure filed as a bug story against 06af49's code (after one rerun of that check with pair n alone, see the run sheet)
+- [x] Original format restored and confirmed: `endpoints.ps1 -Cmd format` after H3 equals the reading before the session, and `--list-devices` shows the original mix rate on Speakers (Mesh Card)
+- [x] Device away (H4-H5): the reopen line's `away_ms` is at least 65000; telemetry lines at 1 Hz throughout (largest gap at most 1.5 s); "output device reopen failed" lines follow SPEC Â§6.1 (at least one; the same message not twice within 60 s; at most 5 lines in any 60 s); "output device reopened" within 3 s of the endpoint's return in `endpoint-watch.txt`, with `failed_attempts` recorded; one session, one `gen`; first `state=streaming` within 15 s; settled
+- [x] After the replug: Speakers (Mesh Card) is listed with its original id and format, and the default render and capture endpoints of every role equal the values before the session (set back by the human at H6b if Windows did not; recorded which)
+- [x] `LANMIXER_HW_DAC="Mesh Card"` `cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`: all 8 tests pass (output saved)
+- [x] 60 s smoke on the Mesh Card (pair n alone): from 15 s after the start no `underrun`, `rebuffers`, `reacquires` or `render_faults` moves and the log has no WARN or ERROR line
+- [x] Hardware report note (`docs/hw-report-template.md`) with the commit, commands, log excerpts with times and the numbers above; at the end no lanmixer process of the session runs
+- [x] Any failure filed as a bug story against 06af49's code (after one rerun of that check with pair n alone, see the run sheet)
 
 ## [fable] 2026-12-12 22:37 UTC
 From e28dc3 (PR #97 Gate 2, finding 7), moved here at its Gate 1 on 2026-12-12: the hardware scripts (`hw-06af49\`, `pnp-cycle.ps1`) should, after the disable/enable cycle, confirm two things before the run counts: the endpoint is an active render endpoint again (`lanmixer --list-devices --config <server config>` lists it), and the default console render endpoint is the same as before the cycle (the `*` line of the same listing, taken before and after). Record both in the hardware report. If the default moved, stop and tell the human; do not set it back from a script.
@@ -75,3 +75,45 @@ Restore and confirm: the format by the human at H3, confirmed from the registry 
 Fallbacks: no 44100 Hz entry -> another Â§4.C rate at the same bit depth, or (one entry only) the rate checks on Realtek afterwards, 2 more human steps; a criterion that fails in the combined run is rerun once with its pair alone (2 more human steps) before a bug story is filed, and a pass alone after a fail with four streams is still filed as a finding.
 
 Not judged: fill against TH-10 (Mesh Card 1 ms render-line steps, 66ca91, SPEC Â§5.11). The WASAPI servers write a wake log so that a step inside a settle window can be told from a fault.
+
+## [opus-worker] 2026-12-13 21:38 UTC · handoff
+Hardware report, 3d1352 (06af49 output device recovery), pair n: WASAPI server output_device = "Mesh Card", mock client 997 Hz -120 dBFS +100 ppm.
+
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro 10.0.26300
+Audio device:           Speakers (Mesh Card), USB DAC, Windows USB Audio class driver, id {0.0.0.00000000}.{b0a206e8-f418-4f7d-84f3-abaab66b0e92}; default render endpoint for roles 0/1/2 (A has no capture endpoint: capture roles "none (0x80070490)")
+Audio format:           mix 48000 Hz, 2 ch, 32-bit float (stored Default Format "32 bit, 48000 Hz (Studio Quality)": tag 0xFFFE, 32 valid bits); IAudioClient3 at the minimum period 336 frames (7.000 ms), buffer 738; at 44100 Hz: period 309 (7.007 ms), buffer 678
+lanmixer commit:        origin/dev 96eedbd, release build (`cargo build --release --locked -p lanmixer`); worktree HEAD 6a52654 (.skald only, "code differs from origin/dev: False")
+Commands run:           run sheet scratchpad\hw-a-session\RUNSHEET.md: `session.ps1 -Cmd start -Tag main` (pairs n, d, l, f on 127.0.0.1, scratch state_dir run\state-<pair>, wake logs on n and d), `endpoints.ps1 -Cmd watch|defaults|format`, `lanmixer --list-devices`, `analyze.py`, `wake.py`; stop by pid (`session.ps1 -Cmd stop`)
+Duration:               main session 19:34:34Z - 21:31:03Z (the human steps took 19:37-19:41; the rest is steady running while the H6 answer was relayed)
+Human steps (UTC):      H1 read format "32 bit, 48000 Hz (Studio Quality)"; H2 Apply "32 bit, 44100 Hz (Studio Quality)" -> loss lines 19:37:09.88; H3 Apply "32 bit, 48000 Hz (Studio Quality)" -> 19:38:35.10; H4 unplug -> 19:39:57.34 (watch DeviceState 0x4 at 19:39:57.379); H5 replug -> watch 0x1 at 19:41:33.506; H6 green tick on Speakers (Mesh Card) (Windows restored it; H6b not needed)
+Label correction:       the run sheet named the 44.1 kHz entry "32 bit, 44100 Hz (CD Quality)"; the list on A labels it "32 bit, 44100 Hz (Studio Quality)" (CD Quality is 16 bit, 44100 Hz). That entry was used.
+Single-pair rerun:      not done (coordinator decision). The one failure (settle at 44.1 kHz on all four pairs) matches a device-level pattern in the n wake log: a +1 ms wake interval about every 1.02 s (period 309 frames = 7.007 ms on 1 ms USB frames; 82 odd intervals in that open against 3-7 at 48 kHz). The other three pairs running alongside would not cause that pattern. A rerun of one pair alone is the first acceptance item of bug story 20b6ac.
+End state:              defaults (six lines), `--list-devices` and the stored format equal the "before" files after H6 and again after the smoke; no lanmixer process left; %LOCALAPPDATA%\lanmixer does not exist (untouched); the two loopback WAV files (2.5 GB each) were deleted at the stop.
+
+Telemetry (pair n server, whole run 19:34:36-21:30:58, 6986 lines)
+  Underruns:            1 (19:39:57.95, the unplug; none at the rate changes, none after)
+  Overruns:             0
+  Buffer fill:          target 24.62-24.71 ms / observed 23.74-25.55 ms (while Streaming)
+  Target and holds:     target_ms 24.62-24.71; setpoint = target; burst_ms max 12.22; target_capped never true
+  Re-buffers/re-acq.:   rebuffers 0; reacquires 0
+  Restarts:             0
+  Trim (ppm):           final +88.0 (client set +100 ppm); see the windows below
+  Added latency:        not measured (inaudible tone; not part of this story)
+
+Acceptance
+1. Rate change: FAIL (one sub-item). The recovery lines pass, the settle rule does not at 44.1 kHz.
+   H2 19:37:09.883 ERROR "output device failed ... GetCurrentPadding 0x88890004 (AUDCLNT_E_DEVICE_INVALIDATED)", 19:37:09.884 WARN "output device lost; reopening every 1 s", 19:37:11.131 "output device reopened device=Speakers (Mesh Card) fs_out=44100 trigger=poll failed_attempts=0 away_ms=1247" (1.247 s). First Streaming 0.8 s after. Settle +15..+40 s: streaming, counters unchanged, delta_ppm 83.03 .. 131.33 = 48.3 ppm > 20 -> FAIL (wake log: +1 ms interval about every 1.02 s, 82 odd intervals, padding unchanged; bug 20b6ac).
+   H3 19:38:35.104 "output device lost", 19:38:36.354 "reopened ... fs_out=48000 trigger=poll away_ms=1249" (1.250 s). First Streaming 0.6 s. Settle: delta_ppm 82.51 .. 91.40 = 8.9 ppm, counters unchanged -> pass.
+   One "session admitted" (19:34:36.803, generation=1), client 0 gen=1 only in the whole run.
+2. Format restored: PASS. format-after-rate = format-before (tag 0xFFFE, 2 ch, 48000 Hz, 32/32 bits); --list-devices: * Speakers (Mesh Card), same id, 48000 Hz 32-bit float.
+3. Device away: PASS. Lost 19:39:57.337. "output device reopen failed ... no active render endpoint matches "Mesh Card"; active render endpoints: "Speakers (Realtek(R) Audio)", "DELL U3225QE (NVIDIA High Definition Audio)"" at 19:39:57.357 (attempts=1) and 19:40:57.719 (attempts=60): 2 lines, 60.4 s apart. Watch 0x1 at 19:41:33.506; "output device reopened device=Speakers (Mesh Card) fs_out=48000 trigger=notification failed_attempts=96 away_ms=96389" at 19:41:33.726 (0.220 s after the return). away_ms 96389 >= 65000. Telemetry largest gap 1.005 s. One session, gen=1. First Streaming 0.2 s. Settle: delta_ppm 84.58 .. 90.26 = 5.7 ppm, counters unchanged.
+4. After the replug: PASS. Windows made the Mesh Card the default again by itself (H6 green tick; H6b not needed). defaults-after = defaults-before (six lines), devices-after = devices-before (same id, *), format-after-replug = format-before.
+5. wasapi_hw tests: PASS. `$env:LANMIXER_HW_DAC='Mesh Card'; cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw --nocapture`: 8 passed, 0 failed, 23.20 s (run\hw-tests.txt).
+6. Smoke (pair n alone, tag smoke, 21:32:50-21:34:13, 80 s): PASS. Telemetry 83 lines, largest gap 1.004 s, gen 1; 66 lines from +15 s all streaming with every counter 0; no WARN or ERROR line; both exited 0.
+7. This note; no lanmixer process at the end: PASS.
+8. Failure filed: 20b6ac (settle at 44.1 kHz, no release tag, for triage). The run sheet's single-pair rerun was not done (see above); it is 20b6ac's first acceptance item.
+
+Also seen (not judged): the wake log has 907 odd intervals in the 1 h 49 min after the replug at 48 kHz (about 1 per 7 s), the 66ca91 render-line steps; no counter moved.
+
+Verdict:                FAIL (one sub-item: settle at 44.1 kHz, bug 20b6ac); everything else PASS
