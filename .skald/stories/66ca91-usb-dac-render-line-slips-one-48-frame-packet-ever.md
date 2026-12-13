@@ -1,12 +1,12 @@
 ---
 title: "USB DAC render line slips one 48-frame packet every 12 to 15 min; tracking loop answers with a 1 ms fill transient"
-status: "review"
-rank: 10
+status: "done"
+rank: 640
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-13T16:17:30Z"
-updated_at: "2026-12-13T17:29:16Z"
+updated_at: "2026-12-13T17:37:45Z"
 ---
 ## Found by
 
@@ -127,7 +127,7 @@ Known limit: on some USB sound devices the device's playback timing steps by 1 m
 - [x] Q1 answered by the human (through the orchestrator) after the decision note; the answer is recorded with `skald answer 66ca91 --question 1`.
 - [x] SPEC carries the approved rule: §5.11 paragraph, §7 M2 and M4, §5.6.2 sentences, §6.1 Mesh Card bullet, Appendix B.1 row; the numbers in them equal the approved ones and the decision note's.
 - [x] 7793e1 has the acceptance item for the rule (and the script note if a script exists); this story has the `## Changelog` section with the known-limit line.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; CI green, with the added time of the `clock-sim` job stated in the handoff.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; CI green, with the added time of the `clock-sim` job stated in the handoff.
 
 ## [orchestrator] 2026-12-13 16:37 UTC · decision
 Human decision 2026-12-13 (in the orchestrator session): "Known limit, decide". 66ca91 is on 0.2.1 as a decision only, with no code fix in 0.2.1. Steps: the `clock_sim` or model run of a 1.0 ms render-side step (precondition of option 1), then a Gate 1 that proposes how the M2 soak (7793e1, "fill within TH-10") treats an identified render line step: an exclusion window or a criterion naming the limit. The human approves that proposal before 7793e1 runs. The release notes list the behaviour as a known limit. Reviewer's context (Gate 2, PR #175): no counter moved in 80 min and seven events; fill moves under 1 ms against a 24.6 ms target; not a regression (present in 0.2.0); a 1 h soak on the Mesh Card would see about five excursions of 0.8 to 0.94 ms against TH-10's 0.5 ms and TH-7 broken for about 90 s each.
@@ -288,3 +288,6 @@ Gate 2 fixes (opus-worker, 2026-12-13), all ten items.
 - 7793e1: the item is reworded (the script does the windows and the limits; peaks and settle are read by hand from telemetry), and the revised script is in a new note.
 - The identification script was re-run: R1 6 steps (11.1 min excluded in 75.1 min), pilot 1, Realtek 0, no limit hit, no group longer than 60 s.
 - Correction note added (`W_low`), and the T1 duration and pulse figures are noted on 677d6e.
+
+## [orchestrator] 2026-12-13 17:37 UTC · review
+Gate 2 (Fable, PR #176): round 1 CHANGES REQUIRED (the 150 s / 2.5 ms / 180 ppm bounds rested on the corner of a constructed pulse sweep, put to the human, who chose (b): 100 s / 1.2 ms / 150 ppm with steps closer than the window reported and stopping the soak; and a false 1.84 ms margin claim, corrected by note), plus eight non-blocking findings. All fixed in 2d05288; round 2 APPROVE. The reviewer reran `full_render_step` (release, identical output) and `identify_steps.py` (6 steps in R1, 1 in the pilot, 0 on Realtek). Expected exclusion on the Mesh Card about 9 min per hour. CI green on 2d05288 (run 49140764337, 10 checks; clock-sim jobs 191 s ubuntu, 165 s windows). Nit left: 7793e1 holds two script blocks, the first marked superseded.
