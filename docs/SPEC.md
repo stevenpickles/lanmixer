@@ -425,7 +425,7 @@ required.
 | `server.max_clients` | int | `8` | 1–16 | opt | server | Number of pre-allocated slots (§5.3). Valid `client_id` values are `0..max_clients`. |
 | `server.master_gain_db` | float | `0.0` | −60.0–+6.0 | opt | server | Master bus gain applied before the limiter (§5.9). *Ruled (Q2).* |
 | `server.limiter_ceiling_db` | float | `-0.3` | −20.0–0.0 | opt | server | Limiter ceiling in dBFS (§5.9). |
-| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (planned for 1.0). Accepted but unused before M5. |
+| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (planned for 1.0). Accepted but unused until then. |
 | `server.clients.<name>` | table | — | `<name>` follows the client-name rule below | opt | server | Saved defaults for the client with that `client_name`. |
 | `server.clients.<name>.gain_db` | float | `0.0` | −60.0–+12.0 | opt | server | Initial strip gain (§5.8). |
 | `server.clients.<name>.muted` | bool | `false` | — | opt | server | Initial mute state. |

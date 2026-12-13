@@ -616,7 +616,7 @@ pub struct BlockReport {
     /// The ASRC read zeros from the `W` snapshot on in this block instead
     /// of frames the snapshot did not cover (the defensive branch of the
     /// module docs). Never set in normal operation: SPEC §5.5.1 gives
-    /// `W_low` a `δ` margin.
+    /// `W_low` a `δ` margin. Also set when the block then faults.
     pub zeros_past_w: bool,
 }
 
@@ -1760,6 +1760,11 @@ mod tests {
         assert_eq!(h.ren.telemetry().render_faults, 1);
     }
 
+    /// Tolerance of the fade audio check in `watermark_cycles`. Worst
+    /// deviation measured: 1.2e-7 (f32 rounding); the tolerance is under ten
+    /// times that.
+    const WATERMARK_AUDIO_TOL: f32 = 1.0e-6;
+
     /// Streams with a sender `eps` fast (so the loop settles at `δ ≈ eps`),
     /// then repeats `cycles` times: a few steady blocks, one block that
     /// leaves exactly `W − R = W_low` (611) for the next, a two-block
@@ -1769,10 +1774,6 @@ mod tests {
     /// the ring by `w_lag`, as a snapshot taken between ingest's ring write
     /// and its `W` store sees), and a late burst that resumes.
     /// The read phase differs from cycle to cycle. Returns each fade block.
-    /// The worst deviation measured over the watermark cycles is 1.5e-7
-    /// (f32 rounding); the tolerance is under ten times that.
-    const WATERMARK_AUDIO_TOL: f32 = 1.0e-6;
-
     fn watermark_cycles(eps: f64, cycles: usize, w_lag: u64, missing: usize) -> Vec<BlockReport> {
         let mut h = Hand::new();
         assert!(h.ep.push(IngestEvent::Reset {
@@ -1823,15 +1824,25 @@ mod tests {
                 for (k, &l) in h.scratch.levels().iter().take(97).enumerate() {
                     assert_eq!(l, 96u32.saturating_sub(k as u32), "fade frame {k}");
                 }
-                // The audio: DC 0.5 through the fade's levels, for every
-                // frame whose window lies wholly below the published W (the
-                // others read zeros past W in the defence branch).
+                // The audio: DC 0.5 through the fade's levels and the
+                // kernel row, with the taps at or after the published W
+                // left out (the defence branch reads zeros from W on). The
+                // window of frame k starts at input index
+                // `r + floor(phi + rho k) + 1 - H` and has `2H` taps.
+                let kernel = h.kernels.get(48_000).expect("kernel");
+                let taps = 2 * rep2.h as usize;
                 for k in 0..rep2.render_frames as usize {
-                    let p = rep2.r as f64 + rep2.phi + rep2.rho * k as f64;
-                    if p.floor() as u64 + u64::from(rep2.h) > rep2.w {
-                        continue;
-                    }
-                    let want = 0.5 * h.scratch.levels()[k] as f32 / 96.0;
+                    let p = rep2.phi + rep2.rho * k as f64;
+                    let fl = p.floor();
+                    let ql = (p - fl) * crate::asrc::PHASES as f64;
+                    let q0 = (ql as usize).min(crate::asrc::PHASES - 1);
+                    let a = (ql - q0 as f64) as f32;
+                    let first = (rep2.r + fl as u64 + 1).saturating_sub(u64::from(rep2.h));
+                    let m = (rep2.w.saturating_sub(first) as usize).min(taps);
+                    let r0 = kernel.row(q0).expect("row");
+                    let r1 = kernel.row(q0 + 1).expect("row");
+                    let gain: f64 = (0..m).map(|j| f64::from(r0[j] + a * (r1[j] - r0[j]))).sum();
+                    let want = (0.5 * f64::from(h.scratch.levels()[k]) / 96.0 * gain) as f32;
                     for (c, &got) in h.out[k].iter().enumerate() {
                         assert!(
                             (got - want).abs() <= WATERMARK_AUDIO_TOL,
@@ -1839,6 +1850,10 @@ mod tests {
                         );
                     }
                 }
+            } else {
+                // A fault is silent: no audio, no levels.
+                assert!(h.out.iter().all(|f| *f == [0.0, 0.0]));
+                assert!(h.scratch.levels().iter().all(|&l| l == 0));
             }
             fades.push(rep2);
             // The sender kept time: a late burst covers the debt.
@@ -1887,9 +1902,11 @@ mod tests {
         // The defence: a snapshot that trails the ring by more than the
         // margin's slack leaves the fade a few frames short. The block reads
         // zeros from W on, renders the full fade and does not fault.
-        let fades = watermark_cycles(400e-6, 30, 12, 0);
-        assert!(fades.iter().all(|r| !r.fault), "{fades:?}");
-        assert!(fades.iter().any(|r| r.zeros_past_w));
+        for w_lag in [12, 30] {
+            let fades = watermark_cycles(400e-6, 30, w_lag, 0);
+            assert!(fades.iter().all(|r| !r.fault), "{fades:?}");
+            assert_eq!(fades.iter().filter(|r| r.zeros_past_w).count(), 30);
+        }
     }
 
     #[test]
@@ -1912,6 +1929,7 @@ mod tests {
         assert_eq!(fades.len(), 30);
         for (i, rep) in fades.iter().enumerate() {
             assert!(rep.fault, "cycle {i}: {rep:?}");
+            assert!(rep.zeros_past_w, "cycle {i}: {rep:?}");
         }
     }
 

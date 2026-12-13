@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T03:16:07Z"
-updated_at: "2026-12-12T23:45:05Z"
+updated_at: "2026-12-13T00:13:33Z"
 ---
 ## Requirements
 
@@ -39,3 +39,6 @@ Files: crates/lanmixer-dsp/src/plc.rs (w_low_covers_a_full_fade_at_the_trim_clam
 Item 1 mutant W_LOW_DELTA_MAX_PPM = 1000: the sweep fails alone ("48000->44100 B=1536: 1806 < 1807").
 Item 3: all 30 cycles fault in a_ring_short_of_w_still_faults (so `all` holds). The new test asserts every one of 30 cycles faults; the reports show zeros_past_w = true (the defence branch is taken, then the shortfall below W faults), render_frames 96 as the fault path reports, silent output; so I did not assert !zeros_past_w. Mutant (Some(self.ring_pos) in place of zero_from in the defence branch): the new test FAILS; a_short_w_snapshot... fails too; a_ring_short_of_w_still_faults SURVIVES, as expected (defence not taken there).
 Tests: lanmixer-dsp lib 262 pass debug and release.
+
+## [sonnet-worker] 2026-12-13 00:13 UTC · handoff
+Gate 2 fix: a_ring_short_of_a_lagging_w_still_faults asserts zeros_past_w each cycle; watermark_cycles asserts silent output and zero levels when the fade faults; BlockReport::zeros_past_w doc says it is also set when the block then faults.

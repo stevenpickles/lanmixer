@@ -1294,11 +1294,11 @@ impl ArrivalClock {
             // The nominal rate 0 is a placeholder for an unbound clock. With
             // the rate bound applied to a nominal of 0, a loop step would
             // pin `r = 0` and re-initialise on every step. No step can run
-            // here: a generation
-            // change sets `reinit_latch` in `on_pre`, so the generation's
-            // first timeline start is `TimelineAction::Reinit` with
-            // `pre.fs_in` (which rebuilds the DLL at the real rate), and
-            // `on_post` measures only after a write.
+            // here: a generation change sets `reinit_latch` in `on_pre`, so
+            // the generation's first timeline start is
+            // `TimelineAction::Reinit` with `pre.fs_in` (which rebuilds the
+            // DLL at the real rate), and `on_post` measures only after a
+            // write.
             dll: Dll::arrival(0),
             burst: BurstEstimator::new(),
             generation: None,

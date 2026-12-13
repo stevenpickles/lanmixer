@@ -57,7 +57,8 @@ fn late_seed_first_step_stays_within_the_rate_bound() {
     // (n = 2: k1 = 1, k2 = 1/T) sees an error of 0.6 ms over one spacing.
     // Unbounded, that moves the rate by 0.6 ms / spacing (6 % to 60 %).
     // The next four loop steps (the following windows) are held to the same
-    // two checks, so a clamp that only covered the first step would fail.
+    // two checks. A clamp that covered only the first step is not caught
+    // here; `rate_bound_holds_for_any_error` kills it.
     let fs = 48_000.0;
     let lim = fs * DLL_RATE_BOUND * (1.0 + 1e-12);
     let mut bad = Vec::new();

@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T13:12:15Z"
-updated_at: "2026-12-12T23:31:52Z"
+updated_at: "2026-12-13T00:13:33Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Files: crates/lanmixer-dsp/src/clock.rs (comment at Dll::arrival(0) in ArrivalCl
 Results: clock tests pass debug and release; the late-seed test passes for all three spacings.
 Mutant (clamp only when self.n == 2): SURVIVES the late-seed test alone (passes); rate_bound_holds_for_any_error kills it (FAILED). Recorded, not fixed, as the story says.
 Item 3 closed, no change. Nothing unmet.
+
+## [sonnet-worker] 2026-12-13 00:13 UTC · handoff
+Gate 2 fix: the late-seed test comment no longer claims it catches a first-step-only clamp (it does not; rate_bound_holds_for_any_error kills it); clock.rs comment at Dll::arrival(0) re-wrapped. Comments only.

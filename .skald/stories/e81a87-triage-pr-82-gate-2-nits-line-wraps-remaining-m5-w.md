@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T14:33:06Z"
-updated_at: "2026-12-12T23:48:37Z"
+updated_at: "2026-12-13T00:13:33Z"
 ---
 ## Requirements
 
@@ -31,3 +31,6 @@ Gate 1 (Fable): READY, item 2 remains in a narrowed form; item 1 closed (no enfo
 
 ## [sonnet-worker] 2026-12-12 23:48 UTC · handoff
 Files: config/server.example.toml (lines 7 and 18), docs/SPEC.md (3.3 table rows network.mdns_enabled and server.api_bind, and the 3.3 copy of the server example, byte for byte). Done last, after merging origin/dev (PR #166 is in dev; the dscp_ef line is untouched and kept). No M5 left in config/*.toml; the other M5 mentions in SPEC and PLAN are unchanged. config_examples and the other config_ tests pass.
+
+## [sonnet-worker] 2026-12-13 00:13 UTC · handoff
+Gate 2 fix: SPEC 3.3 server.api_bind row now ends "Accepted but unused until then." (was "before M5"), consistent with the mdns_enabled row.

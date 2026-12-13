@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T02:43:23Z"
-updated_at: "2026-12-12T23:42:33Z"
+updated_at: "2026-12-13T00:13:33Z"
 ---
 ## Requirements
 
@@ -47,3 +47,8 @@ Item 2: gap_latched_in_the_fade_block_is_dropped_by_a_direct_reprime added; the 
 Item 3: assertions added (ring_pos == position().0.min(w), ring_pos < w, next rep.r == position after fault). Mutant skip_ring_to(w) at fault(): fails (ring_pos assert).
 Item 5: measured only caller with downtime 0 is (48000, 480): e_f = -31 frames (e_f is filtered, ms of a 48 kHz input: frames = e_f*48; the /48 is right for fs_in = 48 kHz only, the only rate used here). H = 32. Test changed to H + 1; module docs already said [-(H+1), 0], unchanged.
 Results: cargo test -p lanmixer-dsp --locked debug and release pass.
+
+## [sonnet-worker] 2026-12-13 00:13 UTC · handoff
+Gate 2 fix round. CORRECTION of the earlier handoff: the claim that mutant (b) survives with "about 4e-8" deviation was wrong; the skip rule was hiding it (the window's last input index is floor(P_k)+H, Asrc::needed_end is one past it).
+Item 1 reworked: the skip rule is dropped. watermark_cycles now computes the expected sample from the kernel for every fade frame: want = 0.5*level/96 * sum_{j<m}(r0[j] + a*(r1[j]-r0[j])), q0 and a as in asrc::render, m = min(2H, W - (r + floor(phi+rho k) + 1 - H)); and when rep2.fault it asserts silent output and zero levels. Measured worst deviation of unmutated code (46,080 samples, incl. the new w_lag = 30 run): 1.19e-7; tol 1e-6 (8x). Mutant (a) Some(self.ring_pos): killed (a_short_w_snapshot... and a_ring_short_of_a_lagging_w at "fade frame 6: 0.46875262 vs 0.46875"). Mutant (b) Some(w - 1): KILLED by a_short_w_snapshot... ("fade frame 92 ch 0: 0.020832539 vs 0.020833755"). a_short_w_snapshot... now also runs w_lag = 30: 0 faults, zeros_past_w in 30 of 30 cycles (asserted for both lags). Tol const and its comment moved above watermark_cycles' doc. BlockReport::zeros_past_w doc says "also set when the block then faults". a_ring_short_of_a_lagging_w asserts zeros_past_w each cycle. render_scenarios comment: "(filtered)" dropped, e_f is raw in Acquisition.
+Tests: lanmixer-dsp lib 266 pass debug and release; clippy -D warnings, fmt, doc -D warnings clean.
