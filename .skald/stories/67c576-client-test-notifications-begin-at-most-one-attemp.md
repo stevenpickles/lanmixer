@@ -1,11 +1,12 @@
 ---
 title: "Client test: notifications_begin_at_most_one_attempt_per_gap saw a 96.6 ms gap on CI"
-status: "ready"
-rank: 910
+status: "in_progress"
+rank: 20
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-12T23:50:18Z"
-updated_at: "2026-12-13T00:24:05Z"
+updated_at: "2026-12-13T00:25:49Z"
 ---
 ## Found by
 

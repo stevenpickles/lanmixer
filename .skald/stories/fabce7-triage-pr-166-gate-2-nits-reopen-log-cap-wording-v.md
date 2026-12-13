@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #166 Gate 2 nits (reopen log cap wording vs window boundary, driver_priority doc, SPEC wraps)"
-status: "ready"
-rank: 900
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-12T23:10:41Z"
-updated_at: "2026-12-13T00:23:32Z"
+updated_at: "2026-12-13T00:25:23Z"
 ---
 ## Found by
 
