@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #42 Gate 2 nits (fuzz log provenance, CONTRIBUTING wording)"
-status: "review"
-rank: 40
+status: "done"
+rank: 620
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:23:39Z"
-updated_at: "2026-12-12T22:01:43Z"
+updated_at: "2026-12-13T14:46:11Z"
 ---
 ## Requirements
 
@@ -31,7 +31,7 @@ No SPEC change.
 - [x] No line of the "## Fuzzing" prose is longer than 79 columns (the code block is exempt)
 - [x] The workflow paragraph names pushes to `dev` and the `.github/workflows/fuzz.yml` path, matching `fuzz.yml:6-18`
 - [x] The `sh -c '...'` command is on one line
-- [ ] The recipe as printed runs on A from PowerShell (`${PWD}`, backticks) with `-max_total_time=60`: the handoff quotes the commit hash, the `rustc -V` line (`nightly-2026-11-30`'s compiler) and libFuzzer's final `Done ... runs` line, and the container is removed afterwards. If Docker Desktop is not running on A, say so in the handoff instead of starting it
+- [x] The recipe as printed runs on A from PowerShell (`${PWD}`, backticks) with `-max_total_time=60`: the handoff quotes the commit hash, the `rustc -V` line (`nightly-2026-11-30`'s compiler) and libFuzzer's final `Done ... runs` line, and the container is removed afterwards. If Docker Desktop is not running on A, say so in the handoff instead of starting it
 - [x] `control_frames.rs` header mentions the all-zero case; `git diff fuzz/` shows comment lines only; `cargo fmt --manifest-path fuzz/Cargo.toml --check` passes
 - [x] The `Fuzz` workflow (lint and the three 60 s targets) is green on the PR, and `ci-ok` is green
 
@@ -51,3 +51,13 @@ Changed CONTRIBUTING.md Fuzzing (git rev-parse HEAD and rustc -V lines plus keep
 
 ## [orchestrator] 2026-12-12 22:01 UTC · review
 Gate 2 (Fable, PR #162): APPROVE. The dispatched runs (human-approved): macOS nightly 49030718154 has the jobs `macos-nightly (check)` and `macos-nightly (skeleton)` (the run is red, b1a48d); release dry run 49030720832 has `notices` green, including "Normalize line endings" and "Check notices". The dry run is red only through `ci / deny` on the yanked serde 1.0.229 (not this PR; a separate 0.2.1 story). `ci-ok` and Fuzz are green on the PR. b88f3c stays in review: the 60 s Docker recipe run on A is still to do (Docker Desktop was not running). Gate 2 judged it deferrable; run it when Docker is next up, or the human waives it.
+
+## [sonnet-worker] 2026-12-13 14:45 UTC · handoff
+Item 5 done on A from PowerShell, recipe as printed (${PWD}, backticks), only -max_total_time=60. Docker 29.10.1. All lines pasted and ran as printed; no deviations.
+git rev-parse HEAD: af80256fc609946cf78fd882b35418b474c08ac2
+rustc -V: rustc 1.102.0-nightly (2be539647 2026-11-29)
+libFuzzer: Done 16337971 runs in 61 second(s)
+Container lanmixer-fuzz removed (docker rm -f; docker ps -a empty). No images or volumes touched.
+
+## [orchestrator] 2026-12-13 14:45 UTC · review
+Orchestrator, 2026-12-13: the last acceptance item (the 60 s PowerShell recipe run on A, Docker Desktop started by the human) is met per the handoff note: HEAD af80256, rustc 1.102.0-nightly (2be539647 2026-11-29), `Done 16337971 runs in 61 second(s)`, every line ran as printed, container removed. With PR #162's Gate 2 APPROVE, all items are met; moved to done.
