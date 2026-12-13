@@ -1332,7 +1332,7 @@ fn chunk(rng: &mut Rng, session_id: Option<u32>) -> Vec<u8> {
 fn arbitrary_byte_streams_never_panic_and_keep_invariants() {
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
     let (mut welcomes, mut goodbyes, mut pongs) = (0u32, BTreeSet::new(), 0u32);
-    let mut most_parked = 0usize;
+    let (mut most_parked, mut supersedes) = (0usize, 0usize);
     for _case in 0..150 {
         let max_clients = 1 + rng.below(3) as usize;
         let mut h = harness(max_clients);
@@ -1395,15 +1395,24 @@ fn arbitrary_byte_streams_never_panic_and_keep_invariants() {
                         let s = h.mgr.session(*rng.pick(&live)).unwrap();
                         let mut again = hello(0, &s.client_name);
                         again.client_uuid.clone_from(&s.client_uuid);
+                        let mut pair = Vec::new();
                         for _ in 0..2 {
                             if let Some(c) = h.mgr.accept(Ipv4Addr::from(rng.next() as u32)) {
                                 conns.push(c);
+                                pair.push(c);
                                 h.mgr.on_bytes(
                                     c,
                                     &encode_frame(&ControlMessage::ClientHello(again.clone()))
                                         .unwrap(),
                                 );
                             }
+                        }
+                        // The second hello supersedes the first's parked
+                        // connection: the first is gone, the second parked.
+                        if let [first, second] = pair[..] {
+                            assert_eq!(h.mgr.phase(first), None, "superseded parked connection");
+                            assert_eq!(h.mgr.phase(second), Some(ConnPhase::Parked));
+                            supersedes += 1;
                         }
                     }
                 }
@@ -1488,6 +1497,10 @@ fn arbitrary_byte_streams_never_panic_and_keep_invariants() {
     );
     assert_eq!(goodbyes.len(), 8, "every reason is sent: {goodbyes:?}");
     assert!(most_parked > 0, "no step saw a parked connection");
+    assert!(
+        supersedes > 0,
+        "no directed step superseded a parked connection"
+    );
 }
 
 #[test]

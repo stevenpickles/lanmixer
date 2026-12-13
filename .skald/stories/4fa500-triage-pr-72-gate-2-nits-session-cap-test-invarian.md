@@ -6,7 +6,7 @@ tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T13:17:52Z"
-updated_at: "2026-12-12T23:55:02Z"
+updated_at: "2026-12-13T00:02:06Z"
 ---
 ## Requirements
 
@@ -34,7 +34,7 @@ This story is one of eight in one PR (branch `feature/triage-f1/foundation-nits-
 ## Acceptance
 
 - [x] Item 1: `parked_admissions_do_not_count_toward_the_await_hello_cap` passes and fails with its mutant (message in the handoff)
-- [ ] Item 2: the three invariants hold in all 150 cases of the property test, the coverage assertion for a parked connection holds, and mutants (a) and (b) each fail a new assertion (messages in the handoff)
+- [x] Item 2: the three invariants hold in all 150 cases of the property test, the coverage assertion for a parked connection holds, mutant (b) fails a new invariant, and mutant (a) fails the directed step's supersede assertion (`phase(first) == None`, `phase(second) == Some(Parked)`, and `supersedes > 0` in the closing coverage assertions); messages in the handoff
 - [x] `git diff dev -- crates/lanmixer/src/server/session.rs` is empty (tests only)
 - [x] On the PR head: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --workspace --locked` (debug) and `cargo test --workspace --locked --release`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 
@@ -57,3 +57,7 @@ Mutants (each reverted; session.rs diff empty):
 - (b) on_closed drops the connection without releasing its slot: fails the new invariant 1: "assertion left == right failed: Active slots against live sessions  left: 1 right: 0".
 - (a) superseded parked holder not removed from conns (live removal kept; the holder is removed, ended, then re-inserted): the property test fails, but on a PRE-EXISTING assertion, not a new one: "assertion left == right failed  left: Some(Parked) right: None" (a connection the test saw closed still has a phase). With that old assertion disabled, the old "frame after Close" fires first instead. The new three bounds do not see (a): at the step where it happens the leaked parked connection is one more, not more than max_clients or the connection total, and later steps are never reached because the old checks stop the test. A variant that also skips the goodbye (a silent leak) is not caught by anything either, but I did not file it: with one parked holder per UUID the leaked connection is replaced at the next hello, so the bounds are not exceeded in any generated case. Acceptance item 2 is left UNTICKED for this reason (a is killed, but not by a new assertion as the story requires).
 Unmet: acceptance item 2 as worded (mutant a); the workspace checks are ticked on the PR head.
+
+## [sonnet-worker] 2026-12-13 00:02 UTC · handoff
+Gate 2 fix (PR #168). The directed step in arbitrary_byte_streams_never_panic_and_keep_invariants now keeps the two connections its accepts return; when both were accepted it asserts phase(first) == None and phase(second) == Some(ConnPhase::Parked), counts the supersedes, and the closing coverage assertions require supersedes > 0.
+Natural mutant (a) (`if !live { continue; }` before `self.conns.remove(&old)` in the same-UUID step): the property test now fails at the first supersede: "assertion left == right failed: superseded parked connection  left: Some(Parked)  right: None" (session_tests.rs directed step). Reverted; session.rs diff empty. Unmodified code: server::session tests 44 passed. This replaces the earlier statement that (a) was not killed by a new assertion; acceptance item 2 is ticked.
