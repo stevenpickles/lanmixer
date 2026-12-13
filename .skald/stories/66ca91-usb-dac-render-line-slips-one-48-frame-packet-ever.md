@@ -1,11 +1,12 @@
 ---
 title: "USB DAC render line slips one 48-frame packet every 12 to 15 min; tracking loop answers with a 1 ms fill transient"
-status: "ready"
-rank: 860
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-13T16:17:30Z"
-updated_at: "2026-12-13T16:59:58Z"
+updated_at: "2026-12-13T17:01:24Z"
 ---
 ## Found by
 
