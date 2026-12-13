@@ -1,21 +1,26 @@
 ---
 title: "Triage: PR #81 Gate 2 nits (nominal-0 DLL, unit test reach, mock drift limit)"
-status: "backlog"
-rank: 270
+status: "ready"
+rank: 830
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 created_at: "2026-12-03T13:12:15Z"
-updated_at: "2026-12-04T15:56:32Z"
+updated_at: "2026-12-12T23:16:37Z"
 ---
 ## Requirements
 
-Non-blocking Gate 2 findings from PR #81 (139eac), Fable. The SPEC items (offsets beyond the bound, the B.1 rationale and target name) went to 839bba.
+Gate 1 (Fable, 2026-12-12), checked against `dev` at 09f5733. Part of the one-PR batch on `feature/triage-f2/foundation-nits-2`. Test and comment changes only; no behaviour change.
 
-1. `crates/lanmixer-dsp/src/clock.rs:887`: `ArrivalClock` builds `Dll::arrival(0)`. With the rate clamp, a step at nominal 0 pins `r = 0` and re-initialises forever (before the clamp it recovered). Believed unreachable (a generation's first write is a timeline start, which re-initialises with the real `fs_in`); add `debug_assert!(nominal > 0)` or a comment.
-2. `clock/tests.rs:52`: unit test (a) exits at `points() < 3`, so "through the next window" is checked only to the second loop step. Extend it.
-3. `client.mock.drift_ppm` allows ±1000 ppm (`config.rs:616`), exactly on the DLL rate bound; a few tens of ppm between machines pushes the arrival rate past it, giving a constant fill bias (0.23 ms at +1050 ppm, 0.95 ms at ±1200). Consider narrowing the mock limit or widening the bound.
+1. **Nominal-0 arrival DLL: comment only.** `crates/lanmixer-dsp/src/clock.rs`, `ArrivalClock::new`, at `dll: Dll::arrival(0)` (line 1294): add a comment that says the nominal rate 0 is a placeholder for an unbound clock; that with the rate bound a loop step at nominal 0 would pin `r = 0` and re-initialise on every step; and why no step can run there: a generation change sets `reinit_latch` in `on_pre`, so the generation's first timeline start is `TimelineAction::Reinit` with `pre.fs_in`, and `on_post` measures only after a write. No `debug_assert!` (the constructor is called with 0 on purpose, and an assert in the step would be a panic path on the network thread in debug builds). No code change.
+2. **Extend the 139eac unit test.** `crates/lanmixer-dsp/src/clock/tests.rs`, `late_seed_first_step_stays_within_the_rate_bound`: the loop ends at `d.points() < 3`, so only the first two loop steps are checked. Run it to `d.points() < 6` (five loop steps, through the following windows) with the same two checks at every step (`|r − fs| ≤ fs·DLL_RATE_BOUND` and `|Ŵ error| ≤ one burst`). Update the comment and the `no second loop step` message. If a later step fails the `Ŵ` check, do not loosen it: stop and report the spacing, step and values in the handoff.
+   Mutant: in `Dll`'s loop step, apply the clamp only when `self.n == 2` (first step only). Report whether this test alone kills it (run only this test). `rate_bound_holds_for_any_error` kills it already, so a survivor here is recorded, not fixed.
+3. **Mock drift limit: closed, no change.** `client.mock.drift_ppm` stays −1000 to +1000 (`config.rs:686`, `lanmixer-audio/src/mock.rs:270,329`). SPEC §5.6.2 (rate bound bullet, from 839bba) already says offsets beyond ±1000 ppm against the server clock are unsupported and gives the fill bias (0.23 ms at +1050 ppm). The mock is a test source, the range is a documented config contract (SPEC §3.3 row), and narrowing it or widening the bound is a behaviour change with no user. `mock.rs` and `config.rs` are also in PR #166.
 
 ## Acceptance
 
-- [ ] Each item fixed, or closed with a recorded reason
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
+- [ ] Item 1: the comment is at `Dll::arrival(0)` in `ArrivalClock::new`; `git diff` shows no code change in `clock.rs` outside comments
+- [ ] Item 2: `late_seed_first_step_stays_within_the_rate_bound` runs five loop steps per spacing and passes; the handoff says whether the `n == 2`-only clamp mutant fails it
+- [ ] `cargo test -p lanmixer-dsp --locked --lib clock` passes in debug and release
+
+## [fable] 2026-12-12 23:16 UTC · decision
+Gate 1 (Fable): READY, trimmed. Stays on 0.2.1 (a comment and one test loop bound). Item 1: comment, not debug_assert: `ArrivalClock::new` builds the DLL with 0 on purpose, and the first timeline start of a generation is always Reinit with `pre.fs_in` (`reinit_latch`, `timeline_action`), checked in the code. Item 2: kept, five loop steps. Item 3 closed with no change: SPEC 5.6.2 already documents offsets beyond the bound as unsupported with the measured bias; the mock range is a config contract and both files are in PR #166.
