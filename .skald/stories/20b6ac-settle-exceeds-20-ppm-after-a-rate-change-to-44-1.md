@@ -17,8 +17,8 @@ Over the full 84 s of 44.1 kHz telemetry (up to H3 at 19:38:35) every pair did s
 | :-- | :-- | :-- | :-- |
 | n | WASAPI server, `output_device = "Mesh Card"` (06af49) | 19:37:37.95 (+26.8 s after the reopen; looks like the lock switch) | 87.25 .. 98.24 (11.0 ppm) |
 | d | WASAPI server, `output_device = "default"` | 19:37:37.95 (the same second) | 89.82 .. 97.36 (7.5 ppm) |
-| l | WAV server fed by loopback capture of the Mesh Card (fc1f21) | 19:37:43 (+33 s after "format_update accepted") | 2.13 .. 12.47 (10.3 ppm) |
-| f | WAV server fed by default-endpoint loopback | 19:37:44 (+34 s) | -0.42 .. 11.34 (11.8 ppm) |
+| l | WAV server fed by loopback capture of the Mesh Card (fc1f21) | 19:37:42.76 (+32.6 s after "format_update accepted") | 2.13 .. 18.89 (16.8 ppm) |
+| f | WAV server fed by default-endpoint loopback | 19:37:42.78 (+32.6 s) | -0.42 .. 17.36 (17.8 ppm) |
 
 So the finding is a lock/settle time later than 15 s (TH-6) after a rate change to 44.1 kHz, not a failure to settle.
 

@@ -1,12 +1,12 @@
 ---
 title: "Hardware check for e89c32 on A: a returning output device is reopened by its notification"
-status: "review"
-rank: 30
+status: "done"
+rank: 650
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["e89c32"]
 assignee: "opus-worker"
 created_at: "2026-12-08T14:06:46Z"
-updated_at: "2026-12-13T21:39:27Z"
+updated_at: "2026-12-13T22:56:26Z"
 ---
 ## Requirements
 
@@ -81,7 +81,7 @@ Commands run:           run sheet `RUNSHEET.md` in the session's scratch folder 
 Duration:               main session 19:34:34Z - 21:31:03Z (the human steps took 19:37-19:41; the rest is steady running while the H6 answer was relayed)
 Human steps (UTC):      H1 read format "32 bit, 48000 Hz (Studio Quality)"; H2 Apply "32 bit, 44100 Hz (Studio Quality)" -> loss lines 19:37:09.88; H3 Apply "32 bit, 48000 Hz (Studio Quality)" -> 19:38:35.10; H4 unplug -> 19:39:57.34 (watch DeviceState 0x4 at 19:39:57.379); H5 replug -> watch 0x1 at 19:41:33.506; H6 green tick on Speakers (Mesh Card) (Windows restored it; H6b not needed)
 Label correction:       the run sheet named the 44.1 kHz entry "32 bit, 44100 Hz (CD Quality)"; the list on A labels it "32 bit, 44100 Hz (Studio Quality)" (CD Quality is 16 bit, 44100 Hz). That entry was used.
-Single-pair rerun:      not done (coordinator decision) (3d1352 and c7b228 keep their "filed after one rerun" items open). The rerun is 20b6ac's first acceptance item. The one failure (no settle within 15 s at 44.1 kHz, on all four pairs) comes with a device-level pattern in the n and d wake logs: a +1 ms wake interval about every 1.02 s (period 309 frames = 7.007 ms on 1 ms USB frames; 82 odd intervals in that open, against 3-7 in each 48 kHz open before the replug). The other three pairs running alongside would not cause that pattern. The pattern explains the wakes, not the settle time. Confound: a lone -1.005 ms render-line step (66ca91) at 19:36:01.804 started a slew of about 8 ppm/s on all four pairs, and H2 landed 68 s into that transient of about 93 s. Over the full 84 s at 44.1 kHz every pair did settle, later than 15 s: n and d from 19:37:37.95, l from 19:37:43, f from 19:37:44 (details in 20b6ac). For l and f the result cannot be pinned on 44.1 kHz from this run (no capture-side wake log).
+Single-pair rerun:      not done (coordinator decision) (3d1352 and c7b228 keep their "filed after one rerun" items open). The rerun is 20b6ac's first acceptance item. The one failure (no settle within 15 s at 44.1 kHz, on all four pairs) comes with a device-level pattern in the n and d wake logs: a +1 ms wake interval about every 1.02 s (period 309 frames = 7.007 ms on 1 ms USB frames; 82 odd intervals in that open, against 3-7 in each 48 kHz open before the replug). The other three pairs running alongside would not cause that pattern. The pattern explains the wakes, not the settle time. Confound: a lone -1.005 ms render-line step (66ca91) at 19:36:01.804 started a slew of about 8 ppm/s on all four pairs, and H2 landed 68 s into that transient of about 93 s. Over the full 84 s at 44.1 kHz every pair did settle, later than 15 s: n and d from 19:37:37.95, l from 19:37:42.76, f from 19:37:42.78 (details in 20b6ac). For l and f the result cannot be pinned on 44.1 kHz from this run (no capture-side wake log).
 End state:              defaults (six lines), `--list-devices` and the stored format equal the "before" files after H6 and again after the smoke; no lanmixer process left; %LOCALAPPDATA%\lanmixer does not exist (untouched); the two loopback WAV files (2.5 GB each) were deleted at the stop.
 
 Telemetry (pair n server / pair d server, whole run)
@@ -104,3 +104,6 @@ Acceptance
 Pairs n and d at the H2 rate change (44.1 kHz) did not meet the settle rule (48.3 and 64.3 ppm); that is judged under 3d1352 and filed as 20b6ac; cae983's items do not cover it.
 
 Verdict:                PASS
+
+## [orchestrator] 2026-12-13 22:56 UTC · review
+Gate 2 (Fable, PR #177): round 1 CHANGES REQUIRED (story text only: unsupported rerun ticks on 3d1352/c7b228, 20b6ac cause analysis missing the late settle and the pre-H2 66ca91 transient). Round 2 APPROVE on 5eabd88. Every number re-derived from the raw logs; all five cae983 ticks supported. Three non-blocking text corrections (l/f first-settle seconds in 20b6ac and the notes, c7b228 l 5.5 ppm, the 943 s burst gap in 3d1352) fixed in place in the closing commit. 3d1352 and c7b228 stay ready, blocked by 20b6ac (release:0.2.1, re-run first, user decision).
