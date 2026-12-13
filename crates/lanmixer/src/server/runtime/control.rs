@@ -443,7 +443,7 @@ mod tests {
     use crate::server::mixer_state::MixerState;
     use crate::server::session::SessionConfig;
     use lanmixer_dsp::slot::{NetSlots, RenderSlots, SlotTable};
-    use lanmixer_protocol::control::{ClientHello, ControlMessage, Os, Ping, encode_frame};
+    use lanmixer_protocol::control::{ClientHello, ControlMessage, Os, Ping, Pong, encode_frame};
     use std::net::Ipv4Addr;
 
     /// Control state over a real listener, stepped by the test (no thread),
@@ -578,6 +578,19 @@ mod tests {
         let (mut peer, id) = rig.session();
         let ping = ping();
         let n = 3 * READ_CAP_PER_TICK / ping.len();
+        // The test reads two passes and answers each ping with a pong; a full
+        // out-buffer would close the connection and fail the test for the
+        // wrong reason. The pongs of two passes must fit.
+        let pong_len = encode_frame(&ControlMessage::Pong(Pong {
+            seq: 1,
+            client_monotonic_us: 1,
+        }))
+        .expect("encode")
+        .len();
+        assert!(
+            2 * (READ_CAP_PER_TICK / ping.len() + 1) * pong_len <= OUT_BUFFER_CAP,
+            "the pongs of two passes of READ_CAP_PER_TICK bytes of pings must fit in OUT_BUFFER_CAP"
+        );
         peer.write_all(&ping.repeat(n)).expect("send");
         let total = n * ping.len();
         let mut big = vec![0; total];
