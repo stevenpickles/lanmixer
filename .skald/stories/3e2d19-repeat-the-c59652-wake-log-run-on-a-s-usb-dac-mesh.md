@@ -1,12 +1,12 @@
 ---
 title: "Repeat the c59652 wake-log run on A's USB DAC (Mesh Card, period 336)"
-status: "review"
-rank: 50
+status: "done"
+rank: 630
 tags: ["epic:m2-windows", "hw:win-a", "model:sonnet"]
 blocked_by: ["c59652"]
 assignee: "opus-worker"
 created_at: "2026-12-13T00:24:08Z"
-updated_at: "2026-12-13T16:29:01Z"
+updated_at: "2026-12-13T16:37:54Z"
 ---
 ## Found by
 
@@ -96,7 +96,7 @@ SPEC §6.1 "Measured engine periods": one bullet after the Realtek bullet, "Spea
 - [x] R1 (75 min, segments Q, A, L) completed on `Speakers (Mesh Card)` at `period_frames=336` and about -120 dBFS with the wake log, `# dropped` absent, no abort condition; hardware report note (docs/hw-report-template.md) with the code commit, UTC start and end, the S1 open line, record count, the 30 S2 open lines summarised, the per-segment tables and the host load per segment.
 - [x] Analysis note: every common-mode event with its join, or "none" with the counts of S2 transitions, late wakes (≥ 10.5 ms), render line steps and wakes with `frames` other than 336, and the loop's largest response to them; a verdict for each of H1, H2, H3 and H4.
 - [x] Decision note with one of the three outcomes of Requirements 7; any follow-up story filed and named in it.
-- [ ] SPEC §6.1 has the Mesh Card bullet and table of Requirements 7; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`; CI green.
+- [x] SPEC §6.1 has the Mesh Card bullet and table of Requirements 7; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`; CI green.
 - [x] Hygiene note: `--list-devices` after the run equals the one before (same endpoints, same default, same periods); every server logged a `state_dir` under `3e2d19\` (the `burst memory` line); every pid started is gone; no setting was changed; "A FREE" reported.
 
 ## [fable] 2026-12-13 14:48 UTC · decision
@@ -258,3 +258,6 @@ Correction after Gate 2 (PR #175, CHANGES REQUIRED), 2026-12-13. Text only, no n
 5. The verdicts stand: H1 ruled in (7 of 7 events have a +1 ms render line step in the join window), H2 and H3 ruled out, H4 supported. The decision ("Reproduced, render side (H1)", follow-up 66ca91) stands.
 
 Changed: SPEC §6.1 Mesh Card bullet (steps lasting, toggling, the measured wake, rates per segment, the trim swings in both directions); 66ca91's body (the corrections above, the detector must cope with tens of toggles over about 20 s, the clock_sim precondition for option 1, the first step about 100 s after open; the empty `## Requirements` heading before `## Found by` removed).
+
+## [orchestrator] 2026-12-13 16:37 UTC · review
+Gate 2 (Fable, PR #175): round 1 CHANGES REQUIRED (blocking: the two "pulses taken back" were lasting steps that toggled for about 20 s first; analyze.py's 5 s clustering hid the return), plus seven non-blocking text findings. All fixed in a4f552a; round 2 APPROVE. The reviewer reproduced the per-segment table, step times, toggle counts (115 and 91 intervals) and trim extrema with its own scripts. H1 ruled in, H2/H3 out, H4 supported. CI green (10 checks). Remaining nit not acted on: two rewritten SPEC lines run past the wrap width.

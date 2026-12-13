@@ -2,10 +2,10 @@
 title: "USB DAC render line slips one 48-frame packet every 12 to 15 min; tracking loop answers with a 1 ms fill transient"
 status: "ready"
 rank: 860
-tags: ["epic:m2-windows", "hw:win-a", "model:opus"]
+tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-13T16:17:30Z"
-updated_at: "2026-12-13T16:17:30Z"
+updated_at: "2026-12-13T16:37:54Z"
 ---
 ## Found by
 
@@ -34,3 +34,6 @@ Any change needs a hardware check on the Mesh Card (a new slot on A) and a regre
 ## Acceptance
 
 - [ ] Gate 1 picks an option and writes the requirements and acceptance.
+
+## [orchestrator] 2026-12-13 16:37 UTC · decision
+Human decision 2026-12-13 (in the orchestrator session): "Known limit, decide". 66ca91 is on 0.2.1 as a decision only, with no code fix in 0.2.1. Steps: the `clock_sim` or model run of a 1.0 ms render-side step (precondition of option 1), then a Gate 1 that proposes how the M2 soak (7793e1, "fill within TH-10") treats an identified render line step: an exclusion window or a criterion naming the limit. The human approves that proposal before 7793e1 runs. The release notes list the behaviour as a known limit. Reviewer's context (Gate 2, PR #175): no counter moved in 80 min and seven events; fill moves under 1 ms against a 24.6 ms target; not a regression (present in 0.2.0); a 1 h soak on the Mesh Card would see about five excursions of 0.8 to 0.94 ms against TH-10's 0.5 ms and TH-7 broken for about 90 s each.
