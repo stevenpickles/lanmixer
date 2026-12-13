@@ -717,6 +717,49 @@ fn the_first_two_meter_readings_after_a_rebind_are_discarded() {
     assert_eq!(m.peak, [0.1, 0.1]);
 }
 
+#[test]
+fn an_unanswered_meter_request_at_a_rebind_costs_one_clean_reading() {
+    let (mut c, _n, mut r) = table(1);
+    let (mut strip, reader) = ChannelStrip::new_metered(48_000);
+    c.set_meter_reader(0, reader).expect("slot");
+    strip.reset_to(StripParams::default());
+    let mut process = |x: f32| {
+        let mut block = [[x, -x]; 64];
+        strip.process(&mut block);
+    };
+
+    // Session g1: request A is answered by the 0.5 block, the 0.9 block
+    // starts the next window, and the read arms request B. No block follows,
+    // so B is unanswered at the rebind (the device closed or the slot Off).
+    let g1 = admit(&mut c, 1);
+    let rs = r.get_mut(0).expect("slot");
+    assert_eq!(rs.gate(), GateAction::Bind(g1));
+    rs.publish_telemetry(false, &sample(0));
+    let _ = c.telemetry(0);
+    process(0.5);
+    process(0.9);
+    let _ = c.telemetry(0);
+    release_and_free(&mut c, &mut r, 0, g1);
+
+    // Session g2 on the same strip.
+    let g2 = admit(&mut c, 2);
+    let rs = r.get_mut(0).expect("slot");
+    assert_eq!(rs.gate(), GateAction::Bind(g2));
+    rs.publish_telemetry(false, &sample(0));
+    // B is unanswered: nothing to read, and nothing is discarded yet.
+    assert_eq!(c.telemetry(0).expect("slot").meters, None);
+    // This reading held g1's 0.9 block, so the discard was needed.
+    process(0.1);
+    assert_eq!(c.telemetry(0).expect("slot").meters, None);
+    // This one is g2's alone: one clean reading more than needed, because
+    // the unanswered request was not counted. Harmless.
+    process(0.1);
+    assert_eq!(c.telemetry(0).expect("slot").meters, None);
+    process(0.1);
+    let m = c.telemetry(0).expect("slot").meters.expect("answered");
+    assert_eq!(m.peak, [0.1, 0.1]);
+}
+
 // ---------------------------------------------------------------------------
 // Real-time safety
 // ---------------------------------------------------------------------------

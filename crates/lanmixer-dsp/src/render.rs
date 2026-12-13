@@ -616,7 +616,7 @@ pub struct BlockReport {
     /// The ASRC read zeros from the `W` snapshot on in this block instead
     /// of frames the snapshot did not cover (the defensive branch of the
     /// module docs). Never set in normal operation: SPEC §5.5.1 gives
-    /// `W_low` a `δ` margin.
+    /// `W_low` a `δ` margin. Also set when the block then faults.
     pub zeros_past_w: bool,
 }
 
@@ -1742,10 +1742,16 @@ mod tests {
         assert!(h.out.iter().all(|f| *f == [0.0, 0.0]));
         assert!(h.scratch.levels().iter().all(|&l| l == 0));
         assert_eq!(h.ren.telemetry().render_faults, 1);
+        // The fault skips the ring only to R, not to W: the backlog above R
+        // stays in the ring.
+        let after = h.ren.position().0;
+        assert_eq!(h.ren.ring_pos, after.min(h.w));
+        assert!(h.ren.ring_pos < h.w);
         // The next block resets the ASRC at the current position and fades
         // in from silence.
         let rep = h.block(480);
         assert!(!rep.fault);
+        assert_eq!(rep.r, after, "no raise to W");
         assert_eq!(rep.asrc_reset, Some(rep.r));
         assert_eq!(h.scratch.levels()[0], 1);
         assert_eq!(h.scratch.levels()[95], 96);
@@ -1754,16 +1760,21 @@ mod tests {
         assert_eq!(h.ren.telemetry().render_faults, 1);
     }
 
+    /// Tolerance of the fade audio check in `watermark_cycles`. Worst
+    /// deviation measured: 1.2e-7 (f32 rounding); the tolerance is under ten
+    /// times that.
+    const WATERMARK_AUDIO_TOL: f32 = 1.0e-6;
+
     /// Streams with a sender `eps` fast (so the loop settles at `δ ≈ eps`),
     /// then repeats `cycles` times: a few steady blocks, one block that
     /// leaves exactly `W − R = W_low` (611) for the next, a two-block
-    /// stall (the second block is the watermark fade; with `lie > 0` the
-    /// ring lacks `lie` frames below `W` in that block, and with `lie < 0`
-    /// the published `W` trails the frames already in the ring by `−lie`,
-    /// as a snapshot taken between ingest's ring write and its `W` store
-    /// sees), and a late burst that resumes.
+    /// stall (the second block is the watermark fade; with `missing > 0`
+    /// the ring lacks `missing` frames below the ring's end in that block,
+    /// and with `w_lag > 0` the published `W` trails the frames already in
+    /// the ring by `w_lag`, as a snapshot taken between ingest's ring write
+    /// and its `W` store sees), and a late burst that resumes.
     /// The read phase differs from cycle to cycle. Returns each fade block.
-    fn watermark_cycles(eps: f64, cycles: usize, lie: i64) -> Vec<BlockReport> {
+    fn watermark_cycles(eps: f64, cycles: usize, w_lag: u64, missing: usize) -> Vec<BlockReport> {
         let mut h = Hand::new();
         assert!(h.ep.push(IngestEvent::Reset {
             at: 0,
@@ -1803,17 +1814,46 @@ mod tests {
             let rep1 = h.block_line(0, 0, None);
             assert!(!rep1.fault && rep1.render_frames == 480, "{rep1:?}");
             assert_eq!(h.scratch.levels()[479], 96);
-            let missing = usize::try_from(lie).unwrap_or(0);
             if missing > 0 {
                 // The ring loses the last `missing` frames below W (taken
                 // from the consumer side, so the content shifts; it is DC).
                 assert_eq!(h.ren.frames.skip(missing), missing);
             }
-            let rep2 = h.block_line(0, lie.min(0), None);
+            let rep2 = h.block_line(0, -(w_lag as i64), None);
             if !rep2.fault {
                 for (k, &l) in h.scratch.levels().iter().take(97).enumerate() {
                     assert_eq!(l, 96u32.saturating_sub(k as u32), "fade frame {k}");
                 }
+                // The audio: DC 0.5 through the fade's levels and the
+                // kernel row, with the taps at or after the published W
+                // left out (the defence branch reads zeros from W on). The
+                // window of frame k starts at input index
+                // `r + floor(phi + rho k) + 1 - H` and has `2H` taps.
+                let kernel = h.kernels.get(48_000).expect("kernel");
+                let taps = 2 * rep2.h as usize;
+                for k in 0..rep2.render_frames as usize {
+                    let p = rep2.phi + rep2.rho * k as f64;
+                    let fl = p.floor();
+                    let ql = (p - fl) * crate::asrc::PHASES as f64;
+                    let q0 = (ql as usize).min(crate::asrc::PHASES - 1);
+                    let a = (ql - q0 as f64) as f32;
+                    let first = (rep2.r + fl as u64 + 1).saturating_sub(u64::from(rep2.h));
+                    let m = (rep2.w.saturating_sub(first) as usize).min(taps);
+                    let r0 = kernel.row(q0).expect("row");
+                    let r1 = kernel.row(q0 + 1).expect("row");
+                    let gain: f64 = (0..m).map(|j| f64::from(r0[j] + a * (r1[j] - r0[j]))).sum();
+                    let want = (0.5 * f64::from(h.scratch.levels()[k]) / 96.0 * gain) as f32;
+                    for (c, &got) in h.out[k].iter().enumerate() {
+                        assert!(
+                            (got - want).abs() <= WATERMARK_AUDIO_TOL,
+                            "fade frame {k} ch {c}: {got} vs {want}"
+                        );
+                    }
+                }
+            } else {
+                // A fault is silent: no audio, no levels.
+                assert!(h.out.iter().all(|f| *f == [0.0, 0.0]));
+                assert!(h.scratch.levels().iter().all(|&l| l == 0));
             }
             fades.push(rep2);
             // The sender kept time: a late burst covers the debt.
@@ -1848,7 +1888,7 @@ mod tests {
             (0.0, 15),
             (-400e-6, 15),
         ] {
-            for (i, rep) in watermark_cycles(eps, cycles, 0).iter().enumerate() {
+            for (i, rep) in watermark_cycles(eps, cycles, 0, 0).iter().enumerate() {
                 assert!(!rep.fault, "eps {eps:e} cycle {i}: {rep:?}");
                 assert!(!rep.zeros_past_w, "eps {eps:e} cycle {i}: {rep:?}");
                 assert_eq!(rep.cause, Some(Cause::LowWatermark));
@@ -1862,17 +1902,35 @@ mod tests {
         // The defence: a snapshot that trails the ring by more than the
         // margin's slack leaves the fade a few frames short. The block reads
         // zeros from W on, renders the full fade and does not fault.
-        let fades = watermark_cycles(400e-6, 30, -12);
-        assert!(fades.iter().all(|r| !r.fault), "{fades:?}");
-        assert!(fades.iter().any(|r| r.zeros_past_w));
+        for w_lag in [12, 30] {
+            let fades = watermark_cycles(400e-6, 30, w_lag, 0);
+            assert!(fades.iter().all(|r| !r.fault), "{fades:?}");
+            assert_eq!(fades.iter().filter(|r| r.zeros_past_w).count(), 30);
+        }
     }
 
     #[test]
-    fn a_lying_w_within_h_still_faults() {
-        // W published a few frames past what the ring holds: frames below
-        // W that are missing are a fault, never read as zeros.
-        let fades = watermark_cycles(400e-6, 30, 8);
-        assert!(fades.iter().any(|r| r.fault));
+    fn a_ring_short_of_w_still_faults() {
+        // W is honest; the ring lacks frames below it: a fault, never read
+        // as zeros.
+        let fades = watermark_cycles(400e-6, 30, 0, 8);
+        assert!(fades.iter().all(|r| r.fault), "{fades:?}");
+    }
+
+    #[test]
+    fn a_ring_short_of_a_lagging_w_still_faults() {
+        // The published W trails the ring by 12 and the ring lacks 20
+        // frames: it is 8 short of the published W, while the fade alone
+        // would take the zeros-past-W defence (`zeros_past_w` is set: the
+        // branch is taken, but the zeros do not cover the shortfall). The
+        // block faults, silent (the fault path forces silence; the audio
+        // check of `watermark_cycles` runs only without a fault).
+        let fades = watermark_cycles(400e-6, 30, 12, 20);
+        assert_eq!(fades.len(), 30);
+        for (i, rep) in fades.iter().enumerate() {
+            assert!(rep.fault, "cycle {i}: {rep:?}");
+            assert!(rep.zeros_past_w, "cycle {i}: {rep:?}");
+        }
     }
 
     #[test]
@@ -1924,6 +1982,67 @@ mod tests {
             rep = h.block(push);
         }
         assert_eq!(rep.cause, Some(Cause::Primed));
+        assert_eq!((rep.r, rep.skip), (r_kept, 0.0), "{rep:?}");
+        // The gap's first window comes 324 − 32 frames into the block: a
+        // full fade-in first, then the gap's fade-out ending one frame
+        // before it.
+        let l = h.scratch.levels();
+        for (k, &v) in l.iter().take(96).enumerate() {
+            assert_eq!(v, k as u32 + 1, "fade-in frame {k}");
+        }
+        let first = (0..480)
+            .find(|&k| rep.r + (rep.phi + rep.rho * k as f64).floor() as u64 + 32 >= g)
+            .unwrap();
+        assert_eq!(l[first - 1], 0);
+        assert_eq!(l[first - 2], 1);
+        assert_eq!(l[first - 97], 96);
+        assert_eq!(h.ren.telemetry().render_faults, 0);
+    }
+
+    #[test]
+    fn gap_latched_in_the_fade_block_is_dropped_by_a_direct_reprime() {
+        // Gate 2 N1, c8af7c item 2: as the test above, but the block right
+        // after the re-buffer fade already has the fill at the new target,
+        // so it is itself `Primed`. The stale latch is dropped by
+        // `refill_history`, not by a silent (`n == 0`) block.
+        let mut h = Hand::new();
+        assert!(h.ep.push(IngestEvent::Reset {
+            at: 0,
+            generation: 1,
+            fs_in: 48_000,
+            channels: 2,
+            epoch: 0,
+        }));
+        for _ in 0..300 {
+            h.block(480);
+        }
+        assert!(h.ren.clock().locked_once());
+        // Next block j: a 48-frame gap 420 frames after R_j (first window
+        // on it about 388 frames in: latched in block j), and a burst rise
+        // that re-buffers in block j.
+        let (rj, _) = h.ren.position();
+        let pre = (rj + 420).checked_sub(h.w).unwrap();
+        assert!(h.fp.push_with(pre as usize, |_| [0.5, 0.5]));
+        h.w += pre;
+        let g = h.w;
+        assert!(h.ep.push(IngestEvent::Gap { at: g, len: 48 }));
+        assert!(h.fp.push_zeros(48));
+        h.w += 48;
+        h.shared.publish_burst(10_000_000, 1_000_000);
+        // c11f29: the clock no longer requests a Streaming re-buffer on a
+        // rise; the PLC path is driven through the test hook.
+        h.ren.request_rebuffer();
+        let rep = h.block(480 - pre - 48);
+        assert_eq!(rep.cause, Some(Cause::Rebuffer));
+        assert_eq!(rep.r, rj);
+        let (r_kept, _) = h.ren.position();
+        // Fill to the new target in the first block after the fade: no
+        // silent block in between, so the entry is the direct Priming
+        // exit of the block itself (not the `n == 0` clearing).
+        let target = h.ren.clock().target_frames().max(611);
+        let push = (r_kept + target).saturating_sub(h.w);
+        let rep = h.block(push);
+        assert_eq!(rep.cause, Some(Cause::Primed), "{rep:?}");
         assert_eq!((rep.r, rep.skip), (r_kept, 0.0), "{rep:?}");
         // The gap's first window comes 324 − 32 frames into the block: a
         // full fade-in first, then the gap's fade-out ending one frame

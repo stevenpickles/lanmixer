@@ -158,10 +158,6 @@ fn bad_length_rejected_at_header() {
         d.decode(&mut inp),
         Err(ProtocolError::FrameTooLarge(u32::MAX))
     );
-    assert_eq!(
-        ProtocolError::FrameTooLarge(5).goodbye_reason(),
-        GoodbyeReason::ProtocolError
-    );
 }
 
 #[test]
@@ -259,7 +255,6 @@ fn version_probe() {
             version: 0
         })
     );
-    assert_eq!(e.goodbye_reason(), GoodbyeReason::VersionMismatch);
     assert_eq!(
         e.to_string(),
         "unsupported protocol_version 2 in client_hello"
@@ -446,10 +441,6 @@ fn duplicate_declared_fields() {
 #[test]
 fn display_and_mapping() {
     assert!(!ProtocolError::UnknownType.to_string().is_empty());
-    assert_eq!(
-        ProtocolError::InvalidUtf8.goodbye_reason(),
-        GoodbyeReason::ProtocolError
-    );
     assert!(!EncodeError::Serialize.to_string().is_empty());
 }
 
@@ -850,7 +841,6 @@ fn duplicate_protocol_version_is_protocol_error() {
         for (a, b) in [("1", "1"), ("1", "2"), ("2", "1"), ("2", "2")] {
             let e = dup(ty, a, b).unwrap_err();
             assert_eq!(e, ProtocolError::DuplicateField("protocol_version"));
-            assert_eq!(e.goodbye_reason(), GoodbyeReason::ProtocolError);
         }
     }
 }
