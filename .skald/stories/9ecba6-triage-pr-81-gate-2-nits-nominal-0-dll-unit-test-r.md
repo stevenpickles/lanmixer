@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #81 Gate 2 nits (nominal-0 DLL, unit test reach, mock drift limit)"
-status: "review"
-rank: 50
+status: "done"
+rank: 520
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T13:12:15Z"
-updated_at: "2026-12-13T00:13:33Z"
+updated_at: "2026-12-13T00:22:00Z"
 ---
 ## Requirements
 
@@ -34,3 +34,6 @@ Item 3 closed, no change. Nothing unmet.
 
 ## [sonnet-worker] 2026-12-13 00:13 UTC · handoff
 Gate 2 fix: the late-seed test comment no longer claims it catches a first-step-only clamp (it does not; rate_bound_holds_for_any_error kills it); clock.rs comment at Dll::arrival(0) re-wrapped. Comments only.
+
+## [orchestrator] 2026-12-13 00:21 UTC · review
+Gate 2 (Fable, PR #169): round 1 CHANGES REQUIRED (c8af7c mutant (b) was hidden by the skip rule; 9ecba6 comment claimed a kill), fixed in a1f8a83 (kernel-based expected value on every fade frame; w_lag 30 run; N1-N5); round 2 APPROVE. Mutant (b) is now killed at w_lag 12 (1.2-2.1x tol) and w_lag 30 (about 660x). CI green on a1f8a83, all 14 checks.

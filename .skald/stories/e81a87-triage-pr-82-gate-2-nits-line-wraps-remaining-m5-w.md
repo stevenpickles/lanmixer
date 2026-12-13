@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #82 Gate 2 nits (line wraps, remaining M5 wording)"
-status: "review"
-rank: 100
+status: "done"
+rank: 570
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T14:33:06Z"
-updated_at: "2026-12-13T00:13:33Z"
+updated_at: "2026-12-13T00:24:23Z"
 ---
 ## Requirements
 
@@ -34,3 +34,6 @@ Files: config/server.example.toml (lines 7 and 18), docs/SPEC.md (3.3 table rows
 
 ## [sonnet-worker] 2026-12-13 00:13 UTC · handoff
 Gate 2 fix: SPEC 3.3 server.api_bind row now ends "Accepted but unused until then." (was "before M5"), consistent with the mdns_enabled row.
+
+## [orchestrator] 2026-12-13 00:23 UTC · review
+Gate 2 (Fable, PR #169): round 1 CHANGES REQUIRED (c8af7c mutant (b) was hidden by the skip rule; 9ecba6 comment claimed a kill), fixed in a1f8a83 (kernel-based expected value on every fade frame; w_lag 30 run; N1-N5); round 2 APPROVE. Mutant (b) is now killed at w_lag 12 (1.2-2.1x tol) and w_lag 30 (about 660x). CI green on a1f8a83, all 14 checks.

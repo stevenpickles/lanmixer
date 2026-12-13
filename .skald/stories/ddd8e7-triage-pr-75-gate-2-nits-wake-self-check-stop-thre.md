@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #75 Gate 2 nits (wake self-check, stop_threads return, 997 counter in SPEC)"
-status: "review"
-rank: 80
+status: "done"
+rank: 550
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T16:26:15Z"
-updated_at: "2026-12-12T23:43:00Z"
+updated_at: "2026-12-13T00:23:22Z"
 ---
 ## Requirements
 
@@ -28,3 +28,6 @@ Gate 1 (Fable): READY, one phrase remains (item 4). Stays on 0.2.1. Item 1 close
 
 ## [sonnet-worker] 2026-12-12 23:42 UTC · handoff
 docs/SPEC.md line 4885 only: "A missing read timeout." -> "A missing read deadline." (word diff shows only that change).
+
+## [orchestrator] 2026-12-13 00:22 UTC · review
+Gate 2 (Fable, PR #169): round 1 CHANGES REQUIRED (c8af7c mutant (b) was hidden by the skip rule; 9ecba6 comment claimed a kill), fixed in a1f8a83 (kernel-based expected value on every fade frame; w_lag 30 run; N1-N5); round 2 APPROVE. Mutant (b) is now killed at w_lag 12 (1.2-2.1x tol) and w_lag 30 (about 660x). CI green on a1f8a83, all 14 checks.

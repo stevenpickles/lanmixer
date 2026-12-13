@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #79 Gate 2 nits (version helper, wake-check wording, test margins)"
-status: "review"
-rank: 60
+status: "done"
+rank: 530
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T03:37:47Z"
-updated_at: "2026-12-12T23:59:02Z"
+updated_at: "2026-12-13T00:22:26Z"
 ---
 ## Requirements
 
@@ -50,3 +50,6 @@ UNMET: acceptance item 3 (20 runs in a row of shutdown_is_bounded_and_finalizes_
 
 ## [sonnet-worker] 2026-12-12 23:59 UTC · handoff
 Update (coordinator GO on A): shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives, debug lib test binary, 20 consecutive runs: 20 passed, 0 failed. Acceptance item 3 ticked.
+
+## [orchestrator] 2026-12-13 00:22 UTC · review
+Gate 2 (Fable, PR #169): round 1 CHANGES REQUIRED (c8af7c mutant (b) was hidden by the skip rule; 9ecba6 comment claimed a kill), fixed in a1f8a83 (kernel-based expected value on every fade frame; w_lag 30 run; N1-N5); round 2 APPROVE. Mutant (b) is now killed at w_lag 12 (1.2-2.1x tol) and w_lag 30 (about 660x). CI green on a1f8a83, all 14 checks.
