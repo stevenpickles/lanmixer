@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-13T16:17:30Z"
-updated_at: "2026-12-13T17:01:24Z"
+updated_at: "2026-12-13T17:11:21Z"
 ---
 ## Found by
 
@@ -116,10 +116,10 @@ Debug `cargo test -p lanmixer-dsp --test clock_sim` and the worker protocol's ch
 
 ## Acceptance
 
-- [ ] Harness: `RenderStep` and `Config::render_steps` exist in `tests/clock_sim/sim.rs` with the two asserts of A1; `git diff --stat origin/dev...HEAD` has no path under any `src/`; `report_is_deterministic` and all existing `clock_sim`, `clock_sim_startup` and `pipeline_sim` tests pass unchanged.
-- [ ] `render_step_1ms` (S1, seed 1) passes in the default debug run and `full_render_step` (S1 to S4, T1, T2, the 20 pulse cases, seeds 1 to 20) passes in release; both assert the never-excused items of A3 (no underrun, re-buffer, re-acquire or overrun; TH-8, TH-9, TH-11), the in-window bound, and the steady TH-7 / TH-10 limits before the step and after the window.
-- [ ] Decision note with the simulated-against-measured table of A4 for every case, the verdict "reproduced" or "not reproduced" by the bands of A4 for S1 and for T1 / T2, the explanation of the difference from the §5.6.2 model, and the worst-case peak fill error, peak trim deviation and settle times over all cases and seeds.
-- [ ] Identification rule checked offline on the 3e2d19 R1 and pilot wake logs (seven steps, the listed times) and the c59652 Realtek run (none), or a note that the files are gone.
+- [x] Harness: `RenderStep` and `Config::render_steps` exist in `tests/clock_sim/sim.rs` with the two asserts of A1; `git diff --stat origin/dev...HEAD` has no path under any `src/`; `report_is_deterministic` and all existing `clock_sim`, `clock_sim_startup` and `pipeline_sim` tests pass unchanged.
+- [x] `render_step_1ms` (S1, seed 1) passes in the default debug run and `full_render_step` (S1 to S4, T1, T2, the 20 pulse cases, seeds 1 to 20) passes in release; both assert the never-excused items of A3 (no underrun, re-buffer, re-acquire or overrun; TH-8, TH-9, TH-11), the in-window bound, and the steady TH-7 / TH-10 limits before the step and after the window.
+- [x] Decision note with the simulated-against-measured table of A4 for every case, the verdict "reproduced" or "not reproduced" by the bands of A4 for S1 and for T1 / T2, the explanation of the difference from the §5.6.2 model, and the worst-case peak fill error, peak trim deviation and settle times over all cases and seeds.
+- [x] Identification rule checked offline on the 3e2d19 R1 and pilot wake logs (seven steps, the listed times) and the c59652 Realtek run (none), or a note that the files are gone.
 - [ ] Q1 answered by the human (through the orchestrator) after the decision note; the answer is recorded with `skald answer 66ca91 --question 1`.
 - [ ] SPEC carries the approved rule: §5.11 paragraph, §7 M2 and M4, §5.6.2 sentences, §6.1 Mesh Card bullet, Appendix B.1 row; the numbers in them equal the approved ones and the decision note's.
 - [ ] 7793e1 has the acceptance item for the rule (and the script note if a script exists); this story has the `## Changelog` section with the known-limit line.
@@ -181,3 +181,69 @@ How should the hardware soaks (SPEC §7 M2 and M4: "zero underruns or overruns a
 **C. Judge TH-10 on an endpoint without steps.** The M2 soak's pass criteria are judged on "Speakers (Realtek(R) Audio)" on A (no step in 75 min, c59652), and the Mesh Card soak is report-only for the fill. Simple, but the DAC that is used for listening then has no fill criterion.
 
 Also to confirm: the known-limit line for the 0.2.1 notes (Requirements B, `## Changelog`): "Known limit: on some USB sound devices the device's playback timing steps by 1 ms now and then (on the test DAC every 12 to 15 minutes, at its 7 ms period). The server follows each step over about 90 seconds: every client's buffer moves by up to about 1 ms and the pitch shifts by up to about 0.012 % (0.2 cent), without a dropout. A fix is planned for a later version."
+
+## [opus-worker] 2026-12-13 17:11 UTC · decision
+Part A decision (opus-worker, 2026-12-13): **Reproduced.** S1, T1 and T2 are all inside the A4 bands. The closed loop with the production `RenderDll`, `SlotClock` and ingest, given only the wake-time step that the wake log recorded, reproduces the Mesh Card response to within a few percent. Q1's two provisional numbers do not cover the pulse sweep: **W = 150 s** (not 100 s) and an **in-window bound of 2.5 ms** (not 1.2 ms), with a trim bound of 180 ppm (not 150 ppm). Figures and reasons follow.
+
+Runs: `full_render_step` in release, 26 cases × seeds 1 to 20 (520 runs of 420 s), on A. It passes in 6.0 s of test time (about 7.6 s wall time with the build cached). `render_step_1ms` (S1, seed 1) passes in debug in 3.6 s. Output is in the scratchpad (`66ca91\full_render_step.txt`). Extrema are taken over 1 s means of `fill_err_ms` and of the trim deviation (δ minus its median over the 60 s before the step), with a hysteresis of 0.1 ms or 5 ppm. Times are seconds after the first early wake, at the middle of each 1 s bin.
+
+**Simulated against measured** (median over 20 seeds; S rows min to max over seeds where shown)
+
+| Quantity | Measured (3e2d19) | S1 | S2 (−100 ppm) | S3 (+1 ms) | S4 (480) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| First fill trough | −0.76 to −0.83 ms at 6.8 to 7.6 s | −0.800 at 7.5 | −0.801 at 7.5 | +0.804 at 7.5 | −0.803 at 7.5 |
+| Fill overshoot | +0.89 to +0.94 ms at 30 to 32 s | +0.917 at 32.5 | +0.916 at 32.5 | −0.917 at 32.5 | +0.916 at 32.5 |
+| Later fill extrema | −0.51 / −0.53 at 56 s, +0.22 / +0.25 at 77 s | −0.535 at 58.5, +0.230 at 78.5 | −0.535, +0.230 | +0.534, −0.229 | −0.535, +0.229 |
+| Trim extrema (ppm) | −120 to −124, +103 to +108, −72 to −78, +40 to +51 | −122.4, +105.9, −75.6, +43.8 | −122.4, +105.9, −75.5, +43.9 | +122.1, −105.4, +75.7, −43.8 | −122.3, +105.9, −75.7, +43.9 |
+| Within ±8 ppm from | 86 to 96 s | 93.3 (91.7 to 94.4) | 93.1 | 93.2 | 93.2 |
+| Peak \|fill err\| per block | 0.94 ms | 0.919 (0.911 to 0.925) | 0.918 | 0.919 | 0.918 |
+| Peak \|trim dev\| per block | 124 ppm | 124.6 | 124.5 | 124.5 | 124.5 |
+| Peak \|Ŷ − Y\|, back below 0.1 ms | (not measured) | 1.001 ms, 24.0 s | 1.001, 24.0 | 0.999, 24.2 | 1.002, 23.9 |
+| Peak render DLL rate deviation | (not measured) | +70.5 ppm | +70.5 | −70.6 | +70.5 |
+| True (ring) fill err min / max | (not measured) | −1.002 / +0.938 ms | −1.002 / +0.936 | −0.939 / +0.999 | −1.002 / +0.936 |
+| Smallest raw above W_low | (not measured) | 2.53 ms (2.27 min) | 2.51 | 2.45 (1.84) | 2.83 (1.93) |
+| Largest \|dδ/dt\| | 8 ppm/s slew | 8.00 ppm/s | 8.00 | 8.00 | 8.00 |
+
+| Quantity | Measured 15:02 / 15:14 | T1 (15:02 replay) | T2 (15:14 replay) |
+| :--- | :--- | :--- | :--- |
+| First fill trough | −0.48 / −0.56 ms at about 3 to 4 s | −0.452 at 3.5 | −0.560 at 3.5 |
+| Overshoot | +0.33 / +0.29 ms | +0.464 at 29.5 | +0.271 at 27.5 |
+| Trim, first extremum | about −105 ppm | −108.1 | −100.7 |
+| Event over after | about 37 s | last \|trim dev\| > 8 ppm at 57.5 s (52.9 to 65.0) | 39.2 s (38.5 to 43.3) |
+| Peak \|Ŷ − Y\| | | 1.171 ms | 1.161 ms |
+
+Verdict by the fixed A4 bands (medians over seeds):
+- S1: trough −0.800 (band −0.95 to −0.65), overshoot +0.917 (+0.75 to +1.05), trim −122.4 / +105.9 / −75.6 / +43.8 (each within 15 ppm of −122 / +106 / −75 / +45), last above 8 ppm 93.3 s (76 to 106). **Reproduced.**
+- T1: trough −0.452 (band −0.70 to −0.35), overshoot +0.464 (+0.15 to +0.50). **Reproduced**, although the overshoot is near the top of its band, and the event lasts longer than measured (57.5 s against about 37 s; no band).
+- T2: −0.560, +0.271. **Reproduced.**
+- Drift sign (S2), step sign (S3: an exact mirror) and period (S4, 480) do not change the response.
+
+**Why the response differs from the §5.6.2 model.** The step enters through the render DLL and not as a fill step. At the step the true (ring) fill error goes to −1.00 ms at once, and `Ŷ − Y` goes to +1.00 ms: the DLL still predicts the old line. The DLL (0.05 Hz) pulls `Ŷ` onto the new line over about 24 s (`|Ŷ − Y|` below 0.1 ms from 24 s), so the DLL fill that the PI loop sees moves over seconds (trough at 7.5 s, not at once). To close a 1 ms phase error the second-order DLL has to swing its rate estimate, by +70 ppm of `fs_out`, and then take the swing back. That rate swing goes through `ρ` into the read side, so the slot sees the step and then a phase overshoot of its own: the +0.92 ms overshoot at 32 s is the DLL's ringing passed through the PI loop. The model of the table applies a 0.9 ms fill step directly to the PI loop and gives a −0.49 ms trough, +106 / −74 ppm and 55 s. The render-side step gives −0.80 / +0.92 ms, four trim swings (−122 / +106 / −76 / +44 ppm) and about 93 s. A toggling step (T1, T2) feeds the DLL a pulse first and then the step, which partly cancels its ringing. That is why its response is about half as large, as measured.
+
+**Worst case over all 26 cases and 20 seeds** (the numbers Part B uses):
+
+| Quantity | Worst | Where |
+| :--- | :--- | :--- |
+| Peak \|fill_err_ms\| (per block) | 2.164 ms | P(24, 24), seed 10 |
+| Peak \|trim deviation\| | 163.8 ppm | P(24, 24), seed 10 |
+| Last \|trim dev\| > 8 ppm after the last off-period wake | 147.5 s | P(24, 24), seed 1 |
+| Last \|fill err\| (1 s mean) > 0.5 ms after the last off-period wake | 104.5 s | P(24, 24) |
+| Last \|e_f\| > 0.5 ms after the last off-period wake | 105.8 s | P(24, 24) |
+| Peak \|Ŷ − Y\| | 1.200 ms | P(24, 12) |
+| \|True fill err\| | 2.002 ms | P(24, 24) |
+| \|dδ/dt\| | 8.00 ppm/s (TH-8 10) | all |
+
+Only S1 to S4, T1 and T2 (what was measured): peak fill error 0.925 ms, peak trim 125 ppm, last above 8 ppm 94.4 s after a clean step and 42 s after T1's last off-period wake. The pulse sweep is worse because a return 12 to 24 s after the step lands on the first trough or on the overshoot and adds to it: P(24, 24) gives fill extrema −0.80 / +2.05 / −2.14 / +1.34 ms. Every case and seed keeps no underrun, re-buffer, re-acquire or overrun, TH-8, TH-9 and TH-11, and the raw fill stays at least 1.84 ms above `W_low`.
+
+**Correction to Q1's numbers** (Gate 1 rule: W is the worst case rounded up to the next 10 s if it is larger):
+- **W = 150 s** after the group's last off-period wake (worst 147.5 s); the window still starts 2 s before the first.
+- **In-window bound 2.5 ms** on `|fill_ms − setpoint_ms|` (worst 2.16 ms; 1.2 ms holds only for the measured kinds of step, 0.93 ms) and **180 ppm** on the trim deviation (worst 164 ppm). Both have about 10 to 15 % of margin over the simulated worst case, which matched the measurement within 3 % for the clean step.
+- The limits stay as proposed: at most 8 identified steps per hour, each at most 1.5 ms.
+- Expected exclusion on the Mesh Card: R1 has 6 windows totalling 16.1 min in 75 min, about 13 min per hour, or 21 % (with W = 100 s it would be about 11 min per hour).
+- The `full_render_step` test asserts with these numbers: W = 150 s, 2.5 ms and 180 ppm in the window, and the steady TH-7 / TH-10 limits outside it. Every one of the 520 runs passes. With W = 100 s, 1.2 ms and 150 ppm, nine pulse cases fail the in-window bound, and P(3, 24) and P(24, 24) also fail steady TH-7 or TH-10 after the window.
+
+**Identification rule, checked offline** (`66ca91\identify_steps.py`, read-only on the logs; output `66ca91\identify.txt`). An off-period wake is an interval 0.5 ms or more off the period. A group is off-period wakes each within 10 s of the previous one. A step is a phase move of 0.5 ms or more between the 5 s median before the group and the 5 s median after it, with no late wake of 1.5 periods or more, no timeout, no wake writing other than one period and no padding 0 within 10 s.
+- 3e2d19 R1 (Mesh Card, 75.1 min): exactly 6 steps. First wakes 15:02:10.337 (last 15:02:33.157, 115 off-period wakes), 15:14:47.202 (last 15:15:09.853, 91), 15:27:10.522, 15:39:29.928, 15:53:01.302 and 16:08:31.078 (this group also holds two jitter wakes up to 16:08:38.022 under full load, so its window is 7 s longer). Sizes +0.966 to +0.995 ms. The 31 other groups of off-period wakes move the phase by 0.072 ms at most.
+- 3e2d19 pilot: exactly 1 step, 14:56:54.878, +0.977 ms; 4 other groups, at most 0.024 ms.
+- c59652 R1 (Realtek, 75.1 min): no step; 12 groups, at most 0.026 ms.
+- No log has a disqualifying wake. The rule separates steps (≥ 0.97 ms) from everything else (≤ 0.072 ms) by a factor of more than 10.

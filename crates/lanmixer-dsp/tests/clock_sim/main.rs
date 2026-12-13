@@ -69,6 +69,15 @@
 //!   at its start in the default run
 //!   (`rebuffer_chain_50ms_stall_16ms_hold`); seeds 1 to 20 of all cases
 //!   in the full set (`full_rebuffer_chain`).
+//! * Render line step runs (story 66ca91, `render_step.rs`): 48 kHz in,
+//!   capture 480, the first step at 200 s, 420 s; seed 1 of S1 (render 336,
+//!   +100 ppm, one −1 ms step of the render line) in the default run
+//!   (`render_step_1ms`); seeds 1 to 20 of S1 to S4, the replays T1 and T2
+//!   of 3e2d19's toggling steps and the 20 pulse cases in the full set
+//!   (`full_render_step`). Each run asserts no underrun, re-buffer,
+//!   re-acquire or overrun, TH-8, TH-9, TH-11, the steady TH-7 and TH-10
+//!   limits outside the render-line-step window and the in-window bounds,
+//!   and prints the comparison with the Mesh Card measurement.
 //! * Every report ends with the pre-lock Concealing entries per scenario
 //!   (story dcf2fb, R1): the deficit `target − fill` that the pre-lock
 //!   refill compares with its threshold.
@@ -81,6 +90,7 @@ mod prelock_hold;
 mod prelock_stall;
 mod rebuffer_chain;
 mod render_stall;
+mod render_step;
 mod report;
 mod rng;
 mod scenarios;
@@ -277,6 +287,55 @@ fn full_render_stall_irregular() {
     let refs: Vec<&RunResult> = all.iter().flat_map(|(_, rs)| rs.iter()).collect();
     report::failures_and_margins(&refs, &mut out);
     println!("{out}");
+    assert_passed(&refs);
+}
+
+/// 66ca91: every run of a render-step case, as `RunResult`s.
+fn render_step_report(all: &[(render_step::Case, Vec<render_step::Measure>)]) -> Vec<RunResult> {
+    let mut out = String::new();
+    for (c, ms) in all {
+        render_step::table(c, ms, &mut out);
+    }
+    render_step::summary(all, &mut out);
+    let rs: Vec<RunResult> = all
+        .iter()
+        .flat_map(|(_, ms)| ms.iter().map(|m| m.r.clone()))
+        .collect();
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    report::failures_and_margins(&refs, &mut out);
+    println!("{out}");
+    rs
+}
+
+/// 66ca91: seed 1 of S1, one −1 ms step of the render line (render 336,
+/// +100 ppm).
+#[test]
+fn render_step_1ms() {
+    let case = render_step::reference();
+    let all = vec![(case, vec![render_step::run(&case, 1)])];
+    let rs = render_step_report(&all);
+    let refs: Vec<&RunResult> = rs.iter().collect();
+    assert_passed(&refs);
+}
+
+/// 66ca91: S1 to S4, T1, T2 and the 20 pulse cases, seeds 1 to 20.
+#[test]
+#[ignore = "full set: run in release by the clock-sim CI job"]
+fn full_render_step() {
+    let cells: Vec<(render_step::Case, u64)> = render_step::cases()
+        .into_iter()
+        .flat_map(|c| FULL_SEEDS.map(move |s| (c, s)))
+        .collect();
+    let ms = run_all(&cells, true, |(c, s)| render_step::run(c, *s));
+    let mut all: Vec<(render_step::Case, Vec<render_step::Measure>)> = Vec::new();
+    for ((c, _), m) in cells.iter().zip(ms) {
+        match all.last_mut() {
+            Some((lc, v)) if lc == c => v.push(m),
+            _ => all.push((*c, vec![m])),
+        }
+    }
+    let rs = render_step_report(&all);
+    let refs: Vec<&RunResult> = rs.iter().collect();
     assert_passed(&refs);
 }
 
