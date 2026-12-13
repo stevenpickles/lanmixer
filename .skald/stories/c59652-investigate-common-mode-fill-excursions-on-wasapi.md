@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
 assignee: "opus-worker"
 created_at: "2026-12-05T14:00:24Z"
-updated_at: "2026-12-13T00:26:19Z"
+updated_at: "2026-12-13T00:43:08Z"
 ---
 ## Found by
 
@@ -127,6 +127,10 @@ SPEC: §6.1 "Measured engine periods" gets the Realtek numbers of R1 (wake inter
 - [ ] No change under `crates/lanmixer-dsp`; no change to a threshold or constant of SPEC Appendix B.1
 - [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 
+## Changelog
+
+Diagnostic: on Windows, setting the environment variable `LANMIXER_WAKE_LOG` to a file path before starting the server records every WASAPI render wake (time, padding, frames written) to that file; it is off by default.
+
 ## [fable] 2026-12-13 00:24 UTC · decision
 Gate 1 (Fable), 2026-12-12. Verdict: APPROVED WITH CHANGES; the body is rewritten (Found by, Candidate causes, Requirements, Stop conditions, Acceptance).
 
@@ -142,3 +146,6 @@ Gate 1 (Fable), 2026-12-12. Verdict: APPROVED WITH CHANGES; the body is rewritte
 
 ## [fable] 2026-12-13 00:24 UTC · question
 For the human (through the orchestrator), before the worker's pilot: may the agents play on A's `Speakers (Realtek(R) Audio)` (named directly, no setting changed) two mock tones at about -120 dBFS each (mock -60 dBFS, master gain -60 dB; inaudible) for a 5 min pilot and one 75 min run (at most two runs), with a second lanmixer server opening and closing the same device every minute for 30 min of it, and 10 min of full CPU load at the end? The run also needs A free of other agents' builds for about 80 min. If you play music on A during the run it does no harm, but please say so (it is then an uncontrolled "other stream").
+
+## [opus-worker] 2026-12-13 00:43 UTC
+Phase 1 (code, no device opened). The wake log is built: `lanmixer_audio::wake_log` (portable; `WakeLog`, an rtrb ring of 8192 `WakeRecord`s, the writer thread `lanmixer-wake-log` owned by the stream, draining every 100 ms and flushing every 0.5 s, joined in `stop` after the render thread with a last drain); `wasapi_core::render_wake_traced` / `run_render_loop_traced` (one extra `monotonic_ns()` and one wait-free push per wake; `render_wake` / `run_render_loop` keep their signatures and call them with `None`); `WasapiPlayback::begin_open_with_log` and `OpenInfo::wake_log`; in `lanmixer`, `WAKE_LOG_ENV` read once in `device_factory` at bind (WAV: one debug line; create failure: one warn, server runs without it; open-time writer failure: one warn after the open line). Writer thread owned by the stream (the preferred option), not the host thread. SPEC §6.1 bullet and §5.1 writer bullet added. Tests: `wake_trace_records_every_wake`, `wake_trace_full_ring_drops_and_counts`, `wake_trace_wake_path_does_not_allocate`, `wake_trace_off_records_nothing` (wasapi_core), `wake_log_writer_writes_header_records_and_drops_in_order`, `wake_log_create_fails_for_a_missing_directory` (wake_log), four `wake_log_*` tests in `server::runtime` (unset/empty, created truncated, cannot be created = one warn and off, WAV ignores), ignored `wasapi_hw_wake_trace_writes_a_log` (not run yet). Existing render-loop tests unchanged and passing. fmt, clippy -D warnings, doc -D warnings, test debug and release all green on A (Windows; no Linux target here, the new module is portable and `allow(dead_code)` off Windows like `wasapi_core`). Waiting for the orchestrator's go before any hardware test, pilot or R1.

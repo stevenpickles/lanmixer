@@ -47,6 +47,17 @@
 //! Between waits the loop does not allocate, lock or log; the pure loop is
 //! `wasapi_core::run_render_loop`.
 //!
+//! # The wake log (story c59652, SPEC §6.1)
+//!
+//! [`WasapiPlayback::begin_open_with_log`] with a
+//! [`WakeLog`] records every wake of the render loop
+//! ([`crate::wake_log`]): the ring is allocated in `begin_open_with_log`,
+//! before `IAudioClient::Start`; the render loop adds one clock read and
+//! one wait-free push per wake; a writer thread, spawned when the open
+//! succeeds, writes the file and is joined in `stop` after the render
+//! thread, with a last drain. [`OpenInfo::wake_log`] says whether the log
+//! is written. Without a log there is no ring and no writer thread.
+//!
 //! # The consumption check (story e96666, SPEC §6.1)
 //!
 //! Some endpoints take frames faster than their nominal rate at their
@@ -95,9 +106,12 @@ use windows::Win32::Media::Audio::{
     IAudioRenderClient, IMMDevice, eRender,
 };
 
+use crate::wake_log::{
+    WAKE_RING_CAPACITY, WakeDrain, WakeHeader, WakeLog, WakeTracer, WakeWriter, wake_ring,
+};
 use crate::wasapi_core::{
     Consumption, InitPath, LoopParams, OsError, PeriodOpener, RawFormat, Refused, RenderDevice,
-    StreamPeriod, classify_render_format, open_checked, run_render_loop, wait_timeout_ms,
+    StreamPeriod, classify_render_format, open_checked, run_render_loop_traced, wait_timeout_ms,
 };
 use crate::win_common::{
     AbortOnPanic, ComApartment, Ctx, Event, Mmcss, SharedStream, check_consumption,
@@ -145,6 +159,11 @@ pub struct OpenInfo {
     /// fast in the open-time check and this stream is at the default
     /// period instead (story e96666, SPEC §6.1).
     pub refused_period: Option<RefusedPeriod>,
+    /// The wake log (story c59652): `None` when the stream was opened
+    /// without one, `Some(Ok(()))` when its writer runs, `Some(Err(_))`
+    /// (the file and the error) when the writer could not start; the
+    /// stream then runs without the log.
+    pub wake_log: Option<Result<(), String>>,
 }
 
 /// A period the open refused because the endpoint consumed audio more than
@@ -175,6 +194,8 @@ pub struct WasapiPlayback {
     stop: Arc<AtomicBool>,
     fault: Arc<AtomicBool>,
     phase: Phase,
+    /// The wake log's writer; joined in `stop` after the render thread.
+    writer: Option<WakeWriter>,
 }
 
 impl std::fmt::Debug for WasapiPlayback {
@@ -248,6 +269,28 @@ impl WasapiPlayback {
     ///
     /// [`AudioError::Io`] when the thread cannot be spawned.
     pub fn begin_open(device: &str) -> Result<PendingOpen, AudioError> {
+        Self::begin_open_with_log(device, None)
+    }
+
+    /// [`WasapiPlayback::begin_open`] with the wake log (story c59652):
+    /// with `Some(log)` the stream records every render wake into `log`
+    /// (see the [module docs](self)). The ring is allocated here, on the
+    /// calling thread. With `None` this is `begin_open`.
+    ///
+    /// # Errors
+    ///
+    /// [`AudioError::Io`] when the thread cannot be spawned.
+    pub fn begin_open_with_log(
+        device: &str,
+        wake_log: Option<&WakeLog>,
+    ) -> Result<PendingOpen, AudioError> {
+        let (trace, wake) = match wake_log {
+            Some(log) => {
+                let (tracer, drain) = wake_ring(WAKE_RING_CAPACITY);
+                (Some(tracer), Some((log.clone(), drain)))
+            }
+            None => (None, None),
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let fault = Arc::new(AtomicBool::new(false));
         let (opened_tx, opened_rx) = sync_channel(1);
@@ -257,7 +300,7 @@ impl WasapiPlayback {
         let began = Instant::now();
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || backend_thread(&request, &opened_tx, &commands_rx, &s, &f))?;
+            .spawn(move || backend_thread(&request, &opened_tx, &commands_rx, &s, &f, trace))?;
         Ok(PendingOpen {
             device: device.to_owned(),
             began,
@@ -267,6 +310,7 @@ impl WasapiPlayback {
                 thread,
                 stop,
                 fault,
+                wake,
             }),
         })
     }
@@ -302,6 +346,8 @@ struct Rest {
     thread: JoinHandle<Exit>,
     stop: Arc<AtomicBool>,
     fault: Arc<AtomicBool>,
+    /// The wake log and the ring's writer end, when the log is on.
+    wake: Option<(WakeLog, WakeDrain)>,
 }
 
 impl std::fmt::Debug for PendingOpen {
@@ -355,14 +401,35 @@ impl PendingOpen {
             return Err(AudioError::Stopped);
         };
         match got {
-            Ok(Ok(info)) => Ok(WasapiPlayback {
-                info,
-                commands: Some(rest.commands),
-                thread: Some(rest.thread),
-                stop: rest.stop,
-                fault: rest.fault,
-                phase: Phase::Open,
-            }),
+            Ok(Ok(mut info)) => {
+                let writer = rest.wake.and_then(|(log, drain)| {
+                    let header = WakeHeader {
+                        device: info.name.clone(),
+                        fs: info.format.sample_rate,
+                        period_frames: info.period_frames,
+                        buffer_frames: info.buffer_frames,
+                    };
+                    match WakeWriter::spawn(&log, header, drain) {
+                        Ok(w) => {
+                            info.wake_log = Some(Ok(()));
+                            Some(w)
+                        }
+                        Err(e) => {
+                            info.wake_log = Some(Err(format!("{}: {e}", log.path().display())));
+                            None
+                        }
+                    }
+                });
+                Ok(WasapiPlayback {
+                    info,
+                    commands: Some(rest.commands),
+                    thread: Some(rest.thread),
+                    stop: rest.stop,
+                    fault: rest.fault,
+                    phase: Phase::Open,
+                    writer,
+                })
+            }
             Ok(Err(e)) => {
                 // The thread has reported its error and is returning.
                 drop(rest.commands);
@@ -458,18 +525,22 @@ impl AudioPlayback for WasapiPlayback {
         self.stop.store(true, Ordering::Release);
         // An unstarted thread sees the closed channel and closes.
         self.commands = None;
-        let Some(thread) = self.thread.take() else {
-            return Ok(());
-        };
-        match thread.join() {
-            Ok(exit) => {
+        let result = match self.thread.take().map(JoinHandle::join) {
+            None => Ok(()),
+            Some(Ok(exit)) => {
                 // The callback is dropped here, on the stopping thread.
                 drop(exit.callback);
                 exit.result.map_err(AudioError::from)
             }
             // Unreachable: the thread aborts on panic.
-            Err(_) => Err(thread_gone()),
+            Some(Err(_)) => Err(thread_gone()),
+        };
+        // After the render thread: the writer's last drain sees every
+        // record. A write error only ends the diagnostic.
+        if let Some(w) = self.writer.take() {
+            let _ = w.finish();
         }
+        result
     }
 
     fn is_faulted(&self) -> bool {
@@ -641,6 +712,8 @@ fn open_stream(request: &str) -> Result<(RenderStream, OpenInfo), AudioError> {
             minimum: r.minimum,
             consumed_fps: r.consumed_fps,
         }),
+        // Set by `PendingOpen::resolve` when the log is on.
+        wake_log: None,
     };
     let stream = RenderStream {
         render,
@@ -660,6 +733,7 @@ fn backend_thread(
     commands: &Receiver<Command>,
     stop: &AtomicBool,
     fault: &AtomicBool,
+    trace: Option<WakeTracer>,
 ) -> Exit {
     let _abort = AbortOnPanic;
     let com = match ComApartment::init_mta() {
@@ -669,7 +743,7 @@ fn backend_thread(
             return Exit::idle();
         }
     };
-    let exit = serve(request, opened, commands, stop, fault);
+    let exit = serve(request, opened, commands, stop, fault, trace);
     // Every interface was released inside `serve`.
     drop(com);
     exit
@@ -683,6 +757,7 @@ fn serve(
     commands: &Receiver<Command>,
     stop: &AtomicBool,
     fault: &AtomicBool,
+    mut trace: Option<WakeTracer>,
 ) -> Exit {
     let (stream, info) = match open_stream(request) {
         Ok(x) => x,
@@ -713,13 +788,14 @@ fn serve(
     }
     let _ = reply.send(Ok(()));
     let mut device = Device::of(&stream);
-    let result = run_render_loop(
+    let result = run_render_loop_traced(
         &mut device,
         stream.params,
         stop,
         fault,
         monotonic_ns,
         &mut *callback,
+        trace.as_mut(),
     );
     // SAFETY: live client; Stop has no pointer arguments and is valid on a
     // running or stopped stream.
@@ -986,6 +1062,69 @@ mod tests {
     #[ignore = "hw:win-a: needs a default render endpoint and a quiet machine"]
     fn wasapi_hw_default_endpoint_renders_silence() {
         render_silence("default");
+    }
+
+    /// The wake log (story c59652) on the real device: 5 s of silence
+    /// with the log on give one header and one record per wake, at the
+    /// period's rate within 5 % (95 to 105 per second at 480 frames and
+    /// 48 kHz), with no drops.
+    #[test]
+    #[ignore = "hw:win-a: needs the DAC (LANMIXER_HW_DAC) and a quiet machine"]
+    fn wasapi_hw_wake_trace_writes_a_log() {
+        let _one = HW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join("lanmixer-audio-tests");
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(format!("wake-log-hw-{}.log", std::process::id()));
+        let log = WakeLog::create(&path).expect("create the log");
+        let mut s = WasapiPlayback::begin_open_with_log(&dac_name(), Some(&log))
+            .expect("spawn")
+            .wait()
+            .expect("open");
+        let info = s.open_info().clone();
+        eprintln!("opened: {info:#?}");
+        assert_eq!(info.wake_log, Some(Ok(())));
+        s.start(Box::new(|out: &mut [f32], _: &BlockInfo| out.fill(0.0)))
+            .expect("start");
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!s.is_faulted(), "faulted while rendering");
+        s.stop().expect("stop");
+        drop(s);
+
+        let text = std::fs::read_to_string(&path).expect("read the log");
+        let mut lines = text.lines();
+        let header = lines.next().expect("header");
+        eprintln!("{header}");
+        assert!(header.starts_with("# open unix_ns="), "{header}");
+        assert!(
+            header.contains(&format!("device={:?}", info.name)),
+            "{header}"
+        );
+        let mut wakes = Vec::new();
+        for l in lines {
+            assert!(!l.starts_with('#'), "unexpected line {l:?}");
+            let f: Vec<u64> = l.split(',').map(|x| x.parse().expect("number")).collect();
+            assert_eq!(f.len(), 5, "{l}");
+            assert!(f[1] >= f[0], "t_done before t_wake: {l}");
+            wakes.push((f[0], f[4]));
+        }
+        assert!(
+            wakes.windows(2).all(|w| w[1].0 > w[0].0),
+            "times not increasing"
+        );
+        let n = wakes.len();
+        assert!(n > 100, "{n} records");
+        let span_s = (wakes[n - 1].0 - wakes[0].0) as f64 / 1e9;
+        let per_s = (n - 1) as f64 / span_s;
+        let nominal = f64::from(info.format.sample_rate) / f64::from(info.period_frames);
+        let timeouts = wakes.iter().filter(|w| w.1 == 1).count();
+        eprintln!(
+            "{n} records over {span_s:.3} s: {per_s:.2} per second (nominal {nominal:.2}), {timeouts} timeouts"
+        );
+        assert!(
+            (per_s / nominal - 1.0).abs() <= 0.05,
+            "{per_s} records per second, nominal {nominal}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     /// The per-wake path on the real device, driven on the test thread, is

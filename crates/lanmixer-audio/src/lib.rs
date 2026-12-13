@@ -21,6 +21,8 @@
 //!   [`device_watch::DeviceWatch`] (Windows; other OSes report
 //!   [`AudioError::Unsupported`]). The file is cross-platform and has no
 //!   `unsafe`.
+//! * [`wake_log`]: the opt-in WASAPI render wake log (story c59652, SPEC
+//!   §6.1), a diagnostic the server turns on with `LANMIXER_WAKE_LOG`.
 //!
 //! `unsafe` code lives in [`denormals`] and in the Windows FFI modules: the
 //! private `win_common` (COM, events, MMCSS, endpoints, shared-mode
@@ -136,6 +138,9 @@ pub mod denormals;
 pub mod device_watch;
 pub mod mock;
 pub mod thread_priority;
+// Fed only by the Windows render stream; compiled and tested everywhere.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub mod wake_log;
 
 #[cfg(target_os = "linux")]
 pub mod linux_capture;
