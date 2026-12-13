@@ -1,11 +1,12 @@
 ---
 title: "Hardware checks for fc1f21 on A: loopback capture rate change and device away"
-status: "ready"
-rank: 600
+status: "in_progress"
+rank: 20
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["fc1f21"]
+assignee: "opus-worker"
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-13T19:30:19Z"
+updated_at: "2026-12-13T19:31:44Z"
 ---
 ## Requirements
 

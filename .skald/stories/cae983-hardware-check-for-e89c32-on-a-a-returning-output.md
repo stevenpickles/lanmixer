@@ -1,11 +1,12 @@
 ---
 title: "Hardware check for e89c32 on A: a returning output device is reopened by its notification"
-status: "ready"
-rank: 760
+status: "in_progress"
+rank: 30
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["e89c32"]
+assignee: "opus-worker"
 created_at: "2026-12-08T14:06:46Z"
-updated_at: "2026-12-13T19:30:20Z"
+updated_at: "2026-12-13T19:31:54Z"
 ---
 ## Requirements
 

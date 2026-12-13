@@ -1,11 +1,12 @@
 ---
 title: "Hardware checks for 06af49 on A: rate change, device away, Mesh Card"
-status: "ready"
-rank: 570
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-13T19:30:19Z"
+updated_at: "2026-12-13T19:31:33Z"
 ---
 ## Requirements
 
