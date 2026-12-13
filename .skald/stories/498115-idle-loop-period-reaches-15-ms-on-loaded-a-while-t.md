@@ -1,12 +1,12 @@
 ---
 title: "Idle loop period reaches 15 ms on loaded A while the 2 ms monitor is on time: measure the wake thread"
-status: "review"
-rank: 50
+status: "done"
+rank: 610
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-07T08:33:37Z"
-updated_at: "2026-12-13T05:00:02Z"
+updated_at: "2026-12-13T05:09:31Z"
 ---
 ## Requirements
 
@@ -114,7 +114,7 @@ Failures of other tests in batch 3 are listed with test, message and records and
 - [x] Other failures in batch 3 are listed with test, message and records, not fixed here; each new kind has a story id
 - [x] `git diff origin/dev --stat` shows only `crates/lanmixer/src/server/runtime.rs`, `crates/lanmixer/src/server/runtime/net.rs`, `crates/lanmixer/tests/server_runtime.rs`, `crates/lanmixer/tests/common/mod.rs` and `.skald/` (and `docs/SPEC.md` only under G, with a decision note); `WAKE_INTERVAL`, `JOIN_LIMIT`, `POLL_INTERVAL_NS`, `IDLE_PERIOD` and the wake thread's priority are unchanged
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` and `cargo test --workspace` pass
-- [ ] After the PR's CI run (orchestrator): CI green; the `IDLE` lines of the Windows and Ubuntu jobs are copied to a note
+- [x] After the PR's CI run (orchestrator): CI green; the `IDLE` lines of the Windows and Ubuntu jobs are copied to a note
 
 ## [opus-worker] 2026-12-08 12:29 UTC
 From be2d1b's loaded batch (300 whole-`server_runtime` runs on A under 32 busy loops, debug, dev a220101; R5 branch W): records of the WAV device stop on the device-loss path where the driver thread had ended but the join returned hundreds of ms later. Host scheduling of a normal-priority thread, like this story's wake-thread question; no change made in be2d1b.
@@ -649,3 +649,22 @@ Deviations and open items:
 * Failure kind `an_injected_render_stall_inside_the_ring_does_not_overrun` gap check (b3 run 24, 440 ms; b3b run 13, 160 ms): filed as 516fb9.
 * Acceptance 15 (CI and the CI `IDLE` lines) is the orchestrator's.
 * Logs and scripts: session scratchpad `b498115/` (E/, b1/, b2/, b3/, b3b/, batches*.log, tables.md, tables-with-3b.md).
+
+## [orchestrator] 2026-12-13 05:09 UTC · review
+Gate 2 (Fable, PR #172): APPROVE, no blocking findings. The reviewer re-parsed all 240 run logs with its own script (0 mismatches against the tables) and reproduced the classification: 61 slow runs, all "wake thread late, sleep late", none with passes missing; maximum 17.42 ms. Acceptance 9 met through batch 3b: batch 3's command could not print the `REOPEN` lines (`print_reopen` prints only near its limit or with `LANMIXER_TEST_SHUTDOWN_RECORDS`), a Gate 1 defect; 3b is the same command with only that print switch set.
+
+Story wording corrections: batch 3b's slow runs have worst overshoot at most 0.51 ms (run 10 is 0.51), not under; the slow-run median of mean sleep minus 5 ms is 6.08, not 6.09.
+
+Non-blocking findings filed as 4bd2f0 (not on 0.2.1). 516fb9 moved off 0.2.1 (decision note there). The two-population reading of the loaded batches is noted on 9a78f3.
+
+CI green on 32b5e63 (run 49069458864, all jobs and ci-ok). IDLE lines:
+
+Ubuntu:
+```
+IDLE idle_network_loop_period_is_bounded (crates/lanmixer/tests/server_runtime.rs:2389): 197 passes, 5.08 ms each; 197 polls, 5.08 ms each; monitor 486 sleeps, mean period 2.06 ms, worst overshoot 0.35 ms; limit 20.00 ms; wakes 197 sent, 0 send failures; wake 197 sleeps, mean sleep 5.06 ms, 0 late by 5 ms or more, worst overshoot 0.19 ms since start; outside the sleep 2.40 ms, worst 0.14 ms since start
+IDLE idle_network_loop_period_is_bounded_on_0_0_0_0 (crates/lanmixer/tests/server_runtime.rs:2399): 198 passes, 5.05 ms each; 198 polls, 5.05 ms each; monitor 486 sleeps, mean period 2.06 ms, worst overshoot 0.12 ms; limit 20.00 ms; wakes 198 sent, 0 send failures; wake 198 sleeps, mean sleep 5.06 ms, 0 late by 5 ms or more, worst overshoot 0.08 ms since start; outside the sleep 2.24 ms, worst 0.02 ms since start
+```
+Windows:
+```
+IDLE idle_network_loop_period_is_bounded (crates\lanmixer\tests\server_runtime.rs:2389): 187 passes, 5.35 ms each; 187 polls, 5.35 ms each; monitor 451 sleeps, mean period 2.22 ms, worst overshoot 0.75 ms; limit 20.00 ms; wakes 187 sent, 0 send failures; wake 187 sleeps, mean sleep 5.29 ms, 0 late by 5 ms or more, worst overshoot 0.79 ms since start; outside the sleep 6.85 ms, worst 0.15 ms since start
+```

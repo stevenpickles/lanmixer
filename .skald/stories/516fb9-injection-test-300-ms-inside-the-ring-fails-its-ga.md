@@ -2,10 +2,10 @@
 title: "Injection test (300 ms, inside the ring) fails its gap check under all-core load: 440 ms gap, restart, no monitor stall"
 status: "ready"
 rank: 850
-tags: ["epic:m1-foundation", "lane:a-load", "release:0.2.1"]
+tags: ["epic:m1-foundation", "lane:a-load"]
 blocked_by: []
 created_at: "2026-12-13T04:32:06Z"
-updated_at: "2026-12-13T04:59:36Z"
+updated_at: "2026-12-13T05:05:01Z"
 ---
 ## Requirements
 
@@ -23,3 +23,6 @@ Whether the 300 ms injection's gap limit should account for the injected stall p
 
 ## [opus-worker] 2026-12-13 04:59 UTC
 Second occurrence (498115 batch 3b run 13, loaded A, dcae428): a gap of 160 ms (limit 149.179833ms), worst host stall 460.6µs, worst sender pause 15.7145ms, gap kind restart; STALLS: monitor worst 0.5 ms, WAV driver worst write 303.5 ms. So 2 in 60 loaded whole-binary runs.
+
+## [orchestrator] 2026-12-13 05:05 UTC · decision
+Orchestrator, 2026-12-13, on Gate 2 of PR #172 (Fable): `release:0.2.1` removed. Not caused by 498115, not a 0.2.1 regression (be2d1b saw the same check fail 4 times in 300 runs), load-only (2 in 60 whole-binary runs under 32 busy loops, none idle or on CI). The record is not obviously a test-limit problem (after the 300 ms injected stall: `underrun=2`, a 440 ms gap, mapping error 353.7 ms, slot ending `stalled` with fill 992 ms, ingest counters 0), so this story's Gate 1 decides product behaviour versus evidence rule and retags it to a release only if it finds a product defect.

@@ -5,7 +5,7 @@ rank: 840
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus"]
 blocked_by: ["498115"]
 created_at: "2026-12-13T03:46:30Z"
-updated_at: "2026-12-13T03:47:20Z"
+updated_at: "2026-12-13T05:05:01Z"
 ---
 ## Requirements
 
@@ -32,3 +32,6 @@ Not tagged for a release: nothing here must ship.
 
 ## [fable] 2026-12-13 03:47 UTC
 Filed at the Gate 1 of 498115 (Fable, 2026-12-12). Scope is set by this story's own Gate 1 once 498115's reading note exists; until then the acceptance list is a placeholder.
+
+## [orchestrator] 2026-12-13 05:05 UTC · decision
+From Gate 2 of PR #172 (Fable), for this story's Gate 1: 498115's loaded runs are two populations. Filtered runs (batch 2): the 2 ms monitor is late too, median +4.3 ms. Whole-binary runs (batches 3 and 3b): 56 of 60 show no effect (period about 5.27 ms, monitor 2.11 ms); the 4 slow ones have the monitor on time while the wake sleep is 12.7 to 16.7 ms. The d2a788 "monitor on time, wake late" pattern appears only in whole-binary runs; the pooled 180-run medians hide this, so read the batches separately.
