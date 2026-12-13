@@ -146,6 +146,20 @@ pub struct RenderStall {
     pub pattern: StallPattern,
 }
 
+/// A step of the render line (story 66ca91): from the first render block
+/// whose device time is at or after `at_s`, every wake moves by `shift_s`
+/// (negative: earlier) while `Y` carries on with the same frames per
+/// block, so the device line moves by `shift_s` too. `shift_s = −0.001` is
+/// the Mesh Card's step (one wake 1 ms early, padding unchanged); `+0.001`
+/// takes it back. `|shift_s|` is below one render period and the step must
+/// not make a wake earlier than the one before (both asserted). It draws
+/// nothing from an RNG.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderStep {
+    pub at_s: f64,
+    pub shift_s: f64,
+}
+
 /// Datagrams closer than this belong to the same burst (as the arrival
 /// DLL's merge, §5.6.2): a hold starts only between bursts.
 const HOLD_BURST_GAP_NS: u64 = 500_000;
@@ -179,6 +193,8 @@ pub struct Config {
     /// Render-side stalls (a00397; a list since 9a7ea3), in time order;
     /// empty for none.
     pub render_stalls: Vec<RenderStall>,
+    /// Render line steps (story 66ca91), in time order; empty for none.
+    pub render_steps: Vec<RenderStep>,
     /// The pre-lock refill request (§5.5.2; story dcf2fb) is on: `true`
     /// everywhere except in the rule-off runs of the before/after tables
     /// (`SlotClock::with_prelock_refill`).
@@ -465,8 +481,15 @@ pub struct Timing {
     pub catch_up_ends: Vec<u64>,
     /// How far the device line has moved (frames-lost pattern), s.
     shift_s: f64,
-    /// `(at_s, shift_s)` from each frames-lost stall on, in time order.
+    /// `(at_s, shift_s)` from each frames-lost stall or render step on,
+    /// in time order.
     shifts: Vec<(f64, f64)>,
+    steps: Vec<RenderStep>,
+    /// Index into `steps` of the next render step not yet applied.
+    step_next: usize,
+    /// Each applied render step (story 66ca91): the block index `j` it
+    /// landed on and the device line's total shift from there, s.
+    pub applied_steps: Vec<(u64, f64)>,
 }
 
 impl Timing {
@@ -521,6 +544,9 @@ impl Timing {
             catch_up_ends: Vec::new(),
             shift_s: 0.0,
             shifts: Vec::new(),
+            steps: cfg.render_steps.clone(),
+            step_next: 0,
+            applied_steps: Vec::new(),
         }
     }
 
@@ -528,6 +554,28 @@ impl Timing {
     /// ns; `None` once the block's nominal time is past the run.
     pub fn wake(&mut self, j: u64) -> Option<u64> {
         let mut t_dev = self.t_r0 + j as f64 * self.tb + self.shift_s;
+        if let Some(step) = self
+            .steps
+            .get(self.step_next)
+            .copied()
+            .filter(|s| t_dev >= s.at_s)
+        {
+            assert!(
+                step.shift_s.abs() < self.tb,
+                "render step {} s is not below one render period",
+                step.shift_s
+            );
+            self.shift_s += step.shift_s;
+            t_dev += step.shift_s;
+            assert!(
+                to_ns(t_dev) > self.last_wake,
+                "render step at {} s makes a wake earlier than the one before",
+                step.at_s
+            );
+            self.shifts.push((t_dev, self.shift_s));
+            self.applied_steps.push((j, self.shift_s));
+            self.step_next += 1;
+        }
         let Some(st) = self
             .stalls
             .get(self.stall_next)
@@ -687,6 +735,9 @@ pub struct Blk {
     /// `Ŷ(t_j)` minus the device line at `t_j`, output frames (a00397);
     /// `None` while the render DLL has no point.
     pub yhat_err: Option<f64>,
+    /// The render DLL's rate deviation `r_Y/fs_out − 1` after its
+    /// `on_block`, ppm (story 66ca91).
+    pub ren_rate_ppm: f64,
     /// The lock-criterion inputs after `post_block` (story 1b66e7): the
     /// PI loop's hold, s, time in mode, s, and error average `ē`, ms
     /// (`PiLoop::hold_s`, `time_in_mode_s`, `error_average`), and the lock
@@ -813,6 +864,9 @@ pub struct Trace {
     /// Largest `|r_W/fs_in − 1|` after an arrival-DLL loop step, ppm (0
     /// where not measured).
     pub arr_rate_peak_ppm: f64,
+    /// Each applied render step (story 66ca91): the block index and the
+    /// device line's total shift from there, s ([`Timing::applied_steps`]).
+    pub render_steps: Vec<(u64, f64)>,
     /// Largest `|r_Y/fs_out − 1|` over the render blocks, ppm (0 where not
     /// measured).
     pub ren_rate_peak_ppm: f64,
@@ -925,6 +979,7 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
         w_low: 0,
         catch_up_ends: Vec::new(),
         last_full_ns: None,
+        render_steps: Vec::new(),
     };
 
     let (mut y, mut read, mut phi) = (0u64, 0u64, 0.0f64);
@@ -1184,6 +1239,7 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
             fs_in: fs_in_pre,
             burst,
             yhat_err: render.eval(t_w).map(|v| v - timing.device_frames(t_w)),
+            ren_rate_ppm: (render.rate() / f64::from(FS_OUT) - 1.0) * 1e6,
             pi_hold_s: slot.pi().hold_s(),
             pi_t_mode_s: slot.pi().time_in_mode_s(),
             pi_e_avg_ms: slot.pi().error_average(),
@@ -1217,5 +1273,6 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
     tr.last_burst = clock.load_burst();
     tr.w_low = plc.w_low(b, H);
     tr.catch_up_ends.clone_from(&timing.catch_up_ends);
+    tr.render_steps.clone_from(&timing.applied_steps);
     (tr, readings)
 }

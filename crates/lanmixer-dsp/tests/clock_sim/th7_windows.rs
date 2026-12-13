@@ -89,6 +89,7 @@ fn blk(i: usize, phase: Phase, drift_ppm: f64, err_ppm: f64) -> Blk {
         fs_in: 48_000,
         burst: (0, 0),
         yhat_err: None,
+        ren_rate_ppm: 0.0,
         pi_hold_s: 0.0,
         pi_t_mode_s: 0.0,
         pi_e_avg_ms: None,
