@@ -389,6 +389,13 @@ const LEVEL_WINDOW_MS: f64 = 10.0;
 /// Limits (2); not reproduced in `clock_sim`, origin open); run 21 (90 ms
 /// against 80 ms, no re-buffer) was before the first lock (story 21ec31).
 ///
+/// The formula is written twice: `restart_gap::bound_ms` in
+/// `crates/lanmixer-dsp/tests/pipeline_sim/restart_gap.rs` is the other
+/// copy, pinned to the same vectors by
+/// `bound_ms_matches_the_tone_gap_limit_vectors`. No simulated case needs
+/// the `n` term (95a11c's real-time drop at the run-241 inputs gave 80 ms,
+/// not the record's 130 ms); its evidence is the loaded batch records.
+///
 /// Known limit: telemetry is 1 Hz, so a restart counted anywhere in the
 /// bracket (up to about 2 s wide under load) is credited to the gap.
 fn tone_gap_limit(monitor: Duration, sender: Duration, path: &GapPath) -> Duration {
