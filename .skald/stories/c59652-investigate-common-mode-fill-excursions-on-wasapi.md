@@ -1,12 +1,12 @@
 ---
 title: "Investigate common-mode fill excursions on WASAPI output (both slots at once)"
-status: "review"
-rank: 50
+status: "done"
+rank: 600
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
 assignee: "opus-worker"
 created_at: "2026-12-05T14:00:24Z"
-updated_at: "2026-12-13T03:41:42Z"
+updated_at: "2026-12-13T03:50:22Z"
 ---
 ## Found by
 
@@ -116,7 +116,7 @@ SPEC: §6.1 "Measured engine periods" gets the Realtek numbers of R1 (wake inter
 
 - [x] Unit tests in `lanmixer-audio` (`wasapi_core`, fake `RenderDevice`): `wake_trace_records_every_wake` (fields and order, including a timed-out wake and a wake with no free space), `wake_trace_full_ring_drops_and_counts`, `wake_trace_wake_path_does_not_allocate` (`lanmixer_testkit::no_alloc`, log on), and `wake_trace_off_records_nothing`; the existing render-loop tests pass unchanged
 - [x] A writer test: records pushed to the ring appear in the file in order with the `# open` header, a `# dropped total=` line appears when the counter grew, and the file is complete after stop
-- [ ] `LANMIXER_WAKE_LOG` unset or empty: no file, no writer thread; a path that cannot be created gives one `warn` and a running server (test in `crates/lanmixer`); WAV backend ignores it
+- [x] `LANMIXER_WAKE_LOG` unset or empty: no file, no writer thread; a path that cannot be created gives one `warn` and a running server (test in `crates/lanmixer`); WAV backend ignores it
 - [x] Ignored hardware test `wasapi_hw_wake_trace_writes_a_log`, run on A with `LANMIXER_HW_DAC="Speakers (Realtek(R) Audio)"` (5 s of silence): 95 to 105 records per second, no `# dropped`; `wasapi_hw_per_wake_path_does_not_allocate` passes on the same device; output in a note
 - [x] Pilot (5 min) passed as defined in Requirements 3; result in a note
 - [x] "READY FOR A" reported and the orchestrator's go recorded in a note before R1
@@ -327,3 +327,10 @@ Not met, or for review:
 - The first pilot attempt was aborted (a bug in my scratch script) and rerun; see the pilot note.
 - The Mesh Card is now present and is A's default render endpoint, which is relevant to 3e2d19 and afeb67.
 - The analysis script is in the session scratchpad (`c59652\analyze.py`), not committed, as the story says.
+
+## [orchestrator] 2026-12-13 03:49 UTC · review
+Gate 2 (Fable, PR #171): APPROVE. CI green on c246f27 (Windows and Ubuntu jobs, deny, ci-ok); the Ubuntu check confirms the Linux build. The reviewer recomputed the R1 figures from `r1/wake.log` and `r1/s1.log` with its own script: they match, with one correction below.
+
+- Correction to the analysis note: the 0.06 ms largest |fill - setpoint| is on the first streaming telemetry line (02:24:34.5Z, start-up lock), outside the analysed window that starts at 02:25:04.5Z. Inside the analysed window the largest is 0.03 ms. The conclusion stands.
+- Acceptance item 3 ticked by the orchestrator: the four `wake_log_*` tests in `server::runtime` cover unset and empty, a bad path (one warn, `None`, the same factory input as unset) and WAV. Only the `std::env::var_os` read in `device_factory` is untested; a whole-server test would need `set_var` (unsafe in edition 2024, racy) or a device open. Resolver-level coverage accepted.
+- Non-blocking findings filed as a follow-up story (not on 0.2.1): the no-alloc test comment claims a full-ring wake that never happens; a writer I/O error is silent; doc nits; two servers sharing one log file.
