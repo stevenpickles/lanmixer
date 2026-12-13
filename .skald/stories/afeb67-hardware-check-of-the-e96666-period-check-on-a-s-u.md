@@ -1,11 +1,12 @@
 ---
 title: "Hardware check of the e96666 period check on A's USB DAC (minimum 336) and one open line on C"
-status: "ready"
-rank: 790
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet"]
 blocked_by: ["e96666"]
+assignee: "opus-worker"
 created_at: "2026-12-08T20:34:24Z"
-updated_at: "2026-12-13T14:48:16Z"
+updated_at: "2026-12-13T14:49:47Z"
 ---
 ## Found by
 
