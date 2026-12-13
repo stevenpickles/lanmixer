@@ -4248,6 +4248,29 @@ counter and gauge above under its name.
     for a +100 ppm client. The open, from process start to the open line,
     took 0.48 s on it (0.06 to 0.08 s on Realtek, which is not checked).
     The loopback keepalive on this endpoint uses the same check (§6.2).
+  * Speakers (Realtek(R) Audio) on A (story `c59652`, the wake log of a
+    75 min run, release build; a per-device measurement, not a
+    guarantee). Engine period 480 only (default = minimum = maximum),
+    `IAudioClient3` at 480, buffer 1056 frames, 48 kHz f32 stereo, two
+    mock clients at about −120 dBFS, 450,350 wakes, no record dropped.
+    Per segment: Q (35 min, nothing else running), A (30 min, a second
+    lanmixer server opening and closing the same endpoint every 30 s, 60
+    opens and closes), L (10 min, one busy loop per logical processor,
+    100 % CPU):
+
+    | Segment | Wake interval p50 / p99 / max (µs) | Late wakes (≥ 15 ms) | Timeouts | Wake to write released p99 / max (µs) | Padding at wake |
+    | :--- | :--- | :--- | :--- | :--- | :--- |
+    | Q | 9999.7 / 10058.9 / 10440.8 | 0 | 0 | 80.5 / 474.5 | 576 frames at every wake |
+    | A | 9999.8 / 10077.6 / 10829.3 | 0 | 0 | 91.4 / 266.4 | 576 frames at every wake |
+    | L | 9999.8 / 10022.9 / 11763.8 | 0 | 0 | 92.8 / 116.6 | 576 frames at every wake |
+
+    Every wake wrote exactly 480 frames, and the buffer never ran dry.
+    The render line (cumulative frames against wake time, rate 48000.41
+    frames/s on `monotonic_ns`) had an envelope range of 0.17 ms over
+    the whole run and no step of 0.15 ms or more, so another stream
+    starting or stopping on the endpoint did not move it, and neither
+    did a fully loaded host (the render thread runs under MMCSS "Pro
+    Audio").
 
 ### 6.2 Windows client (C): WASAPI loopback
 

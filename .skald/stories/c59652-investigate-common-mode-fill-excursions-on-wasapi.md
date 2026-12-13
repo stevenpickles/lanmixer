@@ -1,12 +1,12 @@
 ---
 title: "Investigate common-mode fill excursions on WASAPI output (both slots at once)"
-status: "in_progress"
-rank: 10
+status: "review"
+rank: 50
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
 assignee: "opus-worker"
 created_at: "2026-12-05T14:00:24Z"
-updated_at: "2026-12-13T02:12:59Z"
+updated_at: "2026-12-13T03:41:42Z"
 ---
 ## Found by
 
@@ -114,18 +114,18 @@ SPEC: §6.1 "Measured engine periods" gets the Realtek numbers of R1 (wake inter
 
 ## Acceptance
 
-- [ ] Unit tests in `lanmixer-audio` (`wasapi_core`, fake `RenderDevice`): `wake_trace_records_every_wake` (fields and order, including a timed-out wake and a wake with no free space), `wake_trace_full_ring_drops_and_counts`, `wake_trace_wake_path_does_not_allocate` (`lanmixer_testkit::no_alloc`, log on), and `wake_trace_off_records_nothing`; the existing render-loop tests pass unchanged
-- [ ] A writer test: records pushed to the ring appear in the file in order with the `# open` header, a `# dropped total=` line appears when the counter grew, and the file is complete after stop
+- [x] Unit tests in `lanmixer-audio` (`wasapi_core`, fake `RenderDevice`): `wake_trace_records_every_wake` (fields and order, including a timed-out wake and a wake with no free space), `wake_trace_full_ring_drops_and_counts`, `wake_trace_wake_path_does_not_allocate` (`lanmixer_testkit::no_alloc`, log on), and `wake_trace_off_records_nothing`; the existing render-loop tests pass unchanged
+- [x] A writer test: records pushed to the ring appear in the file in order with the `# open` header, a `# dropped total=` line appears when the counter grew, and the file is complete after stop
 - [ ] `LANMIXER_WAKE_LOG` unset or empty: no file, no writer thread; a path that cannot be created gives one `warn` and a running server (test in `crates/lanmixer`); WAV backend ignores it
-- [ ] Ignored hardware test `wasapi_hw_wake_trace_writes_a_log`, run on A with `LANMIXER_HW_DAC="Speakers (Realtek(R) Audio)"` (5 s of silence): 95 to 105 records per second, no `# dropped`; `wasapi_hw_per_wake_path_does_not_allocate` passes on the same device; output in a note
-- [ ] Pilot (5 min) passed as defined in Requirements 3; result in a note
-- [ ] "READY FOR A" reported and the orchestrator's go recorded in a note before R1
-- [ ] R1 (75 min, segments Q, A, L) completed on `Speakers (Realtek(R) Audio)` at -120 dBFS with the wake log; note with commit, UTC start and end, the S1 open line, record count, `dropped`, and the per-segment tables of Requirements 4 (docs/hw-report-template.md)
-- [ ] Analysis note: every common-mode event with its join, or "none" with the counts of S2 transitions, late wakes and render line steps and the loop's largest response to them; a verdict for H1, H2, H3; H4 named as open
-- [ ] Decision note with one of the three outcomes of Requirements 5; any follow-up story filed and named in it
-- [ ] SPEC §6.1: the wake log bullet and the Realtek measurements of R1; §5.1 if a writer thread was added; `## Changelog` section in this story (one sentence on the diagnostic switch)
-- [ ] No change under `crates/lanmixer-dsp`; no change to a threshold or constant of SPEC Appendix B.1
-- [ ] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
+- [x] Ignored hardware test `wasapi_hw_wake_trace_writes_a_log`, run on A with `LANMIXER_HW_DAC="Speakers (Realtek(R) Audio)"` (5 s of silence): 95 to 105 records per second, no `# dropped`; `wasapi_hw_per_wake_path_does_not_allocate` passes on the same device; output in a note
+- [x] Pilot (5 min) passed as defined in Requirements 3; result in a note
+- [x] "READY FOR A" reported and the orchestrator's go recorded in a note before R1
+- [x] R1 (75 min, segments Q, A, L) completed on `Speakers (Realtek(R) Audio)` at -120 dBFS with the wake log; note with commit, UTC start and end, the S1 open line, record count, `dropped`, and the per-segment tables of Requirements 4 (docs/hw-report-template.md)
+- [x] Analysis note: every common-mode event with its join, or "none" with the counts of S2 transitions, late wakes and render line steps and the loop's largest response to them; a verdict for H1, H2, H3; H4 named as open
+- [x] Decision note with one of the three outcomes of Requirements 5; any follow-up story filed and named in it
+- [x] SPEC §6.1: the wake log bullet and the Realtek measurements of R1; §5.1 if a writer thread was added; `## Changelog` section in this story (one sentence on the diagnostic switch)
+- [x] No change under `crates/lanmixer-dsp`; no change to a threshold or constant of SPEC Appendix B.1
+- [x] fmt, clippy -D warnings, test (debug + release), doc -D warnings, all `--locked`
 
 ## Changelog
 
@@ -156,3 +156,174 @@ Orchestrator's go for the hardware runs (relayed; not yet acted on). The orchest
 Other audio on A: the user was asked to say whether they play music on A during the run and has not said so. Recorded as "no other audio reported by the user"; this is not verified.
 
 Timing: the orchestrator says HOLD. Another worker is running a timing loop on A, and nothing starts on A (hardware tests, pilot, R1) until the orchestrator sends GO.
+
+## [opus-worker] 2026-12-13 02:24 UTC
+Orchestrator GO (relayed, 2026-12-13): "GO for Step 1 (the two ignored hardware tests on Realtek) and then the 5 min pilot, exactly as you planned. A is free now." R1 was approved on two conditions: the pilot meets every pass criterion, and the device and levels are unchanged. Both conditions were met; see below.
+
+Step 1, hardware tests on A, 2026-12-13 02:17:18Z to 02:17:54Z. Release build of c198b77, LANMIXER_HW_DAC="Speakers (Realtek(R) Audio)", --test-threads=1.
+- `wasapi_hw_per_wake_path_does_not_allocate`: ok. Realtek, 48000 Hz, 2 ch, float. IAudioClient3 at the minimum period (480), buffer 1056, MMCSS ok.
+- `wasapi_hw_wake_trace_writes_a_log`: ok. 502 records over 5.009 s, which is 100.02 per second (nominal 100.00). 0 timeouts, no `# dropped`, `OpenInfo.wake_log = Some(Ok(()))`.
+- On A today, "Speakers (Mesh Card)" is present and is the default render endpoint; Realtek reports `default=false`. The runs name Realtek in full, so this does not affect them.
+
+Pilot: an aborted first attempt, then the run that counts.
+- First attempt, 02:18:06Z, aborted after about 30 s. A bug in my scratch run script (log lines leaked into function return values) would have broken its stop path. All processes the script had started were ended, and a check by pid found none left. Nothing else was touched. Its state-s1 burst memory file was kept, so the pilot loaded 2 entries.
+- Pilot, 02:19:04Z to 02:24:12Z. S1 open line: `device=Speakers (Realtek(R) Audio) default=false fs_out=48000 channels=2 period_frames=480 buffer_frames=1056 init=IAudioClient3 at the minimum period (480) mmcss=ok`. The burst memory path is in the scratch state-s1, and the wake log is in the scratch pilot dir.
+- Clients: C1 997 Hz at +100 ppm and C2 440 Hz at -100 ppm, both at -60 dBFS, with master gain -60 dB.
+- S2 cycles: started 02:21:06 and 02:22:06, each stopped 30 s later. Both opened the same device alongside S1.
+- Results:
+  - 30265 records, 100.00 per second over 302.6 s, dropped 0, late wakes 0, timeouts 0.
+  - Wake interval p50 / p99 / max: 9999.9 / 10047.4 / 10648.1 us. t_done - t_wake p99 / max: 76.6 / 2387.1 us.
+  - Padding at wake: 576 at every wake. Frames: 480 at every wake.
+  - Render line: rate 48000.41 frames/s, envelope range 0.11 ms, 0 steps.
+  - Both slots were `state=streaming` to the end. S1 logged no WARN or ERROR.
+  - 0 common-mode events and 0 single-slot excursion lines.
+  - Largest response to an S2 start or stop: |fill - setpoint| 0.02 ms, trim deviation 9 ppm.
+  - Host load: mean 3.2 %, max 31.2 %.
+- Every process stopped on Ctrl-Break with exit code 0. The analysis script ran end to end.
+- Pilot verdict: PASS on every criterion.
+
+R1 started at 02:24:33Z (t0, when the clients started). Same device and levels as the pilot; HEAD at start was 7d5f51f, and the binary is the release build of the c198b77 code. Other audio on A: none reported by the user (not verified).
+
+## [opus-worker] 2026-12-13 03:40 UTC
+R1 hardware report (docs/hw-report-template.md).
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro, 10.0.26300.10253
+Audio device:           Speakers (Realtek(R) Audio), named in full; default=false (Speakers (Mesh Card) is the default today)
+Audio format:           48000 Hz, 2 ch, 32-bit float (WAVE_FORMAT_EXTENSIBLE, mask 0x3); IAudioClient3 at the minimum period 480; buffer 1056; MMCSS ok
+lanmixer commit:        code c198b77 (release build, --locked); HEAD at start 7d5f51f (story note only on top)
+Commands run:           pwsh -File run.ps1 -Mode r1 (scratch script). It starts:
+                          - typeperf "\Processor(_Total)\% Processor Time" "\Processor(_Total)\% DPC Time" "\Processor(_Total)\% Interrupt Time" -si 1
+                          - S1: lanmixer --config s1.toml, LANMIXER_WAKE_LOG=<scratch>\r1\wake.log; 127.0.0.1:56100/56101, api 56102, master_gain_db -60, state_dir scratch state-s1
+                          - C1: lanmixer --config c997.toml (997 Hz, +100 ppm, -60 dBFS)
+                          - C2: lanmixer --config c440.toml (440 Hz, -100 ppm, -60 dBFS)
+                          - S2: lanmixer --config s2.toml (no clients, same device, master -60, state-s2), started at every full minute 35..64 and stopped by pid with Ctrl-Break 30 s later
+                          - 32 x pwsh "while($true){}" at normal priority from 65:00 to 75:00, killed by pid
+                        All lanmixer processes were stopped by their own pids with Ctrl-Break; every one exited with code 0.
+Duration:               t0 (clients started) 2026-12-13 02:24:33Z; end 03:39:34Z (75 min). S1 open 02:24:31.48Z, stopped 03:39:35Z.
+                        Segments: Q 02:24:33-02:59:33, A 02:59:33-03:29:33, L 03:29:33-03:39:34.
+S1 open line:           output device opened (WASAPI shared mode) device=Speakers (Realtek(R) Audio) default=false fs_out=48000 channels=2 period_frames=480 buffer_frames=1056 mix_format=32-bit float, 48000 Hz, 2 channels, block align 8 (WAVE_FORMAT_EXTENSIBLE, channel mask 0x3) init=IAudioClient3 at the minimum period (480) mmcss=ok
+Wake log:               450,350 records, 100.00 per second over 4503.5 s; # dropped: none (total 0)
+S2:                     30 starts and 30 stops; every S2 logged "output device opened" on the same device; no S2 WARN or ERROR
+
+Telemetry (per slot; Q / A / L)
+  Underruns:            0 / 0 (both slots, whole run)
+  Overruns:             0 / 0
+  Buffer fill:          |fill - setpoint| mean 0.004-0.005 ms in every segment
+                          - max, slot 0: 0.06 / 0.03 / 0.02 ms
+                          - max, slot 1: 0.04 / 0.02 / 0.02 ms
+  Target and holds:     target_ms: slot 0 27.79..28.04, slot 1 28.02; setpoint = target; burst_ms max 12.54; target_capped never
+  Re-buffers/re-acq.:   0 / 0
+  Restarts:             0
+  Trim (ppm):           slot 0 (+100 ppm client): final +91.0; range +85.3..+98.7 in Q after 2 min, +83.7..+99.5 in A, +86.2..+96.0 in L
+                        slot 1 (-100 ppm client): final -109.0; range -115.9..-100.9 in Q after 2 min, -115.6..-102.1 in A, -114.1..-102.3 in L
+                        (The first 2 min of Q include the start-up lock, -327..+198 and -560..+12 ppm.)
+  render_faults, lost, late: 0
+  Added latency:        not measured (not in scope)
+
+Wake intervals, callback time, padding (per segment):
+| Seg | wakes | d p50 / p99 / max (us) | late (>= 15 ms) | timeouts | t_done - t_wake p99 / max (us) | padding median / min / max | padding = 0 | frames != 480 |
+| :-- | --: | :-- | --: | --: | :-- | :-- | --: | --: |
+| Q | 210001 | 9999.7 / 10058.9 / 10440.8 | 0 | 0 | 80.5 / 474.5 | 576 / 576 / 576 | 0 | 0 |
+| A | 180002 | 9999.8 / 10077.6 / 10829.3 | 0 | 0 | 91.4 / 266.4 | 576 / 576 / 576 | 0 | 0 |
+| L | 60000 | 9999.8 / 10022.9 / 11763.8 | 0 | 0 | 92.8 / 116.6 | 576 / 576 / 576 | 0 | 0 |
+(347 wakes fell before t0, between the S1 open and the client start.)
+
+Host load, mean / max % processor (max % DPC, max % interrupt):
+- Q: 3.8 / 47.3 (1.6, 0.9)
+- A: 4.3 / 40.4 (1.5, 3.1)
+- L: 99.8 / 100.0 (0.5, 0.7)
+No load sample was above 50 % in Q or A.
+
+Render line: rate 48000.414 frames/s; envelope range 10.898..11.069 ms (0.17 ms over 75 min); 0 steps of 0.15 ms or more.
+
+Verdict:                PASS (valid run). No abort condition occurred.
+Notes:
+- Quiet machine: the orchestrator kept other agents' builds and tests off A for the window. Host load confirms Q and A were quiet (mean under 5 %).
+- Other audio on A: none reported by the user (not verified).
+- Nothing was heard or listened for; the level was about -120 dBFS.
+- Files are in the session scratchpad c59652\r1: wake.log, s1.log, s2-*.log, events.txt, load.csv. The analysis output is in c59652\r1-analysis.txt.
+```
+
+## [opus-worker] 2026-12-13 03:40 UTC
+Analysis of R1 (Requirements 4; definitions as in the story).
+
+Common-mode events: **none**.
+- 4470 telemetry lines were analysed, from 02:25:04Z (30 s after both slots were first streaming) to the end of segment L.
+- E1 (both slots |fill - setpoint| >= 0.25 ms, same sign) never occurred. E2 (both slots' trim 25 ppm or more from their own 60 s median, same sign) never occurred.
+- Single-slot excursion lines: 0.
+- The largest |fill - setpoint| of either slot in the whole analysed run was 0.06 ms.
+- The original Mesh Card event started 99 s into its run. R1 passed that point in Q with nothing.
+
+The stimuli, and what the loop did after each:
+- **S2 transitions (the H1 stimulus): 60** (30 starts, 30 stops, segment A), and every S2 opened the endpoint.
+  - Largest response in the 40 s after any start or stop: |fill - setpoint| 0.03 ms, trim deviation 8 ppm. Typical: 0.01-0.02 ms and 3-7 ppm.
+  - Render line around each transition: no step, the envelope stayed inside a 0.17 ms band for the whole run, and the padding at wake stayed 576 frames.
+- **Late wakes (the H2 stimulus): 0** in all segments, including L at 100 % CPU on all 32 logical processors.
+  - Interval max: 10.44 ms (Q), 10.83 ms (A), 11.76 ms (L), against a 15 ms threshold.
+  - Bounded-wait timeouts: 0.
+  - The render thread's MMCSS "Pro Audio" registration kept it on time under the load.
+- **Render line steps (>= 0.15 ms): 0.**
+  - Rate 48000.414 frames/s, about +8.6 ppm on the A monotonic clock against 48 kHz nominal.
+  - Envelope range 0.17 ms over 75 min.
+  - Every wake wrote 480 frames; no wake found padding 0.
+
+Verdicts:
+- **H1 (render line step): not observed.** The stimulus occurred 60 times on Realtek (another stream starting and stopping on the endpoint), with no line step, no padding change and a loop response of at most 0.03 ms / 8 ppm. On this endpoint, a stream starting or stopping on the device does not step the render line.
+- **H2 (late render wakes): not observed, and the stimulus did not occur.** There was no late wake even under full CPU load, so the run cannot say how the loop answers a late wake; it says that on A, with MMCSS, host load does not produce one.
+- **H3 (arrival side of the two local, sleep-paced mock clients): not observed.**
+  - Q, A and L, including 10 min at 100 % CPU, moved neither arrival floor enough for E1 or E2.
+  - The trim of each slot stayed within about ±8 ppm of its settled value after the start-up lock.
+  - Since the render side was also clean, there is no event to attribute to H3.
+- **H4 (specific to the USB DAC: Mesh Card, 336-frame period, USB scheduling): open.** It is not tested by a Realtek run; it is follow-up 3e2d19.
+  - The Mesh Card is now present on A as "Speakers (Mesh Card)" and is the default render endpoint. Its engine period is min 336, default 480, and it was listed read-only by --list-devices.
+  - So the human step "connect the DAC" shared by 3e2d19 and afeb67 looks done. The orchestrator decides when to run them.
+
+Limits:
+- One endpoint, period 480 (no 336-frame period, no USB).
+- The other stream was a silent lanmixer server, not a music player.
+- One run: a second R1 was not needed, because there was no event to confirm and the run was valid.
+
+## [opus-worker] 2026-12-13 03:40 UTC · decision
+Decision (Requirements 5): **Not reproduced on Realtek.** R1 (75 min: segments Q, A and L, 60 S2 transitions, 10 min at 100 % CPU) had no common-mode event, no render line step and no late wake. The wake log recorded 450,350 wakes with no drop.
+
+- No change for 0.2.1: no clock, padding policy or threshold change, and no new story.
+- The 2026-12-05 event stays a one-off of the Mesh Card setup. H4 is open and is to be retried by 3e2d19 (Repeat the c59652 wake-log run on A's USB DAC (Mesh Card, period 336)) with `LANMIXER_WAKE_LOG` on.
+- The DAC appears to be connected again, so 3e2d19 can be scheduled when the orchestrator chooses.
+- This outcome completes the story. No follow-up story was filed. Discovered work: none beyond the existing 3e2d19.
+
+## [opus-worker] 2026-12-13 03:41 UTC · handoff
+Handoff (opus-worker), c59652.
+
+Files changed:
+- New: `crates/lanmixer-audio/src/wake_log.rs`. Contents: `WakeLog`, `WakeRecord`, the rtrb ring (8192), `WakeTracer::push`, and the `WakeWriter` thread `lanmixer-wake-log` (drains every 100 ms, flushes every 0.5 s, joined after the render thread with a last drain).
+- `crates/lanmixer-audio/src/wasapi_core.rs`: `render_wake_traced`, `run_render_loop_traced`. The old functions keep their signatures and delegate with `None`.
+- `crates/lanmixer-audio/src/win_playback.rs`: `WasapiPlayback::begin_open_with_log` (the ring is allocated there, before Start; the writer is spawned when the open resolves), `OpenInfo::wake_log`, and `stop` joins the writer after the render thread. Also the ignored hardware test `wasapi_hw_wake_trace_writes_a_log`.
+- `crates/lanmixer-audio/src/lib.rs` and `Cargo.toml`: the module, plus rtrb as a dependency. `Cargo.lock` gains one line.
+- `crates/lanmixer/src/server/runtime.rs`: `WAKE_LOG_ENV`, read once in `device_factory`; `wake_log_setting` (WAV backend: one debug line; create failure: one warn); a warn after the open line when the writer fails.
+- `docs/SPEC.md`: §6.1 wake log bullet and the Realtek R1 measurements; §5.1 writer-thread bullet.
+- Story: `## Changelog`.
+- Nothing under `crates/lanmixer-dsp`, and no threshold or B.1 constant changed.
+
+Writer thread: owned by the stream in lanmixer-audio (the preferred option), not the server's host thread.
+
+Tests:
+- wasapi_core: `wake_trace_records_every_wake`, `wake_trace_full_ring_drops_and_counts`, `wake_trace_wake_path_does_not_allocate`, `wake_trace_off_records_nothing`.
+- wake_log: `wake_log_writer_writes_header_records_and_drops_in_order` (it also covers append on reopen), `wake_log_create_fails_for_a_missing_directory`.
+- runtime: `wake_log_unset_or_empty_is_off_without_a_file_or_a_line`, `wake_log_is_created_truncated_for_wasapi`, `wake_log_that_cannot_be_created_is_one_warn_and_off`, `wake_log_is_ignored_by_the_wav_backend`.
+- Hardware, on Realtek: `wasapi_hw_wake_trace_writes_a_log` (100.02 records per second, no drops) and `wasapi_hw_per_wake_path_does_not_allocate`, both ok.
+- fmt, clippy -D warnings, doc -D warnings, and test in debug and release: all green, --locked, on A (Windows).
+
+Results:
+- Pilot PASS.
+- R1 valid: 450,350 wakes, 0 dropped, 0 late wakes, 0 line steps, 0 common-mode events across 60 S2 transitions and 10 min of full CPU load.
+- Decision: not reproduced on Realtek, no change. H4 is open and goes to 3e2d19.
+- Details are in the notes above (hardware report, analysis, decision).
+
+Not met, or for review:
+- Acceptance 3 is left unticked. "Bad path, the server keeps running" is tested at the setting resolver: it returns `None` with one warn, the same factory input as when the variable is unset. No whole-server WASAPI test with a bad path exists, because none can run in CI and I did not add an extra device open on A outside the approved plan.
+- Not checked on Linux: there is no Linux target on A. The new module is portable and has `allow(dead_code)` off Windows, like `wasapi_core`. CI will show it.
+- The first pilot attempt was aborted (a bug in my scratch script) and rerun; see the pilot note.
+- The Mesh Card is now present and is A's default render endpoint, which is relevant to 3e2d19 and afeb67.
+- The analysis script is in the session scratchpad (`c59652\analyze.py`), not committed, as the story says.
