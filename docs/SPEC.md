@@ -4251,6 +4251,23 @@ counter and gauge above under its name.
     for a +100 ppm client. The open, from process start to the open line,
     took 0.48 s on it (0.06 to 0.08 s on Realtek, which is not checked).
     The loopback keepalive on this endpoint uses the same check (§6.2).
+  * Speakers (Mesh Card) on A (story `afeb67`, A's USB DAC and default
+    endpoint, release build; a per-device measurement, not a
+    guarantee). The consumption check passes at the minimum period: in
+    three server opens the open line had `period_frames=336`, buffer 738
+    frames and `init=IAudioClient3 at the minimum period (336)`, with no
+    fallback and no WARN. The open, from process start to the open
+    line, took 0.264, 0.258 and 0.256 s (about 0.19 s more than the
+    0.06 to 0.08 s on Realtek, which is not checked). In a 64 s run with
+    one mock client the wake log (9,097 records, none dropped) gave
+    48,000.6 frames/s (least squares; the frames written over the time
+    from the first wake give 48,001.5, because the first interval after
+    the prefill was 5.84 ms and adds about 56 frames over 64 s), wake
+    interval p50 / p99 / max 7.00 / 7.06 / 7.42 ms, no timeout, 336
+    frames at every wake after the first, and 402 frames queued at every
+    wake after the first (as in the S1 probe); no underrun, rebuffer,
+    reacquire or render fault, `|fill_ms − target_ms|` ≤ 0.01 ms from
+    15 s, `delta_ppm` 86 to 92 for a +100 ppm client.
   * Speakers (Realtek(R) Audio) on A (story `c59652`, the wake log of a
     75 min run, release build; a per-device measurement, not a
     guarantee). Engine period 480 only (default = minimum = maximum),
@@ -4329,15 +4346,17 @@ counter and gauge above under its name.
   thread (MMCSS registered first) before the loopback is initialized.
   Loopback packets are one engine period long; with the keepalive
   running they follow the period the keepalive ends at, which the client
-  sends as `capture_block_frames`. On A's DAC that was 336 frames before
-  the check (480 without the keepalive; dry run; with the check not yet
-  measured, afeb67); on C it is 480, where the engine
+  sends as `capture_block_frames`. On A's DAC it is 336 frames, before the
+  check and with it (480 without the keepalive; with the check, story
+  `afeb67`: keepalive at 336 with no period refused, and all 2,858
+  packets of a 20 s capture 336 frames long); on C it is 480, where the engine
   period is fixed and the keepalive changes nothing (§6.1). When the
   fallback is taken the client logs, after its `capture opened` line, one
   WARN with the refused period and its measured rate, at every open
   (re-opens included). Cost: the open takes about 0.2 s longer on an
-  endpoint whose minimum is below its default (A's DAC, 336; derived,
-  not yet measured, afeb67) and about 0.4 s when the fallback is taken
+  endpoint whose minimum is below its default (A's DAC, 336: the
+  loopback open with the keepalive check took 0.22 s there in total,
+  story `afeb67`) and about 0.4 s when the fallback is taken
   (measured on Sonic Studio, about 0.44 s); re-opens and default-endpoint follows
   included.
 * **Limits of the keepalive check:** it judges the keepalive's own render
