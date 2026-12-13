@@ -460,8 +460,10 @@ impl MockCapture {
     /// The outcome of the driver thread's elevation (story a567ca): the
     /// same as [`AudioCapture::driver_priority`]. `None` before
     /// [`start`](AudioCapture::start), without
-    /// [`MockCaptureParams::elevate`], with virtual pacing, and when the
-    /// driver thread did not report within 2 s of `start`.
+    /// [`MockCaptureParams::elevate`], with virtual pacing, and until the
+    /// driver thread reports. `start` waits at most 2 s for that report
+    /// and succeeds either way, so a slow thread's outcome can appear
+    /// after `start` has returned.
     #[must_use]
     pub fn driver_priority(&self) -> Option<Priority> {
         self.stream.priority()

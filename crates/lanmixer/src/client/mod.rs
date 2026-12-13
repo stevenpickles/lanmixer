@@ -131,7 +131,9 @@ pub struct ClientStats {
     /// The outcome of the capture started last, from
     /// [`AudioCapture::driver_priority`],
     /// [`Priority::to_bits`] (0: no outcome, the usual case for a real
-    /// capture). Written by the capture thread after each successful start.
+    /// capture). Written by the capture thread after each successful start;
+    /// not cleared when the capture is lost, so a session with no capture
+    /// still shows the previous capture's outcome.
     pub capture_priority: AtomicU64,
     /// Capture faults seen by the capture thread (story fc1f21).
     pub capture_faults: AtomicU64,

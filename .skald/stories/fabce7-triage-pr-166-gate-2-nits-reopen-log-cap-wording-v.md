@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #166 Gate 2 nits (reopen log cap wording vs window boundary, driver_priority doc, SPEC wraps)"
-status: "in_progress"
-rank: 10
+status: "review"
+rank: 50
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-12T23:10:41Z"
-updated_at: "2026-12-13T00:25:23Z"
+updated_at: "2026-12-13T00:30:52Z"
 ---
 ## Found by
 
@@ -52,12 +52,12 @@ Gate 1 (Fable, 2026-12-12) rewrote this section; the decisions are in the Gate 1
 
 ## Acceptance
 
-- [ ] R1: `ReopenLog::failed` enforces the sliding rule; `cargo test -p lanmixer --lib reopen_log` passes with `cap_holds_across_a_window_boundary`, `no_60_s_span_holds_more_than_the_burst`, the rewritten `alternating_reopen_failures_are_capped` and the two unchanged tests
-- [ ] R1: the handoff note records what `cap_holds_across_a_window_boundary` logged against the unchanged code (expected 57..=64 s) and, for each of M1 to M4, the test that failed
-- [ ] R1: `reopen_log.rs` docs state the sliding rule; `grep -n "window_began\|window_lines\|begins at a logged line" crates/lanmixer/src/reopen_log.rs` prints nothing; SPEC §6.1, §6.2, B.1, `server/runtime.rs` and `client/supervisor.rs` still say "at most 5 such lines in any 60 s window"
-- [ ] R2: both `driver_priority` docs say `None` until the driver thread reports, with the 2 s wait of `start` named as a wait and not as a deadline
-- [ ] R3: the kept behaviour is stated in the `capture_priority` field doc, the `session.rs` module doc and SPEC §6.5; no code change in `session.rs` or `supervisor.rs` for it
-- [ ] R4: `git diff dev -- docs/SPEC.md | grep '^+' | awk 'length($0) > 81 && $0 !~ /^\+\|/'` prints nothing; SPEC lines 322, 1109-1110, 1191 and 4336-4337 are at most 80 columns; `grep -n "1655a2 (\|3ad29e (" docs/SPEC.md` prints nothing
+- [x] R1: `ReopenLog::failed` enforces the sliding rule; `cargo test -p lanmixer --lib reopen_log` passes with `cap_holds_across_a_window_boundary`, `no_60_s_span_holds_more_than_the_burst`, the rewritten `alternating_reopen_failures_are_capped` and the two unchanged tests
+- [x] R1: the handoff note records what `cap_holds_across_a_window_boundary` logged against the unchanged code (expected 57..=64 s) and, for each of M1 to M4, the test that failed
+- [x] R1: `reopen_log.rs` docs state the sliding rule; `grep -n "window_began\|window_lines\|begins at a logged line" crates/lanmixer/src/reopen_log.rs` prints nothing; SPEC §6.1, §6.2, B.1, `server/runtime.rs` and `client/supervisor.rs` still say "at most 5 such lines in any 60 s window"
+- [x] R2: both `driver_priority` docs say `None` until the driver thread reports, with the 2 s wait of `start` named as a wait and not as a deadline
+- [x] R3: the kept behaviour is stated in the `capture_priority` field doc, the `session.rs` module doc and SPEC §6.5; no code change in `session.rs` or `supervisor.rs` for it
+- [x] R4: `git diff dev -- docs/SPEC.md | grep '^+' | awk 'length($0) > 81 && $0 !~ /^\+\|/'` prints nothing; SPEC lines 322, 1109-1110, 1191 and 4336-4337 are at most 80 columns; `grep -n "1655a2 (\|3ad29e (" docs/SPEC.md` prints nothing
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass on A; CI green
 
 ## [fable] 2026-12-13 00:23 UTC · decision
@@ -73,3 +73,18 @@ Decisions:
 7. Item 5 (no test for `session ended before start`) is split off as backlog story 3956a7, with no release tag: it needs a seam and nothing is wrong with the path.
 
 No questions for the human.
+
+## [sonnet-worker] 2026-12-13 00:30 UTC · handoff
+Files: `crates/lanmixer/src/reopen_log.rs` (sliding rule: `lines: [Option<Instant>; 5]` replaces `last_line`, `window_began`, `window_lines`; docs rewritten), `docs/SPEC.md` (re-flow of §6.1/§6.2 lines, §3.1 mix format, §4.D bare ids, §5.1, §6.2 default guard, §6.5 capture_priority clause), `mock.rs` and `mock/engine.rs` (`driver_priority` docs), `client/mod.rs` and `client/session.rs` (capture_priority clause, session.rs line re-flowed). No code change in session.rs or supervisor.rs.
+
+Tests: new `cap_holds_across_a_window_boundary`, `no_60_s_span_holds_more_than_the_burst` (alternating; change every 2..=7; repeats 50..=64 s then alternating); `alternating_reopen_failures_are_capped` rewritten per the story; the other two unchanged. `cargo test -p lanmixer --lib reopen_log`: 5 passed. fmt, clippy -D warnings, doc -D warnings clean.
+
+Reproduction (probe against the unchanged `failed`): logged at [57, 58, 59, 60, 61, 62, 63, 64] s, 8 lines in 8 s; the test failed on that. With the new code: [57, 58, 59, 60, 61, 117, 118, 119, 120, 121].
+
+Mutants (each alone):
+* M1 (cap age test `>=` to `>`): fails `alternating_reopen_failures_are_capped` (None instead of Some(56) at 61 s) and `cap_holds_across_a_window_boundary` (117 s not logged).
+* M2 (cap of 4): fails `alternating_reopen_failures_are_capped` (no line at 5 s), `a_capped_window_still_logs_once_a_minute` and `cap_holds_across_a_window_boundary` (57 instead of 56 attempts).
+* M3 (cap of 6, history of 6): fails `alternating_reopen_failures_are_capped` (logged at 6 s), `cap_holds_across_a_window_boundary` and `no_60_s_span_holds_more_than_the_burst` (6 lines in [0..5]).
+* M4 (history cleared when the oldest of the five is expired): fails both `cap_holds_across_a_window_boundary` (logs 57..=65 s, then 121) and `no_60_s_span_holds_more_than_the_burst` (50 s of repeats case: 6 lines in [51, 52, 53, 54, 60, 61]).
+
+Unmet: the "pass on A; CI green" part of the last acceptance item (full workspace test run is below in the 67c576 handoff; CI needs the push).

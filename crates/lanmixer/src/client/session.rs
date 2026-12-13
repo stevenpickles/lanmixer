@@ -14,10 +14,11 @@
 //! 3. On welcome: opens the UDP socket (`bind_ip:0`), starts the session's
 //!    sender thread (which elevates itself and discards stale ring
 //!    content), logs `session started` with `sender_priority`,
-//!    `capture_priority` (the outcome of the capture started last: the
-//!    mock capture's driver thread elevates itself; `none` for a capture
-//!    with no outcome, such as the loopback) and `dscp_ef`, registers the sender as the capture callback's wake
-//!    target, and pings every
+//!    `capture_priority` (the outcome of the capture started last, not
+//!    cleared when the capture is lost: the mock capture's driver thread
+//!    elevates itself; `none` for a capture with no outcome, such as the
+//!    loopback) and `dscp_ef`, registers the sender as the capture
+//!    callback's wake target, and pings every
 //!    `heartbeat_interval_ms`, the first ping right away. No `pong` for
 //!    3 × the interval since the last one (or since the welcome) ends the
 //!    session with `goodbye timeout`. A session without a capture (it was
