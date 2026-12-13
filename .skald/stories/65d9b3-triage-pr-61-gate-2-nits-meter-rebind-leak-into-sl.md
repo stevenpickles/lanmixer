@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #61 Gate 2 nits (meter rebind leak, into_slots, test strength)"
-status: "review"
-rank: 100
+status: "done"
+rank: 550
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T02:56:22Z"
-updated_at: "2026-12-13T00:02:07Z"
+updated_at: "2026-12-13T00:13:03Z"
 ---
 ## Requirements
 
@@ -52,3 +52,6 @@ Unmet: nothing; workspace checks ticked on the PR head.
 
 ## [sonnet-worker] 2026-12-13 00:02 UTC · handoff
 Gate 2 fix: the telemetry.rs diff clause was false on the PR head; reworded to 'no change from this story; doc comments only, from 00f90a'.
+
+## [orchestrator] 2026-12-13 00:12 UTC · review
+Gate 2 (Fable, PR #168): round 1 CHANGES REQUIRED (4fa500: the natural parked-supersede mutant survived the property test), fixed in fb93ab3 (supersede assertion and count; 6 supersedes on the fixed seed); round 2 APPROVE. CI green on fb93ab3, all 10 checks.

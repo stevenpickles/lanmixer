@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #60 Gate 2 nits (slot stress/interleaving test strength, strip-at-Bind wording)"
-status: "review"
-rank: 110
+status: "done"
+rank: 570
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T02:28:31Z"
-updated_at: "2026-12-13T00:02:07Z"
+updated_at: "2026-12-13T00:14:05Z"
 ---
 ## Requirements
 
@@ -71,3 +71,9 @@ Unmet: the 5-run mutant clause of 1b (not run); workspace checks ticked on the P
 
 ## [sonnet-worker] 2026-12-13 00:02 UTC · handoff
 Gate 2 fix: the 5-run RenderGate::strip mutant over slot_stress was not run; the mutant is killed deterministically by item 4's interleavings_control_vs_render_gate_device_closed. Acceptance item 1b reworded to say so and ticked.
+
+## [orchestrator] 2026-12-13 00:10 UTC · decision
+Gate 2 ruling (Fable, PR #168): the 5-run RenderGate::strip mutant stress in item 1b is waived. The item 4 device-closed interleaving test kills the same mutant deterministically (0.03 s, slot/tests.rs:849), which is stronger evidence than a racy 5-of-5 kill. The 5-run stress was not run because auto mode denied it. Residual: nothing shows the new Off and Release strip loads in slot_stress.rs can fail; they are harmless.
+
+## [orchestrator] 2026-12-13 00:13 UTC · review
+Gate 2 (Fable, PR #168): round 1 CHANGES REQUIRED (4fa500: the natural parked-supersede mutant survived the property test), fixed in fb93ab3 (supersede assertion and count; 6 supersedes on the fixed seed); round 2 APPROVE. CI green on fb93ab3, all 10 checks.

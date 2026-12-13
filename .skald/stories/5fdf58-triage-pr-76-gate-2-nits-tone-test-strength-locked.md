@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #76 Gate 2 nits (tone test strength, locked flag, retry visibility)"
-status: "review"
-rank: 80
+status: "done"
+rank: 540
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T20:59:25Z"
-updated_at: "2026-12-12T23:55:03Z"
+updated_at: "2026-12-13T00:12:31Z"
 ---
 ## Requirements
 
@@ -58,3 +58,6 @@ Files: crates/lanmixer/tests/common/mod.rs (retry_warning appended at the end), 
 Results: retry_warning_only_under_github_actions passes; one_pass_reads_at_most_the_read_cap passes with the precondition (2 * (16400/ping_len + 1) * pong_len <= 65536); clippy -D warnings clean.
 Mutant (retry_warning ignores github_actions, always Some): fails: "assertion left == right failed  left: Some("::warning title=t::why")  right: None". Reverted; common/mod.rs diff is the appended function only.
 Unmet: nothing; workspace checks are ticked on the PR head. The tone-test warning under real GitHub Actions was not exercised (it prints only when GITHUB_ACTIONS is set and a retry happens).
+
+## [orchestrator] 2026-12-13 00:12 UTC · review
+Gate 2 (Fable, PR #168): round 1 CHANGES REQUIRED (4fa500: the natural parked-supersede mutant survived the property test), fixed in fb93ab3 (supersede assertion and count; 6 supersedes on the fixed seed); round 2 APPROVE. CI green on fb93ab3, all 10 checks.

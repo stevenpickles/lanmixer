@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #80 Gate 2 nits (estimator tie, frequency tolerance, CI filter)"
-status: "review"
-rank: 90
+status: "done"
+rank: 560
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-03T05:48:31Z"
-updated_at: "2026-12-12T23:55:03Z"
+updated_at: "2026-12-13T00:13:36Z"
 ---
 ## Requirements
 
@@ -51,3 +51,6 @@ Mutants (reverted, only the intended diff remains):
 (a) b > a && b > c: parabola_offset_of_a_tie_is_half_a_bin fails: "the strongest bin is not a local maximum (the tone is at or beyond the edge of the search range)".
 (b) b >= a && b >= c: parabola_offset_of_a_plateau_panics fails: "test did not panic as expected" (should panic ... FAILED).
 Unmet: nothing; workspace checks are ticked on the PR head.
+
+## [orchestrator] 2026-12-13 00:13 UTC · review
+Gate 2 (Fable, PR #168): round 1 CHANGES REQUIRED (4fa500: the natural parked-supersede mutant survived the property test), fixed in fb93ab3 (supersede assertion and count; 6 supersedes on the fixed seed); round 2 APPROVE. CI green on fb93ab3, all 10 checks.

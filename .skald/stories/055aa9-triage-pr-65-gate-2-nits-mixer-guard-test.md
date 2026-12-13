@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #65 Gate 2 nits (mixer guard test)"
-status: "review"
-rank: 60
+status: "done"
+rank: 520
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T04:30:52Z"
-updated_at: "2026-12-12T23:55:02Z"
+updated_at: "2026-12-13T00:11:32Z"
 ---
 ## Requirements
 
@@ -49,3 +49,6 @@ Change: the second callback is 64 frames (128 samples, inside assert_no_alloc); 
 Result: the test passes.
 Mutant (delete self.strip.reset_to(..) in the Run guard, keep renderer.bind(g)): fails on the new assertion: "assertion left == right failed: the strip jumped, no ramp  left: [0.76, 0.76]  right: [0.1, 0.1]". Reverted; the diff holds only the test change.
 Unmet: nothing; workspace checks are ticked on the PR head.
+
+## [orchestrator] 2026-12-13 00:11 UTC · review
+Gate 2 (Fable, PR #168): round 1 CHANGES REQUIRED (4fa500: the natural parked-supersede mutant survived the property test), fixed in fb93ab3 (supersede assertion and count; 6 supersedes on the fixed seed); round 2 APPROVE. CI green on fb93ab3, all 10 checks.

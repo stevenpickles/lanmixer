@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #89 Gate 2 nits (SPEC retry number, timing wording, parts tests)"
-status: "review"
-rank: 50
+status: "done"
+rank: 510
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-04T18:23:58Z"
-updated_at: "2026-12-12T23:55:02Z"
+updated_at: "2026-12-13T00:11:04Z"
 ---
 ## Requirements
 
@@ -60,3 +60,6 @@ Mutants (each reverted, git diff clean for common/parts.rs):
 (b) remove `&& ready(&t)`: ready_false_at_the_limit_fails_as_not_ready fails: "both parts, never ready: SlotTelemetrySnapshot { slot_state: Active, generation: 7, ingest: Some(..), render: Some(..) }" (an Ok where Err was expected).
 (c) message prints part(true) for render: a_render_part_absent_until_the_limit_is_named fails on the contains assertion: "slot 0: no sample with both parts before the limit; the last (gen 7) had the render part present, the ingest part present, ready true".
 Unmet: nothing; the workspace-wide checks are ticked on the PR head.
+
+## [orchestrator] 2026-12-13 00:10 UTC · review
+Gate 2 (Fable, PR #168): round 1 CHANGES REQUIRED (4fa500: the natural parked-supersede mutant survived the property test), fixed in fb93ab3 (supersede assertion and count; 6 supersedes on the fixed seed); round 2 APPROVE. CI green on fb93ab3, all 10 checks.

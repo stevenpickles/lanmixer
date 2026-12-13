@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #72 Gate 2 nits (session cap test, invariants, SPEC session wording)"
-status: "review"
-rank: 70
+status: "done"
+rank: 530
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-02T13:17:52Z"
-updated_at: "2026-12-13T00:02:06Z"
+updated_at: "2026-12-13T00:12:01Z"
 ---
 ## Requirements
 
@@ -61,3 +61,6 @@ Unmet: acceptance item 2 as worded (mutant a); the workspace checks are ticked o
 ## [sonnet-worker] 2026-12-13 00:02 UTC · handoff
 Gate 2 fix (PR #168). The directed step in arbitrary_byte_streams_never_panic_and_keep_invariants now keeps the two connections its accepts return; when both were accepted it asserts phase(first) == None and phase(second) == Some(ConnPhase::Parked), counts the supersedes, and the closing coverage assertions require supersedes > 0.
 Natural mutant (a) (`if !live { continue; }` before `self.conns.remove(&old)` in the same-UUID step): the property test now fails at the first supersede: "assertion left == right failed: superseded parked connection  left: Some(Parked)  right: None" (session_tests.rs directed step). Reverted; session.rs diff empty. Unmodified code: server::session tests 44 passed. This replaces the earlier statement that (a) was not killed by a new assertion; acceptance item 2 is ticked.
+
+## [orchestrator] 2026-12-13 00:11 UTC · review
+Gate 2 (Fable, PR #168): round 1 CHANGES REQUIRED (4fa500: the natural parked-supersede mutant survived the property test), fixed in fb93ab3 (supersede assertion and count; 6 supersedes on the fixed seed); round 2 APPROVE. CI green on fb93ab3, all 10 checks.
