@@ -1,11 +1,12 @@
 ---
 title: "Idle loop period reaches 15 ms on loaded A while the 2 ms monitor is on time: measure the wake thread"
-status: "ready"
-rank: 850
+status: "in_progress"
+rank: 10
 tags: ["epic:m1-foundation", "lane:a-load", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-07T08:33:37Z"
-updated_at: "2026-12-13T03:47:20Z"
+updated_at: "2026-12-13T03:51:17Z"
 ---
 ## Requirements
 
