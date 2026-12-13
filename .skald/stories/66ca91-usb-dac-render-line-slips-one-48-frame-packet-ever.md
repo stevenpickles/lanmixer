@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-13T16:17:30Z"
-updated_at: "2026-12-13T17:13:53Z"
+updated_at: "2026-12-13T17:29:16Z"
 ---
 ## Found by
 
@@ -264,3 +264,27 @@ Files: `crates/lanmixer-dsp/tests/clock_sim/sim.rs` adds `RenderStep`, `Config::
 Results: the release run of `full_render_step` (520 runs) passes in 6.0 s on A, so it adds well under a minute to the clock-sim CI job. `render_step_1ms` passes in debug in 3.6 s. `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace` (debug, all pass) and `cargo doc` with `-D warnings` are all green. Verdict: reproduced. S1 gives −0.80 / +0.92 ms and −122 / +106 / −76 / +44 ppm, settling in 93 s. T1 gives −0.45 / +0.46 ms and T2 −0.56 / +0.27 ms. Over all cases the worst is 2.16 ms, 164 ppm and 147.5 s, all in P(24, 24). The rule's numbers therefore became W = 150 s, 2.5 ms and 180 ppm (Q1 proposed 100 s, 1.2 ms and 150 ppm). The offline identification found exactly 7 steps on the 3e2d19 logs and none on the c59652 log.
 
 Unmet: CI green (acceptance 8) waits for the push and PR. Watch: the in-window bound more than doubles Q1's provisional 1.2 ms, and only because of the constructed pulse sweep. The measured kinds of step stay at or below 0.93 ms. The human approved "numbers from the sim note", but may want to see this.
+
+## [orchestrator] 2026-12-13 17:28 UTC · decision
+Human decision 2026-12-13 (orchestrator session, after Gate 2 of PR #176), relayed to the worker: option "(b) Tighter (Recommended)": "window 100 s after the last off-period wake, in-window fill within 1.2 ms, trim within 150 ppm; steps closer together than the window are reported with figures, not excused, and the soak stops for a human decision (like the 8-per-hour and 1.5 ms limits)." This replaces the 150 s / 2.5 ms / 180 ppm of the Part A decision note. Applied in SPEC §5.11, §5.6.2 and Appendix B.1, in the 7793e1 item and script, and in `render_step.rs`. The window bounds are asserted on the one-group cases (S1 to S4, T1, T2 and the pulses with both gaps under 10 s). The multi-group pulses assert only the never-excused items and print their figures for 677d6e.
+
+## [opus-worker] 2026-12-13 17:28 UTC
+Correction to the Part A decision note (Gate 2 finding 2). The note says the raw fill stays at least 1.84 ms above `W_low` in every case and seed. That is false. 1.84 ms is the minimum over S1 to S4 (S3, seed 3), and it is also the minimum over the one-group cases. Over all cases the minimum is 0.63 ms, in P(24, 24) (median 1.32 ms). P(1, 12) reaches 1.34 ms, P(3, 24) 1.69 ms and P(6, 24) 1.80 ms (`full_render_step` output, rows "min raw above W_low"). No run underran: TH-11 and zero underruns hold in all 520 runs. The second correction is in the decision note above: the window and bounds are now 100 s, 1.2 ms and 150 ppm, not 150 s, 2.5 ms and 180 ppm.
+
+## [opus-worker] 2026-12-13 17:29 UTC · handoff
+Gate 2 fixes (opus-worker, 2026-12-13), all ten items.
+- `render_step.rs` uses W = 100 s, 1.2 ms and 150 ppm. The window, in-window and outside-window TH-7/TH-10 checks are asserted only for one-group cases (`Case::one_group`: S1 to S4, T1, T2, and P(1|3|6, 3|6)). Multi-group pulses assert the never-excused items and print the rest.
+- The trim baseline is now the median over the 60 s before the window (as in SPEC).
+- The report prints the worst case over the one-group cases and over all cases, including the least raw fill above `W_low`.
+- `full_render_step` asserts `s1_reproduces` and `toggle_reproduces`.
+- Results:
+  - `full_render_step`: release, 5.98 s, passes.
+  - Worst over the one-group cases: 0.927 ms, 125.0 ppm, last above 8 ppm 94.4 s after the last off-period wake, raw fill at least 1.84 ms above `W_low`.
+  - Thinnest margin: in-window trim at 16.7 %.
+  - S1, T1 and T2 are within the A4 bands.
+  - `clock_sim` debug: 29 passed.
+  - fmt, clippy `-D warnings` and doc `-D warnings` are clean.
+- SPEC §5.11 is reworded, covering the window, the bounds, the limits (steps closer than the window, 8 in any 60 min, 1.5 ms), the disqualifier span, the 60 s group cap, the 100-wake medians, the 1000-wake streams, the rate bias, the Basis and the Scope. The §5.6.2 sentences and the Appendix B.1 row now cite the `clock_sim` render-step runs.
+- 7793e1: the item is reworded (the script does the windows and the limits; peaks and settle are read by hand from telemetry), and the revised script is in a new note.
+- The identification script was re-run: R1 6 steps (11.1 min excluded in 75.1 min), pilot 1, Realtek 0, no limit hit, no group longer than 60 s.
+- Correction note added (`W_low`), and the T1 duration and pulse figures are noted on 677d6e.

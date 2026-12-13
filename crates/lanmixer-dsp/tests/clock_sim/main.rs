@@ -75,9 +75,11 @@
 //!   (`render_step_1ms`); seeds 1 to 20 of S1 to S4, the replays T1 and T2
 //!   of 3e2d19's toggling steps and the 20 pulse cases in the full set
 //!   (`full_render_step`). Each run asserts no underrun, re-buffer,
-//!   re-acquire or overrun, TH-8, TH-9, TH-11, the steady TH-7 and TH-10
-//!   limits outside the render-line-step window and the in-window bounds,
-//!   and prints the comparison with the Mesh Card measurement.
+//!   re-acquire or overrun, TH-8, TH-9 and TH-11; the one-group cases (all
+//!   but the pulses with a gap of 10 s or more) also the steady TH-7 and
+//!   TH-10 limits outside the render-line-step window and the in-window
+//!   bounds. The full set prints the comparison with the Mesh Card
+//!   measurement and asserts its A4 bands for S1, T1 and T2.
 //! * Every report ends with the pre-lock Concealing entries per scenario
 //!   (story dcf2fb, R1): the deficit `target − fill` that the pre-lock
 //!   refill compares with its threshold.
@@ -337,6 +339,18 @@ fn full_render_step() {
     let rs = render_step_report(&all);
     let refs: Vec<&RunResult> = rs.iter().collect();
     assert_passed(&refs);
+    // The A4 bands of the comparison with the Mesh Card measurement.
+    for (c, ms) in &all {
+        match c.id {
+            "S1" => assert!(render_step::s1_reproduces(ms), "S1 outside the A4 bands"),
+            "T1" | "T2" => assert!(
+                render_step::toggle_reproduces(ms),
+                "{} outside the A4 bands",
+                c.id
+            ),
+            _ => {}
+        }
+    }
 }
 
 fn rebuffer_chain_runs(

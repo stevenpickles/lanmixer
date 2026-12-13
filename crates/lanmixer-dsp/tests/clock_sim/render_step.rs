@@ -11,14 +11,20 @@
 //! of 3e2d19's R1, from the Gate 1 data note) and the pulse sweep
 //! P(a, g) (−1 ms at 0, +1 ms at `a`, −1 ms at `a + g`).
 //!
-//! Each run asserts the never-excused items (no underrun, re-buffer,
-//! re-acquire or overrun, finite state, TH-8, TH-9, TH-11), the steady
-//! TH-7 and TH-10 limits outside the render-line-step window (from 2 s
-//! before the first off-period wake to [`W_S`] after the last one) with
-//! the existing §5.11 windows, and inside the window `|fill_err_ms|` at
-//! most [`IN_WINDOW_FILL_MS`] and the trim deviation at most
-//! [`IN_WINDOW_TRIM_PPM`]. Everything else is measured and printed (times
-//! from the first early wake; 1 s means start at it).
+//! Every run asserts the never-excused items (no underrun, re-buffer,
+//! re-acquire or overrun, finite state, TH-8, TH-9, TH-11). A case whose
+//! off-period wakes form one group of SPEC §5.11 (each within
+//! [`GROUP_HOLD_S`] of the one before: S1 to S4, T1, T2 and the pulses with
+//! both gaps under 10 s) also asserts the steady TH-7 and TH-10 limits
+//! outside the render-line-step window (from 2 s before the first
+//! off-period wake to [`W_S`] after the last one) with the existing §5.11
+//! windows, and inside it `|fill_err_ms|` at most [`IN_WINDOW_FILL_MS`]
+//! and the trim deviation at most [`IN_WINDOW_TRIM_PPM`]. A pulse of two
+//! or three groups is steps closer together than the window, which the
+//! §5.11 rule reports instead of excusing (human decision 2026-12-13):
+//! its figures are printed only (for story `677d6e`). Everything else is
+//! measured and printed (times from the first early wake; 1 s means start
+//! at it).
 
 use std::fmt::Write as _;
 
@@ -38,20 +44,20 @@ pub const STEP_AT_S: f64 = 200.0;
 pub const DURATION_S: f64 = 420.0;
 /// Capture block of every run.
 pub const CAPTURE: u32 = 480;
-/// The window after the last off-period wake, s (Q1's rule; the worst
-/// case of this set, 147.5 s after the last off-period wake in
-/// P(24, 24), rounded up to the next 10 s; Q1 proposed 100 s).
-pub const W_S: f64 = 150.0;
+/// The window after the last off-period wake, s (SPEC §5.11; human
+/// decision 2026-12-13, option (b)).
+pub const W_S: f64 = 100.0;
 /// The window starts this long before the first off-period wake, s.
 pub const W_PRE_S: f64 = 2.0;
-/// The in-window bound on `|fill_ms − setpoint_ms|`, ms (Q1's rule; the
-/// worst case of this set is 2.16 ms in P(24, 24); Q1 proposed 1.2 ms).
-pub const IN_WINDOW_FILL_MS: f64 = 2.5;
-/// The in-window bound on the trim deviation, ppm (Q1's rule; the worst
-/// case of this set is 164 ppm in P(24, 24); Q1 proposed 150 ppm).
-pub const IN_WINDOW_TRIM_PPM: f64 = 180.0;
+/// The in-window bound on `|fill_ms − setpoint_ms|`, ms (SPEC §5.11).
+pub const IN_WINDOW_FILL_MS: f64 = 1.2;
+/// The in-window bound on the trim deviation, ppm (SPEC §5.11).
+pub const IN_WINDOW_TRIM_PPM: f64 = 150.0;
+/// Off-period wakes less than this apart belong to one group (SPEC
+/// §5.11), s.
+pub const GROUP_HOLD_S: f64 = 10.0;
 /// The trim deviation's baseline: its median over this long before the
-/// first step, s.
+/// window (SPEC §5.11), s.
 const BASELINE_S: f64 = 60.0;
 /// Hysteresis of the extremum search: a new lobe starts when the 1 s mean
 /// passes this on the other side of zero (ms; ppm).
@@ -98,6 +104,15 @@ impl Case {
             self.drift.name(),
             self.render
         )
+    }
+
+    /// The off-period wakes form one group of SPEC §5.11: each step within
+    /// [`GROUP_HOLD_S`] of the one before. The window and its bounds are
+    /// asserted only for such a case.
+    pub fn one_group(&self) -> bool {
+        self.steps()
+            .windows(2)
+            .all(|w| w[1].0 - w[0].0 < GROUP_HOLD_S)
     }
 
     /// The steps, offsets from the first one in s.
@@ -348,7 +363,9 @@ pub fn measure(case: &Case, tr: &Trace) -> Measure {
     let cls = classify(tr, None);
     let mask: Vec<bool> = (0..tr.blocks.len()).map(|i| !in_win(i)).collect();
     let (s, _) = stats(tr, &cls, Some(&mask));
-    th7_checks(&s, false, &mut c);
+    let judged = case.one_group();
+    let mut window_checks = Vec::new();
+    th7_checks(&s, false, &mut window_checks);
     c.push(Check::le("TH-8 slew (ppm/s)", s.th8_max, 10.0));
     common_checks(&s, &mut c);
     c.push(Check::ge("TH-11 raw - rho*B (ms)", s.th11_min_ms, 0.0));
@@ -367,10 +384,11 @@ pub fn measure(case: &Case, tr: &Trace) -> Measure {
         tr.blocks.iter().any(|b| b.locked_once && b.t_ns < t0),
     ));
 
-    // The trim deviation: δ minus its median over the 60 s before the step.
+    // The trim deviation: δ minus its median over the 60 s before the
+    // window.
     let pre = |i: usize| {
         let t = secs(tr.blocks[i].t_ns);
-        t >= t0_s - BASELINE_S && t < t0_s
+        t >= win_from - BASELINE_S && t < win_from
     };
     let base_delta = median(
         (0..tr.blocks.len())
@@ -397,16 +415,21 @@ pub fn measure(case: &Case, tr: &Trace) -> Measure {
         .filter(|&i| in_win(i))
         .map(|i| trim_dev(i).abs())
         .fold(0.0, f64::max);
-    c.push(Check::le(
+    window_checks.push(Check::le(
         "in-window |fill - setpoint| (ms)",
         win_fill,
         IN_WINDOW_FILL_MS,
     ));
-    c.push(Check::le(
+    window_checks.push(Check::le(
         "in-window |trim deviation| (ppm)",
         win_trim,
         IN_WINDOW_TRIM_PPM,
     ));
+    // Steps closer together than the window are reported, not excused
+    // (SPEC §5.11): their window checks are printed only.
+    if judged {
+        c.extend(window_checks);
+    }
 
     let after: Vec<usize> = (0..tr.blocks.len())
         .filter(|&i| tr.blocks[i].t_ns >= t0)
@@ -722,12 +745,22 @@ pub fn summary(all: &[(Case, Vec<Measure>)], out: &mut String) {
             _ => {}
         }
     }
-    // Worst case over every case and seed; settle times from the last
-    // off-period wake (what W is measured from).
-    let mut worst = Table::new(&["worst over all cases and seeds", "value", "case", "seed"]);
+    // Worst cases, settle times from the last off-period wake (what W is
+    // measured from): over the one-group cases (the window is asserted)
+    // and over every case (the multi-group pulses are printed only).
+    for (title, only_one) in [
+        ("worst over the one-group cases and seeds (asserted)", true),
+        ("worst over all cases and seeds", false),
+    ] {
+        worst_table(all, title, only_one, out);
+    }
+}
+
+fn worst_table(all: &[(Case, Vec<Measure>)], title: &str, only_one: bool, out: &mut String) {
+    let mut worst = Table::new(&[title, "value", "case", "seed"]);
     let mut pick = |name: &str, g: &dyn Fn(&Measure) -> f64, p: usize| {
         let mut best: Option<(f64, String, u64)> = None;
-        for (c, ms) in all {
+        for (c, ms) in all.iter().filter(|(c, _)| !only_one || c.one_group()) {
             for m in ms {
                 let v = g(m);
                 if !v.is_nan() && best.as_ref().is_none_or(|b| v > b.0) {
@@ -763,5 +796,10 @@ pub fn summary(all: &[(Case, Vec<Measure>)], out: &mut String) {
         3,
     );
     pick("max |d delta/dt| (ppm/s)", &|m| m.dd_max, 2);
+    pick(
+        "least raw above W_low, negated (ms)",
+        &|m| -m.raw_wlow_min_ms,
+        2,
+    );
     worst.render(out);
 }
