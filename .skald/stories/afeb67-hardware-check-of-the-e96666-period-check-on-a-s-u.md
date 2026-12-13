@@ -1,12 +1,12 @@
 ---
 title: "Hardware check of the e96666 period check on A's USB DAC (minimum 336) and one open line on C"
-status: "in_progress"
-rank: 10
+status: "review"
+rank: 50
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:24Z"
-updated_at: "2026-12-13T14:49:47Z"
+updated_at: "2026-12-13T16:20:35Z"
 ---
 ## Found by
 
@@ -61,13 +61,13 @@ Every endpoint on C has minimum = default = 480, so no check may run. Record the
 
 ## Acceptance
 
-- [ ] A, listing: `--list-devices` output saved before and after the A part; both show "Speakers (Mesh Card)" with engine period minimum 336 and default 480, and the same default endpoint (no setting changed).
-- [ ] A, playback tests: `wasapi_hw_dac_by_name_renders_silence`, `wasapi_hw_wake_trace_writes_a_log` and `wasapi_hw_per_wake_path_does_not_allocate` pass with `LANMIXER_HW_DAC="Speakers (Mesh Card)"`; the printed `OpenInfo` has `period_frames: 336` and an `init` of "IAudioClient3 at the minimum period (336)" with no refused period; the wake trace test reports 136 to 150 records per second and no `# dropped`. Output in a note.
-- [ ] A, server runs: in all three runs the open line has `device=Speakers (Mesh Card)`, `period_frames=336` and `init=IAudioClient3 at the minimum period (336)`, and no `consumed audio too fast` WARN follows; the three open durations are recorded and each is below 1.0 s.
-- [ ] A, run 1 (60 s, one mock client at -60 dBFS, master -60 dB): `underrun`, `rebuffers`, `reacquires` and `render_faults` are 0, `state=streaming`, and `|fill_ms − target_ms|` ≤ 1.0 on every telemetry line from 15 s after the first `state=streaming` line; the wake log has no `# dropped`, and its measured rate is within 47,900 to 48,100 frames/s. Hardware report (docs/hw-report-template.md) in a note, with the wake interval and padding numbers of Requirements 4.
-- [ ] A, loopback on the DAC (moved from 36d3c4 H2): the three `wasapi_hw_loopback*` tests pass with `LANMIXER_HW_LOOPBACK="Speakers (Mesh Card)"`, with `period_frames: 336`, `keepalive.period_frames: 336`, `keepalive.refused_period: None`; the open duration printed by `wasapi_hw_loopback_open_and_drop_without_start` is recorded.
+- [x] A, listing: `--list-devices` output saved before and after the A part; both show "Speakers (Mesh Card)" with engine period minimum 336 and default 480, and the same default endpoint (no setting changed).
+- [x] A, playback tests: `wasapi_hw_dac_by_name_renders_silence`, `wasapi_hw_wake_trace_writes_a_log` and `wasapi_hw_per_wake_path_does_not_allocate` pass with `LANMIXER_HW_DAC="Speakers (Mesh Card)"`; the printed `OpenInfo` has `period_frames: 336` and an `init` of "IAudioClient3 at the minimum period (336)" with no refused period; the wake trace test reports 136 to 150 records per second and no `# dropped`. Output in a note.
+- [x] A, server runs: in all three runs the open line has `device=Speakers (Mesh Card)`, `period_frames=336` and `init=IAudioClient3 at the minimum period (336)`, and no `consumed audio too fast` WARN follows; the three open durations are recorded and each is below 1.0 s.
+- [x] A, run 1 (60 s, one mock client at -60 dBFS, master -60 dB): `underrun`, `rebuffers`, `reacquires` and `render_faults` are 0, `state=streaming`, and `|fill_ms − target_ms|` ≤ 1.0 on every telemetry line from 15 s after the first `state=streaming` line; the wake log has no `# dropped`, and its measured rate is within 47,900 to 48,100 frames/s. Hardware report (docs/hw-report-template.md) in a note, with the wake interval and padding numbers of Requirements 4.
+- [x] A, loopback on the DAC (moved from 36d3c4 H2): the three `wasapi_hw_loopback*` tests pass with `LANMIXER_HW_LOOPBACK="Speakers (Mesh Card)"`, with `period_frames: 336`, `keepalive.period_frames: 336`, `keepalive.refused_period: None`; the open duration printed by `wasapi_hw_loopback_open_and_drop_without_start` is recorded.
 - [ ] SPEC §6.1 has the Mesh Card bullet of Requirements 6 (check result, measured rate at 336, open durations) and §6.2 has the measured values in place of both "not yet measured, afeb67" notes; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`; CI green.
-- [ ] Hygiene note: every server logged a `state_dir` under the scratchpad (the `burst memory` line); the pids started and the check that none is left; no setting was changed.
+- [x] Hygiene note: every server logged a `state_dir` under the scratchpad (the `burst memory` line); the pids started and the check that none is left; no setting was changed.
 - [ ] C (next C session; does not block the PR and is not ticked by the A worker): one `capture opened` line recorded with `keepalive_period_frames=480` and no `consumed audio too fast` WARN.
 
 How the A worker leaves the story: items 1 to 7 ticked (or a story filed per Requirements 6), a handoff note that says "A part done; acceptance 8 waits for C", and the story moved to Review for Gate 2 of the SPEC PR (the warning about one unchecked item is expected). After the merge the orchestrator does **not** move it to Done: it moves it back to Ready and removes the `hw:win-a` tag, so it shows as a C-only item. The agent of the next C session records the line in a note, ticks item 8, and the story is closed with a story-file-only commit.
@@ -88,3 +88,88 @@ Gate 1 (Fable), 2026-12-13. Verdict: APPROVED WITH CHANGES; Requirements and Acc
 8. **C item stays open.** Acceptance 8 is for the next C session. The A worker ticks 1 to 7, hands off and moves to Review; after the SPEC PR merges the orchestrator moves the story back to Ready and removes `hw:win-a` instead of closing it; the C agent ticks 8 and the story closes with a story-only commit.
 9. **SPEC placement.** This story's Mesh Card bullet in 6.1 goes before the Realtek bullet, 3e2d19's after it, so the two PRs do not conflict.
 10. The loopback tests capture what plays on the Mesh Card (the default endpoint) and keep only counts; noted in Requirements 1.
+
+## [opus-worker] 2026-12-13 15:04 UTC
+Slot GO: the orchestrator gave the GO for the shared afeb67 + 3e2d19 exclusive slot on A at 2026-12-13T14:52:41Z (UTC, when the worker received it). The A part of this story ran first, from 14:52:41Z to 14:54:56Z.
+
+## [opus-worker] 2026-12-13 15:04 UTC
+A part: hardware tests and listing (2026-12-13, release build of code commit `af80256` = `origin/dev`, `--test-threads=1`, tests named one by one, no test opened "default").
+
+**Listing before (14:52:41Z, `lanmixer --list-devices`, read-only):** `* Speakers (Mesh Card)` (the `*` marks the default endpoint), 48000 Hz 2 ch f32, engine period default 480, fundamental 1, min 336, max 480. Also `Speakers (Realtek(R) Audio)` (480 only). The listing after the slot is in the hygiene note.
+
+**Playback, `LANMIXER_HW_DAC="Speakers (Mesh Card)"`** (14:52:47Z to 14:53:03Z): 3 passed, 0 failed, 14.56 s.
+- All three opens: `name: "Speakers (Mesh Card)"`, `is_default: true`, 48000 Hz 2 ch, `period_frames: 336`, `buffer_frames: 738`, `init: "IAudioClient3 at the minimum period (336)"`, `mmcss: Ok(())`, `refused_period: None`.
+- `wasapi_hw_dac_by_name_renders_silence`: ok; 715 calls, 240,240 frames, mean interval 7.006 ms (period 7.000 ms).
+- `wasapi_hw_wake_trace_writes_a_log`: ok; `wake_log: Some(Ok(()))`, header `# open ... device="Speakers (Mesh Card)" fs=48000 period_frames=336 buffer_frames=738`; 715 records over 4.998 s, 142.86 per second (nominal 142.86), 0 timeouts, no `# dropped`.
+- `wasapi_hw_per_wake_path_does_not_allocate`: ok.
+
+**Loopback, `LANMIXER_HW_LOOPBACK="Speakers (Mesh Card)"`** (14:53:07Z to 14:53:31Z): 3 passed, 0 failed, 23.18 s.
+- `wasapi_hw_loopback_keeps_delivering_and_reopens`: ok. Capture `period_frames: 336`, `buffer_frames: 4800`; keepalive `period_frames: 336`, `buffer_frames: 738`, `init: "IAudioClient3 at the minimum period (336)"`, `refused_period: None`. 2,858 calls, 960,288 frames in 20.006 s, all 2,858 packets period-sized (336), max gap 8.001 ms, 1 discontinuity (the first packet; the test asserts it is flagged), stop 12.16 ms, 142 to 143 packets per second.
+- `wasapi_hw_loopback_open_and_drop_without_start`: ok, **opened in 222.2 ms** (loopback open with the keepalive check).
+- `wasapi_hw_loopback_per_wake_path_does_not_allocate`: ok (keepalive 336, `refused_period: None`); 100,800 frames in 320 blocks over 300 wakes.
+- These tests captured whatever played on the Mesh Card; they count frames only and stored nothing.
+
+Raw output: `scratchpad\afeb67\hw-playback.txt`, `hw-loopback.txt`, `list-before.txt`.
+
+## [opus-worker] 2026-12-13 15:04 UTC
+Hardware report, server runs (A part, Requirements 4).
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro, build 10.0.26300.10253
+Audio device:           Speakers (Mesh Card), USB DAC, A's default render endpoint
+Audio format:           48000 Hz, 2 ch, 32-bit float (WAVE_FORMAT_EXTENSIBLE, mask 0x3); IAudioClient3 at period 336, buffer 738
+lanmixer commit:        af80256 (git merge-base HEAD origin/dev), release build
+Commands run:           scratchpad\afeb67\run.ps1 -Bin <worktree>\target\release\lanmixer.exe
+                        run 1: lanmixer --config s1.toml (LANMIXER_WAKE_LOG=afeb67\run1\wake.log), then
+                               lanmixer --config c997.toml (mock, 997 Hz, -60 dBFS, +100 ppm); master_gain_db -60
+                               (about -120 dBFS at the DAC); 61 s after admission; client stopped, then server
+                        runs 2, 3: the server alone for 5 s each
+Duration:               run 1: 63.7 s (14:53:36Z to 14:54:40Z); runs 2 and 3: 6 s each
+
+Telemetry (run 1, 62 telemetry lines with the client)
+  Underruns:            0
+  Overruns:             0
+  Buffer fill:          fill 22.99 to 24.79 ms; |fill_ms - target_ms| <= 0.010 ms on every line from 15 s after the first state=streaming line (46 lines)
+  Target and holds:     target_ms 23.62..24.75; setpoint_ms 23.62..24.75; burst_ms max 11.52; target_capped never
+  Re-buffers/re-acq.:   rebuffers 0; reacquires 0; render_faults 0; state=streaming on every line
+  Restarts:             0
+  Trim (ppm):           delta_ppm final +88.5, range +86.1..+91.8 from 15 s (client +100 ppm)
+  Added latency:        not measured (not in scope)
+
+Verdict:                PASS
+```
+
+**Open lines** (all three identical apart from the time): `output device opened (WASAPI shared mode) device=Speakers (Mesh Card) default=true fs_out=48000 channels=2 period_frames=336 buffer_frames=738 mix_format=32-bit float, 48000 Hz, 2 channels, block align 8 (WAVE_FORMAT_EXTENSIBLE, channel mask 0x3) init=IAudioClient3 at the minimum period (336) mmcss=ok`. No WARN or ERROR in any of the three server logs (no `consumed audio too fast`).
+
+**Open durations** (run script's "started" line, logged when `Start-Process` returned, to the `output device opened` time stamp): run 1 **0.264 s**, run 2 **0.258 s**, run 3 **0.256 s**; each below 1.0 s, as expected (0.06 to 0.08 s on Realtek plus the 0.2 s window). "About 0.2 s longer" in SPEC §6.1 stands.
+
+**Run 1 wake log** (`afeb67\run1\wake.log`): one stream, header `device="Speakers (Mesh Card)" fs=48000 period_frames=336 buffer_frames=738`; 9,097 records over 63.670 s = 142.86 per second; no `# dropped` line.
+- Measured rate at 336: **48,001.5 frames/s** (sum of `frames` after the first record over first to last `t_wake_ns`); least squares 48,000.6 frames/s. Inside 47,900 to 48,100.
+- Wake interval p50 / p99 / max: 6999.8 / 7062.0 / 7415.6 µs; no wake at or above 1.5 periods (10.5 ms); timeouts 0.
+- Padding at wake: median 402, min 402, max 738. The only record with padding other than 402 is the first (padding 738, the prefilled buffer, `frames` 0); it is also the only record with `frames` other than 336.
+- Wake to write released: p99 37.2 µs, max 98.6 µs.
+
+**Check result:** the consumption check passes at 336 on the Mesh Card; no fallback; nothing to file under Requirements 6.
+
+State: every server used `state_dir` `scratchpad\afeb67\state` (burst memory lines: run 1 `no burst memory state file; starting empty path=...scratchpad/afeb67/state\burst-memory.toml`, runs 2 and 3 `burst memory loaded path=...scratchpad/afeb67/state\burst-memory.toml entries=1`).
+
+The user was not asked to keep A silent during the slot; anything A played went through the device under test. It does not affect these checks (no silence gate; counters and fill only).
+
+## [opus-worker] 2026-12-13 16:20 UTC
+Hygiene (A part, 2026-12-13 14:52:41Z to 14:54:56Z, in the slot shared with 3e2d19).
+
+- State: every server logged a `state_dir` under the scratchpad: run 1 `no burst memory state file; starting empty path=.../scratchpad/afeb67/state\burst-memory.toml`, runs 2 and 3 `burst memory loaded path=.../scratchpad/afeb67/state\burst-memory.toml entries=1`. Nothing touched `%LOCALAPPDATA%\lanmixer`.
+- Processes: run 1 server pid 48236, client pid 37456, run 2 server 33300, run 3 server 42748, each stopped by its pid with Ctrl-Break (exit code 0). The run script's own check found 0 left at 14:54:56Z, and the check of all 76 pids of the slot at 16:16:01Z found none alive. The hardware tests were foreground `cargo test` runs that ended.
+- `--list-devices` before (14:52:41Z) and after the slot (16:15:47Z): "Speakers (Mesh Card)" is the default in both, minimum 336, default 480, same id; Realtek unchanged. The only difference is a new endpoint, "DELL U3225QE (NVIDIA High Definition Audio)", that became active during the slot (a monitor's HDMI audio; not caused by the worker, not the default, not opened). Files `scratchpad\afeb67\list-before.txt`, `list-after.txt`.
+- No device, default endpoint, format, network, firewall, service or Defender setting was changed; no unplug, PnP cycle or UAC prompt. Only the Mesh Card was opened, by its full name; `wasapi_hw_default_endpoint_renders_silence` and `wasapi_hw_device_watch_registers` were not run.
+- The user was not asked to keep A silent during the slot.
+
+## [opus-worker] 2026-12-13 16:20 UTC · handoff
+A part done; acceptance 8 waits for C.
+
+- Files changed: `docs/SPEC.md` only, plus `.skald/`. In §6.1, the Mesh Card bullet goes before the Realtek bullet (check passes at 336, no fallback; rate 48,001.5 frames/s, least squares 48,000.6; opens 0.264 / 0.258 / 0.256 s; buffer 738). In §6.2, both "not yet measured, afeb67" notes are replaced (loopback packets 336 frames with the check; loopback open with the keepalive check 0.22 s). "About 0.2 s longer" in the §6.1 consumption-check bullet stays: the measured opens are about 0.19 s longer than Realtek's. No code change.
+- Code measured: `af80256` (= `origin/dev`), release build.
+- Results: 3/3 playback tests and 3/3 loopback tests passed on "Speakers (Mesh Card)" (`period_frames: 336`, `init` "IAudioClient3 at the minimum period (336)", `refused_period: None`; wake trace 142.86 records/s, no drop; keepalive 336). All 3 server opens were at 336 with no WARN. Run 1: counters 0, `|fill − target|` ≤ 0.010 ms from 15 s, rate inside 47,900 to 48,100, wake p99 7.06 ms, padding 402.
+- Acceptance 1 to 5 and 7 ticked. Acceptance 6 (SPEC done; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`) waits for CI, since nothing is pushed. Acceptance 8 is the C item for the next C session; per the Gate 1 note the orchestrator moves this story back to Ready and removes `hw:win-a` after the merge.
+- Related: in the same slot 3e2d19 found that this DAC slips one 48-frame USB packet every 12 to 15 min (story `66ca91`). The 64 s run 1 here had no slip. That does not change the period-check result.
