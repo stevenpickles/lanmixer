@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #42 Gate 2 nits (fuzz log provenance, CONTRIBUTING wording)"
-status: "review"
-rank: 40
+status: "done"
+rank: 620
 tags: ["epic:m0-project", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-01T19:23:39Z"
-updated_at: "2026-12-13T14:45:32Z"
+updated_at: "2026-12-13T14:46:11Z"
 ---
 ## Requirements
 
@@ -58,3 +58,6 @@ git rev-parse HEAD: af80256fc609946cf78fd882b35418b474c08ac2
 rustc -V: rustc 1.102.0-nightly (2be539647 2026-11-29)
 libFuzzer: Done 16337971 runs in 61 second(s)
 Container lanmixer-fuzz removed (docker rm -f; docker ps -a empty). No images or volumes touched.
+
+## [orchestrator] 2026-12-13 14:45 UTC · review
+Orchestrator, 2026-12-13: the last acceptance item (the 60 s PowerShell recipe run on A, Docker Desktop started by the human) is met per the handoff note: HEAD af80256, rustc 1.102.0-nightly (2be539647 2026-11-29), `Done 16337971 runs in 61 second(s)`, every line ran as printed, container removed. With PR #162's Gate 2 APPROVE, all items are met; moved to done.
