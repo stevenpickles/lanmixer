@@ -4259,8 +4259,10 @@ counter and gauge above under its name.
     fallback and no WARN. The open, from process start to the open
     line, took 0.264, 0.258 and 0.256 s (about 0.19 s more than the
     0.06 to 0.08 s on Realtek, which is not checked). In a 64 s run with
-    one mock client the wake log (9,097 records, none dropped) gave 48,001.5
-    frames/s (frames written over time; least squares 48,000.6), wake
+    one mock client the wake log (9,097 records, none dropped) gave
+    48,000.6 frames/s (least squares; the frames written over the time
+    from the first wake give 48,001.5, because the first interval after
+    the prefill was 5.84 ms and adds about 56 frames over 64 s), wake
     interval p50 / p99 / max 7.00 / 7.06 / 7.42 ms, no timeout, 336
     frames at every wake after the first, and 402 frames queued at every
     wake after the first (as in the S1 probe); no underrun, rebuffer,

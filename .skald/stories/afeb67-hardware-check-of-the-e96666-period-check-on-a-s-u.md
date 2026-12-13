@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:24Z"
-updated_at: "2026-12-13T16:20:35Z"
+updated_at: "2026-12-13T16:29:16Z"
 ---
 ## Found by
 
@@ -173,3 +173,6 @@ A part done; acceptance 8 waits for C.
 - Results: 3/3 playback tests and 3/3 loopback tests passed on "Speakers (Mesh Card)" (`period_frames: 336`, `init` "IAudioClient3 at the minimum period (336)", `refused_period: None`; wake trace 142.86 records/s, no drop; keepalive 336). All 3 server opens were at 336 with no WARN. Run 1: counters 0, `|fill − target|` ≤ 0.010 ms from 15 s, rate inside 47,900 to 48,100, wake p99 7.06 ms, padding 402.
 - Acceptance 1 to 5 and 7 ticked. Acceptance 6 (SPEC done; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`) waits for CI, since nothing is pushed. Acceptance 8 is the C item for the next C session; per the Gate 1 note the orchestrator moves this story back to Ready and removes `hw:win-a` after the merge.
 - Related: in the same slot 3e2d19 found that this DAC slips one 48-frame USB packet every 12 to 15 min (story `66ca91`). The 64 s run 1 here had no slip. That does not change the period-check result.
+
+## [opus-worker] 2026-12-13 16:29 UTC
+Gate 2 (PR #174, APPROVE), non-blocking item fixed, 2026-12-13, text only: the SPEC §6.1 Mesh Card bullet now leads with the least-squares rate, **48,000.6 frames/s** (it agrees with 3e2d19's 48,000.59 between steps). The 48,001.5 of the report above comes from counting from the first wake: the first interval after the prefill was 5.84 ms (then 6.99 ms), which adds about 56 frames over 64 s; counted from the second record the rate is 48,000.6 as well. Both are inside the 47,900 to 48,100 bound, so acceptance 4 stands.
