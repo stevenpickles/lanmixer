@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-12T23:50:18Z"
-updated_at: "2026-12-13T00:40:12Z"
+updated_at: "2026-12-13T02:17:04Z"
 ---
 ## Found by
 
@@ -80,7 +80,7 @@ No SPEC change. No change to the server (`server/runtime.rs` counts attempts and
 - [x] R1: `wait_attempt` loops over a pure decision function; `a_notification_attempt_waits_the_whole_gap` passes with the six cases listed
 - [x] R2: both threaded tests use `NOTIFY_REOPEN_GAP - CALL_RECORD_SLACK` (20 ms, with its doc comment) as the lower bound; the failing test prints unsaturated call times; no other bound changed
 - [x] R3: the handoff note gives the reproduction's result (old assertion: failures of 20 and the gaps; new assertion: 20 of 20 pass) and, for each of M1 to M4, the tests that failed
-- [ ] R4: 200 of 200 loops of the two threaded tests pass on A; smallest and largest gap recorded
+- [x] R4: 200 of 200 loops of the two threaded tests pass on A; smallest and largest gap recorded
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass on A; CI green
 
 ## [fable] 2026-12-13 00:23 UTC · decision
@@ -114,3 +114,6 @@ Mutants (each alone, `cargo test --workspace`):
 Checks: fmt, clippy -D warnings, doc -D warnings clean; `cargo test --workspace --locked` all pass (lanmixer lib 208 passed).
 
 Unmet: R4 (200 loops on A) not run, waiting for the go; and CI green.
+
+## [sonnet-worker] 2026-12-13 02:17 UTC · handoff
+R4 on A: 200 of 200 loops of both threaded tests passed (one debug binary). Smallest gap printed 100.13 ms, largest 117.25 ms (attempt gaps of both tests; the 150 ms slow-attempt line not counted). M4 bound unchanged, left to Gate 2.
