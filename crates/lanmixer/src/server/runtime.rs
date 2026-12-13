@@ -56,6 +56,18 @@
 //! `trigger=notification|poll|default` (what began the attempt,
 //! [`RuntimeStats::last_reopen_trigger`]).
 //!
+//! ## Wake log (story c59652)
+//!
+//! A diagnostic, off by default: with the environment variable
+//! [`WAKE_LOG_ENV`] (`LANMIXER_WAKE_LOG`) set to a file path when the
+//! server starts, the `wasapi` backend records every render wake to that
+//! file (`lanmixer_audio::wake_log`, SPEC §6.1). The variable is read once,
+//! in [`Server::bind`]; the file is truncated there and every stream open
+//! (startup and reopens) appends its header and records. Unset or empty:
+//! no file, no ring, no writer thread. The WAV backend ignores it (one
+//! `debug` line). A file that cannot be created is one `warn`, and the
+//! server runs without the log. It is not a config key.
+//!
 //! ## Device notifications (story e89c32)
 //!
 //! For `output_backend = "wasapi"`, [`Server::bind`] starts one
@@ -157,6 +169,7 @@
 pub mod control;
 pub mod net;
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use std::path::PathBuf;
@@ -168,10 +181,11 @@ use std::time::{Duration, Instant};
 use lanmixer_audio::device_watch::{DeviceSignal, DeviceWatch};
 use lanmixer_audio::mock::{Pacing, StopDelays, WavSink, WavSinkParams, wav_sink_stop_delays};
 use lanmixer_audio::thread_priority::{self, Priority};
+use lanmixer_audio::wake_log::WakeLog;
 use lanmixer_audio::{AudioError, AudioPlayback, DEFAULT_DEVICE, monotonic_ns};
 use lanmixer_dsp::slot::SlotTable;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use self::control::{Control, RuntimeEnv};
 use self::net::{NetIngest, NetStats, NetStop, Waker};
@@ -196,6 +210,10 @@ pub use crate::reopen_log::{
 /// When the start-up wake check runs: at the first host tick at least this
 /// long after [`Server::run`] began (module docs, "Wake check").
 pub const WAKE_CHECK_AFTER: Duration = Duration::from_millis(100);
+/// The environment variable that turns on the WASAPI render wake log
+/// (story c59652, SPEC §6.1 "Wake log"): a file path. Read once at server
+/// start; unset or empty means off.
+pub const WAKE_LOG_ENV: &str = "LANMIXER_WAKE_LOG";
 /// Requested UDP receive buffer (SPEC §4.D).
 pub const UDP_RCVBUF: usize = 1 << 20;
 /// How long [`Server::bind`] waits for the network thread's priority
@@ -675,8 +693,42 @@ fn local_v4(addr: std::io::Result<SocketAddr>, fallback: SocketAddrV4) -> Socket
     }
 }
 
-/// The device factory and its config key for `cfg`.
+/// The wake log for `backend` from the value of [`WAKE_LOG_ENV`] (module
+/// docs, "Output device"). Unset or empty: `None`, nothing logged. The WAV
+/// backend ignores it with one `debug` line. A file that cannot be created
+/// is one `warn`, and the server runs without the log.
+fn wake_log_setting(backend: OutputBackend, value: Option<&OsStr>) -> Option<WakeLog> {
+    let path = value.filter(|v| !v.is_empty())?;
+    if !matches!(backend, OutputBackend::Wasapi) {
+        debug!(
+            path = %path.display(),
+            "{WAKE_LOG_ENV} is ignored: the wake log is for output_backend = \"wasapi\""
+        );
+        return None;
+    }
+    match WakeLog::create(path) {
+        Ok(log) => {
+            info!(path = %path.display(), "render wake log on ({WAKE_LOG_ENV})");
+            Some(log)
+        }
+        Err(e) => {
+            warn!(
+                path = %path.display(),
+                error = %e,
+                "{WAKE_LOG_ENV}: cannot create the wake log; running without it"
+            );
+            None
+        }
+    }
+}
+
+/// The device factory and its config key for `cfg`. Reads
+/// [`WAKE_LOG_ENV`] once.
 fn device_factory(cfg: &ServerConfig) -> Result<(DeviceFactory, &'static str), StartError> {
+    let wake_log = wake_log_setting(
+        cfg.output_backend,
+        std::env::var_os(WAKE_LOG_ENV).as_deref(),
+    );
     match (cfg.output_backend, &cfg.wav) {
         (OutputBackend::Wav, Some(wav)) => {
             let params = WavSinkParams {
@@ -697,18 +749,22 @@ fn device_factory(cfg: &ServerConfig) -> Result<(DeviceFactory, &'static str), S
             key: "server.wav",
             message: "missing for output_backend = \"wav\"".to_owned(),
         }),
-        (OutputBackend::Wasapi, _) => wasapi_factory(&cfg.output_device),
+        (OutputBackend::Wasapi, _) => wasapi_factory(&cfg.output_device, wake_log),
     }
 }
 
 /// The WASAPI device factory (stories 9e27ae, 06af49): begins opening
-/// `server.output_device` and logs what it opened.
+/// `server.output_device`, with the wake log when it is on (c59652), and
+/// logs what it opened.
 #[cfg(windows)]
-fn wasapi_factory(device: &str) -> Result<(DeviceFactory, &'static str), StartError> {
+fn wasapi_factory(
+    device: &str,
+    wake_log: Option<WakeLog>,
+) -> Result<(DeviceFactory, &'static str), StartError> {
     use lanmixer_audio::win_playback::WasapiPlayback;
     let device = device.to_owned();
     let factory: DeviceFactory = Box::new(move || {
-        let mut pending = match WasapiPlayback::begin_open(&device) {
+        let mut pending = match WasapiPlayback::begin_open_with_log(&device, wake_log.as_ref()) {
             Ok(p) => p,
             Err(e) => return ready(Err(e.to_string())),
         };
@@ -743,6 +799,9 @@ fn log_opened(stream: lanmixer_audio::win_playback::WasapiPlayback) -> Box<dyn A
             %mmcss,
             "output device opened (WASAPI shared mode)"
         );
+        if let Some(Err(e)) = &i.wake_log {
+            warn!(error = %e, "wake log not written for this stream");
+        }
         if let Some(r) = &i.refused_period {
             warn!(
                 device = %i.name,
@@ -788,7 +847,10 @@ fn start_device_watch(
 
 /// Config validation refuses `"wasapi"` off Windows; this is the backstop.
 #[cfg(not(windows))]
-fn wasapi_factory(_device: &str) -> Result<(DeviceFactory, &'static str), StartError> {
+fn wasapi_factory(
+    _device: &str,
+    _wake_log: Option<WakeLog>,
+) -> Result<(DeviceFactory, &'static str), StartError> {
     Err(StartError::Device {
         key: "server.output_backend",
         message: "\"wasapi\" is only supported on Windows".to_owned(),
@@ -2707,5 +2769,102 @@ mod tests {
         assert_eq!(u32_at(4), wav.len() - 8, "RIFF size finalized");
         assert_eq!(u32_at(54), wav.len() - 58, "data size finalized");
         assert!(u32_at(54) > 0);
+    }
+
+    // ---- wake log (story c59652) ----
+
+    /// A `Write` into a shared buffer, for capturing log lines.
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Runs `f` with the log lines of this thread (debug and above)
+    /// captured, and returns them.
+    fn captured_logs<T>(f: impl FnOnce() -> T) -> (T, String) {
+        let buf = LogBuf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let r = tracing::subscriber::with_default(subscriber, f);
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        (r, text)
+    }
+
+    fn wake_log_dir(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("lanmixer-wake-log-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn wake_log_unset_or_empty_is_off_without_a_file_or_a_line() {
+        let dir = wake_log_dir("off");
+        for backend in [OutputBackend::Wasapi, OutputBackend::Wav] {
+            let (log, text) = captured_logs(|| wake_log_setting(backend, None));
+            assert!(log.is_none());
+            assert_eq!(text, "");
+            let (log, text) = captured_logs(|| wake_log_setting(backend, Some(OsStr::new(""))));
+            assert!(log.is_none());
+            assert_eq!(text, "");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wake_log_is_created_truncated_for_wasapi() {
+        let dir = wake_log_dir("on");
+        let path = dir.join("wake.log");
+        std::fs::write(&path, "old run\n").unwrap();
+        let (log, text) =
+            captured_logs(|| wake_log_setting(OutputBackend::Wasapi, Some(path.as_os_str())));
+        let log = log.expect("on");
+        assert_eq!(log.path(), path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"", "truncated at start");
+        assert_eq!(text.matches(" INFO ").count(), 1, "{text}");
+        assert!(text.contains("render wake log on"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wake_log_that_cannot_be_created_is_one_warn_and_off() {
+        let dir = wake_log_dir("bad");
+        let path = dir.join("missing").join("wake.log");
+        let (log, text) =
+            captured_logs(|| wake_log_setting(OutputBackend::Wasapi, Some(path.as_os_str())));
+        assert!(log.is_none(), "the server runs without the log");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(text.matches(" WARN ").count(), 1, "{text}");
+        assert!(text.contains("LANMIXER_WAKE_LOG"), "{text}");
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wake_log_is_ignored_by_the_wav_backend() {
+        let dir = wake_log_dir("wav");
+        let path = dir.join("wake.log");
+        let (log, text) =
+            captured_logs(|| wake_log_setting(OutputBackend::Wav, Some(path.as_os_str())));
+        assert!(log.is_none());
+        assert!(!path.exists(), "no file");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(text.matches(" DEBUG ").count(), 1, "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
