@@ -4291,6 +4291,44 @@ counter and gauge above under its name.
     starting or stopping on the endpoint did not move it, and neither
     did a fully loaded host (the render thread runs under MMCSS "Pro
     Audio").
+  * Speakers (Mesh Card) on A (story `3e2d19`, the wake log of a 75 min
+    run, release build; a per-device measurement, not a guarantee). A's
+    USB DAC, `IAudioClient3` at its minimum period of 336 frames, buffer
+    738 frames, 48 kHz f32 stereo, two mock clients at about −120 dBFS,
+    643,311 wakes, no record dropped. Segments as for Realtek above (the
+    30 second-stream opens all got 336 too):
+
+    | Segment | Wake interval p50 / p99 / max (µs) | Late wakes (≥ 10.5 ms) | Timeouts | Wake to write released p99 / max (µs) | Padding at wake |
+    | :--- | :--- | :--- | :--- | :--- | :--- |
+    | Q | 6999.7 / 7070.5 / 8605.2 | 0 | 0 | 60.5 / 2202.0 | 402 frames at every wake |
+    | A | 6999.3 / 7121.2 / 9516.7 | 0 | 0 | 61.0 / 251.2 | 402 frames at every wake |
+    | L | 6999.9 / 7129.5 / 9258.4 | 0 | 0 | 69.8 / 207.3 | 402 frames at every wake |
+
+    Every wake after the first wrote exactly 336 frames, and the buffer
+    never ran dry. Unlike Realtek, the render line is not smooth: between
+    steps it ran at 48,000.58 to 48,000.59 frames/s on `monotonic_ns`
+    (+12.2 ppm) in Q and A (48,000.54 in the last 7 min, under full
+    load), and it stepped by +1 ms (48 frames, the size of one USB
+    packet) six times in R1, plus once in the 5 min pilot, 12.3 to
+    15.5 min apart, in every segment and joined to no second stream,
+    late wake or load. What was measured at a step: one wake 1.00 ms
+    early (an interval of 5.96 to 6.01 ms instead of 7.00) with the
+    padding unchanged at 402 frames. Every step lasted (the pilot's
+    too): in R1 the phase against a 48,000.588 frames/s line rose 7.1,
+    8.1, 9.1, 10.1, 11.1, 12.1, 13.1 ms. Two of them (15:02 and 15:14 UTC) toggled first: for about 20 s the
+    line moved between the old and the new phase, with about 45 to 58
+    pairs of 6 ms and 8 ms wake intervals, before it stayed 1 ms up.
+    Over the run the line's least-squares rate was 48,000.648 frames/s
+    and its envelope range 1.3 ms. Each step moved both slots' fill by
+    about 1 ms, and the tracking loop (§5.6.3) answered at its slew
+    limit: fill about −0.8 then +0.9 ms against the setpoint, trim
+    about −120 ppm, then swings of about +106, −75 and +45 ppm, within
+    ±8 ppm of its old value 86 to 96 s after the step; no underrun or
+    other counter moved. At the two toggling steps the response was
+    smaller (−0.48 and −0.56 ms, about −105 ppm, about 37 s), as the
+    step arriving twice partly cancelled the ringing. These steps are the likely cause
+    of the common-mode event first seen on this DAC on 2026-12-05;
+    story `66ca91` decides what to do about them.
 
 ### 6.2 Windows client (C): WASAPI loopback
 
