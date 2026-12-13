@@ -1,12 +1,12 @@
 ---
 title: "Client test: notifications_begin_at_most_one_attempt_per_gap saw a 96.6 ms gap on CI"
-status: "review"
-rank: 60
+status: "done"
+rank: 590
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-12T23:50:18Z"
-updated_at: "2026-12-13T02:17:04Z"
+updated_at: "2026-12-13T02:26:47Z"
 ---
 ## Found by
 
@@ -81,7 +81,7 @@ No SPEC change. No change to the server (`server/runtime.rs` counts attempts and
 - [x] R2: both threaded tests use `NOTIFY_REOPEN_GAP - CALL_RECORD_SLACK` (20 ms, with its doc comment) as the lower bound; the failing test prints unsaturated call times; no other bound changed
 - [x] R3: the handoff note gives the reproduction's result (old assertion: failures of 20 and the gaps; new assertion: 20 of 20 pass) and, for each of M1 to M4, the tests that failed
 - [x] R4: 200 of 200 loops of the two threaded tests pass on A; smallest and largest gap recorded
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass on A; CI green
+- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass on A; CI green
 
 ## [fable] 2026-12-13 00:23 UTC · decision
 Gate 1 verdict: APPROVED with the requirements rewritten. Stays on 0.2.1. One sonnet worker, same PR as fabce7.
@@ -117,3 +117,6 @@ Unmet: R4 (200 loops on A) not run, waiting for the go; and CI green.
 
 ## [sonnet-worker] 2026-12-13 02:17 UTC · handoff
 R4 on A: 200 of 200 loops of both threaded tests passed (one debug binary). Smallest gap printed 100.13 ms, largest 117.25 ms (attempt gaps of both tests; the 150 ms slow-attempt line not counted). M4 bound unchanged, left to Gate 2.
+
+## [orchestrator] 2026-12-13 02:26 UTC · review
+Gate 2 (Fable, PR #170): APPROVE by reading (machine A was busy with c59652's measurement). The reviewer checked the sliding cap against SPEC 6.1, 6.2, B.1 and the docs, and found attempt_wait behaviour-identical. M4 ruling: accept the bound that scales with NOTIFY_REOPEN_GAP; the server test bounds the constant. CI green on a3aeaf5, all 10 checks. Nits: finding 1 (the CALL_RECORD_SLACK doc names the accepted preemption risk) and finding 3 (the duplicate heading in 3956a7) are fixed in the closing commit. Not done: the optional NOTIFY_REOPEN_GAP literal pin and two ragged SPEC wraps.

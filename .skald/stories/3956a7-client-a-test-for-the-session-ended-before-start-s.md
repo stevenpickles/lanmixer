@@ -7,8 +7,6 @@ blocked_by: []
 created_at: "2026-12-13T00:22:34Z"
 updated_at: "2026-12-13T00:22:34Z"
 ---
-## Requirements
-
 ## Found by
 
 Gate 2 of PR #166 (item 5 of story fabce7), split off at fabce7's Gate 1, 2026-12-12.

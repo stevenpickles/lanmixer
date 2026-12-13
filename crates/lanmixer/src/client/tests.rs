@@ -2832,7 +2832,9 @@ fn watch(signal: &Arc<DeviceSignal>, follow_default: bool) -> Option<CaptureWatc
 /// calls may be. The supervisor spaces attempts from the instant it reads
 /// before the opener call, and `Script::open` records later on the same
 /// thread; a preemption in between shortens the recorded gap. The exact
-/// gap is pinned by `a_notification_attempt_waits_the_whole_gap`.
+/// gap is pinned by `a_notification_attempt_waits_the_whole_gap`. A
+/// preemption longer than 20 ms between the two reads can still fail the
+/// threaded tests; that is accepted (story 67c576).
 const CALL_RECORD_SLACK: Duration = Duration::from_millis(20);
 
 /// The decision of the wait between attempts, without a clock: a

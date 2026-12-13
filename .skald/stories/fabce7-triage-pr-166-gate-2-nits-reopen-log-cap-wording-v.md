@@ -1,12 +1,12 @@
 ---
 title: "Triage: PR #166 Gate 2 nits (reopen log cap wording vs window boundary, driver_priority doc, SPEC wraps)"
-status: "review"
-rank: 50
+status: "done"
+rank: 580
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-12T23:10:41Z"
-updated_at: "2026-12-13T00:30:52Z"
+updated_at: "2026-12-13T02:26:18Z"
 ---
 ## Found by
 
@@ -58,7 +58,7 @@ Gate 1 (Fable, 2026-12-12) rewrote this section; the decisions are in the Gate 1
 - [x] R2: both `driver_priority` docs say `None` until the driver thread reports, with the 2 s wait of `start` named as a wait and not as a deadline
 - [x] R3: the kept behaviour is stated in the `capture_priority` field doc, the `session.rs` module doc and SPEC §6.5; no code change in `session.rs` or `supervisor.rs` for it
 - [x] R4: `git diff dev -- docs/SPEC.md | grep '^+' | awk 'length($0) > 81 && $0 !~ /^\+\|/'` prints nothing; SPEC lines 322, 1109-1110, 1191 and 4336-4337 are at most 80 columns; `grep -n "1655a2 (\|3ad29e (" docs/SPEC.md` prints nothing
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass on A; CI green
+- [x] `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass on A; CI green
 
 ## [fable] 2026-12-13 00:23 UTC · decision
 Gate 1 verdict: APPROVED with the requirements rewritten. Stays on 0.2.1. One sonnet worker, same PR as 67c576.
@@ -88,3 +88,6 @@ Mutants (each alone):
 * M4 (history cleared when the oldest of the five is expired): fails both `cap_holds_across_a_window_boundary` (logs 57..=65 s, then 121) and `no_60_s_span_holds_more_than_the_burst` (50 s of repeats case: 6 lines in [51, 52, 53, 54, 60, 61]).
 
 Unmet: the "pass on A; CI green" part of the last acceptance item (full workspace test run is below in the 67c576 handoff; CI needs the push).
+
+## [orchestrator] 2026-12-13 02:25 UTC · review
+Gate 2 (Fable, PR #170): APPROVE by reading (machine A was busy with c59652's measurement). The reviewer checked the sliding cap against SPEC 6.1, 6.2, B.1 and the docs, and found attempt_wait behaviour-identical. M4 ruling: accept the bound that scales with NOTIFY_REOPEN_GAP; the server test bounds the constant. CI green on a3aeaf5, all 10 checks. Nits: finding 1 (the CALL_RECORD_SLACK doc names the accepted preemption risk) and finding 3 (the duplicate heading in 3956a7) are fixed in the closing commit. Not done: the optional NOTIFY_REOPEN_GAP literal pin and two ragged SPEC wraps.
