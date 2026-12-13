@@ -1,11 +1,12 @@
 ---
 title: "Repeat the c59652 wake-log run on A's USB DAC (Mesh Card, period 336)"
-status: "ready"
-rank: 900
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:sonnet"]
 blocked_by: ["c59652"]
+assignee: "opus-worker"
 created_at: "2026-12-13T00:24:08Z"
-updated_at: "2026-12-13T14:48:17Z"
+updated_at: "2026-12-13T14:50:13Z"
 ---
 ## Found by
 
