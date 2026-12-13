@@ -1120,7 +1120,7 @@ impl Pauses {
     }
 
     /// "N >= 10ms, M >= 20ms, worst W ms" or "..., worst under 10ms".
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let worst = self.worst.map_or(format!("under {BREAKING_STALL:?}"), |w| {
             format!("{:.1} ms", w.as_secs_f64() * 1e3)
         });
@@ -1138,6 +1138,18 @@ impl Pauses {
 /// after it was produced after the reopen.
 pub fn after_reopen(at_ns: u64, reopen_ns: u64) -> bool {
     reopen_ns != 0 && at_ns > reopen_ns
+}
+
+/// How many `(at_ns, state)` samples were produced after the reopen
+/// ([`after_reopen`]) and are not "Streaming" (the column of
+/// `manual_device_loss_with_a_bursty_sender`).
+pub fn not_streaming_after_reopen<'a>(
+    samples: impl Iterator<Item = (u64, &'a str)>,
+    reopen_ns: u64,
+) -> usize {
+    samples
+        .filter(|(at, state)| after_reopen(*at, reopen_ns) && *state != "Streaming")
+        .count()
 }
 
 /// The `REOPEN` line of one device-loss test: `outcome` ("Streaming again
@@ -1291,4 +1303,11 @@ impl Drop for ReopenWatch<'_> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
     }
+}
+
+/// The GitHub Actions warning annotation for a retry, when `github_actions`
+/// is true (the `GITHUB_ACTIONS` variable is set), else `None`. The tests
+/// print it beside their `RETRY` line so a retry shows in the job summary.
+pub fn retry_warning(title: &str, why: &str, github_actions: bool) -> Option<String> {
+    github_actions.then(|| format!("::warning title={title}::{why}"))
 }

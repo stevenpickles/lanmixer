@@ -173,7 +173,9 @@ pushes to `dev` and `main`:
   them on an otherwise idle machine. A `RETRY` line or a `skeleton retry` warning outside the
   retry test means that a host stall cost the first attempt of a
   two-client test; it names the stall (the 2 ms monitor, or the WAV driver
-  thread's sleep or file write) and when it happened. The recover test
+  thread's sleep or file write) and when it happened. The tone test's retry
+  in `server_runtime` shows as a `RETRY` line and a `server_runtime retry`
+  warning. The recover test
   retries only on the 2 ms monitor, since its injected stall fills the
   driver record. In `server_runtime`, an `OVERRUN inject_1500` line is
   expected in every run (the test stalls the WAV driver on purpose); an
@@ -241,8 +243,10 @@ pushes to `dev` and `main`:
   test (story 123304): the tone sender's pauses from the request to the end
   and the 2 ms monitor's overshoots over the same window (the monitor starts
   just before the request), each as the count of 10 ms or more, the count of
-  20 ms or more and the worst (`worst under 10ms` when the window has no
-  listed pause), then each telemetry sample with the slot's render state and,
+  20 ms or more and the worst. The sender's record is windowed (from the
+  request), so its worst is the worst listed pause, or `worst under 10ms`
+  with none; the monitor's record is taken whole, so its worst is exact and
+  always a number. Then each telemetry sample with the slot's render state and,
   from its render part, `fill_ms`, `target_ms`, `burst_ms`, the trim
   (`delta_ppm`), `underrun`, `rebuffers` and `restarts` (`none` where
   absent). The session test counts a sample as produced after the reopen

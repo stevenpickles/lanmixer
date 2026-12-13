@@ -155,6 +155,47 @@ impl DefaultFollow {
     }
 }
 
+/// What [`attempt_wait`] decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wait {
+    /// Begin the next attempt, begun by this trigger.
+    Begin(ReopenTrigger),
+    /// Park for at most this long, then decide again.
+    Park(Duration),
+}
+
+/// The decision of the wait before the next attempt (module docs, step 3),
+/// without a clock. `next` is the timed schedule and `began` when the
+/// previous attempt began; `notified` is whether the event count differs
+/// from its value then; `poll` is [`RetryTiming::poll`] with a watch and
+/// `None` without. The timed schedule wins at `next`; a notification
+/// begins an attempt once [`NOTIFY_REOPEN_GAP`] has passed since `began`
+/// (a gap of exactly that counts); otherwise it parks until the nearest of
+/// those and, with a watch, `poll`.
+pub(super) fn attempt_wait(
+    now: Instant,
+    next: Instant,
+    began: Instant,
+    notified: bool,
+    poll: Option<Duration>,
+) -> Wait {
+    if now >= next {
+        return Wait::Begin(ReopenTrigger::Poll);
+    }
+    let mut park = next - now;
+    if let Some(poll) = poll {
+        if notified {
+            let gap_end = began + NOTIFY_REOPEN_GAP;
+            if now >= gap_end {
+                return Wait::Begin(ReopenTrigger::Notification);
+            }
+            park = park.min(gap_end - now);
+        }
+        park = park.min(poll);
+    }
+    Wait::Park(park)
+}
+
 /// The re-init schedule. [`RetryTiming::default`] is the SPEC's (§4.C,
 /// Appendix B.1); tests shorten it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -524,22 +565,15 @@ impl Supervise {
             if self.stopped() {
                 return None;
             }
-            let now = Instant::now();
-            if now >= next {
-                return Some(ReopenTrigger::Poll);
+            let notified = self
+                .watch
+                .as_ref()
+                .is_some_and(|w| w.signal.events() != events);
+            let poll = self.watch.as_ref().map(|_| self.timing.poll);
+            match attempt_wait(Instant::now(), next, began, notified, poll) {
+                Wait::Begin(trigger) => return Some(trigger),
+                Wait::Park(park) => thread::park_timeout(park),
             }
-            let mut park = next - now;
-            if let Some(w) = &self.watch {
-                if w.signal.events() != events {
-                    let gap_end = began + NOTIFY_REOPEN_GAP;
-                    if now >= gap_end {
-                        return Some(ReopenTrigger::Notification);
-                    }
-                    park = park.min(gap_end - now);
-                }
-                park = park.min(self.timing.poll);
-            }
-            thread::park_timeout(park);
         }
     }
 

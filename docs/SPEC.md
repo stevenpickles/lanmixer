@@ -319,9 +319,9 @@ render endpoints (server.output_device):
 
 * The name line is the friendly name exactly as the config matches it.
 * `mix format`: rate, channels, then `<bits>-bit float` or `<bits>-bit PCM`
-  (`<valid>-bit PCM in <bits>-bit` when the valid bits differ from the container bits; `format
-  tag 0x<hex>` for another encoding); above 2 channels `, mask 0x<hex>`
-  when the format is extensible.
+  (`<valid>-bit PCM in <bits>-bit` when the valid bits differ from the
+  container bits; `format tag 0x<hex>` for another encoding); above 2
+  channels `, mask 0x<hex>` when the format is extensible.
 * `engine period`: `IAudioClient3::GetSharedModeEnginePeriod` for the mix
   format, the four values of §6.1's table, ms at the mix rate. Without
   `IAudioClient3`: `device period: default <frames> (<ms>) (IAudioClient3
@@ -415,7 +415,7 @@ required.
 | `network.bind_ip` | string (IPv4) | — | Unicast or loopback; not `0.0.0.0`, multicast or broadcast | Req | both | All sockets (TCP, UDP, mDNS) bind only here, pinning traffic to the 10 GbE NIC. |
 | `network.control_port` | int | `55101` | 1–65535 | opt | server | TCP control listener port. |
 | `network.audio_port` | int | `55100` | 1–65535 | opt | server | UDP audio port; sent to clients as `server_welcome.udp_port`. |
-| `network.mdns_enabled` | bool | `true` | — | opt | server | Advertise over mDNS (M5). Before M5 lands it is accepted and has no effect, apart from a one-time `warn` log. |
+| `network.mdns_enabled` | bool | `true` | — | opt | server | Advertise over mDNS (planned for 1.0). Until then it is accepted and has no effect, apart from a one-time `warn` log. |
 | `network.dscp_ef` | bool | `true` | — | opt | both | Mark control and audio sockets DSCP EF (46, TOS byte `0xB8`). Best effort (§4.D). |
 | `network.server_addr` | string | — | `"IPv4:port"` (port 1–65535) or `"auto"`; the IP follows the `bind_ip` rule: unicast or loopback, not `0.0.0.0`, multicast or `255.255.255.255` | Req | client | Server control endpoint. `"auto"` uses mDNS discovery (planned for 1.0). Until it lands, `"auto"` passes validation but fails at runtime with a clear error. |
 | `server.output_device` | string | `"default"` | 1–256 chars | opt | server | Output device. `"default"` is the default console render endpoint. Otherwise the match is a case-insensitive exact friendly-name match first, then a unique case-insensitive substring match. No match or an ambiguous match is a startup error that lists the devices. |
@@ -425,7 +425,7 @@ required.
 | `server.max_clients` | int | `8` | 1–16 | opt | server | Number of pre-allocated slots (§5.3). Valid `client_id` values are `0..max_clients`. |
 | `server.master_gain_db` | float | `0.0` | −60.0–+6.0 | opt | server | Master bus gain applied before the limiter (§5.9). *Ruled (Q2).* |
 | `server.limiter_ceiling_db` | float | `-0.3` | −20.0–0.0 | opt | server | Limiter ceiling in dBFS (§5.9). |
-| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (M5). Accepted but unused before M5. |
+| `server.api_bind` | string | `"127.0.0.1:55102"` | `"IPv4:port"` with a loopback IP (*Ruled (Q2)*); MUST NOT equal `bind_ip:control_port` | opt | server | Local HTTP/WS API (planned for 1.0). Accepted but unused until then. |
 | `server.clients.<name>` | table | — | `<name>` follows the client-name rule below | opt | server | Saved defaults for the client with that `client_name`. |
 | `server.clients.<name>.gain_db` | float | `0.0` | −60.0–+12.0 | opt | server | Initial strip gain (§5.8). |
 | `server.clients.<name>.muted` | bool | `false` | — | opt | server | Initial mute state. |
@@ -467,7 +467,7 @@ role = "server"
 bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
 control_port = 55101            # TCP control channel
 audio_port = 55100              # UDP audio
-mdns_enabled = true             # takes effect in M5
+mdns_enabled = true             # planned for 1.0; no effect yet
 dscp_ef = true                  # best effort; Windows may need a QoS policy
 
 [server]
@@ -478,7 +478,7 @@ output_backend = "wasapi"
 max_clients = 8                 # 1-16 pre-allocated slots
 master_gain_db = 0.0
 limiter_ceiling_db = -0.3       # dBFS
-api_bind = "127.0.0.1:55102"    # local API (M5), loopback only
+api_bind = "127.0.0.1:55102"    # local API (planned for 1.0), loopback only
 # state_dir = "default"         # burst memory file; "default", "none" or a directory
 
 # Optional per-client saved defaults, matched by client_name
@@ -1106,9 +1106,9 @@ session kept.
   `dscp_ef = true`. This is best effort. **Windows may ignore `IP_TOS`
   without a QoS policy** (Group Policy "Policy-based QoS"), which the
   user documentation states. On A's loopback the packets carried `0xB8`
-  with no policy (story `1655a2 (Network thread priority (MMCSS) and DSCP EF marking, server and client)`, S3); a real wire is not measured yet (story
-  `3ad29e (Verify DSCP EF marking on the wire between C and A)`). A failure to set the option is logged once
-  per process at `warn` (one latch for all sockets) and is never fatal.
+  with no policy (story `1655a2`, S3); a real wire is not measured yet
+  (story `3ad29e`). A failure to set the option is logged once per
+  process at `warn` (one latch for all sockets) and is never fatal.
   Marked sockets: the server's TCP listener and UDP socket (before
   `bind`), every accepted control stream (marked explicitly, not left to
   inheritance from the listener), and the client's TCP control socket
@@ -1178,8 +1178,10 @@ capture event loops on clients, and the client sender thread. On them:
   blocking call: the receive, whose wait the 5 ms wake (§4.D) bounds. If
   wakes stop arriving, the thread runs only when a datagram arrives, so
   stall checks wait for traffic, and shutdown waits at most 1 s for the
-  thread before it goes on without it. The server warns once at start-up
-  when no wake arrives within about 100 ms.
+  thread before it goes on without it. The server warns once when no
+  receive of that thread has returned about 100 ms after start-up. A
+  datagram also returns the receive, so traffic in that time hides
+  undeliverable wakes (they are then reported at shutdown).
 * Thread priority: Windows audio threads register with MMCSS
   `AvSetMmThreadCharacteristicsW("Pro Audio")` and revert it on drop.
   Other platforms use the audio API's own real-time thread where it has
@@ -1188,8 +1190,8 @@ capture event loops on clients, and the client sender thread. On them:
   audio-API threads: they elevate themselves through
   `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). The mock
   driver's outcome is on the client's `session started` line as
-  `capture_priority=` (§6.5). A failure is logged and not fatal. On Linux and macOS this is
-  unsupported until stories 907c1a and 7fcbfa.
+  `capture_priority=` (§6.5). A failure is logged and not fatal. On Linux
+  and macOS this is unsupported until stories 907c1a and 7fcbfa.
 * The no-alloc harness (`lanmixer-testkit::no_alloc`) MUST cover the codec,
   ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
   paths. Review still checks for locks and syscalls, which the harness
@@ -4028,7 +4030,8 @@ counter and gauge above under its name.
   reader bound (§5.6.2, one plus four retries): large enough that a read
   overlapping a burst of publishes (the network thread publishes after
   every datagram) still succeeds, spin only (no sleep, no lock) and
-  bounded (16384 retries in the implementation). A part can therefore be
+  bounded (`TELEMETRY_READ_RETRIES` in
+  `lanmixer-dsp/src/telemetry.rs`). A part can therefore be
   absent: never published for this generation, a tag mismatch, or the
   retries ran out (a writer preempted mid-publish can outlast any spin).
   An absent part is legal in any one reading. Readers MUST treat an
@@ -4140,9 +4143,9 @@ counter and gauge above under its name.
   connected. When the device is back, `fs_out` and the ASRC ratios are
   recomputed and the slots re-prime. A failed attempt is logged when its
   error differs from the previous attempt's, else at most once per 60 s,
-  and at most 5 such lines in any 60 s window,
-  with the number of attempts since the last line; the reopen line gives
-  the failed attempts and how long the device was away.
+  and at most 5 such lines in any 60 s window, with the number of
+  attempts since the last line; the reopen line gives the failed
+  attempts and how long the device was away.
 * Device notifications (story `e89c32`). With `output_backend = "wasapi"`
   the server registers an `IMMNotificationClient` at start-up (after the
   startup open) on its own device watch thread, which reads the default
@@ -4360,9 +4363,9 @@ counter and gauge above under its name.
   every error (a format that cannot be streamed counts as a failure); a
   failed attempt is logged at WARN when its text differs from the
   previous attempt's, else at most once per 60 s, and at most 5 such
-  lines in any 60 s window, with the number of
-  attempts. On success it allocates a new capture ring for the new format
-  (never in the callback), rebuilds its `client_hello` for later sessions
+  lines in any 60 s window, with the number of attempts. On success it
+  allocates a new capture ring for the new format (never in the
+  callback), rebuilds its `client_hello` for later sessions
   and, with a live session, follows the §4.B.5 order (`END_OF_STREAM`,
   `format_update`, new epoch). A re-init always sends `format_update`,
   even when the format is unchanged. A re-init with no session (connecting
@@ -4402,9 +4405,10 @@ counter and gauge above under its name.
   default it was begun for is not left again for that same default, and
   a later change is followed. On the client this guard is cleared only by
   an open that lands on the default; on the server (§6.1) it is also
-  cleared by any completed reopen that a default change did not begin. A fault seen in the
-  same poll wins: the fault path runs alone and the default is checked after the re-open. A
-  named `capture_device` never follows the default. The `capture
+  cleared by any completed reopen that a default change did not begin. A
+  fault seen in the same poll wins: the fault path runs alone and the
+  default is checked after the re-open. A named `capture_device` never
+  follows the default. The `capture
   reopened` line gives `trigger=default|notification|poll` (an attempt
   begun by a default change, one begun early by a notification, any
   other, the at-once attempt after a fault included).
@@ -4463,9 +4467,11 @@ counter and gauge above under its name.
   also stands for a thread that did not report in time, which the
   statistics keep as "no outcome"), followed by
   `capture_priority=ok|unsupported|failed|none` (the outcome of the mock
-  capture driver of `capture_mode = "mock"`, the capture started last;
-  `none` for a capture with no outcome, such as the loopback, whose MMCSS
-  result is `mmcss=` on `capture opened`); a
+  capture driver of `capture_mode = "mock"`, the capture started last
+  and not cleared when the capture is lost, so a session with
+  `sender_priority=none (no capture)` still shows the previous
+  capture's value; `none` for a capture with no outcome, such as the
+  loopback, whose MMCSS result is `mmcss=` on `capture opened`); a
   failure is a `warn` once per process and is not fatal. It drains all
   available frames as one block, applies the packetizer (§4.B.6), and
   sends with `sendto` to `<server control IP>:udp_port`.
@@ -5033,7 +5039,7 @@ criteria**. PLAN §5 adds the process rules.
 | **Networking** | Datagrams over 1400 B. Non-wrapping `seq`/`frame_index` comparison. Control frames read without the 4 KiB cap, or allocation before the length check. Sockets not bound to `bind_ip`. A missing `session_id`, source-IP or `stream_epoch` check. Nonzero reserved or flag bits accepted. Reordering, or zero-filling across a gap > 50 ms instead of a reset. |
 | **Rust & `unsafe` FFI** | Unchecked COM/CoreAudio/PipeWire error codes. Dangling pointers across callbacks. Missing `Drop` cleanup for OS handles or MMCSS. `unwrap()`/`expect()` on network, config or device input. A panic that can unwind across an FFI callback. An `unsafe` block without a safety comment. |
 | **Operational resilience** | Server crash or hang when the output device disappears. A client that hangs permanently after a server restart. A WASAPI loopback stall on silence, or a timer-clocked fallback added. Slots not freed after the 3 s stall or heartbeat loss. Allocation on format change or reconnect. |
-| **Security (trust model §1.3)** | Predictable or zero `session_id`. Unbounded pre-hello connections. A missing read timeout. An HTTP API reachable off-host or missing the Host/Origin checks. |
+| **Security (trust model §1.3)** | Predictable or zero `session_id`. Unbounded pre-hello connections. A missing read deadline. An HTTP API reachable off-host or missing the Host/Origin checks. |
 
 ---
 

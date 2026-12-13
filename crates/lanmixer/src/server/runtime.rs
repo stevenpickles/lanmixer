@@ -1456,7 +1456,7 @@ impl Server {
         self.shared.wake_check_failed.store(true, Ordering::Relaxed);
         warn!(
             wake_send_failures = self.shared.waker.send_failures(),
-            "the network thread is not being woken; stall checks and slot commands wait for traffic"
+            "no receive of the network thread has returned 100 ms after start; wakes are not arriving, so stall checks and slot commands wait for traffic"
         );
     }
 
@@ -2720,7 +2720,9 @@ mod tests {
             let server = Server::bind_inner(&cfg, stop.clone(), None, waker).expect("bind");
             let shared = Arc::clone(&server.shared);
             let stopper = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
+                // 1 s: the host loop's 100 ms wake check gets 900 ms to run
+                // before the stop, even on a loaded machine.
+                std::thread::sleep(Duration::from_millis(1000));
                 stop.stop();
                 Instant::now()
             });

@@ -64,8 +64,9 @@ use common::{
     BREAKING_STALL, FS, GapKind, GapPath, GapSample, IDLE_PERIOD, IngestVerdict, MonitorWatch,
     Overshoots, Pauses, ReopenRecord, ReopenSample, ReopenWatch, SENDER_STALL, STALL, SetOnDrop,
     ToneCounts, WIN, after_reopen, driver_text, evidence_bounds, host_stall_or_sender,
-    ingest_verdict, levels, monitor_stalls, print_reopen, print_stalls, read_wav, reopen_line, rms,
-    scratch, stall_events, stop_server, test_label, wait_for,
+    ingest_verdict, levels, monitor_stalls, not_streaming_after_reopen, print_reopen, print_stalls,
+    read_wav, reopen_line, retry_warning, rms, scratch, stall_events, stop_server, test_label,
+    wait_for,
 };
 
 const FRAMES: u16 = 48;
@@ -777,6 +778,13 @@ fn raw_socket_session_writes_the_tone_to_the_wav() {
             "raw_socket_session_writes_the_tone_to_the_wav: RETRY: {}; {evidence}",
             miss.cause_text()
         );
+        if let Some(w) = retry_warning(
+            "server_runtime retry",
+            &format!("{}; {evidence}", miss.cause_text()),
+            std::env::var_os("GITHUB_ACTIONS").is_some(),
+        ) {
+            let _ = writeln!(std::io::stderr(), "{w}");
+        }
         if let Err(again) = tone_session("tone_retry", Drive::Gate) {
             panic!(
                 "missed twice: {} ({evidence}), then {} ({}; {})",
@@ -1867,6 +1875,85 @@ fn a_sample_after_the_reopen_stamp_counts() {
     assert_eq!(back.map(|(at, _)| at - loss), Some(2_000_000_000));
 }
 
+/// 123304 triage: the bursty table counts the samples that were stamped
+/// after the reopen, not those after a fixed 2 s.
+#[test]
+fn not_streaming_counts_only_samples_after_the_reopen() {
+    let r = 1_000_000_000;
+    let samples = [
+        (r - 1, "Priming"),
+        (r, "Priming"),
+        (r + 1, "Priming"),
+        (r + 2, "Streaming"),
+        (r + 3, "Concealing"),
+    ];
+    assert_eq!(not_streaming_after_reopen(samples.iter().copied(), r), 2);
+    assert_eq!(not_streaming_after_reopen(samples.iter().copied(), 0), 0);
+}
+
+/// 123304 triage: [`Pauses::since`] keeps the entries that end at the
+/// window's start or later; without a window the record's exact worst.
+#[test]
+fn pauses_since_keeps_the_entries_from_the_window() {
+    let ms = Duration::from_millis;
+    let s = Duration::from_secs;
+    let t0 = Instant::now();
+    // `worst` is below every listed entry, so the two sources of the worst
+    // cannot be confused.
+    let o = Overshoots {
+        start: Some(t0),
+        worst: ms(7),
+        breaking: vec![(s(1), ms(12)), (s(3), ms(25)), (s(5), ms(11))],
+        ..Overshoots::default()
+    };
+    // The entry before `from` is left out.
+    let p = Pauses::since(&o, Some(t0 + s(2)));
+    assert_eq!((p.breaking, p.stalls, p.worst), (2, 1, Some(ms(25))));
+    // An entry that ends at `from` is kept.
+    let p = Pauses::since(&o, Some(t0 + s(3)));
+    assert_eq!((p.breaking, p.stalls, p.worst), (2, 1, Some(ms(25))));
+    // Nothing left: no worst, and the line says so.
+    let p = Pauses::since(&o, Some(t0 + s(6)));
+    assert_eq!((p.breaking, p.stalls, p.worst), (0, 0, None));
+    assert!(p.text().ends_with("worst under 10ms"), "{}", p.text());
+    // The whole record: its exact worst.
+    let p = Pauses::since(&o, None);
+    assert_eq!((p.breaking, p.stalls, p.worst), (3, 1, Some(ms(7))));
+}
+
+/// 123304 triage: a reopen read before the end of the stop prints a
+/// negative time and no host tick.
+#[test]
+fn a_reopen_before_the_stop_end_prints_a_negative_time_and_no_tick() {
+    let ms = Duration::from_millis;
+    let stop = StopDelays {
+        requested_ns: 1_000_000,
+        join: ms(30),
+        driver_exit: ms(20),
+        last_block: None,
+        lock: ms(2),
+        flush: ms(3),
+        close: ms(5),
+        driver: Default::default(),
+    };
+    let mut record = ReopenRecord {
+        closed: Some(ms(5)),
+        stop: Some((stop, ms(40))),
+        requested: Some(ms(10)),
+        reopened: Some((ms(30), 5)),
+        ..ReopenRecord::default()
+    };
+    // The stop ends at 10 + 40 = 50 ms; the reopen was read at 30 ms.
+    let line = reopen_line("t", "o", &record);
+    assert!(line.contains("(after the stop -20ms)"), "{line}");
+    assert!(line.contains("mean host tick none"), "{line}");
+    assert_eq!(record.mean_tick(), None);
+    record.reopened = Some((ms(90), 4));
+    let line = reopen_line("t", "o", &record);
+    assert!(line.contains("(after the stop 40ms)"), "{line}");
+    assert!(line.contains("mean host tick 10.0 ms"), "{line}");
+}
+
 /// Story 2ef6aa: the label is the call site's `file:line`, with the thread's
 /// name before it only when it has one other than "main".
 // The calls and their `line!()` must stay on one line each.
@@ -2141,6 +2228,17 @@ fn monitor_mean_period_is_the_mean_sleep() {
     };
     assert_eq!(o.mean_period(), Some(us(17_500)));
     assert_eq!(Overshoots::default().mean_period(), None);
+}
+
+/// Story 5fdf58: the retry's `::warning` annotation is written only under
+/// GitHub Actions.
+#[test]
+fn retry_warning_only_under_github_actions() {
+    assert_eq!(
+        retry_warning("t", "why", true),
+        Some("::warning title=t::why".to_owned())
+    );
+    assert_eq!(retry_warning("t", "why", false), None);
 }
 
 #[test]
@@ -2490,7 +2588,7 @@ fn device_loss_session(
 /// every 100 ms), five runs each, the device lost once the session is
 /// Streaming and the samples polled for the session test's 5 s. Prints each
 /// `REOPEN` line and a table: the time from the loss to the first Streaming
-/// sample after the reopen, the samples read 2 s or later that are not
+/// sample after the reopen, the samples stamped after the reopen that are not
 /// Streaming, `underrun` and `restarts` before the loss and at the end, and
 /// the largest `|delta_ppm|` after the reopen. It asserts only that each
 /// record is complete. Run it alone on an idle host:
@@ -2525,7 +2623,7 @@ fn manual_device_loss_with_a_bursty_sender() {
         }
     }
     eprintln!(
-        "BURSTY case                run  back after loss  not Streaming >= 2 s  \
+        "BURSTY case                run  back after loss  not Streaming after the reopen  \
          underrun  restarts  max |delta_ppm|"
     );
     for r in &rows {
@@ -2540,10 +2638,14 @@ fn bursty_row(run: &LossRun) -> String {
         .back_after
         .map_or("none".to_owned(), |d| format!("{:.3} s", d.as_secs_f64()));
     let samples = run.record.samples.as_deref().unwrap_or_default();
-    let not_streaming = samples
-        .iter()
-        .filter(|x| x.at >= Duration::from_secs(2) && x.state != "Streaming")
-        .count();
+    // `stamped` and `samples` are index-parallel (`run_loss` pushes both).
+    let not_streaming = not_streaming_after_reopen(
+        run.stamped
+            .iter()
+            .zip(samples)
+            .map(|((at, _), x)| (*at, x.state.as_str())),
+        run.reopen_ns,
+    );
     let last = run.stamped.iter().rev().find_map(|(_, r)| *r);
     let counter = |f: fn(&RenderSample) -> u64| {
         let v = |r: Option<RenderSample>| r.map_or("none".to_owned(), |r| f(&r).to_string());
@@ -2557,7 +2659,7 @@ fn bursty_row(run: &LossRun) -> String {
         .reduce(f64::max)
         .map_or("none".to_owned(), |d| format!("{d:.0}"));
     format!(
-        "{back:>15}  {not_streaming:>20}  {:>8}  {:>8}  {trim:>15}",
+        "{back:>15}  {not_streaming:>30}  {:>8}  {:>8}  {trim:>15}",
         counter(|r| r.underrun),
         counter(|r| r.restarts)
     )

@@ -713,7 +713,8 @@ fn telemetry_publishes_after_the_gate_and_starts_each_generation_at_zero() {
     let mut w = World::new(2, 48_000, 2, 480);
     // Off slot 1 publishes with gate_off, but at generation 0, which is
     // never reported (§5.12: an absent part is never zero counts). The
-    // gate_off encoding is checked in `mixer.rs`'s unit tests.
+    // gate_off encoding is checked in `src/mixer.rs`
+    // (`release_with_no_bind_publishes_gate_off_under_the_old_tag`).
     w.callback();
     let t1 = w.control.telemetry(1).unwrap();
     assert_eq!((t1.generation, t1.render), (0, None));

@@ -503,7 +503,11 @@ fn reopen_scenario(fs_out: u32, b: usize, downtime_ms: u64) -> Rig {
         assert!(pb.rep.skip > 0.0, "{:?}", pb.rep);
         assert!(pb.e_f.abs() < 1e-9, "e_f {} after reopen", pb.e_f);
     } else {
-        let raise_ms = f64::from(pb.rep.h + 2) / 48.0;
+        // `e_f` is in ms of the input stream (48 kHz here, so 48 frames per
+        // ms); module docs of `render.rs`: first error in `[-(H + 1), 0]`
+        // frames. Measured: -31 frames with H = 32 (the Primed block is in
+        // Acquisition, so `e_f` is the raw error).
+        let raise_ms = f64::from(pb.rep.h + 1) / 48.0;
         assert!(pb.e_f <= 1e-9 && pb.e_f >= -raise_ms, "e_f {}", pb.e_f);
     }
     for b in &rig.blocks[j..=p] {
