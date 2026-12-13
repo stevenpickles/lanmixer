@@ -37,10 +37,14 @@
 //! attempts often enough to fail tests (story 8fb7d1). The reader still
 //! only spins (no sleep, lock or allocation) and stays bounded: against a
 //! writer stuck mid-write it returns `None` after `1 +
-//! TELEMETRY_READ_RETRIES` attempts, a few hundred microseconds. Only two
-//! threads write cells, one cell at a time, so a sample of every slot
-//! spins that long for at most two parts. An absent part remains legal
-//! (SPEC §5.12): a writer preempted mid-write can outlast any spin.
+//! TELEMETRY_READ_RETRIES` attempts, typically about 0.3 ms on the machine
+//! measured (more where `spin_loop` is slower). Only two threads write
+//! cells, one cell at a time, so a sample of every slot typically spins
+//! the full bound for at most two parts. That is not a hard bound: a
+//! writer that is preempted mid-write again and again can be caught in a
+//! different cell at each read, up to 2 x `max_clients` parts times the
+//! spin. An absent part remains legal (SPEC §5.12): a writer preempted
+//! mid-write can outlast any spin.
 //!
 //! The table-global words ([`GlobalTelemetryWords`]) are `malformed` and
 //! `unknown_session` (network thread, single writer, `load` + `store`) and
@@ -106,7 +110,7 @@ const RENDER_GAUGES: usize = 5;
 /// 0.06 per million with every core busy (a writer preempted mid-write).
 /// Against a writer stuck mid-write the read gives up after about
 /// 0.3 ms on the machine measured (each failed attempt is one load and a
-/// spin-loop hint, about 20 ns).
+/// spin-loop hint, about 20 ns; the per-attempt cost differs between CPUs).
 pub const TELEMETRY_READ_RETRIES: usize = 16_384;
 
 const FLAG_FILL_VALID: u64 = 1;

@@ -585,11 +585,28 @@ mod tests {
             .unwrap()
             .strip
             .reset_to(StripParams::default());
-        let out = cb(&mut mixer, 10_000_000);
+        // A block shorter than the strip's ramp (240 frames at 48 kHz): after
+        // 64 frames a strip that was not reset to `quiet` would still be
+        // mid-ramp from the 0 dB it was left at.
+        let mut out = vec![1.0f32; 128];
+        assert_no_alloc(|| mixer.process(10_000_000, &mut out));
         assert_eq!(mixer.last_action(0), Some(GateAction::Run(a.generation)));
         let ren = mixer.renderer(0).unwrap();
         assert_eq!(ren.expected_generation(), Some(a.generation), "rebound");
-        assert_eq!(mixer.strip(0).unwrap().params(), quiet, "strip jumped");
+        let strip = mixer.strip(0).unwrap();
+        assert_eq!(strip.params(), quiet, "strip jumped");
+        assert_eq!(
+            strip.current_gain(),
+            strip.target_gain(),
+            "the strip jumped, no ramp"
+        );
+        let mut fresh = ChannelStrip::new(48_000);
+        fresh.reset_to(quiet);
+        assert_eq!(
+            strip.current_gain(),
+            fresh.current_gain(),
+            "the strip is where a reset to the session's parameters leaves it"
+        );
         assert!(out.iter().all(|&x| x == 0.0));
     }
 

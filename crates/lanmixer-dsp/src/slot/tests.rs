@@ -734,6 +734,14 @@ fn interleavings_control_vs_snapshot() {
         });
         while prog.step() {
             done += 1;
+            // The free poll repeats until the valve frees the slot; a valve
+            // that never does must fail here, not hang.
+            assert!(
+                done < CONTROL_STEPS + 8,
+                "the control program did not finish: {done} steps, phase {}, freed {:?}",
+                prog.phase,
+                prog.freed
+            );
         }
         assert_eq!(done, CONTROL_STEPS);
         assert_eq!(prog.freed, vec![1]);
@@ -766,9 +774,21 @@ struct RenderProgram {
     binds: Vec<u32>,
     released: Vec<u32>,
     acked: Vec<u32>,
+    /// The valve path (device closed): a slot can be freed and re-admitted
+    /// between a poll and the strip load after it, so the load may be
+    /// `None`.
+    valve: bool,
+    /// The bound generation of each strip load that returned `None`.
+    no_strip: Vec<u32>,
+    /// The action of the last poll and the bound generation and result of
+    /// the last strip load (valve mode), for the end-of-run checks.
+    last_poll: Option<GateAction>,
+    last_load: Option<(u32, Option<StripParams>)>,
 }
 
 impl RenderProgram {
+    /// Device open: only the render ack frees the slot, so the bound
+    /// generation's strip is always there.
     fn new() -> Self {
         Self {
             gate: RenderGate::default(),
@@ -776,12 +796,30 @@ impl RenderProgram {
             binds: Vec::new(),
             released: Vec::new(),
             acked: Vec::new(),
+            valve: false,
+            no_strip: Vec::new(),
+            last_poll: None,
+            last_load: None,
         }
+    }
+
+    /// Device closed: the valve frees the slot without an ack.
+    fn new_valve() -> Self {
+        Self {
+            valve: true,
+            ..Self::new()
+        }
+    }
+
+    fn poll(&mut self, shared: &SlotShared) -> GateAction {
+        let action = assert_no_alloc(|| self.gate.poll(shared));
+        self.last_poll = Some(action);
+        action
     }
 
     fn step(&mut self, shared: &SlotShared) {
         match self.next {
-            RenderStep::Poll => match assert_no_alloc(|| self.gate.poll(shared)) {
+            RenderStep::Poll => match self.poll(shared) {
                 GateAction::Bind(g) => {
                     assert!(!self.binds.contains(&g), "second Bind({g})");
                     self.binds.push(g);
@@ -801,12 +839,26 @@ impl RenderProgram {
             },
             RenderStep::Strip => {
                 let g = self.gate.bound();
-                // The strip cell is stored before the state_gen that the
-                // gate saw, and the slot cannot be reused before this
-                // thread acks, so the bound generation's command is there.
                 let p = assert_no_alloc(|| self.gate.strip(shared));
-                let p = p.unwrap_or_else(|| panic!("no strip for {g}"));
-                assert!(p == strip_for(g, 0) || p == strip_for(g, 1), "{g} {p:?}");
+                if self.valve {
+                    // The slot may have been freed by the valve and
+                    // re-admitted since the poll: no strip, or the bound
+                    // generation's, never another generation's.
+                    match p {
+                        Some(p) => {
+                            assert!(p == strip_for(g, 0) || p == strip_for(g, 1), "{g} {p:?}");
+                        }
+                        None => self.no_strip.push(g),
+                    }
+                    self.last_load = Some((g, p));
+                } else {
+                    // With the device open (no valve) the strip cell is
+                    // stored before the state_gen that the gate saw, and
+                    // the slot cannot be reused before this thread acks, so
+                    // the bound generation's command is there.
+                    let p = p.unwrap_or_else(|| panic!("no strip for {g}"));
+                    assert!(p == strip_for(g, 0) || p == strip_for(g, 1), "{g} {p:?}");
+                }
                 self.next = RenderStep::Poll;
             }
             RenderStep::Ack(g) => {
@@ -822,6 +874,21 @@ impl RenderProgram {
     }
 }
 
+/// One control step; with the device open, a step that frees a generation
+/// must come after that generation's ack.
+fn step_checked(ctl: &mut ControlProgram, ren: &RenderProgram) {
+    let before = ctl.freed.len();
+    ctl.step();
+    if ctl.freed.len() > before {
+        let g = *ctl.freed.last().expect("just freed");
+        assert!(
+            ren.acked.contains(&g),
+            "freed {g} before its ack (acked {:?})",
+            ren.acked
+        );
+    }
+}
+
 /// Every ordering of the control program (device open, so only the render
 /// ack frees the slot) against six render steps.
 #[test]
@@ -831,6 +898,7 @@ fn interleavings_control_vs_render_gate() {
     const NR: usize = 6;
     // Positions of the render steps among NC + NR steps.
     let all = cuts(NC, NR);
+    assert_eq!(all.len(), 177_100); // multisets of 6 from 0..=19: C(25, 6)
     let mut completed = 0usize;
     let mut rebinds = 0usize;
     for cut in &all {
@@ -840,16 +908,17 @@ fn interleavings_control_vs_render_gate() {
         let mut done = 0usize;
         for &target in cut {
             while done < target {
-                ctl.step();
+                step_checked(&mut ctl, &ren);
                 done += 1;
             }
             ren.step(&shared);
         }
         while done < NC {
-            ctl.step();
+            step_checked(&mut ctl, &ren);
             done += 1;
         }
-        // Free only after the matching ack.
+        // Free only after the matching ack (also checked at the freeing
+        // step, by `step_checked`).
         for g in &ctl.freed {
             assert!(ren.acked.contains(g), "freed {g} without ack");
         }
@@ -865,4 +934,76 @@ fn interleavings_control_vs_render_gate() {
         }
     }
     assert!(completed > 0 && rebinds > 0, "{completed} {rebinds}");
+}
+
+/// Every ordering of the control program with the device closed (the first
+/// free poll frees by the valve: no slack, no failed poll) against six
+/// render steps. A strip load may then find the slot re-admitted since the
+/// poll and return `None`, and the free may come before any ack.
+#[test]
+fn interleavings_control_vs_render_gate_device_closed() {
+    const NR: usize = 6;
+    let all = cuts(CONTROL_STEPS, NR);
+    assert_eq!(all.len(), 100_947); // multisets of 6 from 0..=17: C(23, 6)
+    let mut no_strip_at_1 = 0usize;
+    let mut freed_before_any_ack = 0usize;
+    for cut in &all {
+        let shared = Arc::new(SlotShared::default());
+        let mut ctl = ControlProgram::new(Arc::clone(&shared), false);
+        let mut ren = RenderProgram::new_valve();
+        let mut done = 0usize;
+        let mut step_ctl = |ctl: &mut ControlProgram, ren: &RenderProgram| {
+            let before = ctl.freed.len();
+            ctl.step();
+            if ctl.freed.len() > before && ren.acked.is_empty() {
+                freed_before_any_ack += 1;
+            }
+        };
+        for &target in cut {
+            while done < target {
+                step_ctl(&mut ctl, &ren);
+                done += 1;
+            }
+            ren.step(&shared);
+        }
+        while done < CONTROL_STEPS {
+            step_ctl(&mut ctl, &ren);
+            done += 1;
+        }
+        // Acks only for generations seen Releasing.
+        for g in &ren.acked {
+            assert!(ren.released.contains(g));
+        }
+        if ren.no_strip.contains(&1) {
+            no_strip_at_1 += 1;
+        }
+        // Quiescence: the control program is done, and within four more
+        // render steps (a pending ack or strip load, a poll, a strip load)
+        // the render side binds or runs generation 2 and loads its strip.
+        assert!(ctl.phase > 6, "{cut:?}: control phase {}", ctl.phase);
+        assert_eq!(ctl.freed, vec![1], "{cut:?}");
+        let mut polled = false;
+        let mut loaded = None;
+        for _ in 0..4 {
+            let was = ren.next;
+            ren.step(&shared);
+            match (was, ren.last_poll) {
+                (RenderStep::Poll, Some(GateAction::Bind(2) | GateAction::Run(2))) => polled = true,
+                (RenderStep::Strip, _) if polled => {
+                    loaded = ren.last_load;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            loaded,
+            Some((2, Some(strip_for(2, 1)))),
+            "{cut:?}: no quiescent strip load of generation 2"
+        );
+    }
+    // The valve path was exercised: a load after a free and re-admission,
+    // and a free before any ack.
+    assert!(no_strip_at_1 > 0, "no strip load returned None at gen 1");
+    assert!(freed_before_any_ack > 0, "no ordering freed before an ack");
 }
