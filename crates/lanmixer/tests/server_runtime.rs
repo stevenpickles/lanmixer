@@ -27,7 +27,10 @@
 //! The idle network-loop period ([`check_idle_loop`], story d2a788) has
 //! the 2 ms monitor run over its window and prints its mean period beside
 //! the loop's (one `IDLE` line per run); the bound stays [`IDLE_PERIOD`]
-//! (20 ms) on every host.
+//! (20 ms) on every host. The same line gives the wake thread's own record
+//! over the window (story 498115): the wakes sent and the wake thread's
+//! sleeps, so a slow loop shows whether the wakes left late or the
+//! receives returned late.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -2270,6 +2273,11 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
     stop_server(h);
 }
 
+/// The design value of the wake interval, a constant of this file and not
+/// the server's `WAKE_INTERVAL` (story 498115): a check that imports the
+/// server's constant cannot notice it changing.
+const WAKE_DESIGN: Duration = Duration::from_millis(5);
+
 /// The wake thread keeps an idle loop passing, and its stall poll running,
 /// at least every [`IDLE_PERIOD`] (20 ms) on average over 1 s, without
 /// spinning; no wake is counted.
@@ -2280,8 +2288,17 @@ fn malformed_and_unknown_session_datagrams_are_counted() {
 /// feeds no limit: the wake thread runs at normal priority, like the
 /// monitor, but on an all-core-loaded host the loop period exceeded the
 /// monitor's mean period by up to 13 ms while the monitor ran on time, so
-/// the monitor is not evidence of what slows the loop (the wake thread
-/// itself is not measured).
+/// the monitor is not evidence of what slows the loop.
+///
+/// The wake thread is measured (story 498115): after the limit the line
+/// gives, over the same window, the wakes sent and the send failures, the
+/// wake thread's sleeps, their mean, the sleeps late by [`WAKE_DESIGN`] or
+/// more, and the time outside the sleep; the worst overshoot and the worst
+/// time outside are since the thread started. Wakes sent about equal to
+/// the passes with a long mean sleep means the wakes left late; many more
+/// wakes than passes means the receives returned late. The asserts on this
+/// record hold on any host (a sleep never returns early, and one wake
+/// follows each sleep); none of them is a timing limit.
 #[track_caller]
 fn check_idle_loop(h: ServerHandle) {
     std::thread::sleep(Duration::from_millis(100));
@@ -2293,22 +2310,56 @@ fn check_idle_loop(h: ServerHandle) {
     let passes = s1.network_passes - s0.network_passes;
     let polls = s1.network_polls - s0.network_polls;
     assert!(passes > 0 && polls > 0, "{passes} passes, {polls} polls");
+    assert!(monitor.sleeps > 0, "the 2 ms monitor measured no sleep");
+    let (w0, w1) = (s0.wake_timer, s1.wake_timer);
+    let sent = s1.wakes_sent - s0.wakes_sent;
+    let failed = s1.wake_send_failures - s0.wake_send_failures;
+    let sleeps = w1.sleeps - w0.sleeps;
+    assert!(
+        sleeps > 0,
+        "the wake thread completed no sleep: {w0:?}, {w1:?}"
+    );
+    let slept = w1.slept - w0.slept;
+    let mean_sleep = slept / u32::try_from(sleeps).expect("sleeps in 1 s");
     let ms = |n: u64| dt.as_secs_f64() * 1000.0 / n as f64;
+    let ms_of = |d: Duration| d.as_secs_f64() * 1e3;
     let mean = monitor.mean_period().unwrap_or_default();
     let limit_ms = IDLE_PERIOD.as_secs_f64() * 1e3;
     let test = common::test_label();
     let line = format!(
         "IDLE {test}: {passes} passes, {:.2} ms each; {polls} polls, {:.2} ms each; monitor {} \
-         sleeps, mean period {:.2} ms, worst overshoot {:.2} ms; limit {limit_ms:.2} ms",
+         sleeps, mean period {:.2} ms, worst overshoot {:.2} ms; limit {limit_ms:.2} ms; \
+         wakes {sent} sent, {failed} send failures; wake {sleeps} sleeps, mean sleep {:.2} ms, \
+         {} late by {} ms or more, worst overshoot {:.2} ms since start; outside the sleep \
+         {:.2} ms, worst {:.2} ms since start",
         ms(passes),
         ms(polls),
         monitor.sleeps,
-        mean.as_secs_f64() * 1e3,
-        monitor.worst.as_secs_f64() * 1e3,
+        ms_of(mean),
+        ms_of(monitor.worst),
+        ms_of(mean_sleep),
+        w1.late - w0.late,
+        WAKE_DESIGN.as_millis(),
+        ms_of(w1.worst_overshoot),
+        ms_of(w1.outside - w0.outside),
+        ms_of(w1.worst_outside),
     );
     // Not captured by libtest, so it shows in a passing run.
     let _ = writeln!(std::io::stderr(), "{line}");
-    let stalls = monitor.text();
+    // A sleep never returns early, and each sleep is followed by one wake
+    // (the two reads are not one snapshot, hence the 2).
+    assert!(
+        mean_sleep >= WAKE_DESIGN,
+        "the wake thread's mean sleep is under {WAKE_DESIGN:?}; {line}"
+    );
+    assert!(
+        (sent + failed).abs_diff(sleeps) <= 2,
+        "wakes sent plus failures differ from the wake sleeps by more than 2; {line}"
+    );
+    let stalls = match monitor.text() {
+        t if t.is_empty() => "no STALL".to_owned(),
+        t => t,
+    };
     assert!(
         ms(passes) <= limit_ms,
         "idle period {:.2} ms above the limit; {line}; {stalls}",
