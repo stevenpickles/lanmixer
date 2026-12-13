@@ -1,11 +1,12 @@
 ---
 title: "Triage: PR #79 Gate 2 nits (version helper, wake-check wording, test margins)"
-status: "ready"
-rank: 840
+status: "done"
+rank: 530
 tags: ["epic:m1-foundation", "model:sonnet", "release:0.2.1", "triage"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-03T03:37:47Z"
-updated_at: "2026-12-12T23:17:02Z"
+updated_at: "2026-12-13T00:22:26Z"
 ---
 ## Requirements
 
@@ -31,12 +32,24 @@ Gate 1 (Fable, 2026-12-12), checked against `dev` at 09f5733. Part of the one-PR
 
 ## Acceptance
 
-- [ ] Item 1: `goodbye_reason` is gone from `lanmixer-protocol` (`grep -rn "fn goodbye_reason" crates` is empty); `cargo test -p lanmixer-protocol --locked` passes
-- [ ] Item 2: SPEC §5.1 and the `warn!` text say "no receive has returned"; `the_wake_check_needs_a_returned_receive` unchanged and passing
-- [ ] Item 3: the stopper sleeps 1 s; `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` passes 20 times in a row on A (debug)
-- [ ] Items 5 and 6: docs and comment as written; `cargo doc --workspace --no-deps --locked` with `-D warnings` clean
-- [ ] Item 7: the new test passes and fails under its mutant (handoff quotes the failing assert)
-- [ ] fmt, clippy `-D warnings`, `cargo test --workspace --locked` (debug and release), doc `-D warnings`
+- [x] Item 1: `goodbye_reason` is gone from `lanmixer-protocol` (`grep -rn "fn goodbye_reason" crates` is empty); `cargo test -p lanmixer-protocol --locked` passes
+- [x] Item 2: SPEC §5.1 and the `warn!` text say "no receive has returned"; `the_wake_check_needs_a_returned_receive` unchanged and passing
+- [x] Item 3: the stopper sleeps 1 s; `shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives` passes 20 times in a row on A (debug)
+- [x] Items 5 and 6: docs and comment as written; `cargo doc --workspace --no-deps --locked` with `-D warnings` clean
+- [x] Item 7: the new test passes and fails under its mutant (handoff quotes the failing assert)
+- [x] fmt, clippy `-D warnings`, `cargo test --workspace --locked` (debug and release), doc `-D warnings`
 
 ## [fable] 2026-12-12 23:16 UTC · decision
 Gate 1 (Fable): READY, 6 of 7 items remain. Stays on 0.2.1: one dead public method removed in lanmixer-protocol, one log text, the rest docs and tests. Decisions: item 1 is a removal, not a `Versioned` parameter (no production caller exists and the new callers would be in `client/session.rs`, which PR #166 edits). Item 2 aligns the wording with the check; checking wakes specifically would be a behaviour change on the network path and is not done. Item 4 closed: the heartbeat interval is not configurable (literal 1000 in `runtime/control.rs`), so the clamp has no configured value to log. Item 7's mutant is also killed by an existing test; the new test pins the unanswered-request path, which had none. Overlap with PR #166: `server/runtime.rs` (its hunks are at lines 52, 192 and 2006-2022; ours at 1394 and 2654) and SPEC 5.1 (its hunk starts at line 1180; ours ends at 1176, four lines above): no textual conflict expected.
+
+## [sonnet-worker] 2026-12-12 23:34 UTC · handoff
+Files: lanmixer-protocol control.rs (goodbye_reason removed) and control_tests.rs (its four asserts); docs/SPEC.md 5.1 and server/runtime.rs warn! text (wording, "no receive of the network thread has returned 100 ms after start"); runtime.rs stopper sleep 300 ms -> 1000 ms with comment; render_host.rs Panics docs; lanmixer-dsp/tests/mixer.rs comment; new telemetry test an_unanswered_meter_request_at_a_rebind_costs_one_clean_reading.
+Results: protocol tests pass; server::runtime lib tests pass (36); doc -D warnings clean.
+Item 7 mutant (`_ if slot.meter_discard > 0`): new test FAILS at tests.rs:700 `left: Some(MeterReading { peak: [0.1, 0.1], .. }) right: None`; meters_follow_the_render_part fails too.
+UNMET: acceptance item 3 (20 runs in a row of shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives on A) not run: it is a timing run and needs the orchestrator's go (READY FOR A). The change itself is made; it passed once in the runtime lib run.
+
+## [sonnet-worker] 2026-12-12 23:59 UTC · handoff
+Update (coordinator GO on A): shutdown_is_bounded_and_finalizes_the_wav_when_no_wake_arrives, debug lib test binary, 20 consecutive runs: 20 passed, 0 failed. Acceptance item 3 ticked.
+
+## [orchestrator] 2026-12-13 00:22 UTC · review
+Gate 2 (Fable, PR #169): round 1 CHANGES REQUIRED (c8af7c mutant (b) was hidden by the skip rule; 9ecba6 comment claimed a kill), fixed in a1f8a83 (kernel-based expected value on every fade frame; w_lag 30 run; N1-N5); round 2 APPROVE. Mutant (b) is now killed at w_lag 12 (1.2-2.1x tol) and w_lag 30 (about 660x). CI green on a1f8a83, all 14 checks.

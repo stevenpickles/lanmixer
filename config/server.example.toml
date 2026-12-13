@@ -4,7 +4,7 @@ role = "server"
 bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
 control_port = 55101            # TCP control channel
 audio_port = 55100              # UDP audio
-mdns_enabled = true             # takes effect in M5
+mdns_enabled = true             # planned for 1.0; no effect yet
 dscp_ef = true                  # best effort; Windows may need a QoS policy
 
 [server]
@@ -15,7 +15,7 @@ output_backend = "wasapi"
 max_clients = 8                 # 1-16 pre-allocated slots
 master_gain_db = 0.0
 limiter_ceiling_db = -0.3       # dBFS
-api_bind = "127.0.0.1:55102"    # local API (M5), loopback only
+api_bind = "127.0.0.1:55102"    # local API (planned for 1.0), loopback only
 # state_dir = "default"         # burst memory file; "default", "none" or a directory
 
 # Optional per-client saved defaults, matched by client_name

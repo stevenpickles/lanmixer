@@ -235,20 +235,6 @@ pub enum ProtocolError {
     InvalidField(&'static str),
 }
 
-impl ProtocolError {
-    /// The `goodbye` reason to send for this error, without context. A
-    /// receiver sends `version_mismatch` only for the message type it
-    /// expects (see [`ProtocolError::VersionMismatch`]); for any other it
-    /// sends `protocol_error`.
-    #[must_use]
-    pub fn goodbye_reason(&self) -> GoodbyeReason {
-        match self {
-            Self::VersionMismatch { .. } => GoodbyeReason::VersionMismatch,
-            _ => GoodbyeReason::ProtocolError,
-        }
-    }
-}
-
 impl fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

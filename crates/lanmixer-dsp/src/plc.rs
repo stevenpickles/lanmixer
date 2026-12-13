@@ -1321,7 +1321,10 @@ mod tests {
         // available, the F-frame fade-out at ρ = ρ_nom·(1 + δ_max) with
         // φ → 1 reads no frame past W.
         let rates = [44_100u32, 48_000, 88_200, 96_000, 176_400, 192_000];
-        let dmax = f64::from(W_LOW_DELTA_MAX_PPM) * 1e-6;
+        // The clamp the clock really applies (the acquisition clamp), not
+        // the constant the margin is sized with: the margin must cover it.
+        let dmax = crate::clock::ACQ_CLAMP;
+        assert_eq!(dmax, 2000e-6);
         let mut tight = u64::MAX;
         for fs_out in rates {
             let f = u64::from(fade_frames(fs_out));

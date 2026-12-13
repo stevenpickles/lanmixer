@@ -52,11 +52,14 @@
 //! # Panics
 //!
 //! The `Mixer` is not restored after a panic. A panic inside
-//! [`RenderHost::open`] (in [`Mixer::on_device_open`] or the stream's
-//! `start`), [`RenderHost::device_lost`] or [`RenderHost::shutdown`]
-//! leaves the host without its `Mixer` for good: a later `device_lost` or
-//! `shutdown` panics, `open` fails with [`OpenError::AlreadyOpen`],
-//! `service` does nothing and `mixer` returns `None`. This is reachable
+//! [`RenderHost::open`] (in [`Mixer::on_device_open`], in the stream's
+//! `start`, or in `take_home` after a failed `start`, where the callback
+//! was not dropped) or [`RenderHost::device_lost`] leaves the host
+//! without its `Mixer` for good: a later `device_lost` or `shutdown`
+//! panics, `open` fails with [`OpenError::AlreadyOpen`], `service` does
+//! nothing and `mixer` returns `None`. A panic inside
+//! [`RenderHost::shutdown`] loses the `Mixer` with the host, which
+//! `shutdown` consumes, so nothing is observable afterwards. This is reachable
 //! only under `catch_unwind` in a debug or test build: release builds abort
 //! on panic (`panic = "abort"`), and a panic on a runtime thread aborts the
 //! process (0a9415 decision 10).
