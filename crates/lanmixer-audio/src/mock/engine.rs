@@ -846,10 +846,11 @@ impl Stream {
         }
     }
 
-    /// The outcome of the driver thread's elevation, once `start` has
-    /// returned; `None` without `elevate`, with the virtual driver, before
-    /// `start`, and when the thread did not report within
-    /// [`PRIORITY_REPORT_WAIT`].
+    /// The outcome of the driver thread's elevation; `None` without
+    /// `elevate`, with the virtual driver, before `start`, and until the
+    /// thread reports. `start` waits at most [`PRIORITY_REPORT_WAIT`] for
+    /// that and succeeds either way, so a slow thread's outcome can
+    /// appear after `start` has returned.
     pub(super) fn priority(&self) -> Option<Priority> {
         Priority::from_bits(self.device.priority.load(Ordering::Acquire))
     }

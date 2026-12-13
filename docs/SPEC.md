@@ -319,9 +319,9 @@ render endpoints (server.output_device):
 
 * The name line is the friendly name exactly as the config matches it.
 * `mix format`: rate, channels, then `<bits>-bit float` or `<bits>-bit PCM`
-  (`<valid>-bit PCM in <bits>-bit` when the valid bits differ from the container bits; `format
-  tag 0x<hex>` for another encoding); above 2 channels `, mask 0x<hex>`
-  when the format is extensible.
+  (`<valid>-bit PCM in <bits>-bit` when the valid bits differ from the
+  container bits; `format tag 0x<hex>` for another encoding); above 2
+  channels `, mask 0x<hex>` when the format is extensible.
 * `engine period`: `IAudioClient3::GetSharedModeEnginePeriod` for the mix
   format, the four values of §6.1's table, ms at the mix rate. Without
   `IAudioClient3`: `device period: default <frames> (<ms>) (IAudioClient3
@@ -1106,9 +1106,9 @@ session kept.
   `dscp_ef = true`. This is best effort. **Windows may ignore `IP_TOS`
   without a QoS policy** (Group Policy "Policy-based QoS"), which the
   user documentation states. On A's loopback the packets carried `0xB8`
-  with no policy (story `1655a2 (Network thread priority (MMCSS) and DSCP EF marking, server and client)`, S3); a real wire is not measured yet (story
-  `3ad29e (Verify DSCP EF marking on the wire between C and A)`). A failure to set the option is logged once
-  per process at `warn` (one latch for all sockets) and is never fatal.
+  with no policy (story `1655a2`, S3); a real wire is not measured yet
+  (story `3ad29e`). A failure to set the option is logged once per
+  process at `warn` (one latch for all sockets) and is never fatal.
   Marked sockets: the server's TCP listener and UDP socket (before
   `bind`), every accepted control stream (marked explicitly, not left to
   inheritance from the listener), and the client's TCP control socket
@@ -1190,8 +1190,8 @@ capture event loops on clients, and the client sender thread. On them:
   audio-API threads: they elevate themselves through
   `lanmixer_audio::thread_priority` (Windows: MMCSS "Pro Audio"). The mock
   driver's outcome is on the client's `session started` line as
-  `capture_priority=` (§6.5). A failure is logged and not fatal. On Linux and macOS this is
-  unsupported until stories 907c1a and 7fcbfa.
+  `capture_priority=` (§6.5). A failure is logged and not fatal. On Linux
+  and macOS this is unsupported until stories 907c1a and 7fcbfa.
 * The no-alloc harness (`lanmixer-testkit::no_alloc`) MUST cover the codec,
   ingest, PLC, clock, ASRC, channel strip, limiter and mixer process
   paths. Review still checks for locks and syscalls, which the harness
@@ -4136,9 +4136,9 @@ counter and gauge above under its name.
   connected. When the device is back, `fs_out` and the ASRC ratios are
   recomputed and the slots re-prime. A failed attempt is logged when its
   error differs from the previous attempt's, else at most once per 60 s,
-  and at most 5 such lines in any 60 s window,
-  with the number of attempts since the last line; the reopen line gives
-  the failed attempts and how long the device was away.
+  and at most 5 such lines in any 60 s window, with the number of
+  attempts since the last line; the reopen line gives the failed
+  attempts and how long the device was away.
 * Device notifications (story `e89c32`). With `output_backend = "wasapi"`
   the server registers an `IMMNotificationClient` at start-up (after the
   startup open) on its own device watch thread, which reads the default
@@ -4294,9 +4294,9 @@ counter and gauge above under its name.
   every error (a format that cannot be streamed counts as a failure); a
   failed attempt is logged at WARN when its text differs from the
   previous attempt's, else at most once per 60 s, and at most 5 such
-  lines in any 60 s window, with the number of
-  attempts. On success it allocates a new capture ring for the new format
-  (never in the callback), rebuilds its `client_hello` for later sessions
+  lines in any 60 s window, with the number of attempts. On success it
+  allocates a new capture ring for the new format (never in the
+  callback), rebuilds its `client_hello` for later sessions
   and, with a live session, follows the §4.B.5 order (`END_OF_STREAM`,
   `format_update`, new epoch). A re-init always sends `format_update`,
   even when the format is unchanged. A re-init with no session (connecting
@@ -4336,9 +4336,10 @@ counter and gauge above under its name.
   default it was begun for is not left again for that same default, and
   a later change is followed. On the client this guard is cleared only by
   an open that lands on the default; on the server (§6.1) it is also
-  cleared by any completed reopen that a default change did not begin. A fault seen in the
-  same poll wins: the fault path runs alone and the default is checked after the re-open. A
-  named `capture_device` never follows the default. The `capture
+  cleared by any completed reopen that a default change did not begin. A
+  fault seen in the same poll wins: the fault path runs alone and the
+  default is checked after the re-open. A named `capture_device` never
+  follows the default. The `capture
   reopened` line gives `trigger=default|notification|poll` (an attempt
   begun by a default change, one begun early by a notification, any
   other, the at-once attempt after a fault included).
@@ -4397,9 +4398,11 @@ counter and gauge above under its name.
   also stands for a thread that did not report in time, which the
   statistics keep as "no outcome"), followed by
   `capture_priority=ok|unsupported|failed|none` (the outcome of the mock
-  capture driver of `capture_mode = "mock"`, the capture started last;
-  `none` for a capture with no outcome, such as the loopback, whose MMCSS
-  result is `mmcss=` on `capture opened`); a
+  capture driver of `capture_mode = "mock"`, the capture started last
+  and not cleared when the capture is lost, so a session with
+  `sender_priority=none (no capture)` still shows the previous
+  capture's value; `none` for a capture with no outcome, such as the
+  loopback, whose MMCSS result is `mmcss=` on `capture opened`); a
   failure is a `warn` once per process and is not fatal. It drains all
   available frames as one block, applies the packetizer (§4.B.6), and
   sends with `sendto` to `<server control IP>:udp_port`.

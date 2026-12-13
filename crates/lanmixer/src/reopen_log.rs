@@ -2,22 +2,28 @@
 //! capture supervisor (SPEC §6.1, §6.2): a failed attempt is logged when its
 //! message differs from the previous attempt's, and at least once every
 //! [`REOPEN_LOG_INTERVAL`]; at most [`REOPEN_LOG_BURST`] such lines come in
-//! any one [`REOPEN_LOG_INTERVAL`] window, whatever the messages (story
-//! e28dc3).
+//! any [`REOPEN_LOG_INTERVAL`] window, whatever the messages (stories
+//! e28dc3, fabce7). The window slides: a line counts against the cap until
+//! it is [`REOPEN_LOG_INTERVAL`] old.
 
 use std::time::{Duration, Instant};
 
 /// A repeated reopen failure (same message) is logged at most this often
 /// (SPEC §6.1; `server::runtime` module docs, "Output device"), and
-/// this is the length of the window that [`REOPEN_LOG_BURST`] counts in.
+/// this is the length of the sliding window that [`REOPEN_LOG_BURST`]
+/// counts in.
 pub const REOPEN_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The most failure lines in one window of [`REOPEN_LOG_INTERVAL`], so
-/// that alternating messages (A, B, A, B) cannot log every attempt. A
-/// window begins at a logged line when none is open or the open one began
-/// [`REOPEN_LOG_INTERVAL`] or more before; the once-a-minute line is not
-/// held back by the cap.
+/// The most failure lines in any [`REOPEN_LOG_INTERVAL`] window, so that
+/// alternating messages (A, B, A, B) cannot log every attempt. The window
+/// slides: a line counts until it is [`REOPEN_LOG_INTERVAL`] old, so any
+/// half-open span `[t, t + REOPEN_LOG_INTERVAL)` holds at most this many
+/// lines. The once-a-minute line is not held back by the cap (when it is
+/// due, no line is inside the last interval).
 pub const REOPEN_LOG_BURST: u32 = 5;
+
+/// [`REOPEN_LOG_BURST`] as an array length.
+const BURST: usize = REOPEN_LOG_BURST as usize;
 
 /// The least time between the begin of an attempt and the begin of one
 /// that a device notification starts early (SPEC §6.1, §6.2, Appendix B.1:
@@ -88,12 +94,9 @@ pub(crate) struct ReopenLog {
     unlogged: u64,
     /// The previous attempt's message.
     last_message: Option<String>,
-    /// When a failure was last logged.
-    last_line: Option<Instant>,
-    /// When the open window of [`REOPEN_LOG_BURST`] began.
-    window_began: Option<Instant>,
-    /// The lines logged in that window.
-    window_lines: u32,
+    /// When the last [`REOPEN_LOG_BURST`] failures were logged, oldest
+    /// first; `None` until that many lines exist.
+    lines: [Option<Instant>; BURST],
 }
 
 impl ReopenLog {
@@ -103,18 +106,17 @@ impl ReopenLog {
             failed: 0,
             unlogged: 0,
             last_message: None,
-            last_line: None,
-            window_began: None,
-            window_lines: 0,
+            lines: [None; BURST],
         }
     }
 
     /// A failed attempt at `now`. Returns the attempts since the last
-    /// logged line (this one included) when this one is to be logged: its
-    /// message differs from the previous attempt's and the open window has
-    /// had fewer than [`REOPEN_LOG_BURST`] lines, or no failure was logged
-    /// for [`REOPEN_LOG_INTERVAL`] (which always logs: the last line is
-    /// never before its window's begin, so that window has ended).
+    /// logged line (this one included) when this one is to be logged: no
+    /// line was logged for [`REOPEN_LOG_INTERVAL`] or more (which always
+    /// logs, and finds no line inside the last interval), or its message
+    /// differs from the previous attempt's and fewer than
+    /// [`REOPEN_LOG_BURST`] lines were logged less than
+    /// [`REOPEN_LOG_INTERVAL`] before `now`.
     pub(crate) fn failed(&mut self, message: &str, now: Instant) -> Option<u64> {
         self.failed += 1;
         self.unlogged += 1;
@@ -122,24 +124,16 @@ impl ReopenLog {
         if changed {
             self.last_message = Some(message.to_owned());
         }
-        let due = self
-            .last_line
-            .is_none_or(|t| now.saturating_duration_since(t) >= REOPEN_LOG_INTERVAL);
-        // The open window keeps its count until the next logged line
-        // replaces it (a line 60 s or more after its begin).
-        if !((changed && self.window_lines < REOPEN_LOG_BURST) || due) {
+        let expired = |t: Option<Instant>| {
+            t.is_none_or(|t| now.saturating_duration_since(t) >= REOPEN_LOG_INTERVAL)
+        };
+        let due = expired(self.lines[BURST - 1]);
+        // The oldest of the last five lines is out of the window.
+        if !((changed && expired(self.lines[0])) || due) {
             return None;
         }
-        let window_open = self
-            .window_began
-            .is_some_and(|t| now.saturating_duration_since(t) < REOPEN_LOG_INTERVAL);
-        if window_open {
-            self.window_lines += 1;
-        } else {
-            self.window_began = Some(now);
-            self.window_lines = 1;
-        }
-        self.last_line = Some(now);
+        self.lines.rotate_left(1);
+        self.lines[BURST - 1] = Some(now);
         Some(std::mem::take(&mut self.unlogged))
     }
 
@@ -154,8 +148,34 @@ impl ReopenLog {
 mod tests {
     use super::*;
 
-    /// Story e28dc3: two alternating messages log five lines a window, then
-    /// the once-a-minute line, then a new window.
+    /// The probe for the sliding window: "a" at 0 s, repeats to 56 s, then
+    /// alternating messages. A window that began at a logged line let 8
+    /// lines through in 8 s (57 to 64 s).
+    #[test]
+    fn cap_holds_across_a_window_boundary() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut log = ReopenLog::new(t0);
+        assert_eq!(log.failed("a", at(0)), Some(1));
+        for s in 1..=56 {
+            assert_eq!(log.failed("a", at(s)), None, "repeat at {s} s");
+        }
+        let mut logged = Vec::new();
+        for s in 57..=121 {
+            let m = if s % 2 == 1 { "b" } else { "a" };
+            if let Some(n) = log.failed(m, at(s)) {
+                logged.push(s);
+                if s == 117 {
+                    assert_eq!(n, 56, "attempts since the line at 61 s");
+                }
+            }
+        }
+        println!("logged at {logged:?} s");
+        assert_eq!(logged, [57, 58, 59, 60, 61, 117, 118, 119, 120, 121]);
+    }
+
+    /// Story e28dc3, sliding window (fabce7): two alternating messages log
+    /// five lines, then the once-a-minute line, then five more.
     #[test]
     fn alternating_reopen_failures_are_capped() {
         let t0 = Instant::now();
@@ -165,18 +185,55 @@ mod tests {
         for s in 1..=5 {
             assert!(log.failed(msg(s), at(s)).is_some(), "line at {s} s");
         }
-        for s in 6..=64 {
+        for s in 6..=60 {
             assert_eq!(log.failed(msg(s), at(s)), None, "capped at {s} s");
         }
-        // 60 s after the line at 5 s: the attempts since it (6 to 65 s).
-        assert_eq!(log.failed(msg(65), at(65)), Some(60));
-        // That line began a new window.
-        for s in 66..=69 {
-            assert!(log.failed(msg(s), at(s)).is_some(), "new window, {s} s");
+        // The line at 1 s is exactly 60 s old at 61 s: out of the window.
+        assert_eq!(log.failed(msg(61), at(61)), Some(56));
+        for s in 62..=65 {
+            assert_eq!(log.failed(msg(s), at(s)), Some(1), "line at {s} s");
         }
-        assert_eq!(log.failed(msg(70), at(70)), None);
-        let (failed, _) = log.reopened(at(71));
-        assert_eq!(failed, 70, "every failed attempt since the loss");
+        for s in 66..=120 {
+            assert_eq!(log.failed(msg(s), at(s)), None, "capped at {s} s");
+        }
+        assert!(log.failed(msg(121), at(121)).is_some());
+        let (failed, _) = log.reopened(at(122));
+        assert_eq!(failed, 121, "every failed attempt since the loss");
+    }
+
+    /// No 60 s span holds more than the burst, and no 60 s goes by without
+    /// a line, whatever the messages.
+    #[test]
+    fn no_60_s_span_holds_more_than_the_burst() {
+        // Attempts every 1 s; `msg` is the message id of attempt `s`.
+        fn run(msg: impl Fn(u64) -> u64) -> Vec<u64> {
+            let t0 = Instant::now();
+            let mut log = ReopenLog::new(t0);
+            (0..=600u64)
+                .filter(|&s| {
+                    let m = msg(s).to_string();
+                    log.failed(&m, t0 + Duration::from_secs(s)).is_some()
+                })
+                .collect()
+        }
+        let mut runs: Vec<(String, Vec<u64>)> = vec![("alternating".into(), run(|s| s % 2))];
+        for k in 2..=7u64 {
+            runs.push((format!("change every {k}"), run(move |s| s / k)));
+        }
+        for repeat in 50..=64u64 {
+            runs.push((
+                format!("{repeat} s of repeats then alternating"),
+                run(move |s| if s <= repeat { 0 } else { 1 + s % 2 }),
+            ));
+        }
+        for (name, logged) in runs {
+            for w in logged.windows(BURST + 1) {
+                assert!(w[BURST] - w[0] >= 60, "{name}: 6 lines in {w:?}");
+            }
+            for w in logged.windows(2) {
+                assert!(w[1] - w[0] <= 60, "{name}: gap in {w:?}");
+            }
+        }
     }
 
     /// Story e28dc3: a capped window still logs a repeated message once a
