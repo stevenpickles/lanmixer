@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+# The wake log's SPSC ring (story c59652).
+rtrb = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Devices_FunctionDiscovery",

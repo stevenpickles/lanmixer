@@ -13,7 +13,8 @@
 //! * [`OsError`]: a `Copy` record of a failed OS call, cheap enough for the
 //!   audio thread's error exit.
 //! * The render loop over the small [`RenderDevice`] trait:
-//!   [`render_wake`] (one wake) and [`run_render_loop`]. The WASAPI
+//!   [`render_wake`] (one wake) and [`run_render_loop`], and their traced
+//!   forms for the wake log (story c59652). The WASAPI
 //!   implementations of the trait are in `win_playback` and (the silent
 //!   keepalive) `win_capture`; the tests below use a fake device.
 //! * Loopback capture (story 534d97): [`classify_capture_format`], the
@@ -29,6 +30,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::wake_log::{WakeRecord, WakeTracer};
 use crate::{BlockInfo, StreamFormat};
 
 /// `WAVE_FORMAT_PCM`.
@@ -654,12 +656,40 @@ pub(crate) fn render_wake<D: RenderDevice + ?Sized>(
     now: &mut impl FnMut() -> u64,
     callback: &mut (dyn FnMut(&mut [f32], &BlockInfo) + Send),
 ) -> Result<Wake, D::Error> {
+    render_wake_traced(dev, params, now, callback, None)
+}
+
+/// [`render_wake`] that also records the wake in the wake log (story
+/// c59652) when `trace` is `Some`: after a wake without a device error, one
+/// extra `now()` (`t_done_ns`, after the write was released, or after the
+/// padding read when nothing was written) and one wait-free
+/// [`WakeTracer::push`]. With `None` the cost is one branch.
+///
+/// # Errors
+///
+/// The first device error; nothing after it runs and nothing is recorded.
+pub(crate) fn render_wake_traced<D: RenderDevice + ?Sized>(
+    dev: &mut D,
+    params: LoopParams,
+    now: &mut impl FnMut() -> u64,
+    callback: &mut (dyn FnMut(&mut [f32], &BlockInfo) + Send),
+    trace: Option<&mut WakeTracer>,
+) -> Result<Wake, D::Error> {
     let signalled = dev.wait(params.timeout_ms)?;
     let info = BlockInfo::new(now());
     let padding = dev.padding()?;
     let frames = params.buffer_frames.saturating_sub(padding);
     if frames > 0 {
         dev.write(frames, &mut |out: &mut [f32]| callback(out, &info))?;
+    }
+    if let Some(t) = trace {
+        t.push(WakeRecord {
+            t_wake_ns: info.timestamp_ns,
+            t_done_ns: now(),
+            padding,
+            frames,
+            timed_out: !signalled,
+        });
     }
     Ok(Wake {
         timed_out: !signalled,
@@ -680,11 +710,29 @@ pub(crate) fn run_render_loop<D: RenderDevice + ?Sized>(
     params: LoopParams,
     stop: &AtomicBool,
     fault: &AtomicBool,
-    mut now: impl FnMut() -> u64,
+    now: impl FnMut() -> u64,
     callback: &mut (dyn FnMut(&mut [f32], &BlockInfo) + Send),
 ) -> Result<(), D::Error> {
+    run_render_loop_traced(dev, params, stop, fault, now, callback, None)
+}
+
+/// [`run_render_loop`] with every wake recorded through `trace`
+/// ([`render_wake_traced`]) when it is `Some`.
+///
+/// # Errors
+///
+/// The device error that ended the loop.
+pub(crate) fn run_render_loop_traced<D: RenderDevice + ?Sized>(
+    dev: &mut D,
+    params: LoopParams,
+    stop: &AtomicBool,
+    fault: &AtomicBool,
+    mut now: impl FnMut() -> u64,
+    callback: &mut (dyn FnMut(&mut [f32], &BlockInfo) + Send),
+    mut trace: Option<&mut WakeTracer>,
+) -> Result<(), D::Error> {
     while !stop.load(Ordering::Acquire) {
-        if let Err(e) = render_wake(dev, params, &mut now, callback) {
+        if let Err(e) = render_wake_traced(dev, params, &mut now, callback, trace.as_deref_mut()) {
             fault.store(true, Ordering::Release);
             return Err(e);
         }
@@ -1897,6 +1945,202 @@ mod tests {
         let r = run_render_loop(&mut dev, PARAMS, &STOP, &fault, || 1, &mut silent);
         assert!(r.is_ok());
         assert_eq!(dev.waits, 0);
+    }
+
+    // ---- wake log (story c59652) ----
+
+    use crate::wake_log::{WakeRecord, wake_ring};
+
+    /// A clock that advances 1 ms per read and counts its reads.
+    struct Clock {
+        t: u64,
+        reads: usize,
+    }
+
+    impl Clock {
+        fn new() -> Self {
+            Self { t: 0, reads: 0 }
+        }
+
+        fn read(&mut self) -> u64 {
+            self.t += 1_000_000;
+            self.reads += 1;
+            self.t
+        }
+    }
+
+    #[test]
+    fn wake_trace_records_every_wake() {
+        let mut dev = Fake::new(&[
+            Step::Wake {
+                signalled: true,
+                padding: 402,
+            },
+            // A timed-out wake: still recorded, still topped up.
+            Step::Wake {
+                signalled: false,
+                padding: 700,
+            },
+            // No free space: no write, t_done after the padding read.
+            Step::Wake {
+                signalled: true,
+                padding: BUFFER,
+            },
+            // A device error: nothing recorded.
+            Step::WriteError { padding: 10 },
+        ]);
+        let (mut tracer, mut drain) = wake_ring(16);
+        let mut clock = Clock::new();
+        let mut now = || clock.read();
+        let mut times = [0u64; 4];
+        let mut calls = 0usize;
+        let mut cb = |out: &mut [f32], info: &BlockInfo| {
+            out.fill(0.0);
+            if let Some(t) = times.get_mut(calls) {
+                *t = info.timestamp_ns;
+            }
+            calls += 1;
+        };
+        let mut wake =
+            || render_wake_traced(&mut dev, PARAMS, &mut now, &mut cb, Some(&mut tracer));
+        let w = [wake(), wake(), wake()].map(Result::unwrap);
+        assert!(wake().is_err());
+        assert_eq!(
+            w.map(|w| (w.timed_out, w.frames)),
+            [(false, 336), (true, 38), (false, 0)]
+        );
+        let ms = 1_000_000;
+        let expect = [
+            WakeRecord {
+                t_wake_ns: ms,
+                t_done_ns: 2 * ms,
+                padding: 402,
+                frames: 336,
+                timed_out: false,
+            },
+            WakeRecord {
+                t_wake_ns: 3 * ms,
+                t_done_ns: 4 * ms,
+                padding: 700,
+                frames: 38,
+                timed_out: true,
+            },
+            WakeRecord {
+                t_wake_ns: 5 * ms,
+                t_done_ns: 6 * ms,
+                padding: BUFFER,
+                frames: 0,
+                timed_out: false,
+            },
+        ];
+        for e in expect {
+            assert_eq!(drain.pop(), Some(e));
+        }
+        assert_eq!(drain.pop(), None, "the failed wake is not recorded");
+        assert_eq!(drain.dropped(), 0);
+        // t_wake is the block's timestamp.
+        assert_eq!(calls, 2);
+        assert_eq!(times[..2], [ms, 3 * ms]);
+        // Two clock reads per recorded wake, one for the failed one.
+        assert_eq!(clock.reads, 7);
+    }
+
+    #[test]
+    fn wake_trace_full_ring_drops_and_counts() {
+        let ok = Step::Wake {
+            signalled: true,
+            padding: 400,
+        };
+        let mut dev = Fake::new(&[ok; 6]);
+        let (mut tracer, mut drain) = wake_ring(2);
+        let mut t = 0u64;
+        let mut now = || {
+            t += 1;
+            t
+        };
+        let mut cb = |out: &mut [f32], _: &BlockInfo| out.fill(0.0);
+        for _ in 0..5 {
+            render_wake_traced(&mut dev, PARAMS, &mut now, &mut cb, Some(&mut tracer)).unwrap();
+        }
+        assert_eq!(drain.dropped(), 3);
+        // The first two are kept, in order.
+        assert_eq!(drain.pop().map(|r| r.t_wake_ns), Some(1));
+        assert_eq!(drain.pop().map(|r| r.t_wake_ns), Some(3));
+        assert_eq!(drain.pop(), None);
+        // Room again: the next wake is recorded.
+        render_wake_traced(&mut dev, PARAMS, &mut now, &mut cb, Some(&mut tracer)).unwrap();
+        assert_eq!(drain.pop().map(|r| r.t_wake_ns), Some(11));
+        assert_eq!(drain.dropped(), 3);
+    }
+
+    #[test]
+    fn wake_trace_wake_path_does_not_allocate() {
+        let ok = Step::Wake {
+            signalled: true,
+            padding: 400,
+        };
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let mut dev = Fake::new(&[ok; 8]);
+        dev.stop_after = Some((4, &STOP));
+        let (mut tracer, mut drain) = wake_ring(4);
+        let fault = AtomicBool::new(false);
+        let mut t = 0u64;
+        let mut cb = |out: &mut [f32], _: &BlockInfo| out.fill(0.5);
+        // Single wakes, including one into a full ring, then the loop.
+        let r = assert_no_alloc(|| {
+            let mut now = || {
+                t += 1;
+                t
+            };
+            let w = [
+                render_wake_traced(&mut dev, PARAMS, &mut now, &mut cb, Some(&mut tracer)),
+                render_wake_traced(&mut dev, PARAMS, &mut now, &mut cb, Some(&mut tracer)),
+            ];
+            let l = run_render_loop_traced(
+                &mut dev,
+                PARAMS,
+                &STOP,
+                &fault,
+                now,
+                &mut cb,
+                Some(&mut tracer),
+            );
+            (w, l)
+        });
+        assert!(r.0.iter().all(Result::is_ok));
+        assert!(r.1.is_ok());
+        // 2 single wakes plus 2 in the loop (it stops at the 4th wait).
+        assert_eq!(dev.waits, 4);
+        let mut n = 0;
+        while drain.pop().is_some() {
+            n += 1;
+        }
+        assert_eq!((n, drain.dropped()), (4, 0));
+    }
+
+    #[test]
+    fn wake_trace_off_records_nothing() {
+        let ok = Step::Wake {
+            signalled: true,
+            padding: 400,
+        };
+        let mut dev = Fake::new(&[ok, ok, ok]);
+        // A ring exists but is not passed: nothing reaches it.
+        let (_tracer, mut drain) = wake_ring(4);
+        let mut clock = Clock::new();
+        let mut now = || clock.read();
+        let mut cb = |out: &mut [f32], _: &BlockInfo| out.fill(0.0);
+        let w = assert_no_alloc(|| {
+            [
+                render_wake_traced(&mut dev, PARAMS, &mut now, &mut cb, None),
+                render_wake(&mut dev, PARAMS, &mut now, &mut cb),
+            ]
+        });
+        assert!(w.iter().all(Result::is_ok));
+        // No extra clock read: one per wake.
+        assert_eq!(clock.reads, 2);
+        assert_eq!(drain.pop(), None);
+        assert_eq!(drain.dropped(), 0);
     }
 
     #[test]

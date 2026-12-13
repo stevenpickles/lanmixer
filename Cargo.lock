@@ -224,6 +224,7 @@ name = "lanmixer-audio"
 version = "0.2.0"
 dependencies = [
  "lanmixer-testkit",
+ "rtrb",
  "windows",
  "windows-core",
 ]

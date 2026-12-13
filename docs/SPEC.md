@@ -1202,6 +1202,13 @@ capture event loops on clients, and the client sender thread. On them:
   thread: no allocation, lock, logging or COM call, and the endpoint ID
   argument is not read. All COM work of the watch (registration, default
   endpoint lookups, unregistration) happens on that thread.
+* **Wake log writer** (§6.1, story `c59652`, diagnostic, only while
+  `LANMIXER_WAKE_LOG` is set): `lanmixer-wake-log`, one per WASAPI render
+  stream, normal priority, not an audio thread. It drains the render
+  thread's SPSC ring, formats and writes the file, and is joined when the
+  stream stops, after the render thread, with a last drain. The render
+  thread never waits on it; its side is one clock read and one wait-free
+  push per wake.
 * A panic in any OS callback MUST abort the process (PLAN §4).
 
 ### 5.2 Numerics (amendment 9)
@@ -4165,6 +4172,45 @@ counter and gauge above under its name.
   default fails, the ordinary no-device state follows (1 s poll and
   notifications). A named `output_device` never follows the default.
   The reopen line gives `trigger=notification|poll|default`.
+* **Wake log** (diagnostic, story `c59652` (Investigate common-mode
+  fill excursions on WASAPI output (both slots at once))). Off by
+  default; not a config key (§3.3 is unchanged).
+  * Switch: the environment variable `LANMIXER_WAKE_LOG=<file path>`
+    (`lanmixer::server::runtime::WAKE_LOG_ENV`), read once at server start on the
+    host thread. Unset or empty: no file, no ring, no writer thread, and
+    the render loop does what it does without it (one branch per wake).
+    With `output_backend = "wav"` it is ignored with one `debug` line. A
+    file that cannot be created is one `warn`, and the server runs
+    without the log. The file is truncated at start
+    (`lanmixer_audio::wake_log::WakeLog::create`) and every stream open
+    (startup and each reopen) appends to it
+    (`WasapiPlayback::begin_open_with_log`; `OpenInfo::wake_log` says
+    whether that stream's writer runs; when it does not, the server warns
+    once and the stream runs without the log).
+  * Record, one per wake that returned without a device error:
+    `t_wake_ns` (the `monotonic_ns()` value that becomes the block's
+    `BlockInfo::timestamp_ns`), `t_done_ns` (`monotonic_ns()` after the
+    write was released, or after the padding read when no frame was
+    written), `padding` (frames, `GetCurrentPadding`), `frames` (frames
+    written), `timed_out`.
+  * Real-time bounds (§5.1): the ring is a fixed-capacity SPSC queue of
+    8192 records, allocated by the thread that begins the open, before
+    `IAudioClient::Start`. On the render thread, per wake: one extra
+    `monotonic_ns()` and one wait-free push; a full ring drops the record
+    and adds 1 to an atomic drop count. No allocation, lock, system call,
+    formatting or logging. The writer thread `lanmixer-wake-log` (§5.1)
+    drains, formats and writes every 100 ms and flushes at least every
+    0.5 s, so a killed server loses at most about 0.6 s of records.
+  * Format (text): at every stream open one line `# open unix_ns=<wall
+    clock> monotonic_ns=<same instant> device="<name>" fs=<Hz>
+    period_frames=<n> buffer_frames=<n>`; then one line per record
+    `t_wake_ns,t_done_ns,padding,frames,timed_out(0|1)`; whenever the
+    writer sees the stream's drop count grow, a line `# dropped
+    total=<n>`.
+  * Trust (§1.3): the path comes from the environment of the user who
+    starts the server and is written with that user's rights, like
+    `server.wav.path`. Nothing received from the network reaches the
+    log.
 * Every COM HRESULT is checked. COM objects and MMCSS registration are
   released in `Drop`.
 * **Measured engine periods** (S1: `f69926` on hw:win-a, `9ccfe2` on
@@ -4205,6 +4251,29 @@ counter and gauge above under its name.
     for a +100 ppm client. The open, from process start to the open line,
     took 0.48 s on it (0.06 to 0.08 s on Realtek, which is not checked).
     The loopback keepalive on this endpoint uses the same check (§6.2).
+  * Speakers (Realtek(R) Audio) on A (story `c59652`, the wake log of a
+    75 min run, release build; a per-device measurement, not a
+    guarantee). Engine period 480 only (default = minimum = maximum),
+    `IAudioClient3` at 480, buffer 1056 frames, 48 kHz f32 stereo, two
+    mock clients at about −120 dBFS, 450,350 wakes, no record dropped.
+    Per segment: Q (35 min, nothing else running), A (30 min, a second
+    lanmixer server opening and closing the same endpoint every 30 s, 60
+    opens and closes), L (10 min, one busy loop per logical processor,
+    100 % CPU):
+
+    | Segment | Wake interval p50 / p99 / max (µs) | Late wakes (≥ 15 ms) | Timeouts | Wake to write released p99 / max (µs) | Padding at wake |
+    | :--- | :--- | :--- | :--- | :--- | :--- |
+    | Q | 9999.7 / 10058.9 / 10440.8 | 0 | 0 | 80.5 / 474.5 | 576 frames at every wake |
+    | A | 9999.8 / 10077.6 / 10829.3 | 0 | 0 | 91.4 / 266.4 | 576 frames at every wake |
+    | L | 9999.8 / 10022.9 / 11763.8 | 0 | 0 | 92.8 / 116.6 | 576 frames at every wake |
+
+    Every wake wrote exactly 480 frames, and the buffer never ran dry.
+    The render line (cumulative frames against wake time, rate 48000.41
+    frames/s on `monotonic_ns`) had an envelope range of 0.17 ms over
+    the whole run and no step of 0.15 ms or more, so another stream
+    starting or stopping on the endpoint did not move it, and neither
+    did a fully loaded host (the render thread runs under MMCSS "Pro
+    Audio").
 
 ### 6.2 Windows client (C): WASAPI loopback
 
