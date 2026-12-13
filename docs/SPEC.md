@@ -2338,6 +2338,19 @@ and makes the loop warble.
     and runs the §5.6.3 update with the plant `d(fill_ms)/dt =
     1000·(d − δ)`; story `68b97d` records it.
 
+    A step of the render line (a USB DAC that slips one 1 ms packet,
+    §6.1, story `66ca91`) is not such a fill step. It enters through the
+    render DLL, whose 0.05 Hz loop pulls `Ŷ` onto the new line over about
+    24 s and swings its rate by about 70 ppm on the way, so the fill the
+    loop sees moves over seconds and then overshoots. In the closed-loop
+    simulation (§7 M1 render-step runs) a 1.0 ms step gives a fill trough
+    of −0.80 ms at 7.5 s, an overshoot of +0.92 ms at 32 s, trim swings
+    of −122, +106, −76 and +44 ppm, and about 93 s to ±8 ppm, as measured
+    on the Mesh Card (§6.1). A step that goes back and returns 12 to 24 s
+    later adds up: up to 2.16 ms and 164 ppm, within ±8 ppm 148 s after
+    the return. Hardware soaks judge TH-10 outside a window around such a
+    step (§5.11, "Render-line-step window").
+
     The review's estimate of "about 70 ppm for 15–20 s" matches a
     0.45 ms step in peak, but the slewed overshoot makes the transient
     longer: about 40 s at the p99 step. `δ` never changes faster than
@@ -3879,6 +3892,63 @@ works it off: every excursion was back within ±8 ppm after at most
   run. The simulations also print the lock time from the last Start of
   Streaming before the lock.
 
+**Render-line-step window** (hardware soaks; TH-10, and the trim report;
+known limit, story `66ca91`, human decision 2026-12-13; *provisional*,
+Appendix B.1). Some USB DACs step the render line by one USB packet
+(1 ms at 48 kHz): the Mesh Card on A did so every 12 to 15 min (§6.1).
+The tracking loop answers each step over about 90 s with a fill
+excursion of up to about 1 ms (§5.6.2). Until story `677d6e` fixes the
+response, the hardware soaks of §7 M2 and M4 judge TH-10 outside a
+window around each identified step:
+
+* **Wake log.** The server runs with `LANMIXER_WAKE_LOG` (§6.1), so that
+  a step is identified from the render timing alone and not from the
+  fill it excuses.
+* **Identification.** An *off-period wake* is a wake whose interval from
+  the previous wake is 0.5 ms or more off the render period. A *group*
+  is a run of off-period wakes, each within 10 s of the one before: it
+  ends at the last one before the phase holds, with no off-period wake,
+  for 10 s (one wake for a clean step, about 23 s of them for a toggling
+  one). The render line *phase* is the cumulative frames written minus
+  the stream's least-squares rate times the wake time, in ms. A group is
+  an *identified step* if the median phase over the 5 s after its last
+  off-period wake differs from the median over the 5 s before its first
+  by 0.5 ms or more. A group with a late wake of 1.5 periods or more, a
+  wait timeout, a wake that wrote other than one period, or padding 0
+  within 10 s of it is not a step, and is judged as before.
+* **Window.** From 2 s before the group's first off-period wake to
+  150 s after its last. Overlapping windows merge.
+* **Inside the window.** TH-10 does not apply. Instead
+  `|fill_ms − setpoint_ms|` stays at or below 2.5 ms, and the trim stays
+  within 180 ppm of its median over the 60 s before the window.
+* **Never excused.** Underruns, overruns, re-buffers, re-acquires,
+  render faults and restarts stay at zero over the whole soak, windows
+  included, and the soak's other criteria are unchanged.
+* **Limits.** At most 8 identified steps per hour, each of at most
+  1.5 ms. With more or larger steps the soak reports them and stops for
+  a human decision; it does not pass.
+* **Report.** Every window with its step time (first and last off-period
+  wake), size, peak fill error, peak trim deviation (the trim minus its
+  median over the 60 s before the window) and settle time (the last time
+  that deviation is above 8 ppm), and the excluded total. On the Mesh
+  Card expect about 5 windows and about 13 min excluded per hour.
+* **Basis.** The window and the bounds are the worst case of the §7 M1
+  render-step runs (story `66ca91`: one step of ±1 ms at render 336 and
+  480, the two measured toggling steps replayed, and a sweep of steps
+  that go back and return, 20 seeds each): the trim deviation last above
+  8 ppm 147.5 s after the last off-period wake, the fill error up to
+  2.16 ms, the trim deviation up to 164 ppm. A clean step measured
+  0.94 ms and 124 ppm, settled in 86 to 96 s, and simulates within 3 %
+  of that. Applied offline to the wake logs of story `3e2d19`, the
+  identification found exactly the seven measured steps (0.97 to
+  1.00 ms) and no other group above 0.072 ms; on the 75 min Realtek
+  run of story `c59652` it found none.
+* **Scope.** The window is for hardware soaks only. No simulation run of
+  §7 M1 uses it to pass; the render-step runs assert the same window and
+  bounds to check them. TH-7 is not judged on hardware, because the true
+  drift is not known there; the soak reports the trim deviation, in and
+  outside the windows, instead.
+
 Loss-free runs nevertheless allow no re-acquire and no re-buffer at all
 (§7 M1). They contain no re-phase, so the window never applies to them.
 Their settle window is the one after the first lock.
@@ -4327,8 +4397,11 @@ counter and gauge above under its name.
     other counter moved. At the two toggling steps the response was
     smaller (−0.48 and −0.56 ms, about −105 ppm, about 37 s), as the
     step arriving twice partly cancelled the ringing. These steps are the likely cause
-    of the common-mode event first seen on this DAC on 2026-12-05;
-    story `66ca91` decides what to do about them.
+    of the common-mode event first seen on this DAC on 2026-12-05.
+    They are a known limit in 0.2.1 (story `66ca91`, human decision
+    2026-12-13): the hardware soaks judge TH-10 outside a
+    render-line-step window around each step (§5.11), and story `677d6e`
+    is to fix the response.
 
 ### 6.2 Windows client (C): WASAPI loopback
 
@@ -5046,7 +5119,9 @@ Exit gates are judged at Gate 3 (PLAN §3).
   ≤ N ms (N = 40 ms, a computed bound, §1.2), measured with the latency
   tool, which confirms, tightens or revises N. A **1 h soak**
   (TH-16) with zero underruns or overruns after warm-up and the fill within
-  TH-10. No stall when nothing plays on C. USB DAC unplug/replug and a
+  TH-10 outside render-line-step windows (§5.11). The server runs with
+  `LANMIXER_WAKE_LOG` (§6.1) in the soak, for that rule. No stall when
+  nothing plays on C. USB DAC unplug/replug and a
   Sound-settings rate change recover without a restart.
 * **Exit gate:** review of the WASAPI/COM `unsafe` code, thread safety,
   socket options and error recovery.
@@ -5067,7 +5142,8 @@ Exit gates are judged at Gate 3 (PLAN §3).
   templates for `launchd`, `systemd --user` and Windows Task Scheduler.
 * **Verification:** B, C and D stream at the same time while A plays local
   audio, in a **4 h soak** (TH-16), with zero underruns or overruns after
-  warm-up and the fill within TH-10.
+  warm-up and the fill within TH-10 outside render-line-step windows
+  (§5.11).
 * **Exit gate:** review of the CoreAudio/ObjC FFI, memory safety and
   format hot-switching.
 
@@ -5189,6 +5265,7 @@ update.
 | Pre-lock backlog bound (**PROVISIONAL**; story `d0e2a9`) | Before the first lock, in every block in which the loop updates, `over` grows by `T_block` while the PI error `e > FILL_BOUND_MS` (10 ms) **and** `ring_excess = W − (R + φ) − target_frames > PRELOCK_RING_EXCESS_MS` = 5 ms, else it is 0; it is 0 at the lock block. The clock requests a re-buffer in Streaming when `over ≥ FILL_BOUND_HOLD_S` (0.5 s) and the shared `FILL_REPRIME_SPACING_S` allows it (§5.6.3). Basis (Gate 1): one-sided because a frames-lost backlog is a surplus and every pre-lock target rise a deficit; the ring must confirm the surplus so a fill reading above the ring (story `21ec31`) cannot re-prime; 5 ms is half the bound, for the arrival sawtooth. **Base (rule off, R2):** outside the frames-lost rows (155 scenarios, 37,411 runs: the full and default `clock_sim` sets, the 400-seed start-up set, the `pipeline_sim` release and default sets) no run held pre-lock `e > 10 ms` for 0.5 s, the rule's own hold never rose above 0, and the largest pre-lock fall of the target in one block was 0.000 ms. In the frames-lost rows every seed held, `e` up to 104 ms (115 ms), 289 to 297 ms (300 ms) and 489 ms (500 ms) with the ring excess within 4 ms of it. **`clock_sim` (8 asserted cases × 20 seeds, before / after):** `δ` at the clamp 54.7 to 58.7 s / at most 0.79 s (at most 0.56 s more than the no-stall run); the first lock 57.8 s or later (median) or none within 60 s / 4.98 to 6.24 s median, at most 7.26 s; re-buffers 0 / exactly 1, 0.549 to 0.640 s after the stall; the true fill error 5 s after the stall 96 to 481 ms / at most 0.039 ms; no underrun or Concealing entry either way; the target unchanged across the re-prime. Every other `clock_sim` table, the start-up set and the `pipeline_sim` release set are identical to the base. **`pipeline_sim` (300 ms at 1.0 s, seeds 1 to 3):** one re-buffer 0.61 s after the stall, 574 frames (11.96 ms) below full gain, no underrun, the first lock 4.94 to 5.72 s, TH-13, TH-14, `render_faults == 0`. Limits: a backlog under about 15 ms plus the sawtooth is worked off at the clamp (20 ms stall: about 5.3 s); a 50 to 99 ms stall re-primes on a low reading and keeps a surplus (99 ms: true fill error 10.6 to 11.2 ms 5 s after, 10.8 to 11.2 s at the clamp, against 46.3 to 46.5 s without the rule; Limits 3d); a short stall locks late (20 and 50 ms at 22.65 and 26.05 s median with or without the rule, 99 ms 28.11 s with it and 50.13 s without; story `259949`) | §5.6.3, §5.5.2 |
 | Arrival DLL at a timeline start (validated by `aa635f`) | Shift by `−fd` only when the jump is known and plausible: `fd ≥ 0` and `\|fd − fd_exp\| ≤ r·(observed_burst_ms + 10 ms)/1000`. After `RESET_STREAM` or Idle, re-phase with a provisional phase (human decision 2026-12-01): the rate is kept, the phase comes from the first offered point and is overwritten by the first min-delay window's best point. This causes a one-off phase correction of about one point's delay (below 0.6 ms with probability 0.99 at the budget; not a hard maximum), worked off at the 8 ppm/s slew: model peak about +84 ppm and back within ±8 ppm after about 39 s at 0.6 ms (§5.6.2), with no onset clipping. Validated by `aa635f` with the §7 M1 pause/resume run. Re-initialise on a new session, epoch or format, a seq resync, or an implausible jump. Only the shift is simulated by S4; its single-point re-seed variant failed TH-15 (design note §6.7). **`aa635f` (closed loop, 20 seeds):** validated. 200 ms dropout: `Shift(9600)` in 20 of 20, TH-15 recovery ≤ 0.03 s, 0 re-acquires. Implausible jump (`frame_index += fs_in`): re-initialised in 20 of 20, TH-15 recovery ≤ 2.82 s, `|δ|` ≤ 0.35 of the clamp. `RESET_STREAM` and the resume after EOS: re-phased in 40 of 40; largest overwrite step 0.658 ms (peak `δ − d` +87.5 ppm, back within ±8 ppm after 41.6 s) | §5.6.2 |
 | Post-re-phase window for TH-7 and TH-10 (**PROVISIONAL**, validated by story `aa635f`) | from the datagram that re-phases the arrival DLL until 60 s of PI updates after the first block that reads the DLL published by the overwrite; ends early only on an arrival-DLL re-initialisation, replaced by a new re-phase. TH-8, TH-9, TH-11 to TH-14 and the `reacquires`/`rebuffers`/`underrun` counts are not exempt. Derived from a deterministic model of the tracking loop (0.6 ms step: 39 s; 0.9 ms: 55 s), not from S4. Accepted for 0.1.0 by the human on 2026-12-01 (transient +84/−52 ppm for about 40 s at p99, about 106 ppm for 55 s at p99.9); a post-M1 story will hide the phase correction from the loop. `aa635f` asserts TH-7/TH-10 after the window in the ≥ 120 s pause/resume run (TH-16) and reports and stops if any seed is still outside at the window's end. **`aa635f` (40 pause/resume runs, 20 seeds per variant):** validated. The window ends at 85.1 s (`RESET_STREAM`) and 90.1 s (EOS); at its end `|δ − d|` ≤ 0.93 ppm and `|e_f|` ≤ 0.0031 ms; no TH-7 or TH-10 miss before the cut or after the window. Largest step 0.658 ms: +87.5 ppm, back within ±8 ppm after 41.6 s, `e_f` within ±0.5 ms after 7.0 s | §5.11, §7 M1, TH-16 |
+| Render-line-step window for TH-10 in hardware soaks (**PROVISIONAL**; story `66ca91`, human decision 2026-12-13; known limit until story `677d6e`) | A render line step is identified from the wake log alone (off-period wakes 0.5 ms or more off the period, grouped while each is within 10 s of the last; a phase move of 0.5 ms or more between the 5 s medians before and after; not a step with a late wake of 1.5 periods, a timeout, a wake of other than one period or padding 0 within 10 s). Window from 2 s before the first off-period wake to 150 s after the last; inside it `|fill_ms − setpoint_ms|` ≤ 2.5 ms and the trim within 180 ppm of its median over the 60 s before; counters never excused; at most 8 steps per hour, each at most 1.5 ms, else report and stop. **Measured (`3e2d19`, Mesh Card, 336 frames):** 7 steps of +1 ms in 80 min, 12.3 to 15.5 min apart; clean step −0.76 to −0.83 / +0.89 to +0.94 ms, trim −120 to −124 / +103 to +108 / −72 to −78 / +40 to +51 ppm, within ±8 ppm 86 to 96 s after it; toggling steps −0.48 / −0.56 ms. **Simulated (`66ca91`, 26 cases × 20 seeds):** 1.0 ms step −0.80 / +0.92 ms, −122 / +106 / −76 / +44 ppm, 93 s; replays of the toggling steps −0.45 / −0.56 ms; worst over the pulse sweep 2.16 ms, 164 ppm, 147.5 s after the last off-period wake (W and the bounds come from it). Offline check of the identification: exactly the seven measured steps on the `3e2d19` logs, none on the `c59652` Realtek log | §5.11, §5.6.2, §6.1, §7 M2, §7 M4 |
 | Post-lock settle window for TH-7 (human decision 2026-12-01, story `64caf1`; validated by `aa635f`) | TH-7 peak and rms are judged from 5 s of render time after each lock switch (first lock, re-lock after a re-acquire, lock after a re-initialisation that starts in acquisition, that is a new session; an in-session re-initialisation resumes in tracking and opens none; a re-buffer is covered by the post-refill recovery window instead); inside, the peak bound is ±16 ppm. Cause: at the switch `δ = I = d̂`, so the error is that of the DLL rate estimate (sd 1.6 ppm, tails to 9.8 ppm, observed worst 11.6 ppm), back within ±8 ppm after at most 2.1 s. Fable analysis with the 5 s window: 0 of 32,000 runs fail; worst peak 5.89 ppm, ramp worst 8.46 ppm. Steady-state limits unchanged. **`aa635f` (1600 loss-free runs, 2 ms head):** validated. Worst settle-window peak 8.25 ppm (48 kHz +100 ppm, 1024/1024, seed 17); steady-state worst peak 5.39 ppm (ramp 4.66 ppm) and rms 1.71 ppm | §5.11, §5.6.3 |
 | Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `aa635f`) | the last locked trim is kept, as for any re-prime; not simulated by S4. **`aa635f`:** validated. Resumes in tracking in all 40 pause/resume runs and all 20 jump (re-initialisation) runs, with 0 re-acquires and TH-8 holding across the resume | §5.6.3 |
 | Pause freeze (validated by `aa635f`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |

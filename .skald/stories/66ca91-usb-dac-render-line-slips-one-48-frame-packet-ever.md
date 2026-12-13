@@ -1,12 +1,12 @@
 ---
 title: "USB DAC render line slips one 48-frame packet every 12 to 15 min; tracking loop answers with a 1 ms fill transient"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-13T16:17:30Z"
-updated_at: "2026-12-13T17:11:21Z"
+updated_at: "2026-12-13T17:13:53Z"
 ---
 ## Found by
 
@@ -114,15 +114,19 @@ If `scratchpad\3e2d19\r1\wake.log`, `scratchpad\3e2d19\pilot\wake.log` and `scra
 
 Debug `cargo test -p lanmixer-dsp --test clock_sim` and the worker protocol's checks as usual. The release run is only the new test (`cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored --nocapture full_render_step`); it loads every core for its length, so ask the orchestrator that no timing run is active on A first.
 
+## Changelog
+
+Known limit: on some USB sound devices the device's playback timing steps by 1 ms now and then (on the test DAC every 12 to 15 minutes, at its 7 ms period). The server follows each step over about 90 seconds: every client's buffer moves by up to about 1 ms and the pitch shifts by up to about 0.012 % (0.2 cent), without a dropout. A fix is planned for a later version.
+
 ## Acceptance
 
 - [x] Harness: `RenderStep` and `Config::render_steps` exist in `tests/clock_sim/sim.rs` with the two asserts of A1; `git diff --stat origin/dev...HEAD` has no path under any `src/`; `report_is_deterministic` and all existing `clock_sim`, `clock_sim_startup` and `pipeline_sim` tests pass unchanged.
 - [x] `render_step_1ms` (S1, seed 1) passes in the default debug run and `full_render_step` (S1 to S4, T1, T2, the 20 pulse cases, seeds 1 to 20) passes in release; both assert the never-excused items of A3 (no underrun, re-buffer, re-acquire or overrun; TH-8, TH-9, TH-11), the in-window bound, and the steady TH-7 / TH-10 limits before the step and after the window.
 - [x] Decision note with the simulated-against-measured table of A4 for every case, the verdict "reproduced" or "not reproduced" by the bands of A4 for S1 and for T1 / T2, the explanation of the difference from the §5.6.2 model, and the worst-case peak fill error, peak trim deviation and settle times over all cases and seeds.
 - [x] Identification rule checked offline on the 3e2d19 R1 and pilot wake logs (seven steps, the listed times) and the c59652 Realtek run (none), or a note that the files are gone.
-- [ ] Q1 answered by the human (through the orchestrator) after the decision note; the answer is recorded with `skald answer 66ca91 --question 1`.
-- [ ] SPEC carries the approved rule: §5.11 paragraph, §7 M2 and M4, §5.6.2 sentences, §6.1 Mesh Card bullet, Appendix B.1 row; the numbers in them equal the approved ones and the decision note's.
-- [ ] 7793e1 has the acceptance item for the rule (and the script note if a script exists); this story has the `## Changelog` section with the known-limit line.
+- [x] Q1 answered by the human (through the orchestrator) after the decision note; the answer is recorded with `skald answer 66ca91 --question 1`.
+- [x] SPEC carries the approved rule: §5.11 paragraph, §7 M2 and M4, §5.6.2 sentences, §6.1 Mesh Card bullet, Appendix B.1 row; the numbers in them equal the approved ones and the decision note's.
+- [x] 7793e1 has the acceptance item for the rule (and the script note if a script exists); this story has the `## Changelog` section with the known-limit line.
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass; CI green, with the added time of the `clock-sim` job stated in the handoff.
 
 ## [orchestrator] 2026-12-13 16:37 UTC · decision
@@ -247,3 +251,16 @@ Only S1 to S4, T1 and T2 (what was measured): peak fill error 0.925 ms, peak tri
 - 3e2d19 pilot: exactly 1 step, 14:56:54.878, +0.977 ms; 4 other groups, at most 0.024 ms.
 - c59652 R1 (Realtek, 75.1 min): no step; 12 groups, at most 0.026 ms.
 - No log has a disqualifying wake. The rule separates steps (≥ 0.97 ms) from everything else (≤ 0.072 ms) by a factor of more than 10.
+
+## [orchestrator] 2026-12-13 17:13 UTC · decision
+Answers Q1 [fable] 2026-12-13 16:59 UTC · Q1 for the human (through the orchestrator). **To be answered after the worker's Part A decision note** (the simulation confirms or corrects the two provisional numbers marked below); the form (A, B or C) can be chosen now. 7793e1 (C → A 1 h soak) is blocked on this story so that it does not run before the answer.
+Human answer 2026-12-13 (orchestrator session, relayed to the worker): Q1 = "A: exclusion window (Recommended)": soak with the wake log on; each identified step excuses a window (W provisional ~100 s) with fill within a looser bound (provisional 1.2 ms), counters never excused, at most 8 steps per hour. The final W and bound come from the Part A sim note. Known-limit line for the 0.2.1 notes: "Yes, use it", numbers updated if the sim changes them. Applied with the Part A decision note numbers: W = 150 s, in-window fill bound 2.5 ms, trim 180 ppm.
+
+## [opus-worker] 2026-12-13 17:13 UTC · handoff
+Handoff (opus-worker, 2026-12-13). Parts A and B are on `feature/66ca91/render-step-decision`, not pushed.
+
+Files: `crates/lanmixer-dsp/tests/clock_sim/sim.rs` adds `RenderStep`, `Config::render_steps`, `Timing::applied_steps`, `Trace::render_steps` and `Blk::ren_rate_ppm`. There are two asserts: `|shift_s|` below one period, and a step never makes a wake earlier than the previous one. No RNG draw is added. The new module `clock_sim/render_step.rs` holds the cases, the measures, the tables and the A4 band checks. `clock_sim/main.rs` gains `render_step_1ms`, `full_render_step` and the module-comment bullet. `render_steps: Vec::new()` is added in `scenarios.rs` and `holds.rs`, and `ren_rate_ppm` in `th7_windows.rs` and `pipeline_sim/harness.rs`. Docs: `docs/SPEC.md` gets the §5.6.2 sentences, the §5.11 "Render-line-step window", §6.1 Mesh Card, §7 M2 and M4, and an Appendix B.1 row. 7793e1 gets an acceptance item and a note holding the identification script. This story gets its `## Changelog`. Nothing changed under any `src/`.
+
+Results: the release run of `full_render_step` (520 runs) passes in 6.0 s on A, so it adds well under a minute to the clock-sim CI job. `render_step_1ms` passes in debug in 3.6 s. `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace` (debug, all pass) and `cargo doc` with `-D warnings` are all green. Verdict: reproduced. S1 gives −0.80 / +0.92 ms and −122 / +106 / −76 / +44 ppm, settling in 93 s. T1 gives −0.45 / +0.46 ms and T2 −0.56 / +0.27 ms. Over all cases the worst is 2.16 ms, 164 ppm and 147.5 s, all in P(24, 24). The rule's numbers therefore became W = 150 s, 2.5 ms and 180 ppm (Q1 proposed 100 s, 1.2 ms and 150 ppm). The offline identification found exactly 7 steps on the 3e2d19 logs and none on the c59652 log.
+
+Unmet: CI green (acceptance 8) waits for the push and PR. Watch: the in-window bound more than doubles Q1's provisional 1.2 ms, and only because of the constructed pulse sweep. The measured kinds of step stay at or below 0.93 ms. The human approved "numbers from the sim note", but may want to see this.
