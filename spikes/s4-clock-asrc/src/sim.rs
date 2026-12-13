@@ -13,6 +13,11 @@ use std::collections::VecDeque;
 use crate::clock::{ClockLoop, Dll, DllParams, Mode, PiParams};
 use crate::rng::{Rng, hash_str};
 
+// The spike ran with the slot ring capacity from before story 88fc99
+// (Raise slot ring to 57,600 frames (Priming fit at 192 kHz)); the
+// committed spike results used this value, so it stays. The product ring
+// is `SLOT_RING_FRAMES` = 57,600 frames (`crates/lanmixer-dsp/src/ringbuf.rs`,
+// SPEC §5.3.1).
 pub const RING_CAPACITY: f64 = 38_400.0;
 pub const WARMUP_S: f64 = 10.0;
 

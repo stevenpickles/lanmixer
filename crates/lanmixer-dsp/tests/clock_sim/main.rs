@@ -85,6 +85,7 @@ mod report;
 mod rng;
 mod scenarios;
 mod sim;
+mod th7_windows;
 
 use scenarios::{BLOCKS, Drift, EventRun, RunResult, check_event, check_matrix, run_all};
 use sim::Config;

@@ -384,6 +384,17 @@ pub fn classify(tr: &Trace, loss_from_ns: Option<u64>) -> Vec<Class> {
         if in_rebuf && rebuf_resumed && streaming_trk {
             in_rebuf = false;
         }
+        // For a re-buffer that takes more than one block, the end of the
+        // re-buffer exclusion (`in_rebuf` cleared above) and `refill` fall
+        // on the same block: the first Streaming block in tracking after
+        // the `Primed` block that ends the re-buffer's Priming, as SPEC
+        // §5.11 requires. A re-buffer applied in Concealing can exit
+        // Priming in the same block (the plan has `rebuffered`, cause
+        // `Primed`, `after` Streaming): there `in_rebuf` is cleared in
+        // that block, and `refill` is set on the next Streaming block in
+        // tracking (`!b.rebuffered`). Story 48eec6 (clock_sim: a re-buffer
+        // that resumes in its own block is judged steady, not by the
+        // recovery window) tracks this difference from §5.11.
         let mut refill = false;
         if rebuf_open && streaming_trk && !b.rebuffered {
             rebuf_open = false;
@@ -659,7 +670,7 @@ pub fn common_checks(s: &Stats, checks: &mut Vec<Check>) {
     checks.push(Check::le("TH-9 |delta|/clamp", s.th9_ratio, 1.0).no_margin());
 }
 
-fn th7_checks(s: &Stats, ramp: bool, checks: &mut Vec<Check>) {
+pub fn th7_checks(s: &Stats, ramp: bool, checks: &mut Vec<Check>) {
     checks.push(Check::le("TH-7 setpoint-ramp peak", s.th7_ramp_peak, 80.0));
     checks.push(Check::le("TH-7 settle peak", s.th7_settle_peak, 16.0));
     if ramp {
