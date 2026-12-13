@@ -1,11 +1,12 @@
 ---
 title: "Investigate common-mode fill excursions on WASAPI output (both slots at once)"
-status: "ready"
-rank: 500
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["9e27ae"]
+assignee: "opus-worker"
 created_at: "2026-12-05T14:00:24Z"
-updated_at: "2026-12-13T00:24:44Z"
+updated_at: "2026-12-13T00:26:19Z"
 ---
 ## Found by
 
