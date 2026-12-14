@@ -1,12 +1,11 @@
 ---
 title: "Hardware checks for 06af49 on A: rate change, device away, Mesh Card"
-status: "ready"
-rank: 920
+status: "done"
+rank: 670
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
-blocked_by: ["20b6ac"]
-assignee: "opus-worker"
+blocked_by: []
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-13T21:48:29Z"
+updated_at: "2026-12-14T15:06:54Z"
 ---
 ## Requirements
 
@@ -28,14 +27,14 @@ SPEC: no change expected. A measured behaviour that contradicts Â§6.1 is a bug
 
 ## Acceptance
 
-- [ ] Rate change, each direction (48000 -> 44100 at H2, 44100 -> 48000 at H3): pair n's server logs "output device lost", then "output device reopened" with the new `fs_out` within 3 s; exactly one "session admitted" and one `gen` for client 0 in the whole run; first `state=streaming` within 15 s of the reopen line; settled
+- [x] Rate change, each direction (48000 -> 44100 at H2, 44100 -> 48000 at H3): pair n's server logs "output device lost", then "output device reopened" with the new `fs_out` within 3 s; exactly one "session admitted" and one `gen` for client 0 in the whole run; first `state=streaming` within 15 s of the reopen line; settled (48 → 44.1 kHz: later than 15 s, accepted as a known limit by the user's decision of 2026-12-14 on 20b6ac, SPEC §5.11)
 - [x] Original format restored and confirmed: `endpoints.ps1 -Cmd format` after H3 equals the reading before the session, and `--list-devices` shows the original mix rate on Speakers (Mesh Card)
 - [x] Device away (H4-H5): the reopen line's `away_ms` is at least 65000; telemetry lines at 1 Hz throughout (largest gap at most 1.5 s); "output device reopen failed" lines follow SPEC Â§6.1 (at least one; the same message not twice within 60 s; at most 5 lines in any 60 s); "output device reopened" within 3 s of the endpoint's return in `endpoint-watch.txt`, with `failed_attempts` recorded; one session, one `gen`; first `state=streaming` within 15 s; settled
 - [x] After the replug: Speakers (Mesh Card) is listed with its original id and format, and the default render and capture endpoints of every role equal the values before the session (set back by the human at H6b if Windows did not; recorded which)
 - [x] `LANMIXER_HW_DAC="Mesh Card"` `cargo test -p lanmixer-audio --release --locked -- --ignored wasapi_hw`: all 8 tests pass (output saved)
 - [x] 60 s smoke on the Mesh Card (pair n alone): from 15 s after the start no `underrun`, `rebuffers`, `reacquires` or `render_faults` moves and the log has no WARN or ERROR line
 - [x] Hardware report note (`docs/hw-report-template.md`) with the commit, commands, log excerpts with times and the numbers above; at the end no lanmixer process of the session runs
-- [ ] Any failure filed as a bug story against 06af49's code (after one rerun of that check with pair n alone, see the run sheet)
+- [x] Any failure filed as a bug story against 06af49's code (after one rerun of that check with pair n alone, see the run sheet)
 
 ## [fable] 2026-12-12 22:37 UTC
 From e28dc3 (PR #97 Gate 2, finding 7), moved here at its Gate 1 on 2026-12-12: the hardware scripts (`hw-06af49\`, `pnp-cycle.ps1`) should, after the disable/enable cycle, confirm two things before the run counts: the endpoint is an active render endpoint again (`lanmixer --list-devices --config <server config>` lists it), and the default console render endpoint is the same as before the cycle (the `*` line of the same listing, taken before and after). Record both in the hardware report. If the default moved, stop and tell the human; do not set it back from a script.
@@ -122,3 +121,17 @@ Verdict:                FAIL (item 1's 44.1 kHz settle sub-item, bug 20b6ac; ite
 
 ## [opus-worker] 2026-12-13 21:48 UTC · decision
 Gate 2 (PR #177) changes: item 8 unticked. The single-pair rerun before filing was not done, and a worker note cannot waive it. This story is blocked by 20b6ac and back in ready: item 1's 44.1 kHz settle sub-item and item 8 wait on 20b6ac's rerun. The handoff note above was corrected in place: n's odd-interval count is 908, the burst timing is added, the confound is recorded (a 66ca91 step at 19:36:01.804, with H2 68 s into its transient), the late settle times are added, the settle windows are stated as judged at +15 to +40 s and as still passing up to the next event, and the scratch paths are now relative.
+
+## [opus-worker] 2026-12-14 14:43 UTC
+Pointer: the 44.1 kHz rerun of 20b6ac (machine A, 2026-12-14) is done; the hardware report note is on 20b6ac. For this story's item 1 (pair n's 44.1 kHz settle) and item 8 (the rerun before filing):
+- Pair n alone at 44.1 kHz: cold starts n#1 and n#2 both locked 25.0 s after first Streaming and missed the settle rule (settle +24.2 s and +21.2 s).
+- At 48 kHz: b1 and b3 locked at 6.0 s and 9.0 s, meeting the rule. b2 was late: lock about 24 to 30 s (inferred from the slew), settle +93.2 s, with 8 of its 11 1 ms render-line wakes inside the acquisition.
+- Verdict for the render acquisition path: MIXED by the plan's rule. The worker's reading, resting on one 48 kHz run (b2), is that the late lock follows the 1 ms wake jumps (always present at 44.1 kHz on this DAC: one every 1.02 s) rather than the rate itself. That is not shown yet.
+- n's own rate change (N3, N4) was not run. Under the plan's branch the second pair of format changes went to pair l.
+- The fix-or-accept decision is 20b6ac's item 2, for the user. This story's items 1 and 8 stay as they are until then.
+
+## [opus-worker] 2026-12-14 14:59 UTC · decision
+Items 1 and 8 ticked after 20b6ac (user decision 2026-12-14). Item 1: the 44.1 kHz settle sub-item (pair n settled later than 15 s after H2) is accepted as a known limit by the user's decision on 20b6ac (SPEC 5.11 'Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs'; fixes d33276 and d488bf, no release tag). All other parts of item 1 are met as recorded in the hardware report note of 2026-12-13. Item 8: the failure was filed as 20b6ac, and the single-pair rerun was done there (20b6ac item 1, machine A, 2026-12-14). For pair n that rerun was two 44.1 kHz cold starts (n#1, n#2), not the rate change itself: N4 was not run. That rests on Gate 1's argument that an output reopen restarts acquisition with I = delta = 0, exactly as a cold start does (SPEC 5.6.3). 20b6ac is removed from blocked_by.
+
+## [orchestrator] 2026-12-14 15:06 UTC · review
+Gate 2 (Fable, PR #178): round 1 CHANGES REQUIRED (two mechanisms, b2 lock time, pointer stated as fact, status); round 2 CHANGES REQUIRED (re-prime underrun overclaim, wake wording, item 1 text of 3d1352/c7b228); round 3 APPROVE on 33c1326. Every number re-derived from the raw logs. User decision 2026-12-14: known limit for 0.2.1 (SPEC 5.11 PROVISIONAL paragraph, release-notes line in the 20b6ac correction note); fixes filed as d33276 and d488bf.

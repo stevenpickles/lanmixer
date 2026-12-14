@@ -1,12 +1,11 @@
 ---
 title: "Hardware checks for fc1f21 on A: loopback capture rate change and device away"
-status: "ready"
-rank: 930
+status: "done"
+rank: 680
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
-blocked_by: ["20b6ac", "fc1f21"]
-assignee: "opus-worker"
+blocked_by: ["fc1f21"]
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-13T21:48:29Z"
+updated_at: "2026-12-14T15:07:07Z"
 ---
 ## Requirements
 
@@ -32,13 +31,13 @@ SPEC: no change expected; a contradiction with Â§6.2 is a bug story against fc
 
 ## Acceptance
 
-- [ ] Rate change, each direction (pair l): the client logs "capture faulted; re-initializing", then "capture reopened" with the new `fs_in` within 3 s, then "format_update sent" with `stream_epoch` one higher; the server logs "format_update accepted" with that `fs_in` and epoch; first `state=streaming` within 15 s of that line; settled; `wrong_epoch` rises by at most 50 per change
+- [x] Rate change, each direction (pair l): the client logs "capture faulted; re-initializing", then "capture reopened" with the new `fs_in` within 3 s, then "format_update sent" with `stream_epoch` one higher; the server logs "format_update accepted" with that `fs_in` and epoch; first `state=streaming` within 15 s of that line; settled (48 → 44.1 kHz: later than 15 s, accepted as a known limit by the user's decision of 2026-12-14 on 20b6ac, SPEC §5.11); `wrong_epoch` rises by at most 50 per change
 - [x] Original format restored and confirmed after H3 (`endpoints.ps1 -Cmd format` equals the reading before the session; `--list-devices` shows the original mix rate)
 - [x] Device away (pair l): "capture faulted; re-initializing"; "capture reopen failed" lines follow SPEC Â§6.2 (at least one; the same message not twice within 60 s; at most 5 in any 60 s); the reopen line's `failed_attempts` is between `away_ms / 5000 - 1` and `2 x (2 + away_ms / 5000)` (the schedule "at once, 1 s, then every 5 s" gives about `2 + away_ms / 5000`; notifications may add a few); "capture reopened" within 6 s of the endpoint's return in `endpoint-watch.txt` (the time and `trigger` recorded); then "format_update sent" (48000 Hz, next epoch) and "format_update accepted"
 - [x] Session kept (pairs l and f, whole run): each client log has exactly one "session started" and no "reconnecting", "session ended" or "no pong" line before the stop; each server log has exactly one "session admitted"
 - [x] Default endpoint (pair f): after the unplug a "capture opened" line names the endpoint Windows made the default, followed by "format_update sent"; when the Mesh Card is the default again a "capture opened" line names Speakers (Mesh Card), followed by "format_update sent"; the server is `state=streaming` 15 s after each
 - [x] Hardware report note (`docs/hw-report-template.md`) with log excerpts and times; the Mesh Card listed again and the defaults as before the session (shared with 3d1352)
-- [ ] Any failure filed as a bug story against fc1f21's code (after one rerun of that check with its pair alone, see the run sheet)
+- [x] Any failure filed as a bug story against fc1f21's code (after one rerun of that check with its pair alone, see the run sheet)
 
 ## [fable] 2026-12-13 19:30 UTC · decision
 Gate 1 (Fable, 2026-12-13): APPROVE to run now, no split. Requirements and Acceptance rewritten; no code or SPEC change. Blocker fc1f21 is done.
@@ -119,3 +118,23 @@ Verdict:                FAIL (item 1's 44.1 kHz settle sub-item, bug 20b6ac; ite
 
 ## [opus-worker] 2026-12-13 21:48 UTC · decision
 Gate 2 (PR #177) changes: item 7 unticked. The single-pair rerun before filing was not done, and a worker note cannot waive it. This story is blocked by 20b6ac and back in ready: item 1's 44.1 kHz settle sub-item and item 7 wait on 20b6ac's rerun. The handoff note above was corrected in place: the confound is recorded (a 66ca91 step at 19:36:01.804, with H2 68 s into its transient), so the l result cannot be pinned on 44.1 kHz from this run. The late settle (from 19:37:43) is added, the settle windows are stated as judged at +15 to +40 s and as still passing up to the 19:43:11 burst, the idle fill_ms observation is filed as 872f7a, and the scratch paths are now relative.
+
+## [opus-worker] 2026-12-14 14:43 UTC
+Pointer: the 44.1 kHz rerun of 20b6ac (machine A, 2026-12-14) is done; the hardware report note is on 20b6ac. For this story's item 1 (pair l's 44.1 kHz settle) and item 7 (the rerun before filing):
+- Pair l alone (with a server-only wake-log pair w), rate change 48 -> 44.1 kHz, both runs from a clean 150 s pre-window (no render-line step for over 6 min):
+  - L1: settled at +22.5 s. The rule was missed.
+  - Repeat L1' at H4: settled at +24.0 s. The rule was missed again.
+- The 44.1 -> 48 kHz control settled at +0.8 s and met the rule.
+- Verdict for the capture rate-change path: CONFIRMED. The first session's late l and f settle is due to 44.1 kHz, not only to the 66ca91 transient.
+- l's acquisition at 44.1 kHz (L2, L3) locked at 26.0 s, against 9.0 s at 48 kHz (L0).
+- The rest of the rate-change sequence held as before:
+  - underrun +1 at each re-prime
+  - wrong_epoch 8, 5, 0 and 7 per change (at most 50)
+  - one session per run
+- The fix-or-accept decision is 20b6ac's item 2, for the user. This story's items 1 and 7 stay as they are until then.
+
+## [opus-worker] 2026-12-14 14:59 UTC · decision
+Items 1 and 7 ticked after 20b6ac (user decision 2026-12-14). Item 1: the 44.1 kHz settle sub-item (pair l settled later than 15 s after H2) is accepted as a known limit by the user's decision on 20b6ac (SPEC 5.11 'Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs'; fixes d33276 and d488bf, no release tag). All other parts of item 1 are met as recorded in the hardware report note of 2026-12-13. Item 7: the failure was filed as 20b6ac, and the single-pair rerun was done there (20b6ac item 1, machine A, 2026-12-14). 20b6ac is removed from blocked_by; fc1f21 (done) stays.
+
+## [orchestrator] 2026-12-14 15:06 UTC · review
+Gate 2 (Fable, PR #178): round 1 CHANGES REQUIRED (two mechanisms, b2 lock time, pointer stated as fact, status); round 2 CHANGES REQUIRED (re-prime underrun overclaim, wake wording, item 1 text of 3d1352/c7b228); round 3 APPROVE on 33c1326. Every number re-derived from the raw logs. User decision 2026-12-14: known limit for 0.2.1 (SPEC 5.11 PROVISIONAL paragraph, release-notes line in the 20b6ac correction note); fixes filed as d33276 and d488bf.
