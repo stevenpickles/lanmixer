@@ -5,7 +5,7 @@ rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-13T21:37:42Z"
-updated_at: "2026-12-14T14:59:38Z"
+updated_at: "2026-12-14T15:04:45Z"
 ---
 ## Requirements
 
@@ -223,7 +223,7 @@ Correction to the hardware report above, after Gate 2 on PR #178 (CHANGES REQUIR
 5. Two observations, not filed:
    - Late target rises restart the lock hold. n#1's last target_ms rise is at +20.2 s and it locks at +25.2 s, about 5 s later. n#2 has rises up to +16.2 s and locks at +25.2 s.
    - L2 and L3 have no target_ms change after +5.7 s and +7.7 s, and still lock at +26.7 s. So on that path the criterion itself holds the lock back for about 19 to 21 s.
-   - Reviewer's hypothesis, unverified: the residual-variance term Ïƒ_r decays about as t^-1.5 while the 1 ms sawtooth keeps Ïƒ_e up, so the lock test passes late. A clock-sim case with a 1 ms sawtooth on 1 ms frames would test it.
+   - Reviewer's hypothesis, unverified: the residual-variance term σ_r decays about as t^-1.5 while the 1 ms sawtooth keeps σ_e up, so the lock test passes late. A clock-sim case with a 1 ms sawtooth on 1 ms frames would test it.
 6. Item 1 is ticked. N3 was superseded by the plan's own branch for an L1 that misses the settle rule: H3 and H4 went to l, and L1 was repeated. The baselines b1 to b3 serve as n's 48 kHz control. Everything else in the item is met, as the report lists.
 7. Status: back to ready, assignee removed (owner:human). The user's decision is Q1. 3d1352 and c7b228 stay unchanged in their items and remain blocked by this story.
 
@@ -241,7 +241,7 @@ Fixes filed for later, with no release tag:
 - d33276: the acquisition lock criterion under a periodic 1 ms wake.
 - d488bf: the capture re-prime fill offset at 44.1 kHz.
 
-SPEC: a PROVISIONAL known-limit paragraph in Â§5.11, "Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs", placed after the render-line-step window, where the TH-6 and settle limits are stated. Also an Appendix B.1 row in the style of the 66ca91 render-line-step row.
+SPEC: a PROVISIONAL known-limit paragraph in §5.11, "Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs", placed after the render-line-step window, where the TH-6 and settle limits are stated. Also an Appendix B.1 row in the style of the 66ca91 render-line-step row.
 
 Release-notes line for 0.2.1, checked against the measurements:
 "On USB sound devices that run at 44.1 kHz (seen on the test DAC), a stream takes about 25 seconds to settle after it starts or after the device's sample rate changes, instead of under 15 seconds; sound keeps playing and nothing drops out while it settles. A 48 kHz start that coincides with the device's 1 ms timing steps can likewise take up to about 30 seconds to lock and about 90 seconds to settle. A fix is planned for a later version."
@@ -254,3 +254,14 @@ Sources for "about 25 seconds":
 - 44.1 kHz cold starts: settle +21.2 to +26.7 s, lock 25.0 to 26.0 s (n#1, n#2, L2, L3).
 - Capture rate change: settle +22.5 and +24.0 s (L1, L1').
 - Render rate change: settle +26.8 s (first session, pair n at H2, 2026-12-13).
+
+## [orchestrator] 2026-12-14 15:04 UTC · decision
+Correction to the decision note above (Gate 2 round 2 on PR #178). The earlier release-notes line said "nothing drops out", which overclaimed: each capture rate change itself counts 1 underrun at the re-prime, plus 0 to 8 wrong_epoch/lost and 2 duplicate datagrams (L1, H3-l, L1', H5-l). From the first Streaming line on, no counter moved in any run.
+
+The corrected release-notes line for 0.2.1, in full:
+
+"On USB sound devices that run at 44.1 kHz (seen on the test DAC), a stream takes about 25 seconds to settle after it starts or after the device's sample rate changes, instead of under 15 seconds; apart from the brief break at the rate change itself, sound keeps playing with no further dropouts while it settles. In one test, a 48 kHz start that coincided with the device's 1 ms timing steps took about 30 seconds to lock and about 90 seconds to settle. A fix is planned for a later version."
+
+Also fixed in this round:
+- The SPEC 5.11 paragraph and its Appendix B.1 row now name the re-prime counters. They also describe the 44.1 kHz wake pattern as one wake interval about 1 ms longer (8.0 ms) every 1.02 s, and say that the cause is not yet established (d33276, d488bf).
+- Character-encoding errors in the correction note (sigma) and in the decision note (section sign) are fixed.

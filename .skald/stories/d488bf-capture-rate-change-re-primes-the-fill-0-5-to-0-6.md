@@ -2,10 +2,10 @@
 title: "Capture rate change re-primes the fill 0.5 to 0.6 ms above target at 44.1 kHz; tracking takes 22 to 24 s to work it off"
 status: "backlog"
 rank: 610
-tags: ["epic:m2-windows", "triage"]
+tags: ["epic:m2-windows", "hw:win-a", "triage"]
 blocked_by: []
 created_at: "2026-12-14T14:58:39Z"
-updated_at: "2026-12-14T14:58:39Z"
+updated_at: "2026-12-14T15:04:45Z"
 ---
 ## Requirements
 
@@ -17,6 +17,8 @@ Measured on machine A on 2026-12-14 (20b6ac rerun; pair l: WAV server, loopback 
 - H3-l (44.1 -> 48 kHz, the control): fill 23.92 against 23.88 ms (+0.04 ms). Settle +0.8 s, which meets the rule.
 
 No lock is involved: the path stays in tracking. This is separate from the acquisition lock story filed with it.
+
+Candidate cause, unverified (Gate 2 review of 20b6ac): the arrival DLL re-initialises at a format update. Appendix B.1 ("Arrival DLL at a timeline start") describes a re-phase seed error (below 0.6 ms with probability 0.99 at the jitter budget) that is worked off at the 8 ppm/s slew.
 
 Work, in this order:
 1. Find where the offset comes from at the re-prime: the priming target for the new `fs_in`, the resampler's group delay or look-ahead at 44.1 kHz, or the partial block at the switch.
@@ -31,6 +33,7 @@ Work, in this order:
 ## Acceptance
 
 - [ ] Cause of the +0.5 to +0.6 ms re-prime fill offset at 44.1 kHz found and stated with numbers
-- [ ] Fix at the re-prime: the fill after a capture format update starts within 0.1 ms of the target; a simulation case for a 48 -> 44.1 kHz capture rate change in tracking meets the settle rule (settle within 15 s)
+- [ ] A simulation case for a 48 -> 44.1 kHz capture rate change in tracking reproduces, before the fix, the re-prime offset of about +0.5 ms and the late settle (over 15 s)
+- [ ] Fix at the re-prime: at the first Streaming telemetry row after a capture format update the fill is within 0.1 ms of the target, and the simulation case meets the settle rule (settle within 15 s)
 - [ ] On A (Mesh Card, pair l), a rate change 48 -> 44.1 kHz from a clean pre-window meets the settle rule (hardware report note)
 - [ ] SPEC 5.6.3 and the 5.11 known-limit paragraph and Appendix B.1 row updated
