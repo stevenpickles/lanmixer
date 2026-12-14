@@ -2,19 +2,197 @@
 title: "Latency measurement tool"
 status: "ready"
 rank: 340
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet", "release:0.2.1"]
+tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-04T15:56:25Z"
+updated_at: "2026-12-14T16:35:56Z"
 ---
 ## Requirements
 
-Click/impulse loopback measurement of end-to-end added latency vs local playback.
+A developer tool that measures the latency lanmixer adds between a
+client's capture point and the server's output endpoint, with no extra
+hardware: no cable, line-in or microphone. This story is the code and
+its checks on Computer A alone. The C → A measurement and the verdict on
+N (SPEC §1.2, OI-1) are story `0d662d`.
 
-Context: docs/PLAN.md (§6 amendments, thresholds) and docs/SPEC.md once it exists.
+### What is measured (Gate 1 decision D1)
 
-> Coarse story: split and pass Gate 1 (Fable feature review, docs/PLAN.md §3) at claim time, before a worker is spawned.
+`L_mix`, "mix point to mix point": the time from a signal's appearance
+in the engine mix of the client's captured render endpoint (the WASAPI
+loopback tap the lanmixer client reads, SPEC §6.2) to its appearance in
+the engine mix of the server's output endpoint (a loopback tap on
+`server.output_device`). Each tap's frames are placed on a continuous
+line of local time: the lower envelope of (cumulative frames at the end
+of a delivered block, the block's `BlockInfo::timestamp_ns`). Both taps
+are behind the same kind of engine, so everything after the mix (driver,
+USB, DAC) is outside the figure on both sides, as "over local playback"
+requires. `L_mix` includes the server render stream's own queue in the
+WASAPI buffer (`padding / fs`, about 8.4 ms at 336 frames on A, SPEC
+§6.1), which the §1.2 derivation counts as 0; story `0d662d` reports that
+term separately.
+
+### Method
+
+* **Probe side** (the client machine): plays a train of short pulses
+  into the endpoint the lanmixer client captures
+  (`lanmixer_audio::win_playback::WasapiPlayback`) and detects each one
+  in its own loopback of that endpoint
+  (`lanmixer_audio::win_capture::WasapiCapture`). Pulse times come from
+  the loopback detection, never from the write call.
+* **Listen side** (the server machine): a `WasapiCapture` loopback of
+  the server's output endpoint detects the same pulses after lanmixer.
+* **Pulse**: band-limited, at most 2 ms long, no energy above 0.4 × the
+  lower of the two rates (it must survive the ASRC and a 44.1 ↔ 48 kHz
+  session), on every channel, default peak −20 dBFS (`--level-dbfs`).
+  Spacing 500 ms with a seeded pseudo-random offset of up to ±50 ms, so
+  the train does not lock to a device period. Detection is a matched
+  filter with sub-frame interpolation.
+* **Time line per tap**: slope from a least-squares fit, intercept from
+  the lower envelope (wake lateness is one-sided). The fit reports its
+  residuals; a run whose first-half and second-half intercepts differ by
+  more than 0.1 ms, or whose capture reported a discontinuity
+  (`WasapiCapture::discontinuities`), is invalid.
+* **Two machines have no common clock.** The probe side sends time
+  requests (20 per second for the whole run) to the listen side over
+  UDP; each reply carries the listen side's receive and send times
+  (`monotonic_ns`) and its most recent detections. The offset between
+  the two clocks is a line fitted through the lowest-round-trip samples
+  (the clocks drift by tens of ppm, 0.6 ms in 30 s at 20 ppm, so a
+  constant offset is not enough). The offset uncertainty is half the
+  lowest round trip; a run where that is above 0.25 ms is invalid.
+* **Matching**: a listen-side detection belongs to a pulse when it lies
+  in [−5 ms, +250 ms) of it after the offset is applied; a pulse with
+  none or more than one candidate is unmatched. A run with fewer than
+  20 matched pulses, or under 90 % matched, is invalid.
+* **Quiet check**: before the first pulse each side measures its tap for
+  1 s; a level that would hide the pulse (matched-filter output above
+  half the expected peak) fails the run with a message to stop other
+  playback.
+
+### Where the code goes (Gate 1 decision D4)
+
+* `crates/lanmixer-testkit/src/latency.rs` (new, declared in `lib.rs`):
+  everything that needs no device or socket and is unit-tested: pulse
+  synthesis, detector, time-line fit, offset estimator, matching, run
+  statistics, validity rules, and the encode/decode of the two
+  datagrams. No `unsafe`, portable.
+* `crates/lanmixer/examples/latency.rs` (new): the command, built with
+  `cargo build --release -p lanmixer --example latency`. It is not part
+  of `lanmixer.exe` and is not packaged by `release.yml`. It has
+  `#![forbid(unsafe_code)]`, and compiles on every PR-check OS; outside
+  Windows every mode prints `not supported on this platform` and exits
+  with 2.
+* No change to `lanmixer-audio`, to the server or client runtimes, to
+  the wire protocol of SPEC §4, or to root `Cargo.toml`. A `Cargo.lock`
+  change is not expected (`clap` and `rtrb` are already dependencies of
+  `lanmixer`; `lanmixer-testkit` is already its dev-dependency). If the
+  existing `WasapiCapture` or `WasapiPlayback` API cannot do what is
+  described, stop and file a story; do not add FFI here.
+
+### Command line
+
+```
+latency local  --probe-device <name> --listen-device <name> [common]
+latency listen --device <name> --bind <ipv4:port> --peer <ipv4> [common]
+latency probe  --device <name> --bind <ipv4> --connect <ipv4:port> [common]
+common: --duration <s, default 30> --level-dbfs <default -20> --seed <n> --csv <path>
+```
+
+* `local` runs both sides in one process on one clock, with no socket.
+  It is the mode for Computer A alone and for the null check. Device
+  names match like `server.output_device` (SPEC §3.3).
+* `probe` prints the result; `listen` prints its detections and ends
+  when the probe side says the run is over or after 10 s without a
+  request.
+* Output: one line per matched pulse at `--csv` (pulse index, probe
+  time, listen time, offset, `L_mix` in ms), and a summary on stdout:
+  pulses sent, detected on each side and matched; `L_mix` median,
+  minimum, maximum, and half the 5th to 95th percentile range; each
+  tap's rate, block size and fit residual (p99, maximum); the lowest
+  round trip and the offset uncertainty (`local`: 0); `valid` or
+  `invalid: <reason>`.
+* Exit code: 0 for a valid run, 1 for an invalid run, 2 for a usage
+  error or an unsupported platform.
+* The tool never changes a volume, a mute, the default device or a
+  device format. Pulses are audible on both endpoints unless the
+  endpoint is muted by the user.
+
+### Real-time rules (PLAN §6 item 11, CONTRIBUTING "Real-time rules")
+
+The tool's capture and playback callbacks run on WASAPI audio threads.
+They do not allocate, lock, block or log: the playback callback reads a
+pulse table and a schedule built before `start`; a capture callback
+pushes its block and timestamp into an `rtrb` ring allocated before
+`start`, and counts what does not fit (a nonzero count makes the run
+invalid). Detection and all arithmetic run on another thread.
+
+### Network surface (PLAN §6 item 15, SPEC §1.3)
+
+* The socket exists only while `listen` or `probe` runs. `listen` binds
+  exactly `--bind` (unicast or loopback IPv4, not `0.0.0.0`), and
+  answers only datagrams whose source IP is `--peer`; anything else is
+  dropped without a reply and counted.
+* Two fixed-size datagrams (request, reply) with a magic, a version and
+  a kind; a datagram of any other length, magic, version or kind is
+  dropped. The reply holds at most 8 detections. Decoding allocates
+  nothing and cannot panic on any input. At most one reply per request,
+  never larger than a small multiple of the request (no amplification).
+* Nothing received from the network is written to a path or run; peer
+  values reach only the arithmetic and the report, and non-finite or
+  out-of-range times make the sample unused.
+* The layout is documented in the module docs of `latency.rs`. It is
+  not part of the lanmixer protocol and SPEC §4 does not change.
+
+### SPEC and docs to update in the same PR
+
+* §1.2 goal 2 and §7 M2: replace "measured as in §7 (M2)" hand-waving
+  with the `L_mix` definition above and name the tool
+  (`crates/lanmixer/examples/latency.rs`); say that the repeatability
+  figure of ±0.5 ms applies to run medians (D3).
+* §2 workspace layout: `examples/latency.rs` and `testkit/latency.rs`.
+* §1.3 or §7 M2: one paragraph on the tool's socket (the rules above).
+* Do not change N, OI-1 or the §1.2 table: story `0d662d` does that from
+  measurements.
+* `CHANGELOG.md` only if the repository's rule asks for developer tools
+  to be listed; no `## Changelog` section in this story otherwise (the
+  tool is not user-visible).
 
 ## Acceptance
 
-- [ ] Reports added latency with ±0.5 ms repeatability
+- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc` with `-D warnings` pass on Windows and Linux; the diff touches no file under `crates/lanmixer-audio/`, no `unsafe`, and not root `Cargo.toml`
+- [ ] `lanmixer-testkit` test `latency::detector_subframe`: a pulse at 20 fractional positions, at 44.1 and 48 kHz, after a windowed-sinc rate change and with −60 dBFS noise, is located within 0.1 frame
+- [ ] `latency::timeline_lower_envelope`: with one-sided wake lateness up to 2 ms, two blocks delivered in one wake, and a rate 50 ppm off nominal, the fitted line is within 20 µs of the true one; a 0.3 ms step in the line halfway through makes the run invalid
+- [ ] `latency::offset_min_round_trip`: with clocks drifting 50 ppm apart and asymmetric delay jitter, the estimated offset at any time in a 30 s run is within (half the lowest round trip + 20 µs) of the true one; half the lowest round trip above 0.25 ms makes the run invalid
+- [ ] `latency::simulated_runs_repeat`: 100 seeded simulated runs (true delay 35.123 ms; probe tap 480-frame blocks at 44.1 and at 48 kHz, listen tap 336-frame blocks at 48 kHz; the jitter and drift of the items above) each report a median within 0.1 ms of the true delay
+- [ ] `latency::matching_and_validity`: missing, duplicate and out-of-window detections are unmatched; fewer than 20 matched or under 90 % matched, a capture discontinuity, a ring overflow and a failed quiet check each give `invalid` with their own reason
+- [ ] `latency::datagram_codec`: both datagrams round-trip; every byte string of length 0 to 256 from a seeded generator, and every single-byte corruption of a valid datagram's magic, version, kind and length, decodes to an error or a valid value without a panic; decoding passes the `no_alloc` harness
+- [ ] A test of the listen side's accept rule: a datagram from an address other than `--peer` gets no reply and is counted; `--bind 0.0.0.0` is a usage error (exit 2)
+- [ ] The playback callback and the capture callback of the example pass the `lanmixer-testkit` `no_alloc` harness (a test that drives each with blocks of 128, 336 and 480 frames, including ring-full)
+- [ ] On Linux the example builds, and each of `local`, `listen`, `probe` prints `not supported on this platform` and exits with 2; `--help` lists the three modes and the common flags (tests in `crates/lanmixer/tests/` or the example's own tests)
+- [ ] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
+- [ ] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
+- [ ] Hardware, A alone, through lanmixer: server on "Speakers (Mesh Card)" with `LANMIXER_WAKE_LOG`, a lanmixer client on A with `capture_device = "Speakers (Realtek(R) Audio)"`, and `latency local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)"`: after the session has been Streaming for 120 s, five consecutive 30 s runs are `valid` and their medians lie within ±0.5 ms of the median of the five, with `underrun`, `rebuffers` and `restarts` unchanged and `target_ms` constant over the five (a run that overlaps a render line step by the §5.11 wake-log rule is repeated, and said so)
+- [ ] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
+- [ ] SPEC §1.2, §2, §7 M2 and the socket paragraph are updated as the Requirements list; N, OI-1 and the §1.2 table are unchanged
+
+## [fable] 2026-12-14 16:35 UTC · decision
+Gate 1 (Fable), 2026-12-14: APPROVE after split and rewrite. Checked against SPEC §1.2, §3.6, §4.A.3, §4.B.1, §5.12, §6.1, §6.2, §7 M2, PLAN §6 items 1, 11, 15, and `dev` at e280ac2.
+
+Split: this story keeps the tool (code, unit tests, checks on A alone; hw:win-c removed, model:sonnet changed to model:opus because of the timing arithmetic and the audio-thread callbacks). New story `0d662d` is the C to A measurement and the verdict on N; it is blocked by this one and holds the three questions for the human. None of them blocks this story.
+
+What exists on `dev`: no end-to-end latency figure anywhere. The mock client makes a sine only; UDP packets carry `frame_index`, no time; `ping`/`pong` echo the client's time only, so nothing gives a clock offset; telemetry gives `fill_ms`/`target_ms` (jitter-buffer residency, one term of the latency); the wake log gives render `padding` (the render queue, another term). `WasapiCapture` gives each loopback block with its wake time, and `WasapiPlayback` can play a pulse train, so no FFI change is needed.
+
+D1, what "added latency" means operationally: `L_mix`, from the engine mix of the endpoint the client captures to the engine mix of the server's output endpoint, each read at a WASAPI loopback tap, with frames placed on the lower-envelope line of block wake times. Everything after the mix is outside the figure on both sides. It includes the server render stream's queue (`padding / fs`, about 8.4 ms at 336 frames), which the §1.2 derivation counts as 0, so `L_mix` on C to A may come out near 42 ms against N = 40 ms. The tool reports `L_mix`; `0d662d` reports the queue term separately and the human chooses the headline (0d662d Q1).
+
+D2, what can be measured with no extra hardware: everything needed. A has three render endpoints (Mesh Card, Realtek, the DELL monitor) and no capture endpoint; a loopback tap works on each. On A alone: client loops back the Realtek endpoint, server plays to the Mesh Card, both taps on one clock (`local` mode). C to A: one tap per machine plus a clock-offset exchange over the LAN (lowest round trip, drift fitted). Rejected: telemetry or wake log alone (a model, not a measurement; they are the cross-check in `0d662d`); time stamps in the audio packets (a protocol change); a ring through a second server on C (gives only the sum of both directions); a cable from A's DAC to a line-in on C (adds two unknown converter delays, and still needs the same arithmetic).
+Limit, stated plainly: with no physical link, the C to A figure assumes a loopback block is delivered at the same point of the engine pass on both machines. Repeatability is checked; that constant is argued, not measured. The null checks on A (true value 0) check the method's noise and the socket path, not this.
+
+D3, what ±0.5 ms repeatability needs and means: the bound applies to run medians (five 30 s runs in one locked session, each median within ±0.5 ms of the median of the five). Single pulses are not bounded, because the stream's own delay may move by the TH-10 fill error (±0.5 ms). The tool's own error is bounded separately at 0.1 ms: in simulation (100 seeded runs) and by null checks on hardware (same endpoint on both sides, true value 0). Needs: sub-frame pulse detection, a lower-envelope time line per tap, a drift-fitted clock offset with half the lowest round trip ≤ 0.25 ms, a quiet endpoint, no counter change and no render line step (§5.11) during a run.
+
+D4, form: an example, `crates/lanmixer/examples/latency.rs`, with the arithmetic in `lanmixer-testkit` (`latency.rs`). Not a `lanmixer` flag or subcommand: it would put a new socket and a pulse generator into the shipped binary and SPEC §3.1 for a developer measurement. Not a scratch script: SPEC §7 M2 names the tool as M2 scope and the M4 soak report needs it again. Not a new crate: no root manifest or lock change. Revisit at M5 if users should have it.
+
+D5, network: the tool opens one UDP socket for the run only; rules in Requirements (bind exactly, one peer, fixed-size datagrams, no amplification, decoder cannot panic). It is outside SPEC §4.
+
+D6, audible effect: pulses at −20 dBFS play on the tapped endpoints (A's Mesh Card speakers in the null checks and through lanmixer; the Realtek output if something is plugged in). The tool changes no volume, mute or device.
+
+Checkable on A alone, agent-run: every acceptance item. Needs C: nothing in this story.
