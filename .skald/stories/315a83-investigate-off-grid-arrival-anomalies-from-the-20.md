@@ -1,11 +1,12 @@
 ---
 title: "Investigate off-grid arrival anomalies from the 2026-12-06 C-to-A runs"
-status: "ready"
-rank: 920
+status: "in_progress"
+rank: 20
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-14T16:37:33Z"
+updated_at: "2026-12-14T16:59:04Z"
 ---
 ## Requirements
 

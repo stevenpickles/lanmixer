@@ -1,11 +1,12 @@
 ---
 title: "Verify DSCP EF marking on the wire between C and A"
-status: "ready"
-rank: 560
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet", "release:0.2.1"]
 blocked_by: ["1655a2"]
+assignee: "opus-worker"
 created_at: "2026-12-06T20:21:36Z"
-updated_at: "2026-12-14T16:37:33Z"
+updated_at: "2026-12-14T16:58:53Z"
 ---
 ## Requirements
 
