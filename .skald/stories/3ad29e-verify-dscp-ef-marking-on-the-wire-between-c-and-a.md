@@ -1,12 +1,12 @@
 ---
 title: "Verify DSCP EF marking on the wire between C and A"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet", "release:0.2.1"]
 blocked_by: ["1655a2"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:21:36Z"
-updated_at: "2026-12-14T16:58:53Z"
+updated_at: "2026-12-14T20:51:53Z"
 ---
 ## Requirements
 
@@ -73,11 +73,11 @@ A `--kind handoff` note with `docs/hw-report-template.md`: the table of flow, ca
 
 ## Acceptance
 
-- [ ] D0, no policy (`Get-NetQosPolicy` empty on A and C before the run): the TOS byte is recorded for C to A audio (at least 100 datagrams, Npcap on A), C to A control (at least 20 packets, Npcap on A) and A to C control (at least 20 packets, `pktmon` at C's NIC), with the packet count per TOS value; both log lines show `dscp_ef=on`.
-- [ ] D1, with the `lanmixer-test` policy on C and on A (skipped, and ticked with that reason, if D0 shows `0xB8` on all three flows): the same three values from new server and client processes. Expected `0xB8` on each; a flow that is not `0xB8` is recorded and a qWAVE story is filed.
+- [x] D0, no policy (`Get-NetQosPolicy` empty on A and C before the run): the TOS byte is recorded for C to A audio (at least 100 datagrams, Npcap on A), C to A control (at least 20 packets, Npcap on A) and A to C control (at least 20 packets, `pktmon` at C's NIC), with the packet count per TOS value; both log lines show `dscp_ef=on`.
+- [x] D1, with the `lanmixer-test` policy on C and on A (skipped, and ticked with that reason, if D0 shows `0xB8` on all three flows): the same three values from new server and client processes. Expected `0xB8` on each; a flow that is not `0xB8` is recorded and a qWAVE story is filed.
 - [ ] The policy is removed on both machines before phase L starts: `Get-NetQosPolicy` shows no `lanmixer-test` on A and on C (output in the note), and `pktmon filter list` on C shows no `lanmixer-ctl` filter.
 - [ ] `docs/SPEC.md` §4.D states the measured result per flow in place of "a real wire is not measured yet", and the README paragraph on `network.dscp_ef` matches it (the exact policy command if one was needed and worked). `git diff --stat origin/dev...HEAD` shows only `README.md`, `docs/SPEC.md` and `.skald/`; CI green.
-- [ ] Hardware report note (docs/hw-report-template.md) on this story with the table of Requirements 7.
+- [x] Hardware report note (docs/hw-report-template.md) on this story with the table of Requirements 7.
 
 ## [fable] 2026-12-06 20:22 UTC · question
 May an agent-run check add a temporary Windows QoS policy on the sending machine (C, or A for the server-to-client direction) to prove the 0xB8 mark? It needs an elevated PowerShell (the agent shell is not elevated, so the human has to start it or approve UAC) and changes a network setting until it is removed: `New-NetQosPolicy -Name lanmixer-test -AppPathNameMatchCondition lanmixer.exe -DSCPAction 46 -NetworkProfile All`, then `Remove-NetQosPolicy -Name lanmixer-test`. Without approval the story records only the unmarked case and the README names the cmdlet without a verified command.
@@ -97,3 +97,53 @@ Gate 1 (Fable), 2026-12-14. Verdict: APPROVED WITH CHANGES; Requirements and Acc
 6. **Exact acceptance:** at least 100 audio datagrams, 20 control packets each way, a packet count per TOS value, `dscp_ef=on` in both log lines, and the policy and the `pktmon` filter gone before the long run of 315a83 starts.
 7. **Documents:** SPEC §4.D and the README paragraph are corrected to the measured result in this story's PR (docs and `.skald/` only). A flow that stays unmarked with the policy becomes a qWAVE story, not a fix here.
 8. `blocked_by: 1655a2` is done; nothing blocks the session.
+
+## [opus-worker] 2026-12-14 20:51 UTC · handoff
+Hardware report, D0 (2026-12-14, combined C session). D1 was not run, because D0 showed 0xB8 on all three flows without a policy (Requirements 4).
+
+```
+Machine (hw:* tag):     hw:win-c (client, sender) -> hw:win-a (server, receiver)
+OS and build:           A: Windows 11 Pro 10.0.26300; C: Windows 11 (not recorded in detail)
+Audio device:           A: Speakers (Mesh Card), period 336; C: loopback of Speakers (3- SoundWire Speakers)
+Audio format:           48000 Hz, 2 ch, f32; 1 ms datagrams (48 frames)
+lanmixer commit:        e280ac2, release build, on both machines (C: git rev-parse --short HEAD = e280ac2;
+                        A: git merge-base HEAD origin/dev = e280ac2, binary copied to the firewall-allowed path
+                        wt\1655a2\target\release\lanmixer.exe, SHA-256 equal to the build)
+Commands run:           A: npcap_tos.py on "LAN (10 GbE)" (NPF_{BE89FED6-...}); lanmixer --config server-a-d.toml
+                        (dscp_ef = true, LANMIXER_WAKE_LOG). C: lanmixer --config client-c.toml (dscp_ef = true);
+                        pktmon (human, elevated): filter lanmixer-ctl TCP 192.168.1.31:55101, --comp nics --pkt-size 64
+Duration:               D0 session 20:05:28.05 to 20:07:59.60 UTC (A clock), 151.6 s
+Path:                   C 192.168.1.30/24 ("Ethernet 5", 10 Gbps) and A 192.168.1.31/24 ("LAN (10 GbE)", 10 Gbps),
+                        one /24 through one switch, no router in between
+
+Flow              Capture point (authoritative)            Packets   TOS
+C->A audio (UDP)  Npcap on A, D0                           151,353   0xB8: 151,353 (= client datagrams_sent)
+C->A control(TCP) pktmon at C's NIC (Tx), D0                   310   0xB8: 310 (310 unique IP ids)
+                  Npcap on A, phase L (same build, no policy) 2,428  0xB8: 2,428
+A->C control(TCP) pktmon at C's NIC (Rx), D0                   156   0xB8: 156 (156 unique IP ids)
+                  secondary: Npcap on A (egress), phase L    1,219   0xB8: 1,219 (agrees with C)
+
+Log lines:              A `server listening ... dscp_ef=on` (20:01:52.443);
+                        C `session started ... dscp_ef=on` (20:05:32.425 C clock)
+Get-NetQosPolicy:       A empty before D0 (20:01:50) and at the end (20:48); C empty in P0, in H6
+                        (`Get-NetQosPolicy` printed nothing) and at C's cleanup (20:46). No policy was ever added.
+pktmon filters:         C: "Packet Filters: None" before ours was added (H2); after H6 "Packet Filters: None".
+
+Verdict:                PASS. On this path Windows 11 sends IP_TOS 0xB8 with no QoS policy on all three flows.
+Notes:                  see the next note
+```
+
+## [opus-worker] 2026-12-14 20:51 UTC
+D0 notes and deviations from the plan (2026-12-14).
+
+- **C->A control on A's capture came from phase L, not D0.** A's D0 capture was started with `Start-Process`, which split the filter at its spaces, so it ran as `udp` only (151,353 audio datagrams, no TCP). D0's C->A control value is therefore C's NIC egress (pktmon, 310 packets, all 0xB8). The receiving-side value comes from the phase L capture on A (filter `host 192.168.1.30 and (udp port 55100 or tcp port 55101)`, correctly quoted): 2,428 C->A control packets, all 0xB8. The conditions were the same (same build, same configs, no policy on either machine). Acceptance 1 is ticked on that basis.
+- **D1 was skipped.** D0 showed 0xB8 on all three flows. H4, H5 and H7 were not needed; no QoS policy was added on either machine at any time.
+- **H6 timing.** The human ran H6 (`pktmon filter remove`; `Get-NetQosPolicy` printed nothing; `pktmon filter list` showed "Packet Filters: None") in parallel with the start of phase L, not strictly before it. C's L client was admitted at 20:25:47.45 UTC (A clock), and the orchestrator sent the L block at about 20:25:40. The pktmon capture itself had stopped at H3 after D0. Only the removal of the filter definition overlapped. No policy ever existed. Acceptance 3 is left unticked because "before phase L starts" is not proven; the reviewer decides.
+- pktmon times on C are local (UTC-5). C's text file had 466 TCP lines, all on the 55101 connection.
+- Recorded in the docs: SPEC §4.D and the README `network.dscp_ef` paragraph state the measured result. Windows sent 0xB8 without a policy on this path, so no policy command is given as required. The README keeps a pointer to `New-NetQosPolicy` for paths or Windows setups that strip the mark; that case was not measured.
+
+## [opus-worker] 2026-12-14 20:51 UTC · handoff
+Handoff: D0 done, D1 skipped (all three flows 0xB8 without a policy).
+
+- Files changed: `docs/SPEC.md` §4.D (the measured result per flow replaces "a real wire is not measured yet"; the "Windows may ignore `IP_TOS` without a QoS policy" warning is replaced by the measurement and its limits) and the §3 example comment; `README.md` (the `network.dscp_ef` paragraph: marked without a policy on Windows 11, switches may re-mark). No code. No policy command is given in the README, because none was needed or tested.
+- Acceptance: 1 ticked. C to A control on A's NIC comes from the phase L capture (same conditions); see the note. 2 ticked: skipped because D0 was 0xB8 on all three flows. 3 **not ticked**: no policy was ever added and the filter was removed, but H6 ran in parallel with the start of L, not provably before it. 4 not ticked until CI runs: `git diff --stat origin/dev...HEAD` shows only `README.md`, `docs/SPEC.md` and `.skald/`. 5 ticked.
