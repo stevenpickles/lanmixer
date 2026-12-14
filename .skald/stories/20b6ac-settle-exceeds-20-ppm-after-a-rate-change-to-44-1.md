@@ -1,12 +1,12 @@
 ---
 title: "Lock/settle later than 15 s after a rate change to 44.1 kHz on the Mesh Card (A)"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-13T21:37:42Z"
-updated_at: "2026-12-14T02:19:19Z"
+updated_at: "2026-12-14T14:43:45Z"
 ---
 ## Requirements
 
@@ -110,3 +110,96 @@ Decisions and why:
 8. What confirms or refutes is in the plan's last section. Short form: render path CONFIRMED if every 44.1 kHz acquisition on n alone locks later than 15 s or misses the settle rule while every 48 kHz one meets it; REFUTED if every 44.1 kHz one meets it; capture path REFUTED if L1 meets the settle rule from a clean pre-window, CONFIRMED if it misses it twice.
 
 Not decided here: nothing needs the human before the run except the usual consent (no sound and no calls for about 20 min; the loopback capture of the Mesh Card goes into a WAV file that is deleted at each stop). No code changes; scratch scripts stay out of the repo.
+
+## [opus-worker] 2026-12-14 14:43 UTC · handoff
+Hardware report, 20b6ac acceptance item 1: the machine A rerun at 44.1 kHz, following the Gate 1 "Rerun plan".
+
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro 10.0.26300.10253
+Audio device:           Speakers (Mesh Card), USB DAC, Windows USB Audio class driver, id {0.0.0.00000000}.{b0a206e8-f418-4f7d-84f3-abaab66b0e92}; the default render endpoint for roles 0/1/2 (A has no capture endpoint)
+Audio format:           stored Default Format "32 bit, 48000 Hz (Studio Quality)" (tag 0xFFFE, 32 valid bits), mix 32-bit float 2 ch; IAudioClient3 at the minimum period: 336 frames (7.000 ms) at 48000 Hz, 309 frames (7.007 ms) at 44100 Hz
+lanmixer commit:        the release binary of the first session (scratch wt\a-hw, origin/dev 96eedbd). `git diff 96eedbd c6bd9dd -- . ':!.skald'` and `git diff 96eedbd HEAD -- . ':!.skald'` (HEAD 970fab7) are both empty, so this is the code of c6bd9dd.
+Commands run:           scratch folder `hw-a-rerun` (beside `hw-a-session`): `session.ps1 -Cmd start|stop -Tag <t> -Pairs <w|l|n> [-StateFrom <t0>]`, `endpoints.ps1 -Cmd defaults|format`, `lanmixer --list-devices`, `analyze.py runs|pre|live`, `wake.py` (SPEC 5.11 identification), `status.sh` (live pre-window check). Pairs on 127.0.0.1: w = WASAPI server on the Mesh Card with the wake log and no client; l = WAV server with a loopback client of the Mesh Card; n = WASAPI server on the Mesh Card with the wake log and a mock client (997 Hz, -120 dBFS, +100 ppm). Every server had a scratch state_dir under hw-a-rerun\run (all 12 "burst memory" lines point there). Processes were started hidden and stopped by pid; the loopback WAVs were deleted at each stop. %LOCALAPPDATA%\lanmixer does not exist, before or after.
+Duration:               2026-12-14 13:53:34Z to 14:41:19Z (human steps 14:00 to 14:36)
+Human steps (UTC, from the loss lines):
+  H1 format read as "32 bit, 48000 Hz (Studio Quality)", the same as format-before.txt
+  H2 to 44100 at 14:00:54.127 (w "output device lost")
+  H3 to 48000 at 14:24:53.289
+  H4 to 44100 at 14:32:25.150
+  H5 to 48000 at 14:35:42 (format_update accepted 14:35:42.66)
+Four Apply clicks. The human took about 13 min to do H3 (asked 14:11:30).
+
+Order as run. L1 missed the settle rule, so the plan's branch applied: after n#2, H3 and H4 went to pair l (a fresh w2 and l, tag L3) instead of n. So N3 (n's 48 kHz reopen) and N4 were not run. The plan covers n's rate change with n#1 and n#2. The 48 kHz control for n is the baselines b1, b2 and b3. b3 is an extra replicate: b2 had render-line steps during its acquisition.
+
+Definitions: as in the Rerun plan. Settle rule counters are checked from the settle line to the end of the post-window. A counter that moves at the anchor itself, during the re-prime, is listed separately.
+
+Records (times UTC; lock = inferred lock time from first Streaming; settle from the anchor):
+
+| Run | What | Anchor | 1st Str. | Lock | Settle | Rule | ppm +15 s..end | Peak from settled (from +15 s) | target_ms changes before lock | Counters | Pre-window | Void |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| L0 | l cold start, 48 kHz, fresh | 13:53:39.12 admitted | +0.75 s | 9.0 s | +9.7 s up to the step at 13:54:28 (+147.8 s over the whole window) | met up to the step | 7.20..17.82 up to the step | 5.7 ppm up to the step | 1 (+7.7 s 22.85 -> 22.96) | none moved | cold start | no |
+| L1 | l, rate change 48 -> 44.1 from steady state | 14:00:54.40 format_update accepted | +0.47 s | n/a (tracking resume) | +22.5 s | NOT MET | -27.76..17.67 (45.4) | 33.9 ppm | none | at the anchor underrun +1, wrong_epoch +8, lost +8, duplicate +2; none from the settle line | CLEAN | no |
+| L2 | l cold start, 44.1 kHz, fresh | 14:03:14.83 admitted | +0.70 s | 26.0 s | +26.7 s | NOT MET | -43.13..27.28 (70.4) | 49.5 ppm | 2 (+1.7 s, +5.7 s) | none | cold start | no |
+| n#1 | n cold start, 44.1 kHz, fresh | 14:04:40.46 admitted | +0.20 s | 25.0 s | +24.2 s | NOT MET | -285.88..132.10 (418) | 379.6 ppm | 5 (+1.2, +2.2, +8.2, +11.2, +20.2 s; 23.02 -> 25.19) | none | cold start | no |
+| n#2 | n cold start, 44.1 kHz, n#1's state (burst memory loaded, entries=1) | 14:06:06.25 admitted | +0.19 s | 25.0 s | +21.2 s | NOT MET | -250.79..123.24 (374) | 344.4 ppm | 5 (+1.2, +2.2, +11.2, +12.2, +16.2 s; 23.31 -> 25.94) | none | cold start | no |
+| L3 | l cold start, 44.1 kHz, fresh (second l acquisition at 44.1, run as the branch's base) | 14:08:22.64 admitted | +0.75 s | 26.0 s | +26.7 s | NOT MET | -51.59..11.28 (62.9) | 58.0 ppm | 1 (+7.7 s) | none | cold start | no |
+| H3-l | l, rate change 44.1 -> 48, l's 48 kHz control | 14:24:53.55 format_update accepted | +0.83 s | n/a (tracking resume) | +0.8 s up to the step at 14:25:54 (+115.8 s over the whole window) | met up to the step | 8.60..16.42 (7.8) up to the step; -62.68..121.32 over the window | 4.3 ppm up to the step | none | at the re-prime underrun +1 (row 14:24:53.39, between the loss line and the anchor), wrong_epoch +5, lost +5; none from the settle line | telemetry clean (14:22:23 to 14:24:53: range 6.1 ppm, Streaming, no counter moved; the wake log cannot show a step at 44.1 kHz) | no |
+| L1' | l, rate change 48 -> 44.1 from steady state, repeat of L1 (H4) | 14:32:25.42 format_update accepted | +0.96 s | n/a (tracking resume) | +24.0 s | NOT MET | -31.61..16.09 (47.7) | 37.8 ppm | none | at the re-prime underrun +1 (row 14:32:25.39, between the loss line and the anchor); none from the settle line | CLEAN | no |
+| H5-l | l, rate change 44.1 -> 48 | 14:35:42.66 | +0.73 s | n/a | not judged: only 20 s of post-window (the coordinator asked for the stop) | n/a | 6.87..14.31 (from +15 s to +20 s) | n/a | none | at the anchor underrun +1, wrong_epoch +7, lost +7, duplicate +2 | not checked | n/a |
+| b1 | n cold start, 48 kHz, fresh | 14:36:13.10 admitted | +0.36 s | 6.0 s | +4.4 s | MET | 83.45..90.61 (7.2) | 4.4 ppm | 1 (+4.4 s) | none | cold start | no |
+| b2 | n cold start, 48 kHz, b1's state | 14:37:36.36 admitted | +0.22 s | 94.0 s (snap -346.85 -> 24.03 ppm at +24.2 s, then a tracking transient at 8 ppm/line to +93 s) | +93.2 s | NOT MET | -346.85..160.21 (507) | 437.1 ppm | 4 (+1.2, +2.2, +5.2, +11.2 s; 23.35 -> 26.27) | none | cold start | no |
+| b3 | n cold start, 48 kHz, b1's state again (extra replicate) | 14:39:55.56 admitted | +0.21 s | 9.0 s | +6.2 s | MET | 82.46..91.31 (8.9) | 5.3 ppm | 2 (+1.2, +4.2 s) | none | cold start | no |
+
+Pre-windows (the 150 s before the loss line):
+- L1: 13:58:24.13 to 14:00:54.13. 150 lines, Streaming on all, delta_ppm 7.43..16.76 (9.3 ppm), no counter moved, target_ms 22.96. w wake log: 21426 wakes, median 6.9996 ms, no off-period wake, no wake 0.8 ms off. The last render-line step was 13:54:28.369, 6 min 26 s before H2. CLEAN.
+- L1': 14:29:55.15 to 14:32:25.15. delta_ppm 7.92..16.41 (8.5 ppm), Streaming on all, no counter moved. w2 wake log: one pair of off-period wakes at 14:30:55.009/.015 (+/-0.5 ms, phase move -0.006 ms), so no step by SPEC 5.11; reported, does not void. The live 0.8 ms check counts that pair. The last step ended at 14:26:16.432, 6 min 9 s before H4. CLEAN.
+
+Wake logs (`wake.py`, SPEC 5.11):
+- 48 kHz (period 7.000 ms, median interval 6.9991..6.9998 ms):
+  - w: one clean step 13:54:28.369 (-1.005 ms interval, phase +0.995 ms), and three no-step pairs of 0.5 ms wakes.
+  - w2 after H3: a toggling step from 14:25:54.341 to 14:26:16.432 (103 off-period wakes of about +/-1 ms, phase +0.956 ms), 61 s after H3, and two no-step pairs.
+  - b1: none.
+  - b2: 11 off-period wakes of about +/-1 ms from 14:37:36.052 to 14:38:16.555, during the acquisition, all padding 402 -> 402, net phase move -3.14 ms. Identified as one group; at 3.1 ms it is above the SPEC 5.11 1.5 ms limit.
+  - b3: one no-step pair at 14:40:12.
+- 44.1 kHz (period 7.0068 ms, median interval 6.9994..6.9998 ms): an off-period wake of about +1.0 ms, padding unchanged, every 1.02 s (median spacing) in every stream: w 219, n#1 83, n#2 135, w2 971 + 191. This is the 309-frame wrap on 1 ms USB frames, as the plan says. As one continuous group it cannot show a step.
+
+Telemetry for the hardware template, over all runs:
+  Underruns:            0 in every steady state. +1 at the re-prime of each of l's four rate changes (L1, H3-l, L1', H5; also in the first session). n never moved.
+  Overruns:             0
+  Re-buffers/re-acq.:   0 / 0
+  Restarts:             0
+  render_faults:        0
+  Target and holds:     target_ms 22.85..26.27; 4 or 5 target changes in each n acquisition, the last at +11 to +20 s
+  Trim (ppm):           settled values: n 87.7..93.7 (44.1 kHz 93.6/93.7, 48 kHz 87.7..90.3); l 6.1..12.9
+  wrong_epoch per change: 8, 5, 0, 7 (at most 50)
+
+Verdicts by the plan's rules:
+
+* Render acquisition (pair n): MIXED by the letter of the plan.
+  - Every 44.1 kHz acquisition was late: n#1 locked 25.0 s after first Streaming, n#2 25.0 s, both missing the settle rule. The two l cold starts at 44.1 kHz (L2 and L3) locked at 26.0 s, against 9.0 s for l's 48 kHz cold start L0.
+  - Two of the three 48 kHz cold starts locked well within 15 s and met the rule: b1 6.0 s and b3 9.0 s.
+  - One 48 kHz cold start, b2, was late: a snap at +24.2 s and the inferred lock at 94 s. The plan says any late 48 kHz run means the effect is not specific to 44.1 kHz.
+  - Reading: b2 is the only 48 kHz acquisition whose wake log has 1 ms render-line steps during the acquisition (11 of them in 40 s, net -3.1 ms). b1 and b3 have none. Every 44.1 kHz stream has a 1 ms wake jump every 1.02 s. So the late lock follows repeated 1 ms wake jumps during acquisition, not the 44.1 kHz rate. At 44.1 kHz on this DAC those jumps are always present, so there acquisition is always late (about 25 s). At 48 kHz they are occasional (66ca91), so acquisition is late only when steps land in it.
+  - This matches option (a) of the story's decision: lock is not declared within TH-6 under a periodic or repeated 1 ms render step.
+* Capture rate change (pair l): CONFIRMED. L1 missed the settle rule from a clean pre-window (+22.5 s). The repeat at H4, L1', also missed it from a clean pre-window (+24.0 s). The 44.1 -> 48 control (H3-l) settled at +0.8 s and met the rule up to the render-line step 61 s later. In the first session, H3 also met the rule. So the first session's late l and f settle is not explained by the 66ca91 transient alone: 44.1 kHz delays the capture-path settle too. Separately, l's acquisition at 44.1 kHz (L2, L3) locks at 26.0 s, not within 15 s.
+* The 66ca91 transient is separated: both rate-change runs had clean pre-windows more than 6 min after the last step, and the cold starts had no earlier state.
+
+Acceptance item 1 is not ticked, for one reason:
+- The item names N3 (n alone, reopen at 48 kHz) as a required run that is not void. N3 was not run, because the plan's own branch for an L1 that misses the settle rule moves H3 and H4 to l. The 48 kHz control for n is the three baselines instead.
+- Everything else in the item is met:
+  - L1 and n#2 were run, not void, and the L1 repeat was done.
+  - L2, n#1 and the baselines were run. N4 was not run (dropped by the plan's branch).
+  - Report note: this note.
+  - Both verdicts are given above.
+  - The stored format, the six default-endpoint lines and the device list equal the "before" files (run\format-end.txt, defaults-end.txt, devices-end.txt), and no lanmixer process is left.
+- Gate 2 decides whether the branch satisfies the item.
+
+Notes: an observation, not filed. b2 is a cold start on burst memory (the third load of state-b1-n). Its four target_ms changes up to +11.2 s are like those of n#1 and n#2. Its late lock lines up with the render-line steps, not with the state.
+
+Evidence (scratch, not in the repo; folder `hw-a-rerun\run`):
+- analysis-runs.txt (analyze.py runs, every run)
+- analysis-wake.txt (wake.py, every wake log)
+- status-L0.txt, status-H4.txt (the live pre-window checks)
+- <tag>-<pair>-server.log / -client.log / -wake.csv for tags w, L, L2, n1, n2, w2, L3, b1, b2, b3
+- session-log.txt (starts and stops with pids)
+- devices/defaults/format-before.txt and -end.txt, format-after-H3.txt

@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["20b6ac", "fc1f21"]
 assignee: "opus-worker"
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-13T21:48:29Z"
+updated_at: "2026-12-14T14:43:25Z"
 ---
 ## Requirements
 
@@ -119,3 +119,17 @@ Verdict:                FAIL (item 1's 44.1 kHz settle sub-item, bug 20b6ac; ite
 
 ## [opus-worker] 2026-12-13 21:48 UTC · decision
 Gate 2 (PR #177) changes: item 7 unticked. The single-pair rerun before filing was not done, and a worker note cannot waive it. This story is blocked by 20b6ac and back in ready: item 1's 44.1 kHz settle sub-item and item 7 wait on 20b6ac's rerun. The handoff note above was corrected in place: the confound is recorded (a 66ca91 step at 19:36:01.804, with H2 68 s into its transient), so the l result cannot be pinned on 44.1 kHz from this run. The late settle (from 19:37:43) is added, the settle windows are stated as judged at +15 to +40 s and as still passing up to the 19:43:11 burst, the idle fill_ms observation is filed as 872f7a, and the scratch paths are now relative.
+
+## [opus-worker] 2026-12-14 14:43 UTC
+Pointer: the 44.1 kHz rerun of 20b6ac (machine A, 2026-12-14) is done; the hardware report note is on 20b6ac. For this story's item 1 (pair l's 44.1 kHz settle) and item 7 (the rerun before filing):
+- Pair l alone (with a server-only wake-log pair w), rate change 48 -> 44.1 kHz, both runs from a clean 150 s pre-window (no render-line step for over 6 min):
+  - L1: settled at +22.5 s. The rule was missed.
+  - Repeat L1' at H4: settled at +24.0 s. The rule was missed again.
+- The 44.1 -> 48 kHz control settled at +0.8 s and met the rule.
+- Verdict for the capture rate-change path: CONFIRMED. The first session's late l and f settle is due to 44.1 kHz, not only to the 66ca91 transient.
+- l's acquisition at 44.1 kHz (L2, L3) locked at 26.0 s, against 9.0 s at 48 kHz (L0).
+- The rest of the rate-change sequence held as before:
+  - underrun +1 at each re-prime
+  - wrong_epoch 8, 5, 0 and 7 per change (at most 50)
+  - one session per run
+- The fix-or-accept decision is 20b6ac's item 2, for the user. This story's items 1 and 7 stay as they are until then.

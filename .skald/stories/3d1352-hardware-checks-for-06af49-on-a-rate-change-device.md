@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["20b6ac"]
 assignee: "opus-worker"
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-13T21:48:29Z"
+updated_at: "2026-12-14T14:43:25Z"
 ---
 ## Requirements
 
@@ -122,3 +122,11 @@ Verdict:                FAIL (item 1's 44.1 kHz settle sub-item, bug 20b6ac; ite
 
 ## [opus-worker] 2026-12-13 21:48 UTC · decision
 Gate 2 (PR #177) changes: item 8 unticked. The single-pair rerun before filing was not done, and a worker note cannot waive it. This story is blocked by 20b6ac and back in ready: item 1's 44.1 kHz settle sub-item and item 8 wait on 20b6ac's rerun. The handoff note above was corrected in place: n's odd-interval count is 908, the burst timing is added, the confound is recorded (a 66ca91 step at 19:36:01.804, with H2 68 s into its transient), the late settle times are added, the settle windows are stated as judged at +15 to +40 s and as still passing up to the next event, and the scratch paths are now relative.
+
+## [opus-worker] 2026-12-14 14:43 UTC
+Pointer: the 44.1 kHz rerun of 20b6ac (machine A, 2026-12-14) is done; the hardware report note is on 20b6ac. For this story's item 1 (pair n's 44.1 kHz settle) and item 8 (the rerun before filing):
+- Pair n alone at 44.1 kHz: cold starts n#1 and n#2 both locked 25.0 s after first Streaming and missed the settle rule (settle +24.2 s and +21.2 s).
+- At 48 kHz: b1 and b3 locked at 6.0 s and 9.0 s, meeting the rule. b2 was late (94 s), with 1 ms render-line steps during its acquisition.
+- Verdict for the render acquisition path: MIXED by the plan's rule. The late lock follows the 1 ms wake jumps (always present at 44.1 kHz on this DAC: one every 1.02 s), not the rate itself.
+- n's own rate change (N3, N4) was not run. Under the plan's branch the second pair of format changes went to pair l.
+- The fix-or-accept decision is 20b6ac's item 2, for the user. This story's items 1 and 8 stay as they are until then.
