@@ -1,11 +1,12 @@
 ---
 title: "Latency measurement tool"
-status: "ready"
-rank: 340
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
+assignee: "opus-worker"
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-14T16:35:56Z"
+updated_at: "2026-12-14T16:37:06Z"
 ---
 ## Requirements
 
