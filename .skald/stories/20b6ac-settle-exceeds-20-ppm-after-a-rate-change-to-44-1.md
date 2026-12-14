@@ -1,12 +1,11 @@
 ---
 title: "Lock/settle later than 15 s after a rate change to 44.1 kHz on the Mesh Card (A)"
-status: "review"
-rank: 10
+status: "ready"
+rank: 940
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
-assignee: "opus-worker"
 created_at: "2026-12-13T21:37:42Z"
-updated_at: "2026-12-14T14:43:45Z"
+updated_at: "2026-12-14T14:50:35Z"
 ---
 ## Requirements
 
@@ -86,7 +85,7 @@ What the result means.
 
 ## Acceptance
 
-- [ ] Rerun on A at 44.1 kHz by the rerun plan above (human session, 2 to 4 Default Format changes; build of origin/dev c6bd9dd's code). Not void, each from a clean state as the plan defines it: L1 (pair l with the wake-log server w, rate change to 44.1 kHz from 150 s of steady state) and n#2 (pair n alone, cold start at 44.1 kHz), and N3 (n alone, reopen at 48 kHz). Run, or recorded as dropped for time with the reason: L2, n#1, N4 (pair n alone, rate change to 44.1 kHz from 150 s of steady state) and the 48 kHz baselines. A hardware report note on this story has one row per run (first Streaming, inferred lock time, settle time, `delta_ppm` range, `target_ms` changes, counters, wake-log pattern, pre-window clean or void) and the verdict for each path by the plan's rules: render acquisition CONFIRMED, REFUTED or MIXED; capture rate change CONFIRMED, REFUTED or one run only. A run with a render-line step in its pre-window is void and repeated, not judged. At the end the stored Default Format, the six default-endpoint lines and the device list equal the files saved before H1, and no `lanmixer` process is left.
+- [x] Rerun on A at 44.1 kHz by the rerun plan above (human session, 2 to 4 Default Format changes; build of origin/dev c6bd9dd's code). Not void, each from a clean state as the plan defines it: L1 (pair l with the wake-log server w, rate change to 44.1 kHz from 150 s of steady state) and n#2 (pair n alone, cold start at 44.1 kHz), and N3 (n alone, reopen at 48 kHz). Run, or recorded as dropped for time with the reason: L2, n#1, N4 (pair n alone, rate change to 44.1 kHz from 150 s of steady state) and the 48 kHz baselines. A hardware report note on this story has one row per run (first Streaming, inferred lock time, settle time, `delta_ppm` range, `target_ms` changes, counters, wake-log pattern, pre-window clean or void) and the verdict for each path by the plan's rules: render acquisition CONFIRMED, REFUTED or MIXED; capture rate change CONFIRMED, REFUTED or one run only. A run with a render-line step in its pre-window is void and repeated, not judged. At the end the stored Default Format, the six default-endpoint lines and the device list equal the files saved before H1, and no `lanmixer` process is left.
 - [ ] Decision recorded by the user: a fix (item 3) or the slower settle accepted as a known limit in the 0.2.1 release notes (and a SPEC 5.11/6.1 note)
 - [ ] If fixed: the lock time (TH-6) at a 7.007 ms period with a periodic 1 ms step is within 15 s. This needs a clock-sim regression case for that period on 1 ms frames, and the 44.1 kHz settle check passing on A.
 
@@ -143,23 +142,23 @@ Records (times UTC; lock = inferred lock time from first Streaming; settle from 
 | n#1 | n cold start, 44.1 kHz, fresh | 14:04:40.46 admitted | +0.20 s | 25.0 s | +24.2 s | NOT MET | -285.88..132.10 (418) | 379.6 ppm | 5 (+1.2, +2.2, +8.2, +11.2, +20.2 s; 23.02 -> 25.19) | none | cold start | no |
 | n#2 | n cold start, 44.1 kHz, n#1's state (burst memory loaded, entries=1) | 14:06:06.25 admitted | +0.19 s | 25.0 s | +21.2 s | NOT MET | -250.79..123.24 (374) | 344.4 ppm | 5 (+1.2, +2.2, +11.2, +12.2, +16.2 s; 23.31 -> 25.94) | none | cold start | no |
 | L3 | l cold start, 44.1 kHz, fresh (second l acquisition at 44.1, run as the branch's base) | 14:08:22.64 admitted | +0.75 s | 26.0 s | +26.7 s | NOT MET | -51.59..11.28 (62.9) | 58.0 ppm | 1 (+7.7 s) | none | cold start | no |
-| H3-l | l, rate change 44.1 -> 48, l's 48 kHz control | 14:24:53.55 format_update accepted | +0.83 s | n/a (tracking resume) | +0.8 s up to the step at 14:25:54 (+115.8 s over the whole window) | met up to the step | 8.60..16.42 (7.8) up to the step; -62.68..121.32 over the window | 4.3 ppm up to the step | none | at the re-prime underrun +1 (row 14:24:53.39, between the loss line and the anchor), wrong_epoch +5, lost +5; none from the settle line | telemetry clean (14:22:23 to 14:24:53: range 6.1 ppm, Streaming, no counter moved; the wake log cannot show a step at 44.1 kHz) | no |
-| L1' | l, rate change 48 -> 44.1 from steady state, repeat of L1 (H4) | 14:32:25.42 format_update accepted | +0.96 s | n/a (tracking resume) | +24.0 s | NOT MET | -31.61..16.09 (47.7) | 37.8 ppm | none | at the re-prime underrun +1 (row 14:32:25.39, between the loss line and the anchor); none from the settle line | CLEAN | no |
+| H3-l | l, rate change 44.1 -> 48, l's 48 kHz control | 14:24:53.55 format_update accepted | +0.83 s | n/a (tracking resume) | +0.8 s up to the step at 14:25:54 (+115.8 s over the whole window) | met up to the step | 8.60..16.42 (7.8) up to the step; -62.68..121.32 over the window | 4.3 ppm up to the step | none | at the re-prime underrun +1 (row 14:24:53.39, between the loss line and the anchor), wrong_epoch +5, lost +5, duplicate +2; none from the settle line | telemetry clean (14:22:23 to 14:24:53: range 6.1 ppm, Streaming, no counter moved; the wake log cannot show a step at 44.1 kHz) | no |
+| L1' | l, rate change 48 -> 44.1 from steady state, repeat of L1 (H4) | 14:32:25.42 format_update accepted | +0.96 s | n/a (tracking resume) | +24.0 s | NOT MET | -31.61..16.09 (47.7) | 37.8 ppm | none | at the re-prime underrun +1 (row 14:32:25.39, between the loss line and the anchor), duplicate +2; none from the settle line | CLEAN | no |
 | H5-l | l, rate change 44.1 -> 48 | 14:35:42.66 | +0.73 s | n/a | not judged: only 20 s of post-window (the coordinator asked for the stop) | n/a | 6.87..14.31 (from +15 s to +20 s) | n/a | none | at the anchor underrun +1, wrong_epoch +7, lost +7, duplicate +2 | not checked | n/a |
 | b1 | n cold start, 48 kHz, fresh | 14:36:13.10 admitted | +0.36 s | 6.0 s | +4.4 s | MET | 83.45..90.61 (7.2) | 4.4 ppm | 1 (+4.4 s) | none | cold start | no |
-| b2 | n cold start, 48 kHz, b1's state | 14:37:36.36 admitted | +0.22 s | 94.0 s (snap -346.85 -> 24.03 ppm at +24.2 s, then a tracking transient at 8 ppm/line to +93 s) | +93.2 s | NOT MET | -346.85..160.21 (507) | 437.1 ppm | 4 (+1.2, +2.2, +5.2, +11.2 s; 23.35 -> 26.27) | none | cold start | no |
+| b2 | n cold start, 48 kHz, b1's state | 14:37:36.36 admitted | +0.22 s | about 24 to 30 s, inferred from the slew (snap -346.85 -> 24.03 ppm at +24.2 s; from there changes of -13.8, +17.7, +22.2, +8.2, +6.0 and -39.4 ppm/line up to +30.2 s, then 8.0 ppm/line from +31.2 s; the plan's 20-line rule gives 94.0 s) | +93.2 s | NOT MET | -346.85..160.21 (507) | 437.1 ppm | 4 (+1.2, +2.2, +5.2, +11.2 s; 23.35 -> 26.27) | none | cold start | no |
 | b3 | n cold start, 48 kHz, b1's state again (extra replicate) | 14:39:55.56 admitted | +0.21 s | 9.0 s | +6.2 s | MET | 82.46..91.31 (8.9) | 5.3 ppm | 2 (+1.2, +4.2 s) | none | cold start | no |
 
 Pre-windows (the 150 s before the loss line):
 - L1: 13:58:24.13 to 14:00:54.13. 150 lines, Streaming on all, delta_ppm 7.43..16.76 (9.3 ppm), no counter moved, target_ms 22.96. w wake log: 21426 wakes, median 6.9996 ms, no off-period wake, no wake 0.8 ms off. The last render-line step was 13:54:28.369, 6 min 26 s before H2. CLEAN.
-- L1': 14:29:55.15 to 14:32:25.15. delta_ppm 7.92..16.41 (8.5 ppm), Streaming on all, no counter moved. w2 wake log: one pair of off-period wakes at 14:30:55.009/.015 (+/-0.5 ms, phase move -0.006 ms), so no step by SPEC 5.11; reported, does not void. The live 0.8 ms check counts that pair. The last step ended at 14:26:16.432, 6 min 9 s before H4. CLEAN.
+- L1': 14:29:55.15 to 14:32:25.15. delta_ppm 7.92..16.41 (8.5 ppm), Streaming on all, no counter moved. w2 wake log: one pair of off-period wakes at 14:30:55.009/.015 (+1.300 and -1.313 ms, phase move -0.006 ms), so no step by SPEC 5.11; reported, does not void. The live 0.8 ms check counts that pair. The last step ended at 14:26:16.432, 6 min 9 s before H4. CLEAN.
 
 Wake logs (`wake.py`, SPEC 5.11):
 - 48 kHz (period 7.000 ms, median interval 6.9991..6.9998 ms):
   - w: one clean step 13:54:28.369 (-1.005 ms interval, phase +0.995 ms), and three no-step pairs of 0.5 ms wakes.
   - w2 after H3: a toggling step from 14:25:54.341 to 14:26:16.432 (103 off-period wakes of about +/-1 ms, phase +0.956 ms), 61 s after H3, and two no-step pairs.
   - b1: none.
-  - b2: 11 off-period wakes of about +/-1 ms from 14:37:36.052 to 14:38:16.555, during the acquisition, all padding 402 -> 402, net phase move -3.14 ms. Identified as one group; at 3.1 ms it is above the SPEC 5.11 1.5 ms limit.
+  - b2: 11 off-period wakes of about +/-1 ms from 14:37:36.052 to 14:38:16.555. 8 fall inside the acquisition; the first is 0.3 s before "session admitted" (14:37:36.36) and the last two (14:38:08.156, 14:38:16.555) are after the lock. All padding 402 -> 402, net phase move -3.14 ms. Identified as one group; at 3.1 ms it is above the SPEC 5.11 1.5 ms limit.
   - b3: one no-step pair at 14:40:12.
 - 44.1 kHz (period 7.0068 ms, median interval 6.9994..6.9998 ms): an off-period wake of about +1.0 ms, padding unchanged, every 1.02 s (median spacing) in every stream: w 219, n#1 83, n#2 135, w2 971 + 191. This is the 309-frame wrap on 1 ms USB frames, as the plan says. As one continuous group it cannot show a step.
 
@@ -178,9 +177,9 @@ Verdicts by the plan's rules:
 * Render acquisition (pair n): MIXED by the letter of the plan.
   - Every 44.1 kHz acquisition was late: n#1 locked 25.0 s after first Streaming, n#2 25.0 s, both missing the settle rule. The two l cold starts at 44.1 kHz (L2 and L3) locked at 26.0 s, against 9.0 s for l's 48 kHz cold start L0.
   - Two of the three 48 kHz cold starts locked well within 15 s and met the rule: b1 6.0 s and b3 9.0 s.
-  - One 48 kHz cold start, b2, was late: a snap at +24.2 s and the inferred lock at 94 s. The plan says any late 48 kHz run means the effect is not specific to 44.1 kHz.
-  - Reading: b2 is the only 48 kHz acquisition whose wake log has 1 ms render-line steps during the acquisition (11 of them in 40 s, net -3.1 ms). b1 and b3 have none. Every 44.1 kHz stream has a 1 ms wake jump every 1.02 s. So the late lock follows repeated 1 ms wake jumps during acquisition, not the 44.1 kHz rate. At 44.1 kHz on this DAC those jumps are always present, so there acquisition is always late (about 25 s). At 48 kHz they are occasional (66ca91), so acquisition is late only when steps land in it.
-  - This matches option (a) of the story's decision: lock is not declared within TH-6 under a periodic or repeated 1 ms render step.
+  - One 48 kHz cold start, b2, was late: lock about 24 to 30 s (inferred from the slew), settle +93.2 s. The plan says any late 48 kHz run means the effect is not specific to 44.1 kHz.
+  - Reading: b2 is the only 48 kHz acquisition whose wake log has 1 ms render-line steps during the acquisition (8 inside it, 11 in the 40 s group, net -3.1 ms). b1 and b3 have none. Every 44.1 kHz stream has a 1 ms wake jump every 1.02 s. The worker's reading, resting on one 48 kHz run (b2): the late lock follows repeated 1 ms wake jumps during acquisition, not the 44.1 kHz rate. At 44.1 kHz on this DAC those jumps are always present, so there acquisition is always late (about 25 s). At 48 kHz they are occasional (66ca91), so acquisition is late only when steps land in it.
+  - Option (a) of the story's decision (a lock-criterion fix) applies to this acquisition path only; the capture rate change is a different mechanism (see the correction note below).
 * Capture rate change (pair l): CONFIRMED. L1 missed the settle rule from a clean pre-window (+22.5 s). The repeat at H4, L1', also missed it from a clean pre-window (+24.0 s). The 44.1 -> 48 control (H3-l) settled at +0.8 s and met the rule up to the render-line step 61 s later. In the first session, H3 also met the rule. So the first session's late l and f settle is not explained by the 66ca91 transient alone: 44.1 kHz delays the capture-path settle too. Separately, l's acquisition at 44.1 kHz (L2, L3) locks at 26.0 s, not within 15 s.
 * The 66ca91 transient is separated: both rate-change runs had clean pre-windows more than 6 min after the last step, and the cold starts had no earlier state.
 
@@ -198,8 +197,43 @@ Notes: an observation, not filed. b2 is a cold start on burst memory (the third 
 
 Evidence (scratch, not in the repo; folder `hw-a-rerun\run`):
 - analysis-runs.txt (analyze.py runs, every run)
+- analysis-runs-upto-step.txt (analyze.py runs --end: L0 up to the 13:54:28 step, H3-l up to the 14:25:54 step)
 - analysis-wake.txt (wake.py, every wake log)
 - status-L0.txt, status-H4.txt (the live pre-window checks)
 - <tag>-<pair>-server.log / -client.log / -wake.csv for tags w, L, L2, n1, n2, w2, L3, b1, b2, b3
 - session-log.txt (starts and stops with pids)
 - devices/defaults/format-before.txt and -end.txt, format-after-H3.txt
+
+## [opus-worker] 2026-12-14 14:50 UTC · decision
+Correction to the hardware report above, after Gate 2 on PR #178 (CHANGES REQUIRED). The measurements stand; the report text was corrected in place where noted. I checked each figure against the logs in hw-a-rerun\run.
+
+1. There are two mechanisms, not one.
+   - Acquisition (n#1, n#2, L2, L3): the lock is late, 25.0 to 26.0 s after first Streaming.
+   - Capture rate change (L1, L1'): the server resumes in tracking, so no lock is involved. At the 44.1 kHz re-prime the fill lands above the target:
+     - L1: fill 23.83 ms against a target of 23.33 ms (+0.50 ms), first row 14:00:54.87.
+     - L1': 24.73 ms against 24.10 ms (+0.63 ms), 14:32:26.38.
+     - H3-l at 48 kHz: 23.92 ms against 23.88 ms (+0.04 ms).
+   - The loop then works the offset off at exactly 8.00 ppm/line:
+     - L1: up 6 lines, down 11, up 5, settling at +22.5 s.
+     - L1': up 6, down 12, up 5, settling at +24.0 s.
+   - Option (a), a fix to the lock criterion, therefore covers only the acquisition path. The capture rate change needs its own look at the re-prime fill offset. The report line "This matches option (a)" is reworded accordingly.
+2. b2: the lock is about 24 to 30 s, inferred from the slew.
+   - At +24.2 s the trace snaps from -346.85 to 24.03 ppm.
+   - Up to +30.2 s it then still moves -13.8, +17.7, +22.2, +8.2, +6.0 and -39.4 ppm per line.
+   - From +31.2 s it moves 8.0 ppm per line. Settle is +93.2 s.
+   - The 94.0 s in the report was the plan's 20-line rule applied through the tracking slew. Corrected in the table, the verdict list and the 3d1352 pointer.
+3. The cause "1 ms wake jumps, not the rate" is the worker's reading. It rests on one 48 kHz run (b2) and is not shown. Marked as such in the report and in the 3d1352 pointer.
+4. Smaller fixes, made in place:
+   - The off-period pair in the L1' pre-window is +1.300 and -1.313 ms, not +/-0.5 ms. It is still not a step (phase move -0.006 ms).
+   - Of b2's 11 off-period wakes, 8 fall inside the acquisition. The first (14:37:36.052) is 0.3 s before "session admitted" (14:37:36.36). The last two (14:38:08.156 and 14:38:16.555) are after the lock.
+   - duplicate +2 is added to the H3-l and L1' counter cells.
+   - The "up to the step" results for L0 and H3-l (analyze.py runs --end) are now in the evidence file run\analysis-runs-upto-step.txt.
+5. Two observations, not filed:
+   - Late target rises restart the lock hold. n#1's last target_ms rise is at +20.2 s and it locks at +25.2 s, about 5 s later. n#2 has rises up to +16.2 s and locks at +25.2 s.
+   - L2 and L3 have no target_ms change after +5.7 s and +7.7 s, and still lock at +26.7 s. So on that path the criterion itself holds the lock back for about 19 to 21 s.
+   - Reviewer's hypothesis, unverified: the residual-variance term Ïƒ_r decays about as t^-1.5 while the 1 ms sawtooth keeps Ïƒ_e up, so the lock test passes late. A clock-sim case with a 1 ms sawtooth on 1 ms frames would test it.
+6. Item 1 is ticked. N3 was superseded by the plan's own branch for an L1 that misses the settle rule: H3 and H4 went to l, and L1 was repeated. The baselines b1 to b3 serve as n's 48 kHz control. Everything else in the item is met, as the report lists.
+7. Status: back to ready, assignee removed (owner:human). The user's decision is Q1. 3d1352 and c7b228 stay unchanged in their items and remain blocked by this story.
+
+## [orchestrator] 2026-12-14 14:50 UTC · question
+Fix or accept? Fix means two parts: the acquisition lock criterion (needs a clock-sim case with a 1 ms sawtooth on 1 ms frames to find the term first) and the capture re-prime fill offset. Accept means documenting about 25 s to settle at 44.1 kHz on 1 ms-frame USB DACs, and up to about 30 s to lock and about 93 s to settle for a 48 kHz start hit by render-line steps.
