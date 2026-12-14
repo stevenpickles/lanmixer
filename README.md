@@ -69,9 +69,11 @@ names that `output_device` and `capture_device` accept. See
 [docs/SPEC.md](docs/SPEC.md) section 3 for every setting.
 
 `network.dscp_ef` (on by default) asks for DSCP EF priority marking on the
-control and audio traffic. On Windows 11 the packets left with the EF mark
-(TOS `0xB8`) without any QoS policy, measured between two PCs on one switch;
-switches and routers may still re-mark or ignore it. lanmixer works the
+control and audio traffic. In one measurement between two Windows 11 PCs
+on one switch (one on build 10.0.26300, the other's build not recorded),
+the packets carried the EF mark (TOS `0xB8`) without any QoS policy; other
+Windows setups were not measured, and switches and routers may re-mark or
+ignore it. lanmixer works the
 same either way.
 
 ### Roadmap

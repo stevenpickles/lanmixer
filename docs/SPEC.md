@@ -468,7 +468,7 @@ bind_ip = "10.0.10.1"           # the 10 GbE NIC address; never 0.0.0.0
 control_port = 55101            # TCP control channel
 audio_port = 55100              # UDP audio
 mdns_enabled = true             # planned for 1.0; no effect yet
-dscp_ef = true                  # best effort; marked on Windows without a policy (§4.D)
+dscp_ef = true                  # best effort; Windows may need a QoS policy
 
 [server]
 output_device = "USB DAC"       # "default", or exact/substring friendly name
@@ -1104,13 +1104,15 @@ session kept.
 
 * DSCP EF (`IP_TOS = 0xB8`) on control and audio sockets when
   `dscp_ef = true`. This is best effort. Measured on a real wire
-  (story `3ad29e`, 2026-12-14, Windows 11 on both ends, one /24 through
-  one switch, no QoS policy on either machine): C to A audio carried
-  `0xB8` on all 151,353 datagrams (Npcap on A), C to A control on all
-  310 packets at C's NIC and all 2,428 packets at A's NIC, and A to C
-  control on all 156 packets at C's NIC (`pktmon`). So Windows applies
-  `IP_TOS` without a policy on this path, as on A's loopback (story
-  `1655a2`, S3). A path or a Windows setup that strips the mark was not
+  (story `3ad29e`, 2026-12-14, Windows 11 on both ends: A build
+  10.0.26300, C's build not recorded; one /24 through one switch, no QoS
+  policy on either machine): C to A audio carried `0xB8` on all 151,353
+  datagrams of the D0 session (Npcap on A); C to A control on all 310
+  packets at C's NIC in D0 (`pktmon`, egress) and on all 2,428 packets at
+  A's NIC in the later phase L capture of story `315a83` (same build and
+  configs, no policy); A to C control on all 156 packets at C's NIC in
+  D0 (`pktmon`). So on these two machines and this path Windows applied
+  `IP_TOS` without a policy, as on A's loopback (story `1655a2`, S3). A path or a Windows setup that strips the mark was not
   measured; a Policy-based QoS policy (`New-NetQosPolicy ...
   -DSCPAction 46`) was not needed and not tested. A switch or router
   may re-mark packets. A failure to set the option is logged once per

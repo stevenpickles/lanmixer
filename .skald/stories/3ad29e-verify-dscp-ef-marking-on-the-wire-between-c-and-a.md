@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet", "release:0.2.1
 blocked_by: ["1655a2"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:21:36Z"
-updated_at: "2026-12-14T20:51:53Z"
+updated_at: "2026-12-14T20:59:27Z"
 ---
 ## Requirements
 
@@ -75,7 +75,7 @@ A `--kind handoff` note with `docs/hw-report-template.md`: the table of flow, ca
 
 - [x] D0, no policy (`Get-NetQosPolicy` empty on A and C before the run): the TOS byte is recorded for C to A audio (at least 100 datagrams, Npcap on A), C to A control (at least 20 packets, Npcap on A) and A to C control (at least 20 packets, `pktmon` at C's NIC), with the packet count per TOS value; both log lines show `dscp_ef=on`.
 - [x] D1, with the `lanmixer-test` policy on C and on A (skipped, and ticked with that reason, if D0 shows `0xB8` on all three flows): the same three values from new server and client processes. Expected `0xB8` on each; a flow that is not `0xB8` is recorded and a qWAVE story is filed.
-- [ ] The policy is removed on both machines before phase L starts: `Get-NetQosPolicy` shows no `lanmixer-test` on A and on C (output in the note), and `pktmon filter list` on C shows no `lanmixer-ctl` filter.
+- [x] The policy is removed on both machines before phase L starts: `Get-NetQosPolicy` shows no `lanmixer-test` on A and on C (output in the note), and `pktmon filter list` on C shows no `lanmixer-ctl` filter.
 - [ ] `docs/SPEC.md` §4.D states the measured result per flow in place of "a real wire is not measured yet", and the README paragraph on `network.dscp_ef` matches it (the exact policy command if one was needed and worked). `git diff --stat origin/dev...HEAD` shows only `README.md`, `docs/SPEC.md` and `.skald/`; CI green.
 - [x] Hardware report note (docs/hw-report-template.md) on this story with the table of Requirements 7.
 
@@ -147,3 +147,14 @@ Handoff: D0 done, D1 skipped (all three flows 0xB8 without a policy).
 
 - Files changed: `docs/SPEC.md` §4.D (the measured result per flow replaces "a real wire is not measured yet"; the "Windows may ignore `IP_TOS` without a QoS policy" warning is replaced by the measurement and its limits) and the §3 example comment; `README.md` (the `network.dscp_ef` paragraph: marked without a policy on Windows 11, switches may re-mark). No code. No policy command is given in the README, because none was needed or tested.
 - Acceptance: 1 ticked. C to A control on A's NIC comes from the phase L capture (same conditions); see the note. 2 ticked: skipped because D0 was 0xB8 on all three flows. 3 **not ticked**: no policy was ever added and the filter was removed, but H6 ran in parallel with the start of L, not provably before it. 4 not ticked until CI runs: `git diff --stat origin/dev...HEAD` shows only `README.md`, `docs/SPEC.md` and `.skald/`. 5 ticked.
+
+## [opus-worker] 2026-12-14 20:59 UTC
+Correction (Gate 2 round 1, PR #179) to the D0 notes. The README does **not** keep a pointer to `New-NetQosPolicy`: the README diff removed it. Only SPEC §4.D names the policy (`New-NetQosPolicy ... -DSCPAction 46`, "not needed and not tested").
+
+In the same round, SPEC §4.D and the README were narrowed to the evidence:
+- A's build is 10.0.26300; C's build was not recorded.
+- The 2,428 C to A control packets at A's NIC come from the phase L capture of 315a83, not from D0.
+- The SPEC §3 example comment was restored to "best effort; Windows may need a QoS policy", because it must match `config/server.example.toml` (test `server_example_matches_spec`). The stale wording elsewhere is filed as a triage story.
+
+## [opus-worker] 2026-12-14 20:59 UTC
+Acceptance 3 ticked (Gate 2 round 1, PR #179, on the reviewer's reading). No QoS policy existed on either machine at any time (Get-NetQosPolicy empty on A at 17:01, 20:01 and 20:48, and on C in P0, in H6 and at 20:46). The pktmon capture stopped at H3, right after D0. Only the removal of the idle lanmixer-ctl filter definition (H6: 'Removed all filters'; then 'Packet Filters: None') overlapped the start of L at about 20:25:40 to 20:25:47. An idle filter definition does not capture or mark packets, so it could not affect L.
