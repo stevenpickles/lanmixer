@@ -1,12 +1,12 @@
 ---
 title: "Latency measurement tool"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-14T17:01:15Z"
+updated_at: "2026-12-14T21:12:51Z"
 ---
 ## Requirements
 
@@ -170,10 +170,10 @@ invalid). Detection and all arithmetic run on another thread.
 - [x] A test of the listen side's accept rule: a datagram from an address other than `--peer` gets no reply and is counted; `--bind 0.0.0.0` is a usage error (exit 2)
 - [x] The playback callback and the capture callback of the example pass the `lanmixer-testkit` `no_alloc` harness (a test that drives each with blocks of 128, 336 and 480 frames, including ring-full)
 - [ ] On Linux the example builds, and each of `local`, `listen`, `probe` prints `not supported on this platform` and exits with 2; `--help` lists the three modes and the common flags (tests in `crates/lanmixer/tests/` or the example's own tests)
-- [ ] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
-- [ ] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
-- [ ] Hardware, A alone, through lanmixer: server on "Speakers (Mesh Card)" with `LANMIXER_WAKE_LOG`, a lanmixer client on A with `capture_device = "Speakers (Realtek(R) Audio)"`, and `latency local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)"`: after the session has been Streaming for 120 s, five consecutive 30 s runs are `valid` and their medians lie within ±0.5 ms of the median of the five, with `underrun`, `rebuffers` and `restarts` unchanged and `target_ms` constant over the five (a run that overlaps a render line step by the §5.11 wake-log rule is repeated, and said so)
-- [ ] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
+- [x] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
+- [x] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
+- [x] Hardware, A alone, through lanmixer: server on "Speakers (Mesh Card)" with `LANMIXER_WAKE_LOG`, a lanmixer client on A with `capture_device = "Speakers (Realtek(R) Audio)"`, and `latency local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)"`: after the session has been Streaming for 120 s, five consecutive 30 s runs are `valid` and their medians lie within ±0.5 ms of the median of the five, with `underrun`, `rebuffers` and `restarts` unchanged and `target_ms` constant over the five (a run that overlaps a render line step by the §5.11 wake-log rule is repeated, and said so)
+- [x] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
 - [x] SPEC §1.2, §2, §7 M2 and the socket paragraph are updated as the Requirements list; N, OI-1 and the §1.2 table are unchanged
 
 ## [fable] 2026-12-14 16:35 UTC · decision
@@ -204,3 +204,60 @@ changed since the story was created (2026-12-01): docs/hw-report-template.md
 
 ## [opus-worker] 2026-12-14 17:01 UTC · handoff
 Progress (opus-worker), hardware pending GO. Code done in 6ec952b: crates/lanmixer-testkit/src/latency.rs (pulse, detector, lower-envelope time line, offset fit, matching, validity, datagram codec, tests latency::{detector_subframe, timeline_lower_envelope, offset_min_round_trip, simulated_runs_repeat, matching_and_validity, datagram_codec, pulse_band_limited}); crates/lanmixer/examples/latency.rs ([[example]] test = true in crates/lanmixer/Cargo.toml; tests: help, usage errors exit 2 incl. --bind 0.0.0.0, listen accept rule, capture/playback callbacks under no_alloc at 128/336/480 incl. ring-full, unsupported off Windows); SPEC 1.2, 1.3, 2, 7 M2. Windows: fmt, clippy -D warnings, cargo test --workspace, cargo doc -D warnings all pass. Linux not built here (no target installed); the non-Windows cfg path was checked by temporarily mapping it to another target_os on Windows: clippy clean, 7/7 example tests pass. So items 1 and 10 still wait on CI's Linux runner. Silent smoke of `listen` on the Mesh Card: quiet ok, fit p99 0.17 ms, step 0.007 ms, rate 48000.600 Hz. Items 11-14 are not run (they need the human's OK). Cargo.lock unchanged, no lanmixer-audio change, no unsafe. Scratch configs are in scratchpad\hw-1a0079.
+
+## [opus-worker] 2026-12-14 21:12 UTC · handoff
+Hardware report, 1a0079 items 11-13 (A alone; human OK via orchestrator 2026-12-14 after the C session).
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro 10.0.26300
+Audio device:           Speakers (Mesh Card) (USB DAC), Speakers (Realtek(R) Audio)
+Audio format:           48000 Hz, 2 ch, f32; Mesh Card loopback/render period 336, Realtek loopback 480
+lanmixer commit:        6ec952b (release build of lanmixer.exe and examples/latency.exe)
+Commands run:           E = target\release\examples\latency.exe, L = target\release\lanmixer.exe, H = scratchpad\hw-1a0079
+  11: E local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)" --seed N --csv H\n11-N.csv   (N=1..3; no lanmixer process running)
+  12: E listen --device "Speakers (Mesh Card)" --bind 127.0.0.1:47123 --peer 127.0.0.1   and
+      E probe --device "Speakers (Mesh Card)" --bind 127.0.0.1 --connect 127.0.0.1:47123 --seed N --csv H\n12-N.csv   (N=1..3)
+  13: LANMIXER_WAKE_LOG=H\wake.log L --config H\server.toml   (bind 127.0.0.1, ports 56101/56100, output "Speakers (Mesh Card)", state_dir H\state; burst memory line points there)
+      L --config H\client.toml   (loopback "Speakers (Realtek(R) Audio)", name lat-a)
+      First Streaming 21:05:32 UTC; runs from 21:07:32 (120 s after):
+      E local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)" --seed N --csv H\l13-N.csv   (N=1..7)
+Duration:               11: 3 x 30 s; 12: 3 x 30 s; 13: 7 x 30 s after 120 s Streaming
+
+Item 11 (local null check), all valid, 100 % matched:
+  run 1: sent 59, matched 59, median -0.001 ms (min -0.001, max -0.001, half 5-95 0.000); taps 48000.608 Hz, fit p99 0.146 / max 0.276 ms
+  run 2: sent 60, matched 60, median -0.004 ms (min -0.005, max -0.004, half 5-95 0.000); taps 48000.580 Hz, fit p99 0.113-0.115 / max 0.255 ms
+  run 3: sent 59, matched 59, median  0.000 ms (min 0.000, max 0.000, half 5-95 0.000); taps 48002.083 Hz, fit p99 1.149 / max 1.216 ms
+  (run 3's 42 ppm rate and 1.1 ms p99 are shared by both taps of the same endpoint; cause not investigated, valid by every rule)
+Item 12 (listen + probe on 127.0.0.1), all valid, 100 % matched, 0 datagrams dropped:
+  run 1: median -0.001 ms (min -0.003, max 0.001, half 5-95 0.002); lowest round trip 0.048 ms, uncertainty 0.024 ms; listen step -0.001 ms
+  run 2: median -0.006 ms (min -0.006, max -0.005, half 5-95 0.001); round trip 0.049, uncertainty 0.025; step 0.002
+  run 3: median -0.002 ms (min -0.002, max -0.001, half 5-95 0.000); round trip 0.050, uncertainty 0.025; step -0.000
+Item 13 (through lanmixer), all 7 runs valid:
+  run 1 21:07:32 sent 59 matched 57 (96.6 %) median 31.607 (30.943-31.808, half 5-95 0.425)  REPEATED: overlaps a render line step
+  run 2 21:08:04 sent 60 matched 60 median 31.536 (31.483-31.544, 0.028)                     REPEATED: overlaps a render line step
+  run 3 21:08:35 sent 59 matched 59 median 31.537 (31.509-31.558, 0.024)
+  run 4 21:09:07 sent 59 matched 59 median 31.546 (31.520-31.564, 0.021)
+  run 5 21:09:39 sent 59 matched 59 median 31.575 (31.565-31.582, 0.008)
+  run 6 21:10:52 sent 59 matched 59 median 31.534 (31.463-31.540, 0.035)
+  run 7 21:11:24 sent 59 matched 58 (98.3 %) median 31.527 (31.517-31.540, 0.007)
+  Probe tap (Realtek loopback) 48000.36-48000.43 Hz, block 480, fit p99 0.27-0.32 / max 0.56-0.95 ms; listen tap 48000.56-48000.59 Hz, block 336, fit p99 0.10-0.15 / max 0.24-0.43 ms.
+  Render line step (SPEC 5.11 wake-log rule): one off-period wake 21:06:36 (6.01 ms interval), phase move -0.96 ms between the 5 s medians; window to 21:08:16 covers runs 1 and 2, so they were repeated (runs 6, 7). No other off-period wake after 21:05:29 (the open) through the end of the log 21:12:04.
+  Five consecutive clean runs 3-7: medians 31.527 / 31.534 / 31.537 / 31.546 / 31.575, median of five 31.537 ms, all within -0.010 / +0.038 ms of it (bound +-0.5 ms).
+
+Telemetry (server, client 0, runs 3-7 window 21:08:35-21:11:56)
+  Underruns:            0 (underrun=0 on all 201 lines, unchanged from 21:05:32)
+  Overruns:             0
+  Buffer fill:          target_ms 23.00 constant; fill_ms 22.97-23.04 (runs 1-5 window: 22.45-23.26)
+  Target and holds:     target_ms = setpoint 23.00; burst_ms 10.79 (10.28-10.79 during runs 1-2); target_capped false
+  Re-buffers/re-acq.:   rebuffers 0; reacquires 0
+  Restarts:             0
+  Trim (ppm):           not used for this check
+  Added latency:        L_mix median 31.537 ms (mix of client's captured endpoint to mix of server output, local mode, one clock); wake log median padding 402 frames = 8.375 ms (the render-queue term in L_mix)
+
+Verdict:                PASS (items 11, 12, 13)
+Notes:                  No volume, mute, default device or format changed. Server and client stopped by pid (12628, 42172). %LOCALAPPDATA%\lanmixer does not exist. Logs, CSVs and the wake log are in the scratchpad hw-1a0079 folder (not committed). L_mix here is Realtek loopback (480) to Mesh Card (336) on A over 127.0.0.1, not C to A (story 0d662d).
+```
+
+## [opus-worker] 2026-12-14 21:12 UTC · handoff
+Handoff (opus-worker). Done: testkit latency.rs, example latency.rs, tests, SPEC (6ec952b); hardware items 11-13 PASS (note above). Acceptance ticked: 2-9, 11-15. Unticked, waiting on CI's Linux runner (no Linux target on A): item 1 (the Linux half: fmt/clippy/test/doc on Linux) and item 10 (the Linux build and the "not supported" exit 2). On Windows all four checks pass, and the non-Windows cfg path was checked by mapping it to another target_os: clippy clean, the 7 example tests pass, including every_mode_unsupported_off_windows. Deviations from the story text, both documented in the module docs and SPEC 7 M2: (1) the timeline slope is a least-squares fit to the lowest 10 % of each tenth of the run, refitted 4 times; a plain LS over all points was 1.6e-6 off in simulation (48 us over 30 s). (2) The halves step compares the two halves' own fits at the midpoint, because one shared slope partly absorbs a real step. Observation for 0d662d: item 11 run 3 showed 48002.08 Hz and a fit p99 of 1.15 ms on both taps of the Mesh Card (valid, not investigated).
