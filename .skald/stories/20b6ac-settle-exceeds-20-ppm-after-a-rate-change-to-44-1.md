@@ -1,11 +1,12 @@
 ---
 title: "Lock/settle later than 15 s after a rate change to 44.1 kHz on the Mesh Card (A)"
-status: "backlog"
-rank: 580
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-13T21:37:42Z"
-updated_at: "2026-12-14T02:17:54Z"
+updated_at: "2026-12-14T02:19:19Z"
 ---
 ## Requirements
 
