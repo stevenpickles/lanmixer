@@ -1,12 +1,11 @@
 ---
 title: "Hardware checks for fc1f21 on A: loopback capture rate change and device away"
-status: "ready"
-rank: 930
+status: "review"
+rank: 30
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
-blocked_by: ["20b6ac", "fc1f21"]
-assignee: "opus-worker"
+blocked_by: ["fc1f21"]
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-14T14:43:25Z"
+updated_at: "2026-12-14T15:00:12Z"
 ---
 ## Requirements
 
@@ -32,13 +31,13 @@ SPEC: no change expected; a contradiction with Â§6.2 is a bug story against fc
 
 ## Acceptance
 
-- [ ] Rate change, each direction (pair l): the client logs "capture faulted; re-initializing", then "capture reopened" with the new `fs_in` within 3 s, then "format_update sent" with `stream_epoch` one higher; the server logs "format_update accepted" with that `fs_in` and epoch; first `state=streaming` within 15 s of that line; settled; `wrong_epoch` rises by at most 50 per change
+- [x] Rate change, each direction (pair l): the client logs "capture faulted; re-initializing", then "capture reopened" with the new `fs_in` within 3 s, then "format_update sent" with `stream_epoch` one higher; the server logs "format_update accepted" with that `fs_in` and epoch; first `state=streaming` within 15 s of that line; settled; `wrong_epoch` rises by at most 50 per change
 - [x] Original format restored and confirmed after H3 (`endpoints.ps1 -Cmd format` equals the reading before the session; `--list-devices` shows the original mix rate)
 - [x] Device away (pair l): "capture faulted; re-initializing"; "capture reopen failed" lines follow SPEC Â§6.2 (at least one; the same message not twice within 60 s; at most 5 in any 60 s); the reopen line's `failed_attempts` is between `away_ms / 5000 - 1` and `2 x (2 + away_ms / 5000)` (the schedule "at once, 1 s, then every 5 s" gives about `2 + away_ms / 5000`; notifications may add a few); "capture reopened" within 6 s of the endpoint's return in `endpoint-watch.txt` (the time and `trigger` recorded); then "format_update sent" (48000 Hz, next epoch) and "format_update accepted"
 - [x] Session kept (pairs l and f, whole run): each client log has exactly one "session started" and no "reconnecting", "session ended" or "no pong" line before the stop; each server log has exactly one "session admitted"
 - [x] Default endpoint (pair f): after the unplug a "capture opened" line names the endpoint Windows made the default, followed by "format_update sent"; when the Mesh Card is the default again a "capture opened" line names Speakers (Mesh Card), followed by "format_update sent"; the server is `state=streaming` 15 s after each
 - [x] Hardware report note (`docs/hw-report-template.md`) with log excerpts and times; the Mesh Card listed again and the defaults as before the session (shared with 3d1352)
-- [ ] Any failure filed as a bug story against fc1f21's code (after one rerun of that check with its pair alone, see the run sheet)
+- [x] Any failure filed as a bug story against fc1f21's code (after one rerun of that check with its pair alone, see the run sheet)
 
 ## [fable] 2026-12-13 19:30 UTC · decision
 Gate 1 (Fable, 2026-12-13): APPROVE to run now, no split. Requirements and Acceptance rewritten; no code or SPEC change. Blocker fc1f21 is done.
@@ -133,3 +132,6 @@ Pointer: the 44.1 kHz rerun of 20b6ac (machine A, 2026-12-14) is done; the hardw
   - wrong_epoch 8, 5, 0 and 7 per change (at most 50)
   - one session per run
 - The fix-or-accept decision is 20b6ac's item 2, for the user. This story's items 1 and 7 stay as they are until then.
+
+## [opus-worker] 2026-12-14 14:59 UTC · decision
+Items 1 and 7 ticked after 20b6ac (user decision 2026-12-14). Item 1: the 44.1 kHz settle sub-item (pair l settled later than 15 s after H2) is accepted as a known limit by the user's decision on 20b6ac (SPEC 5.11 'Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs'; fixes d33276 and d488bf, no release tag). All other parts of item 1 are met as recorded in the hardware report note of 2026-12-13. Item 7: the failure was filed as 20b6ac, and the single-pair rerun was done there (20b6ac item 1, machine A, 2026-12-14). 20b6ac is removed from blocked_by; fc1f21 (done) stays.

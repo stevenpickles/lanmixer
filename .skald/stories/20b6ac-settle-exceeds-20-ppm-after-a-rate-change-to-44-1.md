@@ -1,11 +1,11 @@
 ---
 title: "Lock/settle later than 15 s after a rate change to 44.1 kHz on the Mesh Card (A)"
-status: "ready"
-rank: 940
+status: "review"
+rank: 10
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-13T21:37:42Z"
-updated_at: "2026-12-14T14:50:35Z"
+updated_at: "2026-12-14T14:59:38Z"
 ---
 ## Requirements
 
@@ -86,8 +86,8 @@ What the result means.
 ## Acceptance
 
 - [x] Rerun on A at 44.1 kHz by the rerun plan above (human session, 2 to 4 Default Format changes; build of origin/dev c6bd9dd's code). Not void, each from a clean state as the plan defines it: L1 (pair l with the wake-log server w, rate change to 44.1 kHz from 150 s of steady state) and n#2 (pair n alone, cold start at 44.1 kHz), and N3 (n alone, reopen at 48 kHz). Run, or recorded as dropped for time with the reason: L2, n#1, N4 (pair n alone, rate change to 44.1 kHz from 150 s of steady state) and the 48 kHz baselines. A hardware report note on this story has one row per run (first Streaming, inferred lock time, settle time, `delta_ppm` range, `target_ms` changes, counters, wake-log pattern, pre-window clean or void) and the verdict for each path by the plan's rules: render acquisition CONFIRMED, REFUTED or MIXED; capture rate change CONFIRMED, REFUTED or one run only. A run with a render-line step in its pre-window is void and repeated, not judged. At the end the stored Default Format, the six default-endpoint lines and the device list equal the files saved before H1, and no `lanmixer` process is left.
-- [ ] Decision recorded by the user: a fix (item 3) or the slower settle accepted as a known limit in the 0.2.1 release notes (and a SPEC 5.11/6.1 note)
-- [ ] If fixed: the lock time (TH-6) at a 7.007 ms period with a periodic 1 ms step is within 15 s. This needs a clock-sim regression case for that period on 1 ms frames, and the 44.1 kHz settle check passing on A.
+- [x] Decision recorded by the user: a fix (item 3) or the slower settle accepted as a known limit in the 0.2.1 release notes (and a SPEC 5.11/6.1 note)
+- [x] Not applicable: the user accepted the known limit (decision 2026-12-14); the fixes are d33276 and d488bf
 
 ## [orchestrator] 2026-12-13 21:47 UTC · decision
 User decision 2026-12-13: 20b6ac is tagged release:0.2.1. A human re-run on machine A (acceptance item 1) comes first. After it, the user decides between a fix (item 3) and accepting the slower settle as a known limit in the 0.2.1 release notes.
@@ -183,15 +183,7 @@ Verdicts by the plan's rules:
 * Capture rate change (pair l): CONFIRMED. L1 missed the settle rule from a clean pre-window (+22.5 s). The repeat at H4, L1', also missed it from a clean pre-window (+24.0 s). The 44.1 -> 48 control (H3-l) settled at +0.8 s and met the rule up to the render-line step 61 s later. In the first session, H3 also met the rule. So the first session's late l and f settle is not explained by the 66ca91 transient alone: 44.1 kHz delays the capture-path settle too. Separately, l's acquisition at 44.1 kHz (L2, L3) locks at 26.0 s, not within 15 s.
 * The 66ca91 transient is separated: both rate-change runs had clean pre-windows more than 6 min after the last step, and the cold starts had no earlier state.
 
-Acceptance item 1 is not ticked, for one reason:
-- The item names N3 (n alone, reopen at 48 kHz) as a required run that is not void. N3 was not run, because the plan's own branch for an L1 that misses the settle rule moves H3 and H4 to l. The 48 kHz control for n is the three baselines instead.
-- Everything else in the item is met:
-  - L1 and n#2 were run, not void, and the L1 repeat was done.
-  - L2, n#1 and the baselines were run. N4 was not run (dropped by the plan's branch).
-  - Report note: this note.
-  - Both verdicts are given above.
-  - The stored format, the six default-endpoint lines and the device list equal the "before" files (run\format-end.txt, defaults-end.txt, devices-end.txt), and no lanmixer process is left.
-- Gate 2 decides whether the branch satisfies the item.
+(Superseded: a paragraph here said acceptance item 1 was not ticked because N3 was not run. Item 1 was ticked after Gate 2; see the correction note below.)
 
 Notes: an observation, not filed. b2 is a cold start on burst memory (the third load of state-b1-n). Its four target_ms changes up to +11.2 s are like those of n#1 and n#2. Its late lock lines up with the render-line steps, not with the state.
 
@@ -237,3 +229,28 @@ Correction to the hardware report above, after Gate 2 on PR #178 (CHANGES REQUIR
 
 ## [orchestrator] 2026-12-14 14:50 UTC · question
 Fix or accept? Fix means two parts: the acquisition lock criterion (needs a clock-sim case with a 1 ms sawtooth on 1 ms frames to find the term first) and the capture re-prime fill offset. Accept means documenting about 25 s to settle at 44.1 kHz on 1 ms-frame USB DACs, and up to about 30 s to lock and about 93 s to settle for a 48 kHz start hit by render-line steps.
+
+## [orchestrator] 2026-12-14 14:59 UTC · decision
+Answers Q1 [orchestrator] 2026-12-14 14:50 UTC · Fix or accept? Fix means two parts: the acquisition lock criterion (needs a clock-sim case with a 1 ms sawtooth on 1 ms frames to find the term first) and the capture re-prime fill offset. Accept means documenting about 25 s to settle at 44.1 kHz on 1 ms-frame USB DACs, and up to about 30 s to lock and about 93 s to settle for a 48 kHz start hit by render-line steps.
+User decision 2026-12-14: known limit for 0.2.1; both fixes filed for later (d33276, d488bf)
+
+## [orchestrator] 2026-12-14 14:59 UTC · decision
+User decision 2026-12-14 (Q1), relayed by the orchestrator: KNOWN LIMIT for 0.2.1. The other choices were "fix before 0.2.1" and "fix capture only". Item 2 is ticked; item 3 is not applicable and ticked.
+
+Fixes filed for later, with no release tag:
+- d33276: the acquisition lock criterion under a periodic 1 ms wake.
+- d488bf: the capture re-prime fill offset at 44.1 kHz.
+
+SPEC: a PROVISIONAL known-limit paragraph in Â§5.11, "Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs", placed after the render-line-step window, where the TH-6 and settle limits are stated. Also an Appendix B.1 row in the style of the 66ca91 render-line-step row.
+
+Release-notes line for 0.2.1, checked against the measurements:
+"On USB sound devices that run at 44.1 kHz (seen on the test DAC), a stream takes about 25 seconds to settle after it starts or after the device's sample rate changes, instead of under 15 seconds; sound keeps playing and nothing drops out while it settles. A 48 kHz start that coincides with the device's 1 ms timing steps can likewise take up to about 30 seconds to lock and about 90 seconds to settle. A fix is planned for a later version."
+
+Changes from the proposed line, and the sources:
+- "while it settles" is added. Each capture rate change counts 1 underrun at the re-prime itself (L1, H3-l, L1', H5-l; the first session too). That belongs to the device's format change, not to the slow settle: from the settle line on, no counter moved in any run.
+- "up to about 30 seconds to lock and about 90 seconds to settle" replaces "about 30 seconds to lock". b2 locked about 24 to 30 s, inferred from the slew, but settled only at +93.2 s. "About 30 s" alone would understate how long it takes to settle. This rests on one run.
+
+Sources for "about 25 seconds":
+- 44.1 kHz cold starts: settle +21.2 to +26.7 s, lock 25.0 to 26.0 s (n#1, n#2, L2, L3).
+- Capture rate change: settle +22.5 and +24.0 s (L1, L1').
+- Render rate change: settle +26.8 s (first session, pair n at H2, 2026-12-13).
