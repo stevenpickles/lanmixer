@@ -1,12 +1,12 @@
 ---
 title: "Investigate off-grid arrival anomalies from the 2026-12-06 C-to-A runs"
-status: "review"
-rank: 20
+status: "done"
+rank: 700
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-14T21:00:02Z"
+updated_at: "2026-12-14T21:09:55Z"
 ---
 ## Requirements
 
@@ -367,3 +367,6 @@ This also amends the observation 4 paragraph: L2, the session after the client r
 
 ## [opus-worker] 2026-12-14 21:00 UTC
 Gate 2 round 1 (PR #179): the full-length re-run of L1/L2/L3 and X is filed as **5db0e4** (Hardware: full-length C session L1/L2/L3 and X; hw:win-a, hw:win-c, owner:human, no release tag). 315a83 closes as **partly reproduced**: observations 2 and 6 are explained (66ca91); observation 5 was not reproduced in 21.7 min of the recorder chain; observations 1, 3 and 4 were not reproducible in the time available and move to 5db0e4. New defect efd07a and follow-up 6db9dc are as in the closing handoff. Acceptance 1 and 4 stay unticked for the reasons given there; their full-length versions are acceptance items of 5db0e4.
+
+## [orchestrator] 2026-12-14 21:09 UTC · review
+Gate 2 APPROVE (Fable, PR #179, 2 rounds; round 2 resumed the round-1 reviewer). Closed as partly reproduced: acceptance 1 and 4 stay unticked (shortened session; X not run) and are carried by 5db0e4. Correction (Gate 2 round 2 finding 9): the hardware report's 'burst 15.96' for the 20:28:22 underrun is 21.56 (L/server-1.log, from 20:26:22); 'burst_ms max 15.96 in L1' is 24.86 (at 20:29:22); 'L2 35.94' target holds only for L2's first telemetry line, and from 20:38:02 the target is 45.58. Conclusions unchanged. Defects filed: efd07a; follow-ups 6db9dc and 5db0e4.

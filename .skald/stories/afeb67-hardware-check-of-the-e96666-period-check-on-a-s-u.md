@@ -1,12 +1,12 @@
 ---
 title: "Hardware check of the e96666 period check on A's USB DAC (minimum 336) and one open line on C"
-status: "review"
-rank: 30
+status: "done"
+rank: 710
 tags: ["epic:m2-windows", "hw:win-c", "model:sonnet"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:24Z"
-updated_at: "2026-12-14T20:52:30Z"
+updated_at: "2026-12-14T21:10:06Z"
 ---
 ## Found by
 
@@ -226,3 +226,6 @@ C `--list-devices --config C:\lanmixer-smoke\hw-1214\client-c.toml` (17:18 UTC, 
 `keepalive_period_frames=480`, `capture_block_frames=480` and `keepalive_init` name no refused period; the client exited 0 after Ctrl-Break. Acceptance 8 is met.
 
 One oddity, recorded and not filed: this D0 line says `default=false`, while the two later client starts of the session (20:25:51 and 20:38:06, phase L of 315a83) log `default=true` for the same endpoint. The listings before (17:18) and after (20:46) both mark it as the default. C changed no setting. Whether the default endpoint was briefly another one at 20:05 is not known. It does not affect the keepalive result: the endpoint was opened by name.
+
+## [orchestrator] 2026-12-14 21:09 UTC · review
+Gate 2 APPROVE (Fable, PR #179). Item 8 met from C's first client start on e280ac2 (lines in the note). All acceptance items now ticked. The D0 default=false vs later default=true oddity is in triage story d5de59.

@@ -1,12 +1,12 @@
 ---
 title: "Verify DSCP EF marking on the wire between C and A"
-status: "review"
-rank: 10
+status: "done"
+rank: 690
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:sonnet", "release:0.2.1"]
 blocked_by: ["1655a2"]
 assignee: "opus-worker"
 created_at: "2026-12-06T20:21:36Z"
-updated_at: "2026-12-14T20:59:27Z"
+updated_at: "2026-12-14T21:09:43Z"
 ---
 ## Requirements
 
@@ -76,7 +76,7 @@ A `--kind handoff` note with `docs/hw-report-template.md`: the table of flow, ca
 - [x] D0, no policy (`Get-NetQosPolicy` empty on A and C before the run): the TOS byte is recorded for C to A audio (at least 100 datagrams, Npcap on A), C to A control (at least 20 packets, Npcap on A) and A to C control (at least 20 packets, `pktmon` at C's NIC), with the packet count per TOS value; both log lines show `dscp_ef=on`.
 - [x] D1, with the `lanmixer-test` policy on C and on A (skipped, and ticked with that reason, if D0 shows `0xB8` on all three flows): the same three values from new server and client processes. Expected `0xB8` on each; a flow that is not `0xB8` is recorded and a qWAVE story is filed.
 - [x] The policy is removed on both machines before phase L starts: `Get-NetQosPolicy` shows no `lanmixer-test` on A and on C (output in the note), and `pktmon filter list` on C shows no `lanmixer-ctl` filter.
-- [ ] `docs/SPEC.md` §4.D states the measured result per flow in place of "a real wire is not measured yet", and the README paragraph on `network.dscp_ef` matches it (the exact policy command if one was needed and worked). `git diff --stat origin/dev...HEAD` shows only `README.md`, `docs/SPEC.md` and `.skald/`; CI green.
+- [x] `docs/SPEC.md` §4.D states the measured result per flow in place of "a real wire is not measured yet", and the README paragraph on `network.dscp_ef` matches it (the exact policy command if one was needed and worked). `git diff --stat origin/dev...HEAD` shows only `README.md`, `docs/SPEC.md` and `.skald/`; CI green.
 - [x] Hardware report note (docs/hw-report-template.md) on this story with the table of Requirements 7.
 
 ## [fable] 2026-12-06 20:22 UTC · question
@@ -158,3 +158,6 @@ In the same round, SPEC §4.D and the README were narrowed to the evidence:
 
 ## [opus-worker] 2026-12-14 20:59 UTC
 Acceptance 3 ticked (Gate 2 round 1, PR #179, on the reviewer's reading). No QoS policy existed on either machine at any time (Get-NetQosPolicy empty on A at 17:01, 20:01 and 20:48, and on C in P0, in H6 and at 20:46). The pktmon capture stopped at H3, right after D0. Only the removal of the idle lanmixer-ctl filter definition (H6: 'Removed all filters'; then 'Packet Filters: None') overlapped the start of L at about 20:25:40 to 20:25:47. An idle filter definition does not capture or mark packets, so it could not affect L.
+
+## [orchestrator] 2026-12-14 21:09 UTC · review
+Gate 2 APPROVE (Fable, PR #179, 2 rounds; round 2 resumed the round-1 reviewer, not a fresh context). Acceptance 4 ticked: CI green on bc10fb3 (10 checks, both check jobs); diff outside .skald/ is README.md and docs/SPEC.md only. Round-1 findings 1, 4, 6, 7 verified fixed. Stale DSCP wording elsewhere is in triage story d5de59.

@@ -5,7 +5,7 @@ rank: 920
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-14T20:49:46Z"
-updated_at: "2026-12-14T21:01:45Z"
+updated_at: "2026-12-14T21:09:32Z"
 ---
 ## Found by
 
@@ -80,3 +80,6 @@ NIC gaps: `20:25:52.223 13.4 ms seq 4769->4770`, `20:25:52.313 15.6 ms seq 4859-
 
 ## [orchestrator] 2026-12-14 21:01 UTC · decision
 The user's decision (2026-12-14, through the orchestrator): this story stays in 0.2.1 (release:0.2.1 kept).
+
+## [orchestrator] 2026-12-14 21:09 UTC · review
+Correction (Gate 2 round 2 finding 10, PR #179): the D0 wake log has 8 off-band wakes outside the session, not 10: one at 20:01:52 (open), six from 20:04:40 to 20:04:44, one at 20:05:09 (render line step). The 14 in-session lines are correct.
