@@ -23,8 +23,10 @@
 //!   the block's wake time). Wake lateness is one-sided, so the line is the
 //!   lower envelope: the slope is a least-squares fit to the points nearest
 //!   the envelope (the lowest 10 % of residuals in each tenth of the run,
-//!   refitted four times), the intercept the lowest residual. The halves of the run are fitted on
-//!   their own and compared at the midpoint ([`TimelineFit::step_ns`]).
+//!   refitted four times), the intercept the lowest residual. The envelope
+//!   check ([`TimelineFit::envelope_ns`]) takes the lowest point of each
+//!   tenth of the run against that line: a step of the line anywhere in
+//!   the run lifts the tenths on one side of it.
 //! * [`OffsetSample`], [`fit_offset`]: the clock offset between two
 //!   machines, a line through the lowest-round-trip sample of each 1 s
 //!   window; its uncertainty is half the lowest round trip.
@@ -78,7 +80,7 @@
 //! | 52 | 4 | reserved, 0 |
 //! | 56 | 8 | time line slope, ns per frame (`f64`) |
 //! | 64 | 8 | time line at frame 0, ns (`f64`) |
-//! | 72 | 8 | time line step between halves, ns (`f64`) |
+//! | 72 | 8 | time line envelope check ([`TimelineFit::envelope_ns`]), ns (`f64`) |
 //! | 80 | 8 | time line residual p99, ns (`f64`) |
 //! | 88 | 8 | time line residual maximum, ns (`f64`) |
 //! | 96 | 8 × 16 | detections: index (`u32`), reserved (`u32`), position in frames since the tap started (`f64`) |
@@ -116,14 +118,17 @@ pub const MATCH_AFTER_NS: f64 = 250.0e6;
 pub const MIN_MATCHED: usize = 20;
 /// Lowest matched fraction of the pulses sent in a valid run.
 pub const MIN_MATCHED_FRACTION: f64 = 0.9;
-/// Largest step between the halves of a time line in a valid run, ns.
-pub const MAX_STEP_NS: f64 = 100_000.0;
+/// Largest envelope check ([`TimelineFit::envelope_ns`]) of a time line in
+/// a valid run, ns.
+pub const MAX_ENVELOPE_NS: f64 = 100_000.0;
 /// Largest clock-offset uncertainty in a valid run, ns.
 pub const MAX_OFFSET_UNCERTAINTY_NS: f64 = 250_000.0;
 /// The quiet check fails above this fraction of the expected peak.
 pub const QUIET_FRACTION: f64 = 0.5;
 /// A detection needs this fraction of the expected peak.
 pub const DETECT_FRACTION: f64 = 0.25;
+/// Largest clock drift accepted between the two machines (1000 ppm).
+pub const MAX_DRIFT: f64 = 1e-3;
 /// Clock-offset window, ns: one lowest-round-trip sample per window.
 pub const OFFSET_WINDOW_NS: u64 = 1_000_000_000;
 
@@ -448,9 +453,12 @@ pub struct TimelineFit {
     pub slope_ns_per_frame: f64,
     /// The line at frame 0, ns.
     pub frame0_ns: f64,
-    /// The second half's line minus the first half's, each fitted on its
-    /// own, at the midpoint of the run, ns.
-    pub step_ns: f64,
+    /// The envelope check, ns: the largest height, above the whole-run
+    /// line, of the lowest point of a tenth of the run (by frames). About 0
+    /// for a straight envelope; a step of the line anywhere in the run
+    /// lifts the tenths on its higher side by about the step, whatever the
+    /// fit's slope absorbed. A run above [`MAX_ENVELOPE_NS`] is invalid.
+    pub envelope_ns: f64,
     /// 99th percentile of the points' distance above the line, ns.
     pub resid_p99_ns: f64,
     /// Largest distance above the line, ns.
@@ -481,7 +489,7 @@ impl TimelineFit {
             && (1_000.0..=1_000_000.0).contains(&self.slope_ns_per_frame)
             && self.frame0_ns.is_finite()
             && self.frame0_ns.abs() < 1e18
-            && self.step_ns.is_finite()
+            && self.envelope_ns.is_finite()
             && self.resid_p99_ns.is_finite()
             && self.resid_max_ns.is_finite()
     }
@@ -537,6 +545,8 @@ fn lower_line(xs: &[f64], ys: &[f64], idx: &[usize]) -> Option<(f64, f64)> {
     Some((slope, intercept))
 }
 
+/// Pieces of a run in the envelope check ([`TimelineFit::envelope_ns`]).
+const ENVELOPE_PIECES: usize = 10;
 /// Pieces of a run in the lower-envelope fit.
 const SEGMENTS: usize = 10;
 /// Refits in the lower-envelope fit.
@@ -579,18 +589,23 @@ impl Timeline {
         }
         let all: Vec<usize> = (0..n).collect();
         let (slope, intercept) = lower_line(&self.xs, &self.ys, &all)?;
+        // Each tenth of the run (by frames): its lowest point's height
+        // above the whole-run line. A straight envelope gives about 0 in
+        // every tenth; a step anywhere lifts the tenths on its higher side.
         let x_lo = self.xs.iter().copied().fold(f64::INFINITY, f64::min);
         let x_hi = self.xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let mid = (x_lo + x_hi) / 2.0;
-        let (first, second): (Vec<usize>, Vec<usize>) =
-            all.iter().partition(|&&i| self.xs[i] < mid);
-        let step_ns = match (
-            lower_line(&self.xs, &self.ys, &first),
-            lower_line(&self.xs, &self.ys, &second),
-        ) {
-            (Some((b1, a1)), Some((b2, a2))) => (a2 + b2 * mid) - (a1 + b1 * mid),
-            _ => 0.0,
-        };
+        let span = (x_hi - x_lo).max(f64::MIN_POSITIVE);
+        let mut tenth_min = [f64::INFINITY; ENVELOPE_PIECES];
+        for (&x, &y) in self.xs.iter().zip(&self.ys) {
+            let k =
+                (((x - x_lo) / span * ENVELOPE_PIECES as f64) as usize).min(ENVELOPE_PIECES - 1);
+            tenth_min[k] = tenth_min[k].min(y - slope * x - intercept);
+        }
+        let envelope_ns = tenth_min
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(0.0, f64::max);
         let mut resid: Vec<f64> = all
             .iter()
             .map(|&i| self.ys[i] - slope * self.xs[i] - intercept)
@@ -599,7 +614,7 @@ impl Timeline {
         Some(TimelineFit {
             slope_ns_per_frame: slope,
             frame0_ns: t0 as f64 + intercept - slope * f0 as f64,
-            step_ns,
+            envelope_ns,
             resid_p99_ns: percentile_sorted(&resid, 0.99),
             resid_max_ns: resid.last().copied().unwrap_or(0.0),
             points: n,
@@ -703,7 +718,10 @@ impl OffsetFit {
 
 /// Fits the offset line through the lowest-round-trip sample of each
 /// `window_ns` window (windows whose best round trip is more than twice
-/// the lowest plus 50 µs are left out). `None` without a usable sample.
+/// the lowest plus 50 µs are left out, and so are windows whose offset
+/// implies a drift above [`MAX_DRIFT`] from the median window). `None`
+/// without a usable sample, when that bound leaves out most windows, or
+/// when the fitted drift is above [`MAX_DRIFT`].
 #[must_use]
 pub fn fit_offset(samples: &[OffsetSample], window_ns: u64) -> Option<OffsetFit> {
     let mut usable: Vec<(f64, f64, f64)> = samples.iter().filter_map(OffsetSample::eval).collect();
@@ -735,6 +753,18 @@ pub fn fit_offset(samples: &[OffsetSample], window_ns: u64) -> Option<OffsetFit>
         best.push(b);
     }
     best.retain(|s| s.2 <= 2.0 * min_rtt + 50_000.0);
+    // Drift bound: a window whose offset is further from the median
+    // window's than |drift| <= MAX_DRIFT (plus 1 ms) allows is unused; a
+    // peer can put any t2, t3 in its replies.
+    let mut by_offset: Vec<(f64, f64, f64)> = best.clone();
+    by_offset.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (tm, om, _) = by_offset[by_offset.len() / 2];
+    let windows = best.len();
+    best.retain(|s| (s.1 - om).abs() <= MAX_DRIFT * (s.0 - tm).abs() + 1_000_000.0);
+    if 2 * best.len() < windows {
+        // Most windows disagree with each other beyond the bound.
+        return None;
+    }
     let n = best.len() as f64;
     let mx = best.iter().map(|s| s.0).sum::<f64>() / n;
     let my = best.iter().map(|s| s.1).sum::<f64>() / n;
@@ -744,6 +774,9 @@ pub fn fit_offset(samples: &[OffsetSample], window_ns: u64) -> Option<OffsetFit>
         sxx += (s.0 - mx) * (s.0 - mx);
     }
     let drift = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+    if !(drift.is_finite() && drift.abs() <= MAX_DRIFT && my.is_finite()) {
+        return None;
+    }
     Some(OffsetFit {
         ref_ns: mx,
         offset_ns: my,
@@ -786,8 +819,9 @@ pub enum Invalid {
     RingOverflow(Side, u64),
     /// No time line could be fitted.
     NoTimeline(Side),
-    /// The time line's halves differ by more than 0.1 ms (ns).
-    TimelineStep(Side, f64),
+    /// A tenth of the time line's lower envelope is more than 0.1 ms above
+    /// the whole-run line (ns): a step of the line.
+    TimelineEnvelope(Side, f64),
     /// No usable time exchange with the listen side.
     NoOffset,
     /// Half the lowest round trip is above 0.25 ms (ns).
@@ -811,9 +845,10 @@ impl fmt::Display for Invalid {
             Self::Discontinuity(s) => write!(f, "the {s} capture reported a discontinuity"),
             Self::RingOverflow(s, n) => write!(f, "{n} {s} blocks did not fit the capture ring"),
             Self::NoTimeline(s) => write!(f, "no time line for the {s} tap"),
-            Self::TimelineStep(s, ns) => write!(
+            Self::TimelineEnvelope(s, ns) => write!(
                 f,
-                "the {s} time line stepped {:.3} ms between the halves of the run",
+                "the {s} time line's lower envelope is {:.3} ms off a straight line \
+                 (a step of the line during the run)",
                 ns / 1e6
             ),
             Self::NoOffset => f.write_str("no usable time exchange with the listen side"),
@@ -915,6 +950,8 @@ pub struct TapSummary {
     pub resid_p99_ns: Option<f64>,
     /// Fit residual maximum, ns.
     pub resid_max_ns: Option<f64>,
+    /// Envelope check ([`TimelineFit::envelope_ns`]), ns.
+    pub envelope_ns: Option<f64>,
 }
 
 /// The result of a run.
@@ -944,6 +981,7 @@ fn tap_summary(t: &TapInput) -> TapSummary {
         block_frames: t.block_frames,
         resid_p99_ns: t.fit.map(|f| f.resid_p99_ns),
         resid_max_ns: t.fit.map(|f| f.resid_max_ns),
+        envelope_ns: t.fit.map(|f| f.envelope_ns),
     }
 }
 
@@ -960,8 +998,8 @@ fn tap_checks(side: Side, t: &TapInput, out: &mut Vec<Invalid>) {
     match t.fit {
         None => out.push(Invalid::NoTimeline(side)),
         Some(f) if !f.is_sane() => out.push(Invalid::NoTimeline(side)),
-        Some(f) if f.step_ns.abs() > MAX_STEP_NS => {
-            out.push(Invalid::TimelineStep(side, f.step_ns));
+        Some(f) if f.envelope_ns > MAX_ENVELOPE_NS => {
+            out.push(Invalid::TimelineEnvelope(side, f.envelope_ns));
         }
         Some(_) => {}
     }
@@ -1148,8 +1186,13 @@ impl Report {
             let rate = t
                 .rate_hz
                 .map_or_else(|| "-".to_owned(), |r| format!("{r:.3}"));
-            let fit = match (t.resid_p99_ns, t.resid_max_ns) {
-                (Some(p), Some(m)) => format!("p99 {:.3} ms, max {:.3} ms", ms(p), ms(m)),
+            let fit = match (t.resid_p99_ns, t.resid_max_ns, t.envelope_ns) {
+                (Some(p), Some(m), Some(e)) => format!(
+                    "p99 {:.3} ms, max {:.3} ms, envelope {:.3} ms",
+                    ms(p),
+                    ms(m),
+                    ms(e)
+                ),
                 _ => "-".to_owned(),
             };
             writeln!(
@@ -1357,8 +1400,8 @@ pub struct Reply {
     pub slope_ns_per_frame: f64,
     /// Listen time line at frame 0, ns.
     pub frame0_ns: f64,
-    /// Listen time line step, ns.
-    pub step_ns: f64,
+    /// Listen time line envelope check, ns.
+    pub envelope_ns: f64,
     /// Listen fit residual p99, ns.
     pub resid_p99_ns: f64,
     /// Listen fit residual maximum, ns.
@@ -1377,7 +1420,7 @@ impl Reply {
         let f = TimelineFit {
             slope_ns_per_frame: self.slope_ns_per_frame,
             frame0_ns: self.frame0_ns,
-            step_ns: self.step_ns,
+            envelope_ns: self.envelope_ns,
             resid_p99_ns: self.resid_p99_ns,
             resid_max_ns: self.resid_max_ns,
             points: 0,
@@ -1409,7 +1452,7 @@ impl Reply {
         wr(&mut b, 48, &self.sample_rate.to_le_bytes());
         wr(&mut b, 56, &self.slope_ns_per_frame.to_le_bytes());
         wr(&mut b, 64, &self.frame0_ns.to_le_bytes());
-        wr(&mut b, 72, &self.step_ns.to_le_bytes());
+        wr(&mut b, 72, &self.envelope_ns.to_le_bytes());
         wr(&mut b, 80, &self.resid_p99_ns.to_le_bytes());
         wr(&mut b, 88, &self.resid_max_ns.to_le_bytes());
         for (k, d) in self.detections.iter().take(usize::from(count)).enumerate() {
@@ -1450,7 +1493,7 @@ impl Reply {
             sample_rate: rd_u32(b, 48),
             slope_ns_per_frame: rd_f64(b, 56),
             frame0_ns: rd_f64(b, 64),
-            step_ns: rd_f64(b, 72),
+            envelope_ns: rd_f64(b, 72),
             resid_p99_ns: rd_f64(b, 80),
             resid_max_ns: rd_f64(b, 88),
             count,
@@ -1519,8 +1562,8 @@ mod sim {
     /// Time-line points of a tap: blocks of `block` frames at `rate_act`
     /// frames per second of the tap's clock, the first block starting at
     /// `t0_ns`; one-sided lateness; 5 % of blocks are delivered in the
-    /// next block's wake. `step_ns` is added to the true line from
-    /// `step_at_s` on.
+    /// next block's wake. `step = Some((at_s, ns))` adds `ns` to the true
+    /// line from `at_s` seconds on.
     pub fn timeline(
         rng: &mut Rng,
         block: u32,
@@ -1646,7 +1689,7 @@ mod sim {
         TimelineFit {
             slope_ns_per_frame: 1e9 / 48_000.0,
             frame0_ns: 0.0,
-            step_ns: 0.0,
+            envelope_ns: 0.0,
             resid_p99_ns: 0.0,
             resid_max_ns: 0.0,
             points: 100,
@@ -1754,9 +1797,12 @@ fn detector_subframe() {
 fn timeline_lower_envelope() {
     let rate_act = 48_000.0 * (1.0 + 50e-6);
     let t0 = 5e9;
-    for seed in 0..5 {
+    // No step: the line is within 20 us of the true one and the run is
+    // valid, at 480- and 336-frame blocks.
+    for seed in 0..10 {
         let mut rng = Rng::new(seed);
-        let tl = sim::timeline(&mut rng, 480, rate_act, t0, 30.0, None);
+        let block = if seed % 2 == 0 { 480 } else { 336 };
+        let tl = sim::timeline(&mut rng, block, rate_act, t0, 30.0, None);
         let fit = tl.fit().expect("fit");
         for i in 0..=100 {
             let f = rate_act * 30.0 * f64::from(i) / 100.0;
@@ -1764,26 +1810,49 @@ fn timeline_lower_envelope() {
             let err = fit.time_ns(f) - truth;
             assert!(err.abs() <= 20_000.0, "seed {seed}: {err} ns at frame {f}");
         }
-        assert!(fit.step_ns.abs() < MAX_STEP_NS, "{}", fit.step_ns);
-        // Lateness up to 2 ms, plus one 10 ms period for a block delivered
-        // in the next block's wake.
+        assert!(
+            fit.envelope_ns < MAX_ENVELOPE_NS,
+            "seed {seed}: envelope {} ns without a step",
+            fit.envelope_ns
+        );
+        // Lateness up to 2 ms, plus one period for a block delivered in the
+        // next block's wake.
         assert!(fit.resid_max_ns <= 2_000_000.0 + 1e7 + 20_000.0);
-
-        // A 0.3 ms step halfway makes the run invalid.
-        let tl = sim::timeline(&mut rng, 480, rate_act, t0, 30.0, Some((15.0, 300_000.0)));
-        let fit = tl.fit().expect("fit");
-        assert!(fit.step_ns > MAX_STEP_NS, "{}", fit.step_ns);
         let mut input = sim::local(30, &[], &[]);
         input.probe.fit = Some(fit);
-        let report = analyze(&input);
         assert!(
-            report
+            !analyze(&input)
                 .invalid
                 .iter()
-                .any(|r| matches!(r, Invalid::TimelineStep(Side::Probe, _))),
-            "{:?}",
-            report.invalid
+                .any(|r| matches!(r, Invalid::TimelineEnvelope(..))),
+            "seed {seed}"
         );
+    }
+    // A step of +-0.3 or +-1 ms anywhere from 10 % to 90 % of the run makes
+    // it invalid, however much of it the slope absorbs.
+    let mut seed = 100;
+    for step_ns in [-1_000_000.0, -300_000.0, 300_000.0, 1_000_000.0] {
+        for pct in (10..=90).step_by(5) {
+            for block in [480, 336] {
+                seed += 1;
+                let mut rng = Rng::new(seed);
+                let at = 30.0 * f64::from(pct) / 100.0;
+                let tl = sim::timeline(&mut rng, block, rate_act, t0, 30.0, Some((at, step_ns)));
+                let fit = tl.fit().expect("fit");
+                let mut input = sim::local(30, &[], &[]);
+                input.probe.fit = Some(fit);
+                let report = analyze(&input);
+                assert!(
+                    report
+                        .invalid
+                        .iter()
+                        .any(|r| matches!(r, Invalid::TimelineEnvelope(Side::Probe, _))),
+                    "step {step_ns} ns at {pct} %, block {block}: envelope {} ns, {:?}",
+                    fit.envelope_ns,
+                    report.invalid
+                );
+            }
+        }
     }
 }
 
@@ -1835,6 +1904,19 @@ fn offset_min_round_trip() {
         t4: 5,
     }];
     assert!(fit_offset(&bad, OFFSET_WINDOW_NS).is_none());
+    // A peer whose times imply a drift above 1e-3 gives no fit, and one
+    // wild window among good ones is left out.
+    let mut rng = Rng::new(11);
+    let fast = sim::exchanges(&mut rng, 1e9, 5e-3, 30.0, (40_000.0, 60_000.0));
+    assert!(fit_offset(&fast, OFFSET_WINDOW_NS).is_none());
+    let mut rng = Rng::new(12);
+    let mut some_wild = sim::exchanges(&mut rng, 1e9, 20e-6, 30.0, (40_000.0, 60_000.0));
+    for s in some_wild.iter_mut().skip(200).take(20) {
+        s.t2 += 50_000_000;
+        s.t3 += 50_000_000;
+    }
+    let fit = fit_offset(&some_wild, OFFSET_WINDOW_NS).expect("fit");
+    assert!((fit.drift - 20e-6).abs() < 1e-6, "{}", fit.drift);
 }
 
 #[cfg(test)]
@@ -1925,6 +2007,8 @@ fn matching_and_validity() {
     assert!(text.contains("matched 30 (100.0 %)"), "{text}");
     assert!(text.contains("median 35.000"), "{text}");
     assert!(text.contains("offset uncertainty 0"), "{text}");
+    assert!(text.contains("probe tap: rate"), "{text}");
+    assert_eq!(text.matches("envelope 0.000 ms").count(), 2, "{text}");
     assert!(text.trim_end().ends_with("valid"), "{text}");
     let mut csv = Vec::new();
     report.write_csv(&mut csv).expect("write");
@@ -1960,7 +2044,7 @@ fn datagram_codec() {
         sample_rate: 48_000,
         slope_ns_per_frame: 1e9 / 48_000.0,
         frame0_ns: 123.456,
-        step_ns: -7.5,
+        envelope_ns: -7.5,
         resid_p99_ns: 1000.0,
         resid_max_ns: 2000.0,
         count: 3,

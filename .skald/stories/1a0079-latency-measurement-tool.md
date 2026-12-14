@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-14T21:12:51Z"
+updated_at: "2026-12-14T21:31:04Z"
 ---
 ## Requirements
 
@@ -160,7 +160,7 @@ invalid). Detection and all arithmetic run on another thread.
 
 ## Acceptance
 
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc` with `-D warnings` pass on Windows and Linux; the diff touches no file under `crates/lanmixer-audio/`, no `unsafe`, and not root `Cargo.toml`
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc` with `-D warnings` pass on Windows and Linux; the diff touches no file under `crates/lanmixer-audio/`, no `unsafe`, and not root `Cargo.toml`
 - [x] `lanmixer-testkit` test `latency::detector_subframe`: a pulse at 20 fractional positions, at 44.1 and 48 kHz, after a windowed-sinc rate change and with −60 dBFS noise, is located within 0.1 frame
 - [x] `latency::timeline_lower_envelope`: with one-sided wake lateness up to 2 ms, two blocks delivered in one wake, and a rate 50 ppm off nominal, the fitted line is within 20 µs of the true one; a 0.3 ms step in the line halfway through makes the run invalid
 - [x] `latency::offset_min_round_trip`: with clocks drifting 50 ppm apart and asymmetric delay jitter, the estimated offset at any time in a 30 s run is within (half the lowest round trip + 20 µs) of the true one; half the lowest round trip above 0.25 ms makes the run invalid
@@ -169,11 +169,11 @@ invalid). Detection and all arithmetic run on another thread.
 - [x] `latency::datagram_codec`: both datagrams round-trip; every byte string of length 0 to 256 from a seeded generator, and every single-byte corruption of a valid datagram's magic, version, kind and length, decodes to an error or a valid value without a panic; decoding passes the `no_alloc` harness
 - [x] A test of the listen side's accept rule: a datagram from an address other than `--peer` gets no reply and is counted; `--bind 0.0.0.0` is a usage error (exit 2)
 - [x] The playback callback and the capture callback of the example pass the `lanmixer-testkit` `no_alloc` harness (a test that drives each with blocks of 128, 336 and 480 frames, including ring-full)
-- [ ] On Linux the example builds, and each of `local`, `listen`, `probe` prints `not supported on this platform` and exits with 2; `--help` lists the three modes and the common flags (tests in `crates/lanmixer/tests/` or the example's own tests)
-- [x] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
-- [x] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
+- [x] On Linux the example builds, and each of `local`, `listen`, `probe` prints `not supported on this platform` and exits with 2; `--help` lists the three modes and the common flags (tests in `crates/lanmixer/tests/` or the example's own tests)
+- [ ] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
+- [ ] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
 - [x] Hardware, A alone, through lanmixer: server on "Speakers (Mesh Card)" with `LANMIXER_WAKE_LOG`, a lanmixer client on A with `capture_device = "Speakers (Realtek(R) Audio)"`, and `latency local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)"`: after the session has been Streaming for 120 s, five consecutive 30 s runs are `valid` and their medians lie within ±0.5 ms of the median of the five, with `underrun`, `rebuffers` and `restarts` unchanged and `target_ms` constant over the five (a run that overlaps a render line step by the §5.11 wake-log rule is repeated, and said so)
-- [x] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
+- [ ] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
 - [x] SPEC §1.2, §2, §7 M2 and the socket paragraph are updated as the Requirements list; N, OI-1 and the §1.2 table are unchanged
 
 ## [fable] 2026-12-14 16:35 UTC · decision
@@ -261,3 +261,23 @@ Notes:                  No volume, mute, default device or format changed. Serve
 
 ## [opus-worker] 2026-12-14 21:12 UTC · handoff
 Handoff (opus-worker). Done: testkit latency.rs, example latency.rs, tests, SPEC (6ec952b); hardware items 11-13 PASS (note above). Acceptance ticked: 2-9, 11-15. Unticked, waiting on CI's Linux runner (no Linux target on A): item 1 (the Linux half: fmt/clippy/test/doc on Linux) and item 10 (the Linux build and the "not supported" exit 2). On Windows all four checks pass, and the non-Windows cfg path was checked by mapping it to another target_os: clippy clean, the 7 example tests pass, including every_mode_unsupported_off_windows. Deviations from the story text, both documented in the module docs and SPEC 7 M2: (1) the timeline slope is a least-squares fit to the lowest 10 % of each tenth of the run, refitted 4 times; a plain LS over all points was 1.6e-6 off in simulation (48 us over 30 s). (2) The halves step compares the two halves' own fits at the midpoint, because one shared slope partly absorbs a real step. Observation for 0d662d: item 11 run 3 showed 48002.08 Hz and a fit p99 of 1.15 ms on both taps of the Mesh Card (valid, not investigated).
+
+## [opus-worker] 2026-12-14 21:31 UTC · handoff
+Gate 2 round 1 fixes (opus-worker), and a CORRECTION to the hardware note above.
+
+Fixes:
+1. Line-step rule (blocking). The halves comparison is replaced by an envelope check: `TimelineFit::envelope_ns` is the largest height, above the whole-run line, of the lowest point of any tenth of the run (by frames). Over 0.1 ms the run is invalid (`Invalid::TimelineEnvelope`). `timeline_lower_envelope` now asserts 10 clean seeds (480- and 336-frame blocks) stay valid, and that steps of -1, -0.3, +0.3 and +1 ms at every 5 % from 10 to 90 % are invalid, at both block sizes (136 cases). Offline margins over 50 clean seeds (worst 4 us) and 190 cases per step size: the smallest envelope between 10 and 90 % was 0.76 ms for a -1 ms step, 0.42 ms for +1 ms, 0.22 / 0.13 ms for -/+0.3 ms, and 0.11 / 0.063 ms for -/+0.15 ms. Steps inside the first or last 5 % can escape (documented). The envelope figure is printed for both taps in every summary (local, probe) and on the listen line, and travels in the reply at offset 72 (was "step"). SPEC 7 M2 and the module docs are updated.
+2. Oversize datagrams (blocking). Both sockets receive into a 64 KiB buffer, so any datagram is received whole and dropped by its length. WSAEMSGSIZE is still counted (`oversize`) rather than ending the run. New test `oversize_datagrams_are_dropped_and_counted`: 600- and 2000-byte datagrams from a non-peer are counted as foreign, and from the peer as malformed; neither gets a reply, and the next valid request is answered. The probe ignores an oversize datagram and still takes its reply.
+3. listen waits up to 120 s for the first request after its quiet check; the 10 s rule applies only after the first request.
+4. ProbeNet::exchange has an overall 40 ms deadline (tested with junk arriving every 5 ms: it gives up in under 150 ms).
+5. The discontinuity baseline is taken at begin_quiet, where the time line starts.
+6. --duration is capped at 600 s (about 86k time-line points at 336 frames, refitted every 250 ms by listen). The usage test covers 601.
+7. fit_offset drift bound: windows implying |drift| > 1e-3 against the median window are unused; the fit is None if that leaves out most windows or the fitted drift exceeds 1e-3. Tested with a peer at 5e-3 (no fit) and 20 wild samples among good ones (drift still within 1e-6).
+8. Items 1 and 10 ticked from CI's ubuntu-latest run (every_mode_unsupported_off_windows and latency::* ok).
+fmt, clippy -D warnings, cargo test --workspace (998 passed, 0 failed) and cargo doc -D warnings pass on Windows. The non-Windows cfg path was re-checked by mapping it to another target_os: clippy clean.
+
+CORRECTION to the hardware note (items 11 and 12 re-judged). The time-line points were not saved, so neither run can be recomputed offline. The CSVs hold only fitted-line times, and in a null check both taps carry the same step, so L_mix hides it.
+- Item 11 run 3 is judged INVALID under the new rule. Both taps read 48002.083 Hz against 48000.58-48000.61 Hz in every other run on the same clock and device: +31 ppm over the 31.5 s span is about 0.99 ms absorbed into the slope. That matches a +1 ms Mesh Card render line step (SPEC 5.11), and the p99 of 1.149 ms fits it too. Every simulated 1 ms step between 10 and 90 % is caught by the new rule. Item 11 is therefore not met: 2 of 3 runs valid.
+- Item 12 run 1 is UNDETERMINED. Its rates (48000.580 / 48000.576 Hz) show no absorbed slope, but the fit p99 of 1.04 ms on both taps means at least 1 % of points sit about 1 ms above the line. That fits a step in the first or last few percent of the run, which the rule can miss. Its median (-0.001 ms) is unaffected, because both taps share the step.
+- Item 13 (runs 3-7) stands. The listen tap is the Mesh Card, and its render wake log shows no off-period wake from 21:06:37 to 21:12:04. The Realtek probe tap's rate varied by only 0.07 Hz (1.4 ppm) across the five runs, with p99 at most 0.32 ms. No envelope figure exists for these runs, though.
+Unticked 11, 12 and 14. Needed: rerun items 11 and 12 (3 runs each, the same commands) with the new build, and optionally item 13 to get envelope figures. These play pulses, so the user's OK is needed first. Then amend item 14.

@@ -76,7 +76,7 @@ struct Cli {
 /// Flags of every mode.
 #[derive(Debug, Clone, Args)]
 struct Common {
-    /// Run length after the quiet check, seconds (10 to 3600).
+    /// Run length after the quiet check, seconds (10 to 600).
     #[arg(long, global = true, default_value_t = 30.0)]
     duration: f64,
     /// Pulse peak level, dBFS (-60 to -6).
@@ -167,6 +167,10 @@ where
     platform::run(&cli, out, err)
 }
 
+/// Longest `--duration`, seconds. It bounds the time lines (about 86,000
+/// points at 336 frames), which `listen` refits every 250 ms.
+const MAX_DURATION_S: f64 = 600.0;
+
 /// A unicast or loopback IPv4 address.
 fn unicast(ip: Ipv4Addr) -> bool {
     !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast())
@@ -175,9 +179,9 @@ fn unicast(ip: Ipv4Addr) -> bool {
 /// The usage checks clap does not make.
 fn validate(cli: &Cli) -> Result<(), String> {
     let c = &cli.common;
-    if !(c.duration.is_finite() && (10.0..=3600.0).contains(&c.duration)) {
+    if !(c.duration.is_finite() && (10.0..=MAX_DURATION_S).contains(&c.duration)) {
         return Err(format!(
-            "--duration must be 10 to 3600 s, not {}",
+            "--duration must be 10 to 600 s, not {}",
             c.duration
         ));
     }
@@ -394,7 +398,7 @@ mod rt {
 mod net {
     use std::io;
     use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use lanmixer_audio::monotonic_ns;
     use lanmixer_testkit::latency::{FLAG_END, OffsetSample, Reply, Request};
@@ -416,6 +420,20 @@ mod net {
         },
     }
 
+    /// Receive buffer, bytes: larger than any UDP payload, so a datagram
+    /// of any size is received whole and then dropped by length (a smaller
+    /// buffer fails the receive on Windows with WSAEMSGSIZE).
+    const RECV_BUF: usize = 65_536;
+    /// How long one time exchange waits for its reply.
+    const EXCHANGE_WAIT: Duration = Duration::from_millis(40);
+
+    /// WSAEMSGSIZE: a datagram larger than the buffer (Windows). Only
+    /// possible if `RECV_BUF` were smaller than a datagram; such a datagram
+    /// is dropped and counted, never an error.
+    fn oversize(e: &io::Error) -> bool {
+        cfg!(target_os = "windows") && e.raw_os_error() == Some(10040)
+    }
+
     fn quiet_error(e: &io::Error) -> bool {
         // A Windows UDP socket reports an ICMP port unreachable for an
         // earlier send as ConnectionReset on the next receive.
@@ -431,8 +449,12 @@ mod net {
         peer: Ipv4Addr,
         /// Datagrams from another source IP.
         pub foreign: u64,
-        /// Datagrams from the peer that were not a request.
+        /// Datagrams from the peer that were not a request (any length,
+        /// magic, version or kind other than a request's).
         pub invalid: u64,
+        /// Datagrams larger than the receive buffer (source unknown).
+        pub oversize: u64,
+        buf: Box<[u8]>,
     }
 
     impl ListenNet {
@@ -445,6 +467,8 @@ mod net {
                 peer,
                 foreign: 0,
                 invalid: 0,
+                oversize: 0,
+                buf: vec![0u8; RECV_BUF].into_boxed_slice(),
             })
         }
 
@@ -458,10 +482,13 @@ mod net {
         /// request from the peer; `fill` completes the reply. `t2` is read
         /// right after the receive and `t3` right before the send.
         pub fn serve_once(&mut self, fill: impl FnOnce(&mut Reply)) -> io::Result<Served> {
-            let mut buf = [0u8; 512];
-            let (n, src) = match self.socket.recv_from(&mut buf) {
+            let (n, src) = match self.socket.recv_from(&mut self.buf) {
                 Ok(v) => v,
                 Err(e) if quiet_error(&e) => return Ok(Served::Idle),
+                Err(e) if oversize(&e) => {
+                    self.oversize += 1;
+                    return Ok(Served::Invalid);
+                }
                 Err(e) => return Err(e),
             };
             let t2 = monotonic_ns();
@@ -469,7 +496,7 @@ mod net {
                 self.foreign += 1;
                 return Ok(Served::Foreign);
             }
-            let Ok(req) = Request::decode(buf.get(..n).unwrap_or(&[])) else {
+            let Ok(req) = Request::decode(self.buf.get(..n).unwrap_or(&[])) else {
                 self.invalid += 1;
                 return Ok(Served::Invalid);
             };
@@ -492,6 +519,7 @@ mod net {
     pub struct ProbeNet {
         socket: UdpSocket,
         seq: u32,
+        buf: Box<[u8]>,
     }
 
     impl ProbeNet {
@@ -499,12 +527,16 @@ mod net {
         pub fn bind(ip: Ipv4Addr, listen: SocketAddrV4) -> io::Result<Self> {
             let socket = UdpSocket::bind(SocketAddrV4::new(ip, 0))?;
             socket.connect(listen)?;
-            socket.set_read_timeout(Some(Duration::from_millis(40)))?;
-            Ok(Self { socket, seq: 0 })
+            socket.set_read_timeout(Some(EXCHANGE_WAIT))?;
+            Ok(Self {
+                socket,
+                seq: 0,
+                buf: vec![0u8; RECV_BUF].into_boxed_slice(),
+            })
         }
 
         /// One time exchange: `None` if no matching reply came within
-        /// 40 ms.
+        /// 40 ms of the request, however many other datagrams arrived.
         pub fn exchange(&mut self, end: bool) -> io::Result<Option<(OffsetSample, Reply)>> {
             self.seq = self.seq.wrapping_add(1);
             let t1 = monotonic_ns();
@@ -516,15 +548,23 @@ mod net {
             if let Err(e) = self.socket.send(&req.encode()) {
                 return if quiet_error(&e) { Ok(None) } else { Err(e) };
             }
-            let mut buf = [0u8; 512];
+            let deadline = Instant::now() + EXCHANGE_WAIT;
             loop {
-                let n = match self.socket.recv(&mut buf) {
+                let Some(left) = deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())
+                else {
+                    return Ok(None);
+                };
+                self.socket.set_read_timeout(Some(left))?;
+                let n = match self.socket.recv(&mut self.buf) {
                     Ok(n) => n,
                     Err(e) if quiet_error(&e) => return Ok(None),
+                    Err(e) if oversize(&e) => continue,
                     Err(e) => return Err(e),
                 };
                 let t4 = monotonic_ns();
-                if let Ok(reply) = Reply::decode(buf.get(..n).unwrap_or(&[]))
+                if let Ok(reply) = Reply::decode(self.buf.get(..n).unwrap_or(&[]))
                     && reply.seq == self.seq
                     && reply.t1 == t1
                 {
@@ -594,8 +634,12 @@ mod platform {
     /// Time-request interval (20 per second).
     const REQUEST_EVERY: Duration = Duration::from_millis(50);
     /// The probe waits this long for the listen side to be ready, and the
-    /// listen side ends after this long without a request.
+    /// listen side ends after this long without a request once the first
+    /// request has come.
     const PEER_TIMEOUT: Duration = Duration::from_secs(10);
+    /// The listen side waits this long for the first request after its
+    /// quiet check, then ends.
+    const FIRST_REQUEST_WAIT: Duration = Duration::from_secs(120);
     /// The probe keeps asking this long after its run, so the listen side
     /// reports the last pulse.
     const TAIL: Duration = Duration::from_secs(1);
@@ -718,9 +762,12 @@ mod platform {
             }
         }
 
+        /// Starts the quiet check and the time line; discontinuities
+        /// count from here, so the whole time line is covered.
         fn begin_quiet(&mut self) {
             self.collecting = true;
             self.detector.reset_max();
+            self.disc_base = self.capture.discontinuities();
         }
 
         fn end_quiet(&mut self) -> bool {
@@ -730,7 +777,6 @@ mod platform {
 
         fn arm(&mut self) {
             self.accept_from = Some(self.frames);
-            self.disc_base = self.capture.discontinuities();
         }
 
         fn discontinuity(&self) -> bool {
@@ -1066,7 +1112,7 @@ mod platform {
             if let Some(f) = self.fit {
                 r.slope_ns_per_frame = f.slope_ns_per_frame;
                 r.frame0_ns = f.frame0_ns;
-                r.step_ns = f.step_ns;
+                r.envelope_ns = f.envelope_ns;
                 r.resid_p99_ns = f.resid_p99_ns;
                 r.resid_max_ns = f.resid_max_ns;
             }
@@ -1087,6 +1133,7 @@ mod platform {
         ended: bool,
         foreign: u64,
         invalid: u64,
+        oversize: u64,
         error: Option<String>,
     }
 
@@ -1095,11 +1142,13 @@ mod platform {
         shared: Arc<Mutex<ListenShared>>,
         stop: Arc<AtomicBool>,
     ) -> ListenEnd {
-        let mut last_request = Instant::now();
+        let started = Instant::now();
+        let mut last_request: Option<Instant> = None;
         let mut end = ListenEnd {
             ended: false,
             foreign: 0,
             invalid: 0,
+            oversize: 0,
             error: None,
         };
         while !stop.load(Ordering::Acquire) {
@@ -1108,19 +1157,24 @@ mod platform {
                     end.ended = true;
                     break;
                 }
-                Ok(Served::Replied { end: false }) => last_request = Instant::now(),
+                Ok(Served::Replied { end: false }) => last_request = Some(Instant::now()),
                 Ok(Served::Idle | Served::Foreign | Served::Invalid) => {}
                 Err(e) => {
                     end.error = Some(e.to_string());
                     break;
                 }
             }
-            if last_request.elapsed() >= PEER_TIMEOUT {
+            let idle = match last_request {
+                Some(t) => t.elapsed() >= PEER_TIMEOUT,
+                None => started.elapsed() >= FIRST_REQUEST_WAIT,
+            };
+            if idle {
                 break;
             }
         }
         end.foreign = net.foreign;
         end.invalid = net.invalid;
+        end.oversize = net.oversize;
         end
     }
 
@@ -1213,25 +1267,27 @@ mod platform {
             let _ = writeln!(
                 out,
                 "listen tap: rate {:.3} Hz (nominal {}), block {} frames, fit residual p99 \
-                 {:.3} ms, max {:.3} ms, step {:.3} ms",
+                 {:.3} ms, max {:.3} ms, envelope {:.3} ms",
                 f.rate_hz(),
                 input.nominal_rate,
                 input.block_frames,
                 f.resid_p99_ns / 1e6,
                 f.resid_max_ns / 1e6,
-                f.step_ns / 1e6
+                f.envelope_ns / 1e6
             );
         }
         let _ = writeln!(
             out,
-            "listen: datagrams dropped: {} from other addresses, {} malformed",
-            end.foreign, end.invalid
+            "listen: datagrams dropped: {} from other addresses, {} malformed, {} oversize",
+            end.foreign, end.invalid, end.oversize
         );
         let mut problems = Vec::new();
         if !end.ended {
             problems.push(match end.error {
                 Some(e) => format!("socket error: {e}"),
-                None => "no request for 10 s; the probe did not end the run".to_owned(),
+                None => "no request for 120 s after the quiet check, or for 10 s during \
+                         the run; the probe did not end the run"
+                    .to_owned(),
             });
         }
         if input.quiet_failed {
@@ -1344,6 +1400,18 @@ mod tests {
         assert_eq!(code, 2);
         let (code, _, _) = run_args(&["latency"]);
         assert_eq!(code, 2);
+        let (code, _, err) = run_args(&[
+            "latency",
+            "local",
+            "--probe-device",
+            "x",
+            "--listen-device",
+            "y",
+            "--duration",
+            "601",
+        ]);
+        assert_eq!(code, 2);
+        assert!(err.contains("10 to 600"), "{err}");
     }
 
     #[test]
@@ -1488,6 +1556,98 @@ mod tests {
         }
         assert!(ended);
         assert!(server.join().expect("join"));
+    }
+
+    #[test]
+    fn oversize_datagrams_are_dropped_and_counted() {
+        let loopback = Ipv4Addr::LOCALHOST;
+        let sender = UdpSocket::bind((loopback, 0)).expect("bind");
+        sender
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .expect("timeout");
+        let req = Request {
+            flags: 0,
+            seq: 9,
+            t1: 99,
+        }
+        .encode();
+        let mut buf = [0u8; 512];
+        for size in [600usize, 2000] {
+            let big = vec![0xA5u8; size];
+
+            // From a source other than the peer: dropped, counted as
+            // foreign, no reply, and the socket keeps serving.
+            let mut net =
+                ListenNet::bind(SocketAddrV4::new(loopback, 0), Ipv4Addr::new(127, 0, 0, 9))
+                    .expect("bind");
+            let addr = net.local_addr().expect("addr");
+            sender.send_to(&big, addr).expect("send");
+            assert_eq!(net.serve_once(|_| {}).expect("serve"), Served::Foreign);
+            assert_eq!(net.foreign, 1);
+            assert!(
+                sender.recv_from(&mut buf).is_err(),
+                "{size} bytes got a reply"
+            );
+            sender.send_to(&big, addr).expect("send");
+            assert_eq!(net.serve_once(|_| {}).expect("serve"), Served::Foreign);
+            assert_eq!(net.foreign, 2);
+
+            // From the peer: dropped, counted as malformed, no reply; the
+            // next valid request is answered.
+            let mut net = ListenNet::bind(SocketAddrV4::new(loopback, 0), loopback).expect("bind");
+            let addr = net.local_addr().expect("addr");
+            sender.send_to(&big, addr).expect("send");
+            assert_eq!(net.serve_once(|_| {}).expect("serve"), Served::Invalid);
+            assert_eq!((net.invalid, net.oversize), (1, 0));
+            assert!(
+                sender.recv_from(&mut buf).is_err(),
+                "{size} bytes got a reply"
+            );
+            sender.send_to(&req, addr).expect("send");
+            assert_eq!(
+                net.serve_once(|_| {}).expect("serve"),
+                Served::Replied { end: false }
+            );
+            let (n, _) = sender.recv_from(&mut buf).expect("reply");
+            assert_eq!(n, REPLY_LEN);
+        }
+
+        // The probe ignores an oversize datagram and still takes the reply,
+        // and gives up 40 ms after its request however much else arrives.
+        let listen = UdpSocket::bind((loopback, 0)).expect("bind");
+        let SocketAddr::V4(laddr) = listen.local_addr().expect("addr") else {
+            panic!("not IPv4");
+        };
+        let mut probe = ProbeNet::bind(loopback, laddr).expect("bind");
+        let server = std::thread::spawn(move || {
+            let mut b = vec![0u8; 65_536];
+            let (n, src) = listen.recv_from(&mut b).expect("request");
+            let req = Request::decode(&b[..n]).expect("decode");
+            listen.send_to(&[0x5Au8; 2000], src).expect("send");
+            let reply = Reply {
+                seq: req.seq,
+                t1: req.t1,
+                t2: req.t1,
+                t3: req.t1,
+                ..Reply::default()
+            };
+            listen.send_to(&reply.encode(), src).expect("send");
+            // Second request: answered only with junk, every 5 ms.
+            let (_, src) = listen.recv_from(&mut b).expect("request");
+            for _ in 0..40 {
+                let _ = listen.send_to(&[0u8; 700], src);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        assert!(probe.exchange(false).expect("exchange").is_some());
+        let t = std::time::Instant::now();
+        assert!(probe.exchange(false).expect("exchange").is_none());
+        assert!(
+            t.elapsed() < Duration::from_millis(150),
+            "{:?}",
+            t.elapsed()
+        );
+        server.join().expect("join");
     }
 
     #[test]

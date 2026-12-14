@@ -156,7 +156,9 @@ accidents, stale sessions and resource exhaustion:
   allocates nothing and cannot panic, and there is at most one reply per
   request. Nothing received is written to a path or run: peer values
   reach only the arithmetic and the report, and a non-finite or
-  out-of-range value makes the sample unused. The layout is in the
+  out-of-range value, or times implying a clock drift above 1000 ppm,
+  make the sample unused. A datagram of any size is received whole (a
+  64 KiB buffer) and then dropped by its length. The layout is in the
   module docs of `lanmixer-testkit`'s `latency.rs`; it is not part of
   the lanmixer protocol (§4).
 * The burst memory (§5.6.5) is a fixed 64-entry table keyed by the
@@ -5205,7 +5207,11 @@ Exit gates are judged at Gate 3 (PLAN §3).
   intercept from that envelope). Across machines, the clock offset is a
   line fitted through the lowest-round-trip samples of 20 time requests
   per second over UDP (the socket rules are in §1.3). A run is invalid
-  when the halves of a time line differ by more than 0.1 ms, a capture
+  when the lowest point of any tenth of a time line lies more than 0.1 ms
+  above the whole-run line (a step of the line anywhere in the run, even
+  one the fitted slope partly absorbed; in simulation steps of ±0.15 ms
+  and more between 10 % and 90 % of the run are caught, while a step in
+  the first or last 5 % can escape), a capture
   reports a discontinuity or a ring overflow, half the lowest round trip
   is above 0.25 ms, fewer than 20 pulses or under 90 % match, or a tap
   was not quiet before the first pulse. **Repeatability** applies to run
