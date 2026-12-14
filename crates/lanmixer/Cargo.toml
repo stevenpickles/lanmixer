@@ -28,3 +28,10 @@ libc = { workspace = true }
 
 [dev-dependencies]
 lanmixer-testkit = { workspace = true }
+
+# The latency measurement tool (story 1a0079): a developer example, not
+# part of lanmixer.exe. `test = true` runs its own tests with
+# `cargo test --workspace`.
+[[example]]
+name = "latency"
+test = true

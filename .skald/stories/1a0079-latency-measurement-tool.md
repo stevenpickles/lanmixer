@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-14T16:37:06Z"
+updated_at: "2026-12-14T16:37:07Z"
 ---
 ## Requirements
 
@@ -197,3 +197,7 @@ D5, network: the tool opens one UDP socket for the run only; rules in Requiremen
 D6, audible effect: pulses at −20 dBFS play on the tapped endpoints (A's Mesh Card speakers in the null checks and through lanmixer; the Realtek output if something is plugged in). The tool changes no volume, mute or device.
 
 Checkable on A alone, agent-run: every acceptance item. Needs C: nothing in this story.
+
+## [agent] 2026-12-14 16:37 UTC · audit
+paths      5 checked, 4 missing: crates/lanmixer-testkit/src/latency.rs, crates/lanmixer/examples/latency.rs, examples/latency.rs, testkit/latency.rs
+changed since the story was created (2026-12-01): docs/hw-report-template.md
