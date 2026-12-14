@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-14T16:37:07Z"
+updated_at: "2026-12-14T17:01:15Z"
 ---
 ## Requirements
 
@@ -161,20 +161,20 @@ invalid). Detection and all arithmetic run on another thread.
 ## Acceptance
 
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc` with `-D warnings` pass on Windows and Linux; the diff touches no file under `crates/lanmixer-audio/`, no `unsafe`, and not root `Cargo.toml`
-- [ ] `lanmixer-testkit` test `latency::detector_subframe`: a pulse at 20 fractional positions, at 44.1 and 48 kHz, after a windowed-sinc rate change and with −60 dBFS noise, is located within 0.1 frame
-- [ ] `latency::timeline_lower_envelope`: with one-sided wake lateness up to 2 ms, two blocks delivered in one wake, and a rate 50 ppm off nominal, the fitted line is within 20 µs of the true one; a 0.3 ms step in the line halfway through makes the run invalid
-- [ ] `latency::offset_min_round_trip`: with clocks drifting 50 ppm apart and asymmetric delay jitter, the estimated offset at any time in a 30 s run is within (half the lowest round trip + 20 µs) of the true one; half the lowest round trip above 0.25 ms makes the run invalid
-- [ ] `latency::simulated_runs_repeat`: 100 seeded simulated runs (true delay 35.123 ms; probe tap 480-frame blocks at 44.1 and at 48 kHz, listen tap 336-frame blocks at 48 kHz; the jitter and drift of the items above) each report a median within 0.1 ms of the true delay
-- [ ] `latency::matching_and_validity`: missing, duplicate and out-of-window detections are unmatched; fewer than 20 matched or under 90 % matched, a capture discontinuity, a ring overflow and a failed quiet check each give `invalid` with their own reason
-- [ ] `latency::datagram_codec`: both datagrams round-trip; every byte string of length 0 to 256 from a seeded generator, and every single-byte corruption of a valid datagram's magic, version, kind and length, decodes to an error or a valid value without a panic; decoding passes the `no_alloc` harness
-- [ ] A test of the listen side's accept rule: a datagram from an address other than `--peer` gets no reply and is counted; `--bind 0.0.0.0` is a usage error (exit 2)
-- [ ] The playback callback and the capture callback of the example pass the `lanmixer-testkit` `no_alloc` harness (a test that drives each with blocks of 128, 336 and 480 frames, including ring-full)
+- [x] `lanmixer-testkit` test `latency::detector_subframe`: a pulse at 20 fractional positions, at 44.1 and 48 kHz, after a windowed-sinc rate change and with −60 dBFS noise, is located within 0.1 frame
+- [x] `latency::timeline_lower_envelope`: with one-sided wake lateness up to 2 ms, two blocks delivered in one wake, and a rate 50 ppm off nominal, the fitted line is within 20 µs of the true one; a 0.3 ms step in the line halfway through makes the run invalid
+- [x] `latency::offset_min_round_trip`: with clocks drifting 50 ppm apart and asymmetric delay jitter, the estimated offset at any time in a 30 s run is within (half the lowest round trip + 20 µs) of the true one; half the lowest round trip above 0.25 ms makes the run invalid
+- [x] `latency::simulated_runs_repeat`: 100 seeded simulated runs (true delay 35.123 ms; probe tap 480-frame blocks at 44.1 and at 48 kHz, listen tap 336-frame blocks at 48 kHz; the jitter and drift of the items above) each report a median within 0.1 ms of the true delay
+- [x] `latency::matching_and_validity`: missing, duplicate and out-of-window detections are unmatched; fewer than 20 matched or under 90 % matched, a capture discontinuity, a ring overflow and a failed quiet check each give `invalid` with their own reason
+- [x] `latency::datagram_codec`: both datagrams round-trip; every byte string of length 0 to 256 from a seeded generator, and every single-byte corruption of a valid datagram's magic, version, kind and length, decodes to an error or a valid value without a panic; decoding passes the `no_alloc` harness
+- [x] A test of the listen side's accept rule: a datagram from an address other than `--peer` gets no reply and is counted; `--bind 0.0.0.0` is a usage error (exit 2)
+- [x] The playback callback and the capture callback of the example pass the `lanmixer-testkit` `no_alloc` harness (a test that drives each with blocks of 128, 336 and 480 frames, including ring-full)
 - [ ] On Linux the example builds, and each of `local`, `listen`, `probe` prints `not supported on this platform` and exits with 2; `--help` lists the three modes and the common flags (tests in `crates/lanmixer/tests/` or the example's own tests)
 - [ ] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
 - [ ] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
 - [ ] Hardware, A alone, through lanmixer: server on "Speakers (Mesh Card)" with `LANMIXER_WAKE_LOG`, a lanmixer client on A with `capture_device = "Speakers (Realtek(R) Audio)"`, and `latency local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)"`: after the session has been Streaming for 120 s, five consecutive 30 s runs are `valid` and their medians lie within ±0.5 ms of the median of the five, with `underrun`, `rebuffers` and `restarts` unchanged and `target_ms` constant over the five (a run that overlaps a render line step by the §5.11 wake-log rule is repeated, and said so)
 - [ ] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
-- [ ] SPEC §1.2, §2, §7 M2 and the socket paragraph are updated as the Requirements list; N, OI-1 and the §1.2 table are unchanged
+- [x] SPEC §1.2, §2, §7 M2 and the socket paragraph are updated as the Requirements list; N, OI-1 and the §1.2 table are unchanged
 
 ## [fable] 2026-12-14 16:35 UTC · decision
 Gate 1 (Fable), 2026-12-14: APPROVE after split and rewrite. Checked against SPEC §1.2, §3.6, §4.A.3, §4.B.1, §5.12, §6.1, §6.2, §7 M2, PLAN §6 items 1, 11, 15, and `dev` at e280ac2.
@@ -201,3 +201,6 @@ Checkable on A alone, agent-run: every acceptance item. Needs C: nothing in this
 ## [agent] 2026-12-14 16:37 UTC · audit
 paths      5 checked, 4 missing: crates/lanmixer-testkit/src/latency.rs, crates/lanmixer/examples/latency.rs, examples/latency.rs, testkit/latency.rs
 changed since the story was created (2026-12-01): docs/hw-report-template.md
+
+## [opus-worker] 2026-12-14 17:01 UTC · handoff
+Progress (opus-worker), hardware pending GO. Code done in 6ec952b: crates/lanmixer-testkit/src/latency.rs (pulse, detector, lower-envelope time line, offset fit, matching, validity, datagram codec, tests latency::{detector_subframe, timeline_lower_envelope, offset_min_round_trip, simulated_runs_repeat, matching_and_validity, datagram_codec, pulse_band_limited}); crates/lanmixer/examples/latency.rs ([[example]] test = true in crates/lanmixer/Cargo.toml; tests: help, usage errors exit 2 incl. --bind 0.0.0.0, listen accept rule, capture/playback callbacks under no_alloc at 128/336/480 incl. ring-full, unsupported off Windows); SPEC 1.2, 1.3, 2, 7 M2. Windows: fmt, clippy -D warnings, cargo test --workspace, cargo doc -D warnings all pass. Linux not built here (no target installed); the non-Windows cfg path was checked by temporarily mapping it to another target_os on Windows: clippy clean, 7/7 example tests pass. So items 1 and 10 still wait on CI's Linux runner. Silent smoke of `listen` on the Mesh Card: quiet ok, fit p99 0.17 ms, step 0.007 ms, rate 48000.600 Hz. Items 11-14 are not run (they need the human's OK). Cargo.lock unchanged, no lanmixer-audio change, no unsafe. Scratch configs are in scratchpad\hw-1a0079.
