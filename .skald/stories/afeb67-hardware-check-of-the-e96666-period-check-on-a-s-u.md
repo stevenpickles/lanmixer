@@ -1,12 +1,12 @@
 ---
 title: "Hardware check of the e96666 period check on A's USB DAC (minimum 336) and one open line on C"
-status: "ready"
-rank: 910
+status: "done"
+rank: 710
 tags: ["epic:m2-windows", "hw:win-c", "model:sonnet"]
 blocked_by: ["e96666"]
 assignee: "opus-worker"
 created_at: "2026-12-08T20:34:24Z"
-updated_at: "2026-12-13T16:37:25Z"
+updated_at: "2026-12-14T21:10:06Z"
 ---
 ## Found by
 
@@ -49,9 +49,28 @@ The A part is run by one worker in one exclusive slot on A, together with 3e2d19
 - Open duration, as in e96666 H3: from the run script's "started" line (logged when `Start-Process` returned) to the time stamp of the `output device opened` line, for each of the three runs.
 - Measured rate at 336: a passing check logs no rate (only a refused period is logged, `wasapi_core::open_checked`), so the rate comes from run 1's wake log: the sum of `frames` after the first record divided by the time from the first to the last `t_wake_ns` (or the least-squares rate that `c59652\analyze.py` prints). Also report from that log: wake interval p50 / p99 / max, padding at wake (median, min, max), wakes with `frames` other than 336, timeouts, `# dropped`.
 
-### 5. C, at the next session there (a later step; the PR does not wait for it)
+### 5. C, in the combined C session of 2026-12-14 (Gate 1 of that day; the SPEC PR is merged and does not wait for it)
 
-Every endpoint on C has minimum = default = 480, so no check may run. Record the client's `capture opened (WASAPI loopback with silent keepalive)` line of one run (or the selftest's open line): `keepalive_period_frames=480`, and no `loopback keepalive: the endpoint consumed audio too fast` WARN after it.
+Every endpoint on C has minimum = default = 480, so no consumption check may run there. The line comes from the first client start of the session (phase D0 of the session plan in 315a83, "Session plan"); nothing is run for this story alone.
+
+- Build on C: `e280ac2` (`origin/dev`), `cargo build --release --locked`. The C agent first saves `target\release\lanmixer.exe --list-devices --config C:\lanmixer-smoke\hw-1214\client-c.toml` (read-only): the default render endpoint (marked `*`) with engine period minimum 480 and default 480. `client-c.toml` names that endpoint in full as `capture_device`, with `capture_mode = "loopback"`.
+- The command on C, in PowerShell from the root of the clone (the process is hidden, stderr goes to the log, and it is stopped later by its pid with Ctrl-Break):
+
+  ```powershell
+  $env:NO_COLOR = '1'
+  $p = Start-Process -FilePath .\target\release\lanmixer.exe -ArgumentList '--config','C:\lanmixer-smoke\hw-1214\client-c.toml' -WindowStyle Hidden -PassThru -RedirectStandardError C:\lanmixer-smoke\hw-1214\d0\client.log -RedirectStandardOutput C:\lanmixer-smoke\hw-1214\d0\client.out
+  $p.Id
+  ```
+
+  and, after the session has ended:
+
+  ```powershell
+  Select-String -Path C:\lanmixer-smoke\hw-1214\d0\client.log -Pattern 'capture opened|consumed audio too fast|WARN|ERROR'
+  ```
+
+- Expected: exactly one `capture opened (WASAPI loopback with silent keepalive)` line, with `capture_block_frames=480`, `keepalive_period_frames=480` and a `keepalive_init` that names no refused period; no `loopback keepalive: the endpoint consumed audio too fast` WARN anywhere in the log.
+- The C agent sends the matching lines as text. C has no access to this repository's Skald state, so the A-side agent pastes the lines into a note on this story (with C's device listing line and the commit), ticks acceptance 8, and the story is closed with a story-file-only commit on the session branch.
+- If the line shows another keepalive period, or the WARN appears: record the lines, file a story (`epic:m2-windows`, `model:opus`, no release tag), leave acceptance 8 unticked, and go on with the session (the other stories do not depend on it).
 
 ### 6. Outcomes and limits
 
@@ -68,9 +87,9 @@ Every endpoint on C has minimum = default = 480, so no check may run. Record the
 - [x] A, loopback on the DAC (moved from 36d3c4 H2): the three `wasapi_hw_loopback*` tests pass with `LANMIXER_HW_LOOPBACK="Speakers (Mesh Card)"`, with `period_frames: 336`, `keepalive.period_frames: 336`, `keepalive.refused_period: None`; the open duration printed by `wasapi_hw_loopback_open_and_drop_without_start` is recorded.
 - [x] SPEC §6.1 has the Mesh Card bullet of Requirements 6 (check result, measured rate at 336, open durations) and §6.2 has the measured values in place of both "not yet measured, afeb67" notes; `git diff --stat origin/dev...HEAD` shows only `docs/SPEC.md` and `.skald/`; CI green.
 - [x] Hygiene note: every server logged a `state_dir` under the scratchpad (the `burst memory` line); the pids started and the check that none is left; no setting was changed.
-- [ ] C (next C session; does not block the PR and is not ticked by the A worker): one `capture opened` line recorded with `keepalive_period_frames=480` and no `consumed audio too fast` WARN.
+- [x] C (the 2026-12-14 C session, build `e280ac2`; ticked by the A-side agent from the lines C's agent sends): the log of the first client start has exactly one `capture opened (WASAPI loopback with silent keepalive)` line, with `keepalive_period_frames=480`, on C's default render endpoint named in full (engine period minimum 480 and default 480 in the saved `--list-devices` output), and no `consumed audio too fast` WARN. The lines are in a note.
 
-How the A worker leaves the story: items 1 to 7 ticked (or a story filed per Requirements 6), a handoff note that says "A part done; acceptance 8 waits for C", and the story moved to Review for Gate 2 of the SPEC PR (the warning about one unchecked item is expected). After the merge the orchestrator does **not** move it to Done: it moves it back to Ready and removes the `hw:win-a` tag, so it shows as a C-only item. The agent of the next C session records the line in a note, ticks item 8, and the story is closed with a story-file-only commit.
+How the A worker leaves the story: items 1 to 7 ticked (or a story filed per Requirements 6), a handoff note that says "A part done; acceptance 8 waits for C", and the story moved to Review for Gate 2 of the SPEC PR (the warning about one unchecked item is expected). After the merge the orchestrator does **not** move it to Done: it moves it back to Ready and removes the `hw:win-a` tag, so it shows as a C-only item. At the C session the C agent sends the lines as text, the A-side agent records them in a note and ticks item 8 (Requirements 5, rewritten at Gate 1 on 2026-12-14), and the story is closed with a story-file-only commit.
 
 ## [orchestrator] 2026-12-08 20:58 UTC · decision
 From e96666's Gate 2 (finding 5): if another client holds the engine at the small period, the fallback `IAudioClient::Initialize` stream may also run fast, giving `DeviceRate` on every 1 s retry until that client leaves. It is unmeasured; check it here if a device and a holding client are available.
@@ -179,3 +198,34 @@ Gate 2 (PR #174, APPROVE), non-blocking item fixed, 2026-12-13, text only: the S
 
 ## [orchestrator] 2026-12-13 16:36 UTC · review
 Gate 2 (Fable, PR #174): APPROVE after round 2. The reviewer recomputed every number from the raw logs; round 1's one finding (lead with the least-squares 48,000.6 frames/s) is fixed in 5521555. CI green (10 checks). The A part is done; per Gate 1 the story goes back to ready without `hw:win-a` and closes when acceptance 8 is recorded at the next C session.
+
+## [fable] 2026-12-14 16:37 UTC · decision
+Gate 1 (Fable), 2026-12-14, for acceptance 8 only (items 1 to 7 are done and merged). Verdict: APPROVED WITH CHANGES; Requirements 5 and acceptance 8 are rewritten. No split.
+
+1. The line is taken from the first client start of today's combined C session (phase D0 of the plan in 315a83); nothing runs for this story alone.
+2. The exact command on C is in Requirements 5: the client from the `e280ac2` release build with `client-c.toml` (loopback, C's default render endpoint named in full), stderr to `C:\lanmixer-smoke\hw-1214\d0\client.log`, then one `Select-String` for `capture opened|consumed audio too fast|WARN|ERROR`.
+3. Acceptance 8 now also asks for `--list-devices` on C (read-only) showing minimum 480 and default 480 for that endpoint, so that "no check may run" is shown and not assumed, and for exactly one `capture opened` line.
+4. C's agent cannot reach this repository's Skald state. It sends the lines as text; the A-side agent records the note and ticks the item. The earlier text had the C agent do both.
+5. A different period or the WARN is recorded and filed as a story; it does not stop the session.
+
+## [opus-worker] 2026-12-14 20:51 UTC
+Acceptance 8 (C, 2026-12-14 combined session, phase D0, first client start). Build `e280ac2` on C (`git rev-parse --short HEAD` = e280ac2, `cargo build --release --locked` OK). Lines sent by C's agent as text:
+
+C `--list-devices --config C:\lanmixer-smoke\hw-1214\client-c.toml` (17:18 UTC, read-only; list-after at 20:46 identical): render endpoints DELL U2720Q, DELL U3225QE, `* Speakers (3- SoundWire Speakers)` [default], Headphones (5- Shure MV7); all 48000 Hz 2 ch 32-bit float, engine period 480 (10.000 ms) default/fundamental/min/max.
+
+`client-c.toml`: `capture_mode = "loopback"`, `capture_device = "Speakers (3- SoundWire Speakers)"`.
+
+`Select-String` on `d0\client.log` (`capture opened|consumed audio too fast|WARN|ERROR` and more): exactly one `capture opened` line, no `consumed audio too fast`, no WARN, no ERROR:
+
+```
+2026-12-14T20:05:32.407074Z INFO lanmixer::client: capture opened (WASAPI loopback with silent keepalive) device=Speakers (3- SoundWire Speakers) default=false fs_in=48000 channels=2 mix_format=32-bit float, 48000 Hz, 2 channels, block align 8 (WAVE_FORMAT_EXTENSIBLE, channel mask 0x3) downmix=false capture_block_frames=480 buffer_frames=4800 mmcss=ok keepalive_period_frames=480 keepalive_buffer_frames=1056 keepalive_init=IAudioClient3 at the minimum period (480) keepalive_mmcss=ok
+2026-12-14T20:05:32.425014Z INFO lanmixer::client::session: session started client_id=0 session_id=3074504362 udp_port=55100 server_sample_rate=48000 heartbeat_interval_ms=1000 sender_priority=ok capture_priority=none dscp_ef=on
+2026-12-14T20:08:03.973052Z INFO lanmixer::client::session: session ended session_id=3074504362 datagrams_sent=151353 send_errors=0 dropped_frames=0 capture_faults=0 capture_reopens=0 capture_default_follows=0 capture_open_failures=0 format_updates=0
+```
+
+`keepalive_period_frames=480`, `capture_block_frames=480` and `keepalive_init` name no refused period; the client exited 0 after Ctrl-Break. Acceptance 8 is met.
+
+One oddity, recorded and not filed: this D0 line says `default=false`, while the two later client starts of the session (20:25:51 and 20:38:06, phase L of 315a83) log `default=true` for the same endpoint. The listings before (17:18) and after (20:46) both mark it as the default. C changed no setting. Whether the default endpoint was briefly another one at 20:05 is not known. It does not affect the keepalive result: the endpoint was opened by name.
+
+## [orchestrator] 2026-12-14 21:09 UTC · review
+Gate 2 APPROVE (Fable, PR #179). Item 8 met from C's first client start on e280ac2 (lines in the note). All acceptance items now ticked. The D0 default=false vs later default=true oddity is in triage story d5de59.

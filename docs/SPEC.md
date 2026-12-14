@@ -1103,11 +1103,19 @@ session kept.
 ### 4.D Socket options and threads
 
 * DSCP EF (`IP_TOS = 0xB8`) on control and audio sockets when
-  `dscp_ef = true`. This is best effort. **Windows may ignore `IP_TOS`
-  without a QoS policy** (Group Policy "Policy-based QoS"), which the
-  user documentation states. On A's loopback the packets carried `0xB8`
-  with no policy (story `1655a2`, S3); a real wire is not measured yet
-  (story `3ad29e`). A failure to set the option is logged once per
+  `dscp_ef = true`. This is best effort. Measured on a real wire
+  (story `3ad29e`, 2026-12-14, Windows 11 on both ends: A build
+  10.0.26300, C's build not recorded; one /24 through one switch, no QoS
+  policy on either machine): C to A audio carried `0xB8` on all 151,353
+  datagrams of the D0 session (Npcap on A); C to A control on all 310
+  packets at C's NIC in D0 (`pktmon`, egress) and on all 2,428 packets at
+  A's NIC in the later phase L capture of story `315a83` (same build and
+  configs, no policy); A to C control on all 156 packets at C's NIC in
+  D0 (`pktmon`). So on these two machines and this path Windows applied
+  `IP_TOS` without a policy, as on A's loopback (story `1655a2`, S3). A path or a Windows setup that strips the mark was not
+  measured; a Policy-based QoS policy (`New-NetQosPolicy ...
+  -DSCPAction 46`) was not needed and not tested. A switch or router
+  may re-mark packets. A failure to set the option is logged once per
   process at `warn` (one latch for all sockets) and is never fatal.
   Marked sockets: the server's TCP listener and UDP socket (before
   `bind`), every accepted control stream (marked explicitly, not left to
