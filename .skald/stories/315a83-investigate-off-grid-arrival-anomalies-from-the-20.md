@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-06T15:52:05Z"
-updated_at: "2026-12-14T20:52:19Z"
+updated_at: "2026-12-14T21:00:02Z"
 ---
 ## Requirements
 
@@ -359,3 +359,11 @@ Closing handoff. The session ran shortened; nothing is fixed here and no product
   - **Not ticked: 4.** The X counters are missing; observation 5 and the old observation 1 lines are in the note.
 - A re-run of L at full length and of X needs another C session. The orchestrator decides whether to file it or to close with "not reproducible in the time available".
 - `git diff --stat origin/dev...HEAD` shows no file under `crates/`.
+
+## [opus-worker] 2026-12-14 20:59 UTC
+Correction (Gate 2 round 1, PR #179) to the observation 3 and 4 note. The off-grid gaps of 20 ms or more in L were **one in L1** (20:35:27.059, 21.4 ms), **one in L2** (20:41:28.419, 21.5 ms; L2 ran 20:38:01 to 20:42:00), and **four in L3** (20:43:42.320, 20:43:55.350, 20:44:44.011, 20:45:15.731). The note's "two in L1 and four in L3" counted the L2 gap under L1.
+
+This also amends the observation 4 paragraph: L2, the session after the client restart, did have one off-grid gap of 21.5 ms at 20:41:28.419 (sequence continuous, upstream of A's filter, C's log silent). No counter moved there, and it was 3.4 min into the session. It is nothing like the 110 and 125 ms silences of 2026-12-06. The verdict "not reproducible" stands.
+
+## [opus-worker] 2026-12-14 21:00 UTC
+Gate 2 round 1 (PR #179): the full-length re-run of L1/L2/L3 and X is filed as **5db0e4** (Hardware: full-length C session L1/L2/L3 and X; hw:win-a, hw:win-c, owner:human, no release tag). 315a83 closes as **partly reproduced**: observations 2 and 6 are explained (66ca91); observation 5 was not reproduced in 21.7 min of the recorder chain; observations 1, 3 and 4 were not reproducible in the time available and move to 5db0e4. New defect efd07a and follow-up 6db9dc are as in the closing handoff. Acceptance 1 and 4 stay unticked for the reasons given there; their full-length versions are acceptance items of 5db0e4.

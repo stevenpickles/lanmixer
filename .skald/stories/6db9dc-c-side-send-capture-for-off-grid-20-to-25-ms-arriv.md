@@ -7,8 +7,6 @@ blocked_by: []
 created_at: "2026-12-14T20:49:47Z"
 updated_at: "2026-12-14T20:49:47Z"
 ---
-## Requirements
-
 ## Found by
 
 Story 315a83 (2026-12-14 C-to-A session, build `e280ac2`). A's Npcap capture of all of phase L showed C to A audio inter-arrival gaps of 20 to 25 ms off the 30 s grid of A's NIC holds. The datagram sequence is continuous across each gap, so the datagrams arrived late (they were not lost). Gaps: 20:35:27.059 (21.4 ms), 20:41:28.419 (21.5), 20:43:42.320 (20.6), 20:43:55.350 (21.1), 20:44:44.011 (23.7), 20:45:15.731 (22.6), and in D0 20:05:38.341 (22.4, with an underrun; see the sibling story), 20:05:41.431 (23.3), 20:06:07.401 (21.0) and others. C's client log is silent at those times (`send_errors=0`, `capture_faults=0`). 315a83's plan names this case: a gap upstream of A's NIC filter with a silent C log becomes a C-side send capture story.
