@@ -1,11 +1,11 @@
 ---
 title: "Hardware checks for 06af49 on A: rate change, device away, Mesh Card"
-status: "review"
-rank: 20
+status: "done"
+rank: 670
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-06T21:34:59Z"
-updated_at: "2026-12-14T15:00:01Z"
+updated_at: "2026-12-14T15:06:54Z"
 ---
 ## Requirements
 
@@ -132,3 +132,6 @@ Pointer: the 44.1 kHz rerun of 20b6ac (machine A, 2026-12-14) is done; the hardw
 
 ## [opus-worker] 2026-12-14 14:59 UTC · decision
 Items 1 and 8 ticked after 20b6ac (user decision 2026-12-14). Item 1: the 44.1 kHz settle sub-item (pair n settled later than 15 s after H2) is accepted as a known limit by the user's decision on 20b6ac (SPEC 5.11 'Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs'; fixes d33276 and d488bf, no release tag). All other parts of item 1 are met as recorded in the hardware report note of 2026-12-13. Item 8: the failure was filed as 20b6ac, and the single-pair rerun was done there (20b6ac item 1, machine A, 2026-12-14). For pair n that rerun was two 44.1 kHz cold starts (n#1, n#2), not the rate change itself: N4 was not run. That rests on Gate 1's argument that an output reopen restarts acquisition with I = delta = 0, exactly as a cold start does (SPEC 5.6.3). 20b6ac is removed from blocked_by.
+
+## [orchestrator] 2026-12-14 15:06 UTC · review
+Gate 2 (Fable, PR #178): round 1 CHANGES REQUIRED (two mechanisms, b2 lock time, pointer stated as fact, status); round 2 CHANGES REQUIRED (re-prime underrun overclaim, wake wording, item 1 text of 3d1352/c7b228); round 3 APPROVE on 33c1326. Every number re-derived from the raw logs. User decision 2026-12-14: known limit for 0.2.1 (SPEC 5.11 PROVISIONAL paragraph, release-notes line in the 20b6ac correction note); fixes filed as d33276 and d488bf.

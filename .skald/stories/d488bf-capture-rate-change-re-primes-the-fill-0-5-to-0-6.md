@@ -2,7 +2,7 @@
 title: "Capture rate change re-primes the fill 0.5 to 0.6 ms above target at 44.1 kHz; tracking takes 22 to 24 s to work it off"
 status: "backlog"
 rank: 610
-tags: ["epic:m2-windows", "hw:win-a", "triage"]
+tags: ["epic:m2-windows", "hw:win-a", "owner:human", "triage"]
 blocked_by: []
 created_at: "2026-12-14T14:58:39Z"
 updated_at: "2026-12-14T15:04:45Z"

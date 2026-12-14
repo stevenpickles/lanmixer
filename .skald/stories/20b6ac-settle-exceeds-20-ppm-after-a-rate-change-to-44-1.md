@@ -1,11 +1,11 @@
 ---
 title: "Lock/settle later than 15 s after a rate change to 44.1 kHz on the Mesh Card (A)"
-status: "review"
-rank: 10
+status: "done"
+rank: 660
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-13T21:37:42Z"
-updated_at: "2026-12-14T15:04:45Z"
+updated_at: "2026-12-14T15:06:42Z"
 ---
 ## Requirements
 
@@ -265,3 +265,6 @@ The corrected release-notes line for 0.2.1, in full:
 Also fixed in this round:
 - The SPEC 5.11 paragraph and its Appendix B.1 row now name the re-prime counters. They also describe the 44.1 kHz wake pattern as one wake interval about 1 ms longer (8.0 ms) every 1.02 s, and say that the cause is not yet established (d33276, d488bf).
 - Character-encoding errors in the correction note (sigma) and in the decision note (section sign) are fixed.
+
+## [orchestrator] 2026-12-14 15:06 UTC · review
+Gate 2 (Fable, PR #178): round 1 CHANGES REQUIRED (two mechanisms, b2 lock time, pointer stated as fact, status); round 2 CHANGES REQUIRED (re-prime underrun overclaim, wake wording, item 1 text of 3d1352/c7b228); round 3 APPROVE on 33c1326. Every number re-derived from the raw logs. User decision 2026-12-14: known limit for 0.2.1 (SPEC 5.11 PROVISIONAL paragraph, release-notes line in the 20b6ac correction note); fixes filed as d33276 and d488bf.

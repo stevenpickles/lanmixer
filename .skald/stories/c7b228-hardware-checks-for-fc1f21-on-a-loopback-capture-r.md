@@ -1,11 +1,11 @@
 ---
 title: "Hardware checks for fc1f21 on A: loopback capture rate change and device away"
-status: "review"
-rank: 30
+status: "done"
+rank: 680
 tags: ["epic:m2-windows", "hw:win-a", "owner:human", "release:0.2.1"]
 blocked_by: ["fc1f21"]
 created_at: "2026-12-06T23:36:39Z"
-updated_at: "2026-12-14T15:00:12Z"
+updated_at: "2026-12-14T15:07:07Z"
 ---
 ## Requirements
 
@@ -135,3 +135,6 @@ Pointer: the 44.1 kHz rerun of 20b6ac (machine A, 2026-12-14) is done; the hardw
 
 ## [opus-worker] 2026-12-14 14:59 UTC · decision
 Items 1 and 7 ticked after 20b6ac (user decision 2026-12-14). Item 1: the 44.1 kHz settle sub-item (pair l settled later than 15 s after H2) is accepted as a known limit by the user's decision on 20b6ac (SPEC 5.11 'Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs'; fixes d33276 and d488bf, no release tag). All other parts of item 1 are met as recorded in the hardware report note of 2026-12-13. Item 7: the failure was filed as 20b6ac, and the single-pair rerun was done there (20b6ac item 1, machine A, 2026-12-14). 20b6ac is removed from blocked_by; fc1f21 (done) stays.
+
+## [orchestrator] 2026-12-14 15:06 UTC · review
+Gate 2 (Fable, PR #178): round 1 CHANGES REQUIRED (two mechanisms, b2 lock time, pointer stated as fact, status); round 2 CHANGES REQUIRED (re-prime underrun overclaim, wake wording, item 1 text of 3d1352/c7b228); round 3 APPROVE on 33c1326. Every number re-derived from the raw logs. User decision 2026-12-14: known limit for 0.2.1 (SPEC 5.11 PROVISIONAL paragraph, release-notes line in the 20b6ac correction note); fixes filed as d33276 and d488bf.
