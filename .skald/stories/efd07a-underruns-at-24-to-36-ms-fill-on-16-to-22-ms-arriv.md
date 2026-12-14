@@ -5,7 +5,7 @@ rank: 920
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-14T20:49:46Z"
-updated_at: "2026-12-14T20:59:26Z"
+updated_at: "2026-12-14T21:01:45Z"
 ---
 ## Found by
 
@@ -77,3 +77,6 @@ A's NIC (Npcap): `20:05:38.341 gap 22.4 ms seq 10289->10290 (continuous) frames 
 NIC gaps: `20:25:52.223 13.4 ms seq 4769->4770`, `20:25:52.313 15.6 ms seq 4859->4860`, `20:25:52.393 16.0 ms seq 4939->4940` (all continuous); `20:28:22.310 21.1 ms seq 154849->154850 (continuous)`.
 
 **Correction to the body:** for case 1 (20:28:22), `burst_ms` was **21.56**, not 15.96 (15.96 was its value after the re-buffer of 20:25:52).
+
+## [orchestrator] 2026-12-14 21:01 UTC · decision
+The user's decision (2026-12-14, through the orchestrator): this story stays in 0.2.1 (release:0.2.1 kept).

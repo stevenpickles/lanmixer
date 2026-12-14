@@ -2,10 +2,10 @@
 title: "C-side send capture for off-grid 20 to 25 ms arrival gaps on the C to A path"
 status: "ready"
 rank: 930
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
+tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus"]
 blocked_by: []
 created_at: "2026-12-14T20:49:47Z"
-updated_at: "2026-12-14T20:49:47Z"
+updated_at: "2026-12-14T21:01:45Z"
 ---
 ## Found by
 
@@ -21,3 +21,6 @@ Hardware, C and A. Capture C's send side (pktmon at C's NIC, elevated, human-run
 
 - [ ] Every off-grid gap of 20 ms or more in a 20 min run is placed in one class with C egress and A arrival times, or the run shows none.
 - [ ] A lanmixer cause, if any, is filed as its own story; otherwise the note says where the gaps come from.
+
+## [orchestrator] 2026-12-14 21:01 UTC · decision
+The user's decision (2026-12-14, through the orchestrator): this story is not in 0.2.1. It moves to a later version; the release tag was removed and no new release tag was set.
