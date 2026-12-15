@@ -1,12 +1,12 @@
 ---
 title: "Underruns at 24 to 36 ms fill on 16 to 22 ms arrival gaps (2026-12-14 C-to-A session)"
-status: "review"
-rank: 10
+status: "done"
+rank: 720
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-14T20:49:46Z"
-updated_at: "2026-12-15T04:10:02Z"
+updated_at: "2026-12-15T04:23:59Z"
 ---
 ## Requirements
 
@@ -295,3 +295,6 @@ Item 8: SPEC sections and the design doc as listed above; `## Changelog` added.
 Item 9: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` are clean.
 
 Unmet or open: none against the acceptance. For Gate 2's attention: (1) the 5 s event window can fall at a later episode while the setpoint still ramps (2 of 40 runs), as the amendment foresaw; (2) the −21 ppm runs without a re-buffer at 90 s ramp the setpoint at up to about 62 ppm |δ − d|, the existing ramp behaviour, not asserted here.
+
+## [orchestrator] 2026-12-15 04:23 UTC · review
+Gate 2 APPROVE (Fable, PR #182, round 1, head a352d67; CI green). Every reset path checked; full_holds rows of the six existing runs and the pipeline_sim release_set are identical to origin/dev; baseline figures reproduced; 12 of 14 mutations caught; RT path allocation-free. The setpoint ramp at about 62 ppm is the existing 0.05 ms/s ramp signature, not a pitch problem. Non-blocking findings filed as 766004.

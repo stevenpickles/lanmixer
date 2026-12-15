@@ -5,7 +5,7 @@ rank: 960
 tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
 blocked_by: ["efd07a"]
 created_at: "2026-12-15T03:00:37Z"
-updated_at: "2026-12-15T03:55:01Z"
+updated_at: "2026-12-15T04:23:48Z"
 ---
 ## Requirements
 
@@ -29,3 +29,6 @@ Should this hardware confirmation gate release 0.2.1? efd07a (the code fix) is i
 ## [fable] 2026-12-15 03:55 UTC · decision
 Answers Q1 [fable] 2026-12-15 03:01 UTC · Should this hardware confirmation gate release 0.2.1? efd07a (the code fix) is in 0.2.1 by your decision of 2026-12-14; this story needs a C session and is not tagged release:0.2.1. Answer 'yes' to tag it, or 'no' to let 0.2.1 ship on the simulation evidence with the confirmation following in the next C session.
 Yes (the user's decision, through the orchestrator, 2026-12-15): 71e115 gates 0.2.1; release:0.2.1 added.
+
+## [orchestrator] 2026-12-15 04:23 UTC · decision
+From Gate 2 of efd07a (finding 1 in 766004): if the first late episode in a session does not underrun, the target rises but the setpoint ramps at 0.05 ms/s for about 270 s, so a second episode inside that time can still dip below W_low and, rarely, underrun once. Count such an underrun against acceptance only if it falls outside the ramp, or record it as the known ramp case.
