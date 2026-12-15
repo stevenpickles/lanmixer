@@ -14,7 +14,8 @@
 //!   (48 kHz +100 ppm, 480/480), one run of each impairment kind and one
 //!   tone run, plus the determinism check, and seed 1 of the c11f29
 //!   "no output gap" run (the "A trace" holds at +21 ppm, 600 s, a
-//!   997 Hz tone), and (story dcf2fb) the pre-lock chain
+//!   997 Hz tone), and (story efd07a) seed 1 of the "consecutive holds"
+//!   run the same way (`holds_consecutive_no_output_gap`), and (story dcf2fb) the pre-lock chain
 //!   (`prelock_chain_is_bounded`: a sender in 17 ms bursts with pauses of
 //!   30 to 45 ms, unseeded, seeds 1 to 3, asserted; pauses of 30 to 70 ms
 //!   printed with every Priming entry and its cause).
@@ -321,6 +322,23 @@ fn holds_no_output_gap() {
     let mut out = String::new();
     report::event_table(
         "no output gap (A trace +21ppm, 997 Hz)",
+        std::slice::from_ref(&r),
+        &mut out,
+    );
+    report::failures_and_margins(&[&r], &mut out);
+    println!("{out}");
+    assert_passed(&[&r]);
+}
+
+/// efd07a: the "consecutive holds" run at +21 ppm through the real
+/// pipeline: no concealment gap and no zero run from t = 95 s on.
+#[test]
+fn holds_consecutive_no_output_gap() {
+    let pt = harness::run(&checks::consecutive_no_gap_cell(1));
+    let r = checks::check_consecutive_no_gap(&pt);
+    let mut out = String::new();
+    report::event_table(
+        "no output gap (consecutive holds +21ppm, 997 Hz)",
         std::slice::from_ref(&r),
         &mut out,
     );

@@ -99,6 +99,21 @@ pub struct Hold {
     pub gap_ns: u64,
 }
 
+/// A scripted episode of consecutive late bursts (story efd07a): from the
+/// first datagram at or after `at_s` that starts a new burst (at least
+/// 0.5 ms after the previous one in the unmodified timing), burst `i` of
+/// the episode is delivered whole (every datagram of it at the same
+/// instant) `intervals_ns[i]` after the last datagram delivered before
+/// it. Unlike [`Hold`], overdue bursts are not released together: each
+/// waits for its own interval. Datagrams after the episode keep their
+/// timing but never arrive before the last one delivered. It has its own
+/// state and draws nothing from an RNG.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Episode {
+    pub at_s: f64,
+    pub intervals_ns: Vec<u64>,
+}
+
 /// A hold as it was applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppliedHold {
@@ -186,6 +201,9 @@ pub struct Config {
     /// Network holds, in time order (c11f29); empty for none. They change
     /// no RNG draw of the client or the render clock.
     pub holds: Vec<Hold>,
+    /// Episodes of consecutive late bursts (efd07a), in time order and
+    /// apart from the holds; empty for none. They change no RNG draw.
+    pub episodes: Vec<Episode>,
     /// Burst seed of the generation, ns (§5.6.4; c11f29 D9); 0 for none.
     pub burst_seed_ns: u32,
     /// `server.max_target_ms` (§3.3; c11f29 D7); `None` for no cap.
@@ -272,6 +290,17 @@ pub struct Client {
     last_delivered: Option<u64>,
     /// The holds as applied.
     pub applied: Vec<AppliedHold>,
+    episodes: Vec<Episode>,
+    /// Index into `episodes` of the next (or the active) episode.
+    ep_next: usize,
+    /// The active episode's current burst and its delivery time, ns.
+    ep_burst: Option<(usize, u64)>,
+    /// Unmodified arrival time of the front datagram, and of the last
+    /// delivered one, ns.
+    front_orig: u64,
+    orig_prev: Option<u64>,
+    /// Each episode as applied: `(index, first burst's delivery, ns)`.
+    pub applied_episodes: Vec<(usize, u64)>,
 }
 
 impl Client {
@@ -411,7 +440,9 @@ impl Client {
         }
         if !self.front_ready {
             self.front_ready = true;
-            self.apply_holds();
+            if self.episodes.is_empty() || !self.apply_episode() {
+                self.apply_holds();
+            }
         }
         self.pending.front().copied().expect("a datagram")
     }
@@ -447,10 +478,63 @@ impl Client {
         }
     }
 
+    /// Applies the active episode, or starts the next one, on the front
+    /// datagram; `true` if it did (the holds are then not applied). Called
+    /// only when the run has episodes.
+    fn apply_episode(&mut self) -> bool {
+        let last = self.last_delivered;
+        let orig_prev = self.orig_prev;
+        let Some(d) = self.pending.front_mut() else {
+            return false;
+        };
+        let o = d.t_ns;
+        self.front_orig = o;
+        let new_burst = orig_prev.is_none_or(|p| o.saturating_sub(p) >= HOLD_BURST_GAP_NS);
+        if let Some((i, t)) = self.ep_burst {
+            if !new_burst {
+                d.t_ns = t;
+                return true;
+            }
+            let next = self
+                .episodes
+                .get(self.ep_next)
+                .and_then(|e| e.intervals_ns.get(i + 1))
+                .copied();
+            if let (Some(iv), Some(last)) = (next, last) {
+                let t = last + iv;
+                self.ep_burst = Some((i + 1, t));
+                d.t_ns = t;
+                return true;
+            }
+            self.ep_burst = None;
+            self.ep_next += 1;
+        }
+        if let Some(last) = last {
+            d.t_ns = d.t_ns.max(last);
+        }
+        let (Some(e), Some(last)) = (self.episodes.get(self.ep_next), last) else {
+            return false;
+        };
+        if new_burst
+            && o >= to_ns(e.at_s)
+            && let Some(&iv) = e.intervals_ns.first()
+        {
+            let t = last + iv;
+            self.ep_burst = Some((0, t));
+            self.applied_episodes.push((self.ep_next, t));
+            d.t_ns = t;
+            return true;
+        }
+        false
+    }
+
     /// Removes the datagram [`Self::peek`] returned.
     pub fn pop(&mut self) {
         if let Some(d) = self.pending.pop_front() {
             self.last_delivered = Some(d.t_ns);
+            if !self.episodes.is_empty() {
+                self.orig_prev = Some(self.front_orig);
+            }
         }
         self.front_ready = false;
     }
@@ -528,6 +612,12 @@ impl Timing {
             front_ready: false,
             last_delivered: None,
             applied: Vec::new(),
+            episodes: cfg.episodes.clone(),
+            ep_next: 0,
+            ep_burst: None,
+            front_orig: 0,
+            orig_prev: None,
+            applied_episodes: Vec::new(),
         };
         Self {
             client,
@@ -876,6 +966,15 @@ pub struct Trace {
     pub ren_at_bound_ns: Option<u64>,
     /// The holds as applied.
     pub holds: Vec<AppliedHold>,
+    /// The episodes as applied: `(index, first burst's delivery, ns)`.
+    pub episodes: Vec<(usize, u64)>,
+    /// Per configured episode (efd07a), the lowest raw fill above `W_low`
+    /// just before a datagram arrives in `[at_s, at_s + 1 s)`, input
+    /// frames: `W` before the write minus the read position of the last
+    /// block start in Streaming carried forward at the nominal rate to the
+    /// arrival. Unlike the block-start reading it sees the whole dip
+    /// before a late burst. `INFINITY` if no reading.
+    pub episode_min_raw: Vec<f64>,
     /// The burst word published last (`observed_burst`, `period`), ns.
     pub last_burst: (u32, u32),
     /// `W_low`, input frames, at the run's rates.
@@ -975,6 +1074,8 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
         arr_at_bound_ns: None,
         ren_at_bound_ns: None,
         holds: Vec::new(),
+        episodes: Vec::new(),
+        episode_min_raw: vec![f64::INFINITY; cfg.episodes.len()],
         last_burst: (0, 0),
         w_low: 0,
         catch_up_ends: Vec::new(),
@@ -986,6 +1087,14 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
     let mut next_poll = 0u64;
     let mut resume_primed = false;
     let mut readings: Vec<Reading> = Vec::new();
+    // The last block start in Streaming (not a final segment): its wake
+    // time and read position `R + φ` (efd07a episode readings).
+    let mut streaming_start: Option<(u64, f64)> = None;
+    let episode_windows: Vec<(u64, u64)> = cfg
+        .episodes
+        .iter()
+        .map(|e| (to_ns(e.at_s), to_ns(e.at_s + 1.0)))
+        .collect();
     let mut j: u64 = 0;
     while let Some(t_w) = timing.wake(j) {
         // ---- network thread: every datagram that arrived by t_w, and the
@@ -1009,6 +1118,17 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
                 dll.points(),
             );
             let w_before = ing.write_index();
+            if let Some((t0, pos0)) = streaming_start {
+                for (k, &(a, z)) in episode_windows.iter().enumerate() {
+                    if (a..z).contains(&d.t_ns) {
+                        let pos = pos0 + d.t_ns.saturating_sub(t0) as f64 * fs_in / 1e9;
+                        let raw = w_before as f64 - pos - plc.w_low(b, H) as f64;
+                        if let Some(m) = tr.episode_min_raw.get_mut(k) {
+                            *m = m.min(raw);
+                        }
+                    }
+                }
+            }
             let payload = ZERO_PAYLOAD
                 .get(..usize::from(d.header.frame_count) * usize::from(CHANNELS) * 4)
                 .unwrap_or(&[]);
@@ -1133,6 +1253,11 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
         let w_low = plc.w_low(b, H);
         let raw_above_wlow = (state0 == StreamState::Streaming && !fsp0)
             .then_some(w as f64 - (r0 as f64 + phi0) - w_low as f64);
+        // Not from a block that re-buffers (it ends in Priming, where the
+        // read position stops).
+        streaming_start =
+            (state0 == StreamState::Streaming && !fsp0 && plc.state() != StreamState::Priming)
+                .then_some((t_w, r0 as f64 + phi0));
         if let Some(s) = plan.discard_to {
             read = s.to;
             phi = s.phi;
@@ -1270,6 +1395,7 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
     tr.lost_frames = timing.client.lost_frames;
     tr.last_action = arrival.last_timeline_action();
     tr.holds.clone_from(&timing.client.applied);
+    tr.episodes.clone_from(&timing.client.applied_episodes);
     tr.last_burst = clock.load_burst();
     tr.w_low = plc.w_low(b, H);
     tr.catch_up_ends.clone_from(&timing.catch_up_ends);

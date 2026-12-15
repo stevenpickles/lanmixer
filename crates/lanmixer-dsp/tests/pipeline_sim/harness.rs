@@ -338,6 +338,8 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             arr_at_bound_ns: None,
             ren_at_bound_ns: None,
             holds: Vec::new(),
+            episodes: Vec::new(),
+            episode_min_raw: vec![f64::INFINITY; pc.sim.episodes.len()],
             last_burst: (0, 0),
             w_low: 0,
             catch_up_ends: Vec::new(),
@@ -682,6 +684,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
     pt.counters = ing.counters();
     pt.tr.counters = pt.counters;
     pt.tr.holds.clone_from(&timing.client.applied);
+    pt.tr.episodes.clone_from(&timing.client.applied_episodes);
     pt.tr.last_burst = shared.clock().load_burst();
     pt.drop_applied = drop_before.zip(drop_after);
     pt.tr.lost_frames = pt.losses.iter().map(|l| u64::from(l.frames)).sum();

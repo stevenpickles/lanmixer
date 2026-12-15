@@ -7,6 +7,10 @@ use super::*;
 
 const MS: u64 = 1_000_000;
 const US: u64 = 1_000;
+/// Audio time for the `BurstEstimator` tests that predate the carried
+/// lateness (efd07a): at least every interval, so the lateness stays 0 and
+/// they record their raw intervals as before.
+const NO_CARRY: u64 = u64::MAX;
 
 #[track_caller]
 fn close(a: f64, b: f64, tol: f64) {
@@ -2351,13 +2355,13 @@ fn burst_window_is_600_s_of_active_time() {
     for at in [1_020 * MS, 5_990 * MS, 6_010 * MS] {
         let mut b = BurstEstimator::new();
         let mut t = 0;
-        b.on_arrival(t, true, false);
+        b.on_arrival(t, true, false, NO_CARRY);
         while b.active_ns() + 20 * MS < at {
             t += 10 * MS;
-            b.on_arrival(t, false, true);
+            b.on_arrival(t, false, true, NO_CARRY);
         }
         t += 20 * MS;
-        b.on_arrival(t, false, true);
+        b.on_arrival(t, false, true, NO_CARRY);
         let recorded = b.active_ns();
         assert_eq!(b.observed_ns(0), 20_000_000);
         // Before 10 s of active time the hint counts.
@@ -2369,7 +2373,7 @@ fn burst_window_is_600_s_of_active_time() {
         assert!((594_000 * MS..=600_000 * MS).contains(&kept), "{kept}");
         while b.active_ns() + 10 * MS < leaves {
             t += 10 * MS;
-            b.on_arrival(t, false, true);
+            b.on_arrival(t, false, true, NO_CARRY);
         }
         assert_eq!(
             b.observed_ns(30_000_000),
@@ -2377,7 +2381,7 @@ fn burst_window_is_600_s_of_active_time() {
             "kept, and the hint is gone after 10 s"
         );
         t += 10 * MS;
-        b.on_arrival(t, false, true);
+        b.on_arrival(t, false, true, NO_CARRY);
         assert!(b.active_ns() >= leaves);
         assert_eq!(b.observed_ns(30_000_000), 10_000_000, "20 ms aged out");
     }
@@ -2386,39 +2390,39 @@ fn burst_window_is_600_s_of_active_time() {
 #[test]
 fn burst_window_freezes_while_idle() {
     let mut b = BurstEstimator::new();
-    b.on_arrival(0, true, false);
+    b.on_arrival(0, true, false, NO_CARRY);
     for k in 1..=100 {
-        b.on_arrival(k * 10 * MS, false, true);
+        b.on_arrival(k * 10 * MS, false, true, NO_CARRY);
     }
     assert_eq!(b.active_ns(), 1_000 * MS);
     // A pause of 60 s: the first arrival after it was idle, its interval
     // spans a Reset (invalid). Active time does not advance.
-    b.on_arrival(61_000 * MS, true, false);
+    b.on_arrival(61_000 * MS, true, false, NO_CARRY);
     assert_eq!(b.active_ns(), 1_000 * MS);
     assert_eq!(b.observed_ns(0), 10_000_000);
-    b.on_arrival(61_010 * MS, false, true);
+    b.on_arrival(61_010 * MS, false, true, NO_CARRY);
     assert_eq!(b.active_ns(), 1_010 * MS);
 
     // A maximum is not aged by Idle time: 590 s of activity, a 1000 s
     // pause, and the 20 ms interval recorded at 1.02 s is still there.
     let mut b = BurstEstimator::new();
     let mut t = 0;
-    b.on_arrival(t, true, false);
+    b.on_arrival(t, true, false, NO_CARRY);
     while t < 1_000 * MS {
         t += 10 * MS;
-        b.on_arrival(t, false, true);
+        b.on_arrival(t, false, true, NO_CARRY);
     }
     t += 20 * MS;
-    b.on_arrival(t, false, true);
+    b.on_arrival(t, false, true, NO_CARRY);
     while b.active_ns() < 590_000 * MS {
         t += 10 * MS;
-        b.on_arrival(t, false, true);
+        b.on_arrival(t, false, true, NO_CARRY);
     }
     t += 1_000_000 * MS;
-    b.on_arrival(t, true, false);
+    b.on_arrival(t, true, false, NO_CARRY);
     for _ in 0..100 {
         t += 10 * MS;
-        b.on_arrival(t, false, true);
+        b.on_arrival(t, false, true, NO_CARRY);
     }
     assert!(b.active_ns() < 600_000 * MS);
     assert_eq!(b.observed_ns(0), 20_000_000);
@@ -2433,10 +2437,10 @@ fn burst_seed_counts_as_one_window_interval_only() {
     a.seed(seed);
     let mut b = BurstEstimator::new();
     let (mut ta, mut tb) = (0, 0);
-    a.on_arrival(ta, true, false);
-    b.on_arrival(tb, true, false);
+    a.on_arrival(ta, true, false, NO_CARRY);
+    b.on_arrival(tb, true, false, NO_CARRY);
     tb += u64::from(seed);
-    b.on_arrival(tb, false, true);
+    b.on_arrival(tb, false, true, NO_CARRY);
     assert_eq!(
         (a.observed_ns(1_000_000), b.observed_ns(1_000_000)),
         (seed, seed)
@@ -2444,20 +2448,20 @@ fn burst_seed_counts_as_one_window_interval_only() {
     for _ in 0..6 {
         ta += 10 * MS;
         tb += 10 * MS;
-        a.on_arrival(ta, false, true);
-        b.on_arrival(tb, false, true);
+        a.on_arrival(ta, false, true, NO_CARRY);
+        b.on_arrival(tb, false, true, NO_CARRY);
     }
     // a has 6 intervals, b has 7: both below 8, so the hint.
     assert_eq!(a.period_ns(1_000_000), 1_000_000);
     ta += 10 * MS;
-    a.on_arrival(ta, false, true);
+    a.on_arrival(ta, false, true, NO_CARRY);
     assert_eq!(
         a.period_ns(1_000_000),
         1_000_000,
         "7 intervals: the seed is not one"
     );
     ta += 10 * MS;
-    a.on_arrival(ta, false, true);
+    a.on_arrival(ta, false, true, NO_CARRY);
     assert_eq!(a.period_ns(1_000_000), 10_000_000);
     // A 0 seed records nothing; a seed above 50 ms is capped.
     let mut z = BurstEstimator::new();
@@ -2468,11 +2472,11 @@ fn burst_seed_counts_as_one_window_interval_only() {
     // It expires like an interval recorded at active time 0: after 600 s.
     while a.active_ns() + 10 * MS < BURST_WINDOW_NS {
         ta += 10 * MS;
-        a.on_arrival(ta, false, true);
+        a.on_arrival(ta, false, true, NO_CARRY);
     }
     assert_eq!(a.observed_ns(0), seed);
     ta += 10 * MS;
-    a.on_arrival(ta, false, true);
+    a.on_arrival(ta, false, true, NO_CARRY);
     assert_eq!(a.observed_ns(0), 10_000_000);
 }
 
@@ -2518,25 +2522,183 @@ fn period_is_a_median_with_hint_fallback() {
     let mut b = BurstEstimator::new();
     let hint = 3_000_000;
     let mut t = 0;
-    b.on_arrival(t, true, false);
+    b.on_arrival(t, true, false, NO_CARRY);
     // Intervals below 0.5 ms do not count.
     t += 400 * US;
-    b.on_arrival(t, false, true);
+    b.on_arrival(t, false, true, NO_CARRY);
     for ms in [8, 1, 7, 2, 6, 3, 5] {
         t += ms * MS;
-        b.on_arrival(t, false, true);
+        b.on_arrival(t, false, true, NO_CARRY);
     }
     assert_eq!(b.period_ns(hint), hint, "n = 7 < 8");
     t += 4 * MS;
-    b.on_arrival(t, false, true);
+    b.on_arrival(t, false, true, NO_CARRY);
     // Sorted 1..=8 ms; element floor(8/2) = 4 is 5 ms.
     assert_eq!(b.period_ns(hint), 5_000_000);
     // Only the last 32 intervals count.
     for _ in 0..32 {
         t += 10 * MS;
-        b.on_arrival(t, false, true);
+        b.on_arrival(t, false, true, NO_CARRY);
     }
     assert_eq!(b.period_ns(hint), 10_000_000);
+}
+
+// ---- carried lateness (efd07a) ---------------------------------------------
+
+/// Spacing of the datagrams of one burst, ns.
+const DG_SPACING: u64 = 2 * US;
+/// Audio time of one 48-frame datagram at 48 kHz, ns.
+const DG_AUDIO: u64 = MS;
+
+/// Feeds one burst of 10 datagrams of 48 frames, the first at `t`; the
+/// first datagram of the run is idle with no valid interval. Returns the
+/// arrival of the last datagram and the burst's first interval (0 for the
+/// first burst).
+fn burst10(b: &mut BurstEstimator, t: u64, first: bool, last: u64) -> (u64, u64) {
+    for k in 0..10 {
+        let start = first && k == 0;
+        b.on_arrival(t + k * DG_SPACING, start, !start, DG_AUDIO);
+    }
+    (t + 9 * DG_SPACING, if first { 0 } else { t - last })
+}
+
+/// 10 s of on-time 10-datagram bursts every 10 ms; returns the last
+/// datagram's arrival and the largest raw interval.
+fn on_time_10s(b: &mut BurstEstimator) -> (u64, u64) {
+    let (mut last, mut max_iv) = burst10(b, 0, true, 0);
+    for k in 1..1_000 {
+        let (l, iv) = burst10(b, k * 10 * MS, false, last);
+        last = l;
+        max_iv = max_iv.max(iv);
+    }
+    (last, max_iv)
+}
+
+#[test]
+fn carried_lateness_records_the_episode_depth() {
+    // (a) The efd07a case 1 vector after 10 s of on-time bursts: the third
+    // burst records its interval plus the lateness carried past the 2 ms
+    // dead-band, about 14.37 + 14.38 ms.
+    let mut b = BurstEstimator::new();
+    let (mut last, max_iv) = on_time_10s(&mut b);
+    assert_eq!(b.observed_ns(0), u32::try_from(max_iv).unwrap());
+    let episode_us = [
+        15_250, 21_130, 14_370, 1_250, 60, 13_340, 4_640, 12_040, 7_870,
+    ];
+    for us in episode_us {
+        last = burst10(&mut b, last + us * US, false, last).0;
+    }
+    let o = b.observed_ns(0);
+    assert!((28_300_000..=29_300_000).contains(&o), "{o}");
+    // The period median keeps the raw intervals.
+    assert!(b.period_ns(0) < 10 * MS as u32);
+}
+
+#[test]
+fn carried_lateness_leaves_on_time_streams_exact() {
+    // (b) On-time bursts of 10 x 48 frames every 10 ms.
+    let mut b = BurstEstimator::new();
+    let (_, max_iv) = on_time_10s(&mut b);
+    assert_eq!(u64::from(b.observed_ns(0)), max_iv);
+    // Single 128-frame datagrams at 48 kHz (2.667 ms each), the audio time
+    // as `ArrivalClock::on_post` computes it.
+    let mut b = BurstEstimator::new();
+    let audio = 128 * 1_000_000_000 / 48_000;
+    let (mut prev, mut max_iv) = (0, 0);
+    for k in 0..6_000u64 {
+        let t = (k * 128 * 1_000_000_000 + 24_000) / 48_000;
+        b.on_arrival(t, k == 0, k > 0, audio);
+        if k > 0 {
+            max_iv = max_iv.max(t - prev);
+        }
+        prev = t;
+    }
+    assert_eq!(u64::from(b.observed_ns(0)), max_iv);
+    assert_eq!(b.late_ns(), 0);
+}
+
+#[test]
+fn carried_lateness_keeps_a_released_hold_exact() {
+    // (c) One hold of 23.5 ms released at once (the `sim::Hold` shape):
+    // every datagram due within the hold arrives at its end, in order.
+    let mut b = BurstEstimator::new();
+    let (last, _) = on_time_10s(&mut b);
+    let end = last + 23_500 * US;
+    let mut t_next = 10_000 * MS;
+    while t_next < end {
+        for k in 0..10 {
+            let due = t_next + k * DG_SPACING;
+            b.on_arrival(due.max(end), false, true, DG_AUDIO);
+        }
+        t_next += 10 * MS;
+    }
+    let mut last = t_next - 10 * MS + 9 * DG_SPACING;
+    last = last.max(end);
+    for _ in 0..100 {
+        last = burst10(&mut b, t_next, false, last).0;
+        t_next += 10 * MS;
+    }
+    assert_eq!(b.observed_ns(0), 23_500_000);
+}
+
+#[test]
+fn carried_lateness_leaks_a_slow_sender() {
+    // (d) A sender 900 ppm slow for 600 s of active time: each 10 ms burst
+    // takes 10.009 ms. The 1000 ppm leak keeps the lateness from growing.
+    let mut b = BurstEstimator::new();
+    let period = 10 * MS + 9 * US;
+    let (mut last, mut max_iv) = burst10(&mut b, 0, true, 0);
+    let mut k = 1;
+    while b.active_ns() < 600_000 * MS {
+        let (l, iv) = burst10(&mut b, k * period, false, last);
+        last = l;
+        max_iv = max_iv.max(iv);
+        k += 1;
+    }
+    let o = u64::from(b.observed_ns(0));
+    assert!(o <= max_iv + 50 * US, "{o} vs {max_iv}");
+}
+
+#[test]
+fn carried_lateness_resets() {
+    // (e) An invalid interval, an idle arrival and `clear` each reset the
+    // carry. Each case first builds lateness with one 30 ms interval.
+    let late = |b: &mut BurstEstimator| {
+        let (last, _) = burst10(b, 0, true, 0);
+        burst10(b, last + 30 * MS, false, last).0
+    };
+    let mut b = BurstEstimator::new();
+    let t = late(&mut b);
+    assert!(b.late_ns() > 2 * MS);
+    b.on_arrival(t + 10 * MS, false, false, DG_AUDIO);
+    assert_eq!(b.late_ns(), 0, "invalid interval");
+    // The next interval records with no carry.
+    b.on_arrival(t + 50 * MS, false, true, DG_AUDIO);
+    assert_eq!(b.observed_ns(0), 40_000_000);
+
+    let mut b = BurstEstimator::new();
+    let t = late(&mut b);
+    b.on_arrival(t + 10 * MS, true, true, DG_AUDIO);
+    assert_eq!(b.late_ns(), 0, "idle arrival");
+
+    let mut b = BurstEstimator::new();
+    let _ = late(&mut b);
+    b.clear();
+    assert_eq!(b.late_ns(), 0, "clear");
+}
+
+#[test]
+fn carried_lateness_is_capped_at_50_ms() {
+    // (f) Ten 30 ms intervals between 10 ms bursts: 20 ms more lateness
+    // each, the recorded value capped at 50 ms.
+    let mut b = BurstEstimator::new();
+    let (mut last, _) = on_time_10s(&mut b);
+    for _ in 0..10 {
+        last = burst10(&mut b, last + 30 * MS, false, last).0;
+        assert!(b.observed_ns(0) <= BURST_MAX_NS);
+        assert!(b.late_ns() <= u64::from(BURST_MAX_NS));
+    }
+    assert_eq!(b.observed_ns(0), BURST_MAX_NS);
 }
 
 #[test]
