@@ -1,12 +1,12 @@
 ---
 title: "Latency tool: correct envelope-rule claims in SPEC and docs; Gate 2 follow-ups from 1a0079"
-status: "review"
-rank: 10
+status: "done"
+rank: 720
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-15T02:34:05Z"
-updated_at: "2026-12-15T04:03:08Z"
+updated_at: "2026-12-15T04:12:14Z"
 ---
 ## Requirements
 
@@ -100,3 +100,6 @@ Unmet: none.
 ## [sonnet-worker] 2026-12-15 04:03 UTC · handoff
 Gate 2 round 1 wording fixes: curvature thresholds now +1.4 ppm (rising) / -2.1 ppm (falling) over 600 s and 28 to 42 ppm over 30 s; the 17.8/18.2 % miss rates are per sign at exactly 10 %/90 % (0 % at 10.2/89.8 %); the first/last-tenth "100 %" is stated for 2-8 % and 92-98 % (36 % at 9.5 % for -0.3 ms); 0.3 ms evidence cited from 10 % to 90 %; long module-doc line re-wrapped.
 Known test limit: the +0.3 ms at 5 % and -0.3 ms at 95 % asserts in timeline_lower_envelope do not exercise the end tenths; they still pass when the end tenths are excluded (the step is also seen by the other tenths). The end-tenth behaviour is documented from the sweep only.
+
+## [orchestrator] 2026-12-15 04:12 UTC · review
+Gate 2 APPROVE (Fable, PR #181, round 2 by a fresh reviewer, head df4cf2c; CI 10/10 green). Round-1 blocker (curvature threshold stated wrong for one sign) fixed in all four places and confirmed by probe (600 s: +1.4 ppm = 100.8 us, -2.1 ppm = 100.8 us; 30 s: +28 = 100.7 us, -42 = 100.9 us). Non-blocking, recorded here rather than fixed: the 9.5 %, 10.2 % and 89.8 % figures quoted in SPEC 7 M2 and the module doc come from ad hoc probe runs; manual_envelope_step_sweep takes integer percents only, so they are not reproducible from the repo as committed. latency.rs:44 uses U+2212 for '-2 ppm' where nearby text uses ASCII hyphen-minus (cosmetic).
