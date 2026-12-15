@@ -1,12 +1,12 @@
 ---
 title: "Latency measurement tool"
-status: "review"
-rank: 10
+status: "done"
+rank: 690
 tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-15T02:22:38Z"
+updated_at: "2026-12-15T02:34:17Z"
 ---
 ## Requirements
 
@@ -336,3 +336,6 @@ Telemetry (server, client 0, runs 2-6 window 02:18:48-02:22:01, 193 lines)
 Verdict:                PASS (items 11, 12, 13)
 Notes:                  No volume, mute, default device or format changed. Server and client were stopped by pid (53860, 7196). %LOCALAPPDATA%\lanmixer does not exist. L_mix is 0.49 ms higher than on 2026-12-14 (31.537), the same as the rise in target_ms (23.00 to 23.50). Run 1 of item 13 dropped 2 pulses (probe 58 of 59 detected); no cause was found, and the run is valid (96.6 %). This is A alone over 127.0.0.1, not C to A (story 0d662d).
 ```
+
+## [orchestrator] 2026-12-15 02:34 UTC · review
+Gate 2 APPROVE (Fable, PR #180, round 2 by a fresh reviewer, head b98663e; CI 10/10 green). Round-1 blockers (off-centre line steps; WSAEMSGSIZE on oversize datagrams) fixed and re-probed: 0 false positives in 3,060 clean runs, 0 misses for ±0.3 ms and more inside 10-90 %. Non-blocking findings 1, 4, 5, 6, 7 are filed as 68b05b (release:0.2.1). Corrections to the rerun hardware note (finding 2): the 02:16:46.538 render line step moves the phase by 0.990 ms by the SPEC 5.11 definition (local line -1.00 ms), not -0.507 ms, and the first session's '-0.96' is 0.989 by the same method; the wake log ends at 02:22:10.99, not 02:22:06 (off-period wakes at 02:22:07.7-09.4 come after run 6 ended at 02:22:00 and are not a step, -0.036 ms); the telemetry window has 194 lines, not 193. No verdict changes. Finding 3: the Requirements text still describes the superseded halves-intercept rule and the 10 s listen end; the code, SPEC and this note are authoritative (envelope rule over tenths, 0.1 ms; listen waits 120 s for the first request, then 10 s).
