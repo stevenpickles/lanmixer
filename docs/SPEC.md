@@ -59,10 +59,21 @@ one central Windows host connected to a USB DAC.
    (48 kHz, capture and render engine periods ≤ 10 ms, wired LAN), derived
    below. The M2 latency tool (story `1a0079`) and the C → A soak
    (`7793e1`) confirm, tighten or revise it. "Added latency" is measured
-   as in §7 (M2): the end-to-end latency from a client's capture point to
-   the DAC output, minus the latency of playing the same signal locally
-   on Computer A through the same device. The per-client buffer target is
-   adaptive (§5.6.4).
+   as `L_mix`, "mix point to mix point", by the M2 latency tool
+   (`crates/lanmixer/examples/latency.rs`, §7 M2): the time from a
+   signal's appearance in the engine mix of the client's captured render
+   endpoint (the WASAPI loopback tap the client reads, §6.2) to its
+   appearance in the engine mix of the server's output endpoint (a
+   loopback tap on `server.output_device`). Each tap's frames are placed
+   on the lower envelope of (frames delivered, block wake time). Both taps
+   are behind the same kind of engine, so everything after the mix
+   (driver, USB, DAC) is outside the figure on both sides, as "over local
+   playback" requires. `L_mix` includes the server render stream's queue
+   in the WASAPI buffer (`padding / fs`, about 8.4 ms at 336 frames on A,
+   §6.1), which the derivation below counts as 0; story `0d662d` reports
+   that term separately. The repeatability figure of ±0.5 ms (§7 M2)
+   applies to run medians. The per-client buffer target is adaptive
+   (§5.6.4).
 3. **Glitch-free multi-clock operation.** Computer A's output device is the
    only master clock. Each client stream has its own jitter buffer and a
    continuous asynchronous sample-rate converter (ASRC). A timestamp-based
@@ -134,6 +145,22 @@ accidents, stale sessions and resource exhaustion:
   unspecified address (§3).
 * The M5 local HTTP API checks `Host` and `Origin` and accepts only JSON
   bodies, which defends against CSRF and DNS rebinding (§7, M5).
+* The M2 latency tool (§7 M2) is a developer example, not part of the
+  `lanmixer` binary. Its UDP socket exists only while `latency listen`
+  or `latency probe` runs. `listen` binds exactly `--bind` (a unicast or
+  loopback IPv4 address; `0.0.0.0` is a usage error) and answers only
+  datagrams whose source IP is `--peer`; anything else is dropped
+  without a reply and counted. There are two fixed-size datagrams
+  (request 64 bytes, reply 224 bytes) with a magic, a version and a
+  kind; any other length, magic, version or kind is dropped, decoding
+  allocates nothing and cannot panic, and there is at most one reply per
+  request. Nothing received is written to a path or run: peer values
+  reach only the arithmetic and the report, and a non-finite or
+  out-of-range value, or times implying a clock drift above 1000 ppm,
+  make the sample unused. A datagram of any size is received whole (a
+  64 KiB buffer) and then dropped by its length. The layout is in the
+  module docs of `lanmixer-testkit`'s `latency.rs`; it is not part of
+  the lanmixer protocol (§4).
 * The burst memory (§5.6.5) is a fixed 64-entry table keyed by the
   validated `client_name`, kept on the control thread and saved to a
   state file with a fixed name, `burst-memory.toml` under
@@ -262,12 +289,17 @@ lanmixer/
     │   │       ├── sender.rs     # packetize and send UDP (§4.B.6)
     │   │       ├── session.rs    # control session: hello, welcome, ping, backoff (§4.A.5)
     │   │       └── uuid.rs       # random v4 `client_uuid`
+    │   ├── examples/
+    │   │   └── latency.rs        # M2 latency tool (§1.2, §7 M2); not in lanmixer.exe,
+    │   │                         # not packaged; builds everywhere, runs on Windows only
     │   └── tests/                # integration tests (§7, M1)
     └── lanmixer-testkit/         # dev-only (publish = false), used as a dev-dependency
         └── src/
-            ├── lib.rs            # declares no_alloc, analysis
+            ├── lib.rs            # declares no_alloc, analysis, latency
             ├── no_alloc.rs       # allocation-detecting test harness
-            └── analysis.rs       # windowed FFT, THD+N, tone generators, alias measurement
+            ├── analysis.rs       # windowed FFT, THD+N, tone generators, alias measurement
+            └── latency.rs        # latency tool arithmetic: pulse, detector, time lines,
+                                  # clock offset, matching, validity, datagrams
 ```
 
 Lint and safety rules for each crate are in PLAN §4. In shipping crates,
@@ -5167,10 +5199,42 @@ Exit gates are judged at Gate 3 (PLAN §3).
 * **Scope:** §6.1, §6.2, `--list-devices`, server control sessions and UDP
   demux, render integration, the client runtime with reconnect,
   `format_update` handling, and a latency measurement tool (repeatability
-  ±0.5 ms).
+  ±0.5 ms of run medians).
+* **Latency tool** (story `1a0079`): `crates/lanmixer/examples/latency.rs`,
+  built with `cargo build --release -p lanmixer --example latency`, with
+  its arithmetic in `lanmixer-testkit` (`latency.rs`). It measures
+  `L_mix` (§1.2) with no extra hardware. `latency probe` plays a train
+  of band-limited pulses (2 ms, no energy above 0.4 × 44.1 kHz, default
+  peak −20 dBFS, 500 ms apart with a seeded offset of up to ±50 ms) into
+  the endpoint the client captures and detects each in its own loopback
+  of that endpoint; `latency listen` detects them in a loopback of the
+  server's output endpoint; `latency local` runs both in one process on
+  one clock. Detection is a matched filter with sub-frame location. Each
+  tap's frames go on a line of local time (slope from a least-squares
+  fit to the points nearest the lower envelope of block wake times,
+  intercept from that envelope). Across machines, the clock offset is a
+  line fitted through the lowest-round-trip samples of 20 time requests
+  per second over UDP (the socket rules are in §1.3). A run is invalid
+  when the lowest point of any tenth of a time line lies more than 0.1 ms
+  above the whole-run line (a step of the line anywhere in the run, even
+  one the fitted slope partly absorbed; in simulation steps of ±0.15 ms
+  and more between 10 % and 90 % of the run are caught, while a step in
+  the first or last 5 % can escape), a capture
+  reports a discontinuity or a ring overflow, half the lowest round trip
+  is above 0.25 ms, fewer than 20 pulses or under 90 % match, or a tap
+  was not quiet before the first pulse. **Repeatability** applies to run
+  medians: five 30 s runs in one locked session, each median within
+  ±0.5 ms of the median of the five; single pulses are not bounded
+  (the stream's own delay moves by the TH-10 fill error). The tool's own
+  error is bounded separately at 0.1 ms, in simulation (100 seeded runs)
+  and by null checks on A (the same endpoint on both sides, true value
+  0). With no physical link, the C → A figure assumes a loopback block
+  is delivered at the same point of the engine pass on both machines;
+  that constant is argued, not measured.
 * **Verification:** C → A over 10 GbE. Added latency over local playback
-  ≤ N ms (N = 40 ms, a computed bound, §1.2), measured with the latency
-  tool, which confirms, tightens or revises N. A **1 h soak**
+  ≤ N ms (N = 40 ms, a computed bound, §1.2), measured as `L_mix` with
+  the latency tool (story `0d662d`), which confirms, tightens or revises
+  N. A **1 h soak**
   (TH-16) with zero underruns or overruns after warm-up and the fill within
   TH-10 outside render-line-step windows (§5.11). The server runs with
   `LANMIXER_WAKE_LOG` (§6.1) in the soak, for that rule. No stall when
