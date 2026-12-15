@@ -76,7 +76,10 @@ struct Cli {
 /// Flags of every mode.
 #[derive(Debug, Clone, Args)]
 struct Common {
-    /// Run length after the quiet check, seconds (10 to 600).
+    /// Run length after the quiet check, seconds (10 to 600). Long runs
+    /// need a steady clock: the run is invalid when the time line bows by
+    /// 0.1 ms, which a rate drifting by about 1.4 ppm (rising) to 2.1 ppm
+    /// (falling) over 600 s (about 28 to 42 ppm over 30 s) does.
     #[arg(long, global = true, default_value_t = 30.0)]
     duration: f64,
     /// Pulse peak level, dBFS (-60 to -6).
@@ -427,9 +430,28 @@ mod net {
     /// How long one time exchange waits for its reply.
     const EXCHANGE_WAIT: Duration = Duration::from_millis(40);
 
+    /// The probe waits this long for the listen side to be ready, and the
+    /// listen side ends after this long without a request once the first
+    /// request has come.
+    pub const PEER_TIMEOUT: Duration = Duration::from_secs(10);
+    /// The listen side waits this long for the first request after its
+    /// quiet check, then ends.
+    const FIRST_REQUEST_WAIT: Duration = Duration::from_secs(120);
+
+    /// True when the listen side gives up: `since_start` is the time since
+    /// its quiet check ended, `since_last_request` the time since the last
+    /// request (`None` before the first). Before the first request it
+    /// waits `FIRST_REQUEST_WAIT`, afterwards `PEER_TIMEOUT`.
+    pub fn listen_idle(since_start: Duration, since_last_request: Option<Duration>) -> bool {
+        match since_last_request {
+            Some(t) => t >= PEER_TIMEOUT,
+            None => since_start >= FIRST_REQUEST_WAIT,
+        }
+    }
+
     /// WSAEMSGSIZE: a datagram larger than the buffer (Windows). Only
     /// possible if `RECV_BUF` were smaller than a datagram; such a datagram
-    /// is dropped and counted, never an error.
+    /// is dropped, never an error.
     fn oversize(e: &io::Error) -> bool {
         cfg!(target_os = "windows") && e.raw_os_error() == Some(10040)
     }
@@ -452,8 +474,6 @@ mod net {
         /// Datagrams from the peer that were not a request (any length,
         /// magic, version or kind other than a request's).
         pub invalid: u64,
-        /// Datagrams larger than the receive buffer (source unknown).
-        pub oversize: u64,
         buf: Box<[u8]>,
     }
 
@@ -467,7 +487,6 @@ mod net {
                 peer,
                 foreign: 0,
                 invalid: 0,
-                oversize: 0,
                 buf: vec![0u8; RECV_BUF].into_boxed_slice(),
             })
         }
@@ -485,10 +504,7 @@ mod net {
             let (n, src) = match self.socket.recv_from(&mut self.buf) {
                 Ok(v) => v,
                 Err(e) if quiet_error(&e) => return Ok(Served::Idle),
-                Err(e) if oversize(&e) => {
-                    self.oversize += 1;
-                    return Ok(Served::Invalid);
-                }
+                Err(e) if oversize(&e) => return Ok(Served::Invalid),
                 Err(e) => return Err(e),
             };
             let t2 = monotonic_ns();
@@ -621,7 +637,7 @@ mod platform {
         db_to_amplitude, fit_offset, pulse_half_frames, pulse_schedule, pulse_table,
     };
 
-    use super::net::{ListenNet, ProbeNet, Served};
+    use super::net::{ListenNet, PEER_TIMEOUT, ProbeNet, Served, listen_idle};
     use super::rt::{PulsePlayer, TapRings, capture_pair};
     use super::{Cli, Common, Mode};
 
@@ -633,13 +649,6 @@ mod platform {
     const PUMP: Duration = Duration::from_millis(5);
     /// Time-request interval (20 per second).
     const REQUEST_EVERY: Duration = Duration::from_millis(50);
-    /// The probe waits this long for the listen side to be ready, and the
-    /// listen side ends after this long without a request once the first
-    /// request has come.
-    const PEER_TIMEOUT: Duration = Duration::from_secs(10);
-    /// The listen side waits this long for the first request after its
-    /// quiet check, then ends.
-    const FIRST_REQUEST_WAIT: Duration = Duration::from_secs(120);
     /// The probe keeps asking this long after its run, so the listen side
     /// reports the last pulse.
     const TAIL: Duration = Duration::from_secs(1);
@@ -1133,7 +1142,6 @@ mod platform {
         ended: bool,
         foreign: u64,
         invalid: u64,
-        oversize: u64,
         error: Option<String>,
     }
 
@@ -1148,7 +1156,6 @@ mod platform {
             ended: false,
             foreign: 0,
             invalid: 0,
-            oversize: 0,
             error: None,
         };
         while !stop.load(Ordering::Acquire) {
@@ -1164,17 +1171,12 @@ mod platform {
                     break;
                 }
             }
-            let idle = match last_request {
-                Some(t) => t.elapsed() >= PEER_TIMEOUT,
-                None => started.elapsed() >= FIRST_REQUEST_WAIT,
-            };
-            if idle {
+            if listen_idle(started.elapsed(), last_request.map(|t| t.elapsed())) {
                 break;
             }
         }
         end.foreign = net.foreign;
         end.invalid = net.invalid;
-        end.oversize = net.oversize;
         end
     }
 
@@ -1278,8 +1280,8 @@ mod platform {
         }
         let _ = writeln!(
             out,
-            "listen: datagrams dropped: {} from other addresses, {} malformed, {} oversize",
-            end.foreign, end.invalid, end.oversize
+            "listen: datagrams dropped: {} from other addresses, {} malformed",
+            end.foreign, end.invalid
         );
         let mut problems = Vec::new();
         if !end.ended {
@@ -1354,8 +1356,24 @@ mod tests {
             "--level-dbfs",
             "--seed",
             "--csv",
+            "ppm",
         ] {
             assert!(out.contains(word), "--help lacks {word}:\n{out}");
+        }
+    }
+
+    #[test]
+    fn listen_idle_waits_120_s_then_10_s() {
+        use super::net::listen_idle;
+        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
+        // No request yet: 120 s from the start.
+        assert!(!listen_idle(ms(119_999), None));
+        assert!(listen_idle(s(120), None));
+        // After a request: 10 s from it, whatever the time since the start.
+        for start in [s(5), s(500)] {
+            assert!(!listen_idle(start, Some(ms(9_999))));
+            assert!(listen_idle(start, Some(s(10))));
         }
     }
 
@@ -1559,7 +1577,7 @@ mod tests {
     }
 
     #[test]
-    fn oversize_datagrams_are_dropped_and_counted() {
+    fn large_datagrams_are_dropped() {
         let loopback = Ipv4Addr::LOCALHOST;
         let sender = UdpSocket::bind((loopback, 0)).expect("bind");
         sender
@@ -1598,7 +1616,7 @@ mod tests {
             let addr = net.local_addr().expect("addr");
             sender.send_to(&big, addr).expect("send");
             assert_eq!(net.serve_once(|_| {}).expect("serve"), Served::Invalid);
-            assert_eq!((net.invalid, net.oversize), (1, 0));
+            assert_eq!(net.invalid, 1);
             assert!(
                 sender.recv_from(&mut buf).is_err(),
                 "{size} bytes got a reply"
