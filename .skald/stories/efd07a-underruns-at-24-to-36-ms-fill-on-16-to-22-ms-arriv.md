@@ -2,16 +2,110 @@
 title: "Underruns at 24 to 36 ms fill on 16 to 22 ms arrival gaps (2026-12-14 C-to-A session)"
 status: "ready"
 rank: 920
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
+tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 created_at: "2026-12-14T20:49:46Z"
-updated_at: "2026-12-14T21:09:32Z"
+updated_at: "2026-12-15T03:01:12Z"
 ---
-## Found by
+## Requirements
+
+Rewritten at Gate 1 (Fable, 2026-12-14). The original report is kept below under "Report (2026-12-14)". This story is the code PR: a deterministic reproduction, the fix and the SPEC text, all done on A with no hardware run. The hardware confirmation on the C to A path is story 71e115 and does not block this PR.
+
+### Finding of Gate 1 (the worker reproduces it first; it is not to be assumed)
+
+`fill_ms` is not the margin before an underrun, and the arrival gap is not what drains the ring.
+
+* `fill_ms` (SPEC §5.6.2, §5.12) is `Ŵ(t) − R`, with `Ŵ` the line through the *earliest* burst points (the write index after a burst). It is the fill just after an on-time burst. Before the next burst the ring holds one burst period `P` less (10 ms here), and less again by that burst's *lateness* against the line.
+* The low watermark (§5.5.1) is tested on the raw `W − R`. At `B` = 336, 48 kHz, `W_low` = 466 frames = 9.71 ms.
+* So a locked stream underruns when a burst's lateness exceeds the **allowance** `fill_ms − P − W_low`.
+* Lateness accumulates over consecutive long intervals: each interval adds `interval − P`. `observed_burst_ms` (§5.6.4, `BurstEstimator` in `crates/lanmixer-dsp/src/clock.rs`) is the largest *single* interval, so it does not see this, and the target does not rise after such an episode. The same episode underruns again each time it recurs.
+
+The three cases, from A's Npcap capture (per-datagram arrival time minus `frame_index / 48000`, detrended, against the typical burst):
+
+| Case | `fill_ms` | Allowance | Largest lateness (intervals) | Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| 1, L1 20:28:22 | 35.94 | 35.94 − 10 − 9.71 = 16.2 ms | 20.8 ms (three consecutive intervals of 15.25, 21.13 and 14.37 ms) | **Defect.** `burst_ms` was 21.56 before and after, so the target stayed at 35.94 ms |
+| 2, L1 20:25:52 | 23.78 | 23.77 − 19.71 = 4.1 ms | 6.0 ms (intervals of 13.42, 15.61, 15.97 ms, 80 to 90 ms apart) | By design: the first hold of an unseeded session before the lock (§5.6.4 "Behaviour", §5.5.2 pre-lock refill). One underrun, one re-buffer, target raised |
+| 3, D0 20:05:38 | 24.40 | 24.38 − 19.71 = 4.7 ms | 12.5 ms (one interval of 22.41 ms) | By design, as case 2 |
+
+Case 1 episode, the test vector of this story. Burst-to-burst arrival intervals at A's NIC from seq 154840 (last datagram of a burst to the first of the next; the 10 datagrams of a burst arrive within 0.02 ms), in ms:
+
+```
+15.25, 21.13, 14.37, 1.25, 0.06, 13.34, 4.64, 12.04, 7.87
+```
+
+The lateness of these nine bursts is 5.3, 16.4, 20.8, 12.0, 2.1, 5.4, 0.0, 2.1 and 0.0 ms (the running sum of `interval − 10`). The raw fill before the second burst was about 9.5 ms and before the third about 5.1 ms, both below `W_low`.
+
+In both L sessions and D0 (about 20 minutes of audio) this is the only episode whose depth (period plus carried lateness, 30.8 ms) exceeds the session's largest single interval by more than 1 ms (24.87 ms in L1).
+
+### 1. Reproduction (before any change to `src/`)
+
+In `crates/lanmixer-dsp/tests/clock_sim/` (timing model in `sim.rs`, runs and checks beside `holds.rs`):
+
+* Add a scripted *episode* to the client timing model: from the first burst at or after `at_s`, burst `i` of the episode is delivered whole at `intervals[i]` after the last datagram delivered before it. Unlike `sim::Hold`, overdue bursts are not released together at the end; each waits for its own interval. The existing `Hold` and every existing run keep their timing bit for bit (the episode has its own state and draws nothing from an RNG).
+* Add the run **"consecutive holds"**: the hold-run model (48 kHz in and out, capture 480 as 10 datagrams of 48 frames, render 336, the §5.11 jitter budget, drift +21 and −21 ppm, unseeded), 300 s, with:
+  * one `Hold` of 15.96 ms at t = 30 s (sets the target as in L1, about 35.7 ms);
+  * one `Hold` of 21.56 ms at t = 60 s (as in L1: no underrun, no target change);
+  * the case 1 episode at t = 90 s, 150 s and 210 s.
+* Run it on the unchanged `src/`. Expected: at least one underrun at each of the three episodes, no re-buffer and no target change at any of them. Quote the run's report table in the handoff note.
+* **If the unchanged code does not underrun at the episodes, stop.** The finding above is then wrong. Write a `--kind blocker` note with the table and make no estimator change.
+
+### 2. Fix: `observed_burst_ms` counts carried lateness
+
+`BurstEstimator` (`crates/lanmixer-dsp/src/clock.rs`), fed from `ArrivalClock::on_post`:
+
+* New state `late_ns`: the lateness of the write index after the last accepted datagram, against the earliest recent arrivals.
+* `on_arrival` also takes the audio time the datagram added, `audio_ns = frames_written × 10⁹ / fs_in` (from `Arrival::frames_written` and the clock's `fs_in`).
+* For an arrival with a valid interval `iv` that was not idle before:
+  * `carry = late_ns − CARRY_DEADBAND_NS`, saturating at 0;
+  * the value recorded in the 600 s window is `min(iv + carry, BURST_MAX_NS)` instead of `iv`;
+  * the period median keeps the raw `iv` (the `recent` list is unchanged);
+  * then `late_ns = min(BURST_MAX_NS, (late_ns + iv) − audio_ns − iv × LATE_LEAK)`, saturating at 0.
+* `late_ns = 0` at the first arrival, on `clear`, when the interval is not valid (it spans a `Gap`, `Reset` or stall) and when the record was idle before the arrival.
+* `CARRY_DEADBAND_NS` = 2 ms: the minimum head (§5.6.4) already covers lateness of that size, and with it every run whose bursts stay within 2 ms of the line keeps its `observed_burst_ms` exactly. `LATE_LEAK` = 1000 ppm (the DLL rate bound, §5.6.2): a sender clock up to 1000 ppm slow does not accumulate lateness. Both are *provisional* (Appendix B.1).
+* Integer arithmetic on fixed-size state. No allocation, lock or blocking call: this runs on the network thread (PLAN §6 item 11).
+* Nothing else changes: the window length, the head rule, the target rules, the re-buffer rules, `W_low`, the PI and DLL constants, the burst seed, the burst memory format, the wire protocol and the telemetry fields.
+
+Effect on the episode: the third burst records 14.34 + 14.37 = 28.71 ms (jitter-free arithmetic), `required_frames` becomes 1379 + 466 + 48 = 1893, and with the 10 ms head the target is 2373 frames (49.44 ms). Its allowance, 29.7 ms, covers the 20.8 ms episode. The first episode of a new depth still underruns once (nothing has seen it yet), then re-buffers by the refill rule (§5.5.2); a recurrence is covered, and the burst memory carries the value to the next session.
+
+### 3. SPEC and docs (same PR)
+
+* §5.6.4: the definition of `observed_burst_ms` (largest interval plus carried lateness), the two constants, why (the finding above in two sentences), the unchanged 50 ms bound, the "Behaviour" paragraph (consecutive long intervals) and the note that the period median uses raw intervals.
+* §5.6.2 "Fill" and §5.12 `fill_ms`: one sentence each saying it is the fill just after an on-time burst, and that the margin before an underrun is `fill − period − W_low` of lateness. §5.12 `burst_ms`: it includes carried lateness.
+* §5.6.2 "Shift": its tolerance uses the new `observed_burst_ms`; say so in the same sentence. No rule change.
+* §1.2: "largest arrival interval (the server-side `observed_burst_ms`)" follows the new definition.
+* §7 M1 item 5 "Hold runs": the "consecutive holds" run and its asserts. §5.11 TH-16: its 300 s.
+* Appendix B.1: rows for `CARRY_DEADBAND_NS` and `LATE_LEAK` with the measured figures.
+* `docs/design/clock-asrc.md`: where it describes the burst estimator or the floor.
+* A `## Changelog` section in this story (one or two sentences for users).
+
+### Out of scope
+
+* Covering the *first* episode of a new depth (a larger standing head or margin). That is a latency decision for the human; file a story if the data asks for it.
+* Any hardware run. Any change on C. The off-grid gaps themselves (6db9dc).
+* Telemetry additions.
+
+## Acceptance
+
+- [ ] `cargo test -p lanmixer-dsp --test clock_sim holds_consecutive` (new, default set, seed 1, +21 ppm) passes with these asserts: up to t = 65 s at most two underruns and two re-buffers; none from 65 s to 90 s; from 90 s to 95 s at most two underruns and one re-buffer; none from 95 s to the end (the episodes at 150 s and 210 s are covered); `reacquires == 0`; from 95 s `target_frames` constant, `target_ms` within 48.5 to 50.5 ms and `target_capped` false; every block from 95 s Streaming in tracking; TH-9, TH-11 and TH-12 over the run. If the measured target is outside the band, the note shows the arithmetic and the band is moved, not made wider than 2 ms.
+- [ ] The handoff note quotes the "consecutive holds" report table from the unchanged `src/` (requirement 1), with at least one underrun at each of 90, 150 and 210 s and no target change there, and the table after the fix.
+- [ ] `full_holds` (`--ignored`, release) includes the new run over seeds 1 to 20 at both drifts and passes; the note gives the count of underruns and re-buffers per run.
+- [ ] `cargo test -p lanmixer-dsp --test pipeline_sim holds_consecutive_no_output_gap` (new, default set, 997 Hz tone, seed 1, +21 ppm): from t = 95 s no output frame has a concealment gain below 1 and the tone has no run of zeros of 1 ms or more; `render_faults == 0`; TH-14 over the run.
+- [ ] New unit tests in `crates/lanmixer-dsp/src/clock/tests.rs`, each named in the note: (a) the episode vector after 10 s of on-time 10-datagram bursts gives `observed_ns` between 28.3 and 29.3 ms; (b) on-time bursts (10 × 48 frames every 10 ms, and single 128-frame datagrams) give exactly the largest raw interval; (c) one hold of 23.5 ms released at once (the `sim::Hold` shape) gives exactly 23.5 ms; (d) a sender 900 ppm slow for 600 s of active time gives at most its largest raw interval plus 0.05 ms; (e) an invalid interval, an idle arrival and `clear` each reset the carry; (f) the value never exceeds 50 ms (an episode of ten 30 ms intervals).
+- [ ] Every existing test passes with no assert changed: `cargo test --workspace`, and the release sets `cargo test --release --locked -p lanmixer-dsp --test clock_sim -- --ignored full_holds` and `--test pipeline_sim -- --ignored --nocapture release_set`. Any printed figure of an existing run that changed is listed in the note with its SPEC line updated; if an existing assert had to change, the story goes back to Gate 1 with a question instead.
+- [ ] The allocation harness covers the new path: `cargo test -p lanmixer-dsp --test clock_ingest` passes, and the note names the test in it that runs `ArrivalClock::on_post` under `assert_no_alloc` (add the episode to it if none feeds a late burst).
+- [ ] SPEC §1.2, §5.6.2, §5.6.4, §5.11 (TH-16), §5.12, §7 M1 item 5 and Appendix B.1 and `docs/design/clock-asrc.md` are updated as in requirement 3; the story has a `## Changelog` section.
+- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` are clean.
+
+## Report (2026-12-14)
+
+The original body, kept as evidence. Its premise ("the ring should hold more than the 10 to 12 ms of extra lateness") compares the fill with the gap; the Requirements above give the right comparison.
+
+### Found by
 
 Story 315a83 (2026-12-14 C-to-A session, build `e280ac2`; A server on "Speakers (Mesh Card)", period 336; C client in loopback, 1 ms datagrams sent in bursts of 10 every 10 ms). Logs in the orchestrator scratchpad `c-session\` (`d0\`, `l\`); they are not committed.
 
-## What was seen
+### What was seen
 
 Three underruns on A's LAN server. Each came with an arrival gap at A's NIC (Npcap, sequence continuous across the gap, so nothing was lost) much shorter than the fill the server reported. The wake log shows no render stall: no wake of 10.5 ms or more, padding 402 throughout.
 
@@ -20,15 +114,6 @@ Three underruns on A's LAN server. Each came with an arrival gap at A's NIC (Npc
 3. **D0, 20:05:37.5 to 38.4, 10 s after admission, after the trim had settled (delta_ppm -16 to -24):** `underrun` and `rebuffers` 0 to 1 at `fill_ms` 24.40, `burst_ms` 11.91 to 22.40, target 24.38 to 43.12. Gap at A's NIC: 22.4 ms at 20:05:38.341 (seq 10289 to 10290), off the grid.
 
 With 10-packet bursts every 10 ms, the ring should hold more than the 10 to 12 ms of extra lateness these gaps add when the fill is 24 to 36 ms. So either the fill figure overstates the real margin before a render read, or the server saw a longer gap than the NIC (the "after the filter" class of 315a83). For example, the receive thread or the ring hand-off might be late.
-
-## Requirements
-
-Investigate; do not change the clock loop's tuning without a decision. Determine, from code and a reproduction (a desk sim with 10-packet bursts and a single 21 ms gap at 36 ms fill, then a hardware run with the wake log and a receive-side timestamp), why an underrun is counted and audible at these fills. Report whether `fill_ms` is the margin at the render read. File a fix story with the cause.
-
-## Acceptance
-
-- [ ] The cause of the three underruns above is stated, with the code path and a reproduction (sim or hardware) that shows an underrun for a single gap shorter than the reported fill, or shows why the fill figure did not apply.
-- [ ] A fix story is filed (or the note explains why none is needed), with the log lines above.
 
 ## [opus-worker] 2026-12-14 20:51 UTC
 Possibly the same mechanism as observation 1 of 315a83: on 2026-12-06 at 12:50:16 a local loopback run on C (server on 127.0.0.1, WAV backend) logged underrun 1, rebuffers 1 with the target raising 25.94 -> 36.00 ms, lost 0, late 0. No arrival or wake data exist for that run.
@@ -83,3 +168,15 @@ The user's decision (2026-12-14, through the orchestrator): this story stays in 
 
 ## [orchestrator] 2026-12-14 21:09 UTC · review
 Correction (Gate 2 round 2 finding 10, PR #179): the D0 wake log has 8 off-band wakes outside the session, not 10: one at 20:01:52 (open), six from 20:04:40 to 20:04:44, one at 20:05:09 (render line step). The 14 in-session lines are correct.
+
+## [fable] 2026-12-15 03:01 UTC · decision
+Gate 1 (Fable): APPROVED for kickoff as rewritten. model:opus (clock and ingest arithmetic). One PR, no hardware.
+
+Verdict on the question "can the cause be found and fixed from A alone": yes. A's Npcap captures of the session (still in the orchestrator scratch, not committed) settle it without C.
+
+1. Cause. `fill_ms` is the fill just after an on-time burst; the margin before the low watermark is `fill − period − W_low` of burst lateness (16.2 ms in case 1, 4.1 and 4.7 ms in cases 2 and 3), not `fill − gap`. In case 1 three consecutive intervals of 15.25, 21.13 and 14.37 ms put a burst 20.8 ms late. `observed_burst_ms` is the largest single interval (21.56 ms then), so the target did not cover it and did not rise after it. Cases 2 and 3 are the specified first hold of an unseeded session (lateness 6.0 and 12.5 ms against 4.1 and 4.7 ms).
+2. No evidence of a late receive thread, a ring hand-off delay or a wrong fill figure: `burst_ms` did not move in case 1, so the server saw no interval above 21.56 ms, and the arithmetic from the NIC times alone puts the raw fill at 9.5 and 5.1 ms against `W_low` 9.71 ms. The worker's first step is still the reproduction on unchanged code; if it does not underrun, the story stops with a blocker note.
+3. Fix chosen: the estimator records `interval + carried lateness` (dead-band 2 ms, leak 1000 ppm), both provisional. Considered and not taken: (a) the arrival DLL's `Ŵ(t_k) − W` as the depth, because the DLL is unreliable before its first windows and is shifted and re-phased by the timeline rules; (b) no dead-band, because it moves `observed_burst_ms` by the jitter in every existing run and would force a re-measurement of most §7 M1 figures in this PR; (c) a larger standing head, because that is a latency decision (see 5).
+4. Scope decisions. The hw:win-a and hw:win-c tags are removed: the PR needs no device, and Gate 2 item 7 must not wait for a C session. Hardware confirmation is 71e115 (blocked by this story). A mock client on A with injected delays was considered for a hardware reproduction on A and rejected: the pipeline simulation runs the same ingest, clock and mixer code deterministically, the cause is in arrival times and not in A's threads, and an injecting sender would be new code with no other use.
+5. For the human's information, not a question: this follows the recorded decision "continuity wins over latency by default" (2026-12-06). After such an episode the target on this path is about 49.4 ms for the next 600 s (L1 ran at 35.94 ms; its largest single interval, 24.87 ms, would give 45.6 ms). `server.max_target_ms` still caps it. The first episode of a new depth still underruns once; covering it would need a standing margin and is out of scope.
+6. The story's original instruction "do not change the clock loop's tuning without a decision" is kept: no PI, DLL, head, window or watermark value changes.
