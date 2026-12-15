@@ -1,11 +1,12 @@
 ---
 title: "Underruns at 24 to 36 ms fill on 16 to 22 ms arrival gaps (2026-12-14 C-to-A session)"
-status: "ready"
-rank: 920
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
+assignee: "opus-worker"
 created_at: "2026-12-14T20:49:46Z"
-updated_at: "2026-12-15T03:01:12Z"
+updated_at: "2026-12-15T03:03:56Z"
 ---
 ## Requirements
 
