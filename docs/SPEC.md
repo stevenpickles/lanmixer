@@ -109,7 +109,8 @@ At 48 kHz in and out, computed exactly:
 | 480 | 10.816 | 611 | max(1096, 520 + 611 + 48) = 1179 | 1179 + 96 = 1275 (26.56 ms) | 10 + 26.56 + 1 = **37.56 ms** |
 
 With these assumptions the bound holds for a path whose largest arrival
-interval (the server-side `observed_burst_ms`) stays at or below 12.0 ms
+interval plus carried lateness (the server-side `observed_burst_ms`,
+§5.6.4; story `efd07a`) stays at or below 12.0 ms
 at `B` = 480, or 13.2 ms at `B` = 336 (above 11.33 ms the head grows with
 the excess, §5.6.4). N = 40 ms is a bound for such a path only. Longer
 holds raise the target (§5.6.4, story `c11f29`) for as long as they
@@ -2328,7 +2329,9 @@ and makes the loop warble.
     DLL's last measurement and `fd_exp = r·(t_k − t_last) − frame_count`:
     the jump expected if the sender kept capturing in real time. The jump
     is plausible if `fd ≥ 0` and
-    `|fd − fd_exp| ≤ r·(observed_burst_ms + 10 ms)/1000` (§5.6.4), with
+    `|fd − fd_exp| ≤ r·(observed_burst_ms + 10 ms)/1000` (§5.6.4; since
+    story `efd07a` `observed_burst_ms` includes carried lateness, so the
+    tolerance does too, with no change to the rule), with
     `observed_burst_ms` as it was before this datagram's own interval is
     recorded (the timeline start is handled before the burst estimator
     sees the datagram). The DLL is then shifted by `−fd` (`p`, the pending
@@ -2777,7 +2780,14 @@ and makes the loop warble.
   fill at the position the block renders from (§5.5 step 7). Both DLLs are
   evaluated at the **same instant `t`**, so render-wake jitter cancels to
   first order. Fill is converted to ms with
-  `/ fs_in × 1000`.
+  `/ fs_in × 1000`. Because `Ŵ` follows the earliest burst points (the
+  write index after a burst), the fill is the ring's fill just after an
+  on-time burst (story `efd07a`): before the next burst it holds one
+  burst period less, and less again by that burst's lateness against the
+  line, while the low watermark (§5.5.1) is tested on the raw `W − R`.
+  So the margin before an underrun is `fill − period − W_low` of burst
+  lateness, not `fill − interval`; the burst estimator records that
+  lateness (§5.6.4, carried lateness).
 
 #### 5.6.3 PI controller
 
@@ -3168,14 +3178,16 @@ below the low watermark before every burst and conceal for no reason. The
 floor keeps the pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
 
 * `observed_burst_ms` is the largest interval between consecutive accepted
-  datagrams in the trailing **600 s** of active time (story `c11f29`,
+  datagrams **plus the lateness carried into it** (below; story `efd07a`)
+  in the trailing **600 s** of active time (story `c11f29`,
   human decision 2026-12-06; it was 10 s). The window is a fixed array of
   100 buckets of 6 s, each holding the largest interval recorded while
   the window's active time was in it; a bucket leaves the window when the
   active time passes its end by 594 s, so an interval leaves between
   594 s and 600 s after it was recorded. There is no allocation.
-  Intervals that span a `Gap`, `Reset` or stall are excluded, so the
-  value is at most 50 ms. Before 10 s of active time exist, it is
+  Intervals that span a `Gap`, `Reset` or stall are excluded, and every
+  recorded value is capped at 50 ms, so the value is at most 50 ms.
+  Before 10 s of active time exist, it is
   `max(window so far, hint_ms)`, with
   `hint_ms = min(capture_block_frames / fs_in × 1000, 50)`, rounded to
   the nearest ns (the published word holds whole ns, below). The cap
@@ -3185,6 +3197,40 @@ floor keeps the pre-burst fill at least `W_low` plus 1 ms of `fs_in` frames.
   follows the current `fs_in`. `format_update` carries no block size, so
   after a format change the hint is still the hello's
   `capture_block_frames`, read at the new `fs_in` (story `fc1f21` D8).
+* **Carried lateness** (story `efd07a`; *provisional*, Appendix B.1).
+  The estimator keeps `late`, how far the write index after the last
+  accepted datagram is behind the earliest recent arrivals, in ns. For an
+  accepted datagram with a valid interval `iv` whose tracking record was
+  not Idle before it, with `audio = frames_written × 10⁹ / fs_in` the
+  audio time it wrote (gap fill included, §5.4):
+
+  ```text
+  carry  = max(0, late − CARRY_DEADBAND)              CARRY_DEADBAND = 2 ms
+  record min(iv + carry, 50 ms) in the window         (the median keeps iv)
+  late   = min(50 ms, max(0, late + iv − audio − iv × LATE_LEAK))
+                                                      LATE_LEAK = 1000 ppm
+  ```
+
+  `late` is 0 at the first datagram, when the window is cleared, after an
+  interval that is not valid (it spans a `Gap`, `Reset` or stall) and
+  after a datagram whose record was Idle (that datagram's interval is
+  recorded raw). Integer ns on fixed-size state, on the network thread:
+  no allocation, lock or blocking call. **Why:** the fill is drained by a
+  burst's lateness against the line of on-time bursts, not by one
+  interval, and lateness adds up over consecutive long intervals (each
+  adds `interval − period`). On the C → A path on 2026-12-14 three
+  intervals of 15.25, 21.13 and 14.37 ms put a burst 20.8 ms late
+  while the largest single interval, 21.56 ms, set a target whose margin
+  was 16.2 ms: the stream underran and, with `observed_burst_ms`
+  unchanged, the target did not rise, so the same episode underran again
+  each time. With the carry, that burst records 14.37 + 14.38 ≈ 28.7 ms
+  (the lateness past the dead-band). The dead-band keeps the raw
+  interval for lateness that the 2 ms minimum head already covers, so a
+  stream whose bursts stay within 2 ms of the line records exactly its
+  raw intervals; the leak is the DLL rate bound (§5.6.2), so a sender
+  clock up to 1000 ppm slow does not accumulate lateness. A hold released
+  at once (one long interval, then the backlog back to back) records its
+  interval exactly: the backlog drains `late` before the next burst.
 * **Window lifetime.** A new generation clears the window (and the
   period intervals, below) at its first accepted datagram. An epoch or
   `fs_in` change within the generation keeps them: the intervals are in
@@ -3302,7 +3348,7 @@ order). It skips the update while the stream is Idle, so `target_frames`,
 * **Burst period.** `period_ms` is the median of the last 32 (or fewer)
   intervals of at least 0.5 ms between consecutive accepted datagrams.
   These are the intervals that feed `observed_burst_ms`, with the same
-  exclusions. Sort the `n` intervals in ascending order and take element
+  exclusions, but raw: the carried lateness (above) is not added. Sort the `n` intervals in ascending order and take element
   `floor(n/2)`, counting from 0. While `n < 8`,
   `period_ms = hint_ms` (above, rounded to the nearest ns;
   `capture_block_frames ≥ 1`, §4.A.3).
@@ -3429,7 +3475,19 @@ order). It skips the update while the stream is Idle, so `target_frames`,
   hold drains the ring: the stream underruns, the target rises in
   Concealing, and the pre-lock refill (§5.5.2) re-buffers once, so the
   stream resumes at the raised target and the next hold of the same size
-  is covered (story `dcf2fb`). A burst decrease,
+  is covered (story `dcf2fb`). Consecutive long intervals (story
+  `efd07a`) record their depth, the period plus the carried lateness: on
+  the C → A episode above (L1, 2026-12-14) the third burst records
+  about 28.7 ms, so `required_frames` becomes 1379 + 466 + 48 = 1893 and
+  with the 10 ms head the target is 2373 frames (49.44 ms), against
+  35.94 ms from its largest single interval; the episode's allowance
+  (fill − period − `W_low`) rises from 16.2 to 29.7 ms and covers its
+  20.8 ms of lateness. The first episode of a new depth still underruns
+  when a block start falls inside its dip below `W_low` (about two in
+  three at `B` = 336) and then re-buffers by the refill rule (§5.5.2); a
+  recurrence is covered, and the burst memory (§5.6.5) carries the value
+  to the next session. In simulation (§7 M1 "consecutive holds", 40
+  runs) the target was 49.44–49.90 ms after the first episode. A burst decrease,
   or the end of the holds, lowers the target 600 s + 20 s after the last
   long interval, and the setpoint then ramps down at 0.05 ms/s
   (§5.6.3): about 7 min for 21 ms. A real burst-size increase (480 →
@@ -4084,7 +4142,7 @@ render-timestamp jitter ≤ 0.1 ms p99. The delays are one-sided
 | TH-13 | Under loss and NaN/Inf/1e30 injection, the output stays finite and \|out\| ≤ the limiter ceiling. |
 | TH-14 | Concealment edges are no steeper than a 2 ms linear ramp of the signal peak: the per-frame change of the concealment gain is ≤ 1/`round(fs_out × 0.002)`. Exceptions: a render fault (§5.5) cuts to silence at once, because there is no valid input to fade; the fade-in after it obeys TH-14. A session cut after the safety valve (§5.5: any park of an audible slot without the release cap: gate Off while bound, a `Release(g′)` while bound to another generation, a `Bind` while bound to an audible generation, or a live-generation hold while synced, §5.3.4) drops the binding at once; it is reachable only after the valve freed the slot, which needs the device closed. Every test at renderer level or above (`SlotRenderer`, `Mixer`, the pipeline simulation) that asserts TH-14 also asserts `render_faults == 0`; PLC-level tests have no such counter. |
 | TH-15 | After a loss event, the fill returns to within ±0.5 ms of the PI setpoint (`setpoint_ms`, §5.6.3) within 5 s, without `δ` reaching its clamp. |
-| TH-16 | Test durations: CI simulates 60 s per scenario, except the §7 M1 pause/resume run, which simulates at least 120 s so that its post-re-phase window (§5.11) ends inside the run, and the §7 M1 hold runs (story `c11f29`), which simulate 600 s ("holds then quiet": 1300 s; "reconnect": 125 s and 300 s) so that the 600 s burst window and the fall that follows it are inside the run. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
+| TH-16 | Test durations: CI simulates 60 s per scenario, except the §7 M1 pause/resume run, which simulates at least 120 s so that its post-re-phase window (§5.11) ends inside the run, and the §7 M1 hold runs (story `c11f29`), which simulate 600 s ("holds then quiet": 1300 s; "reconnect": 125 s and 300 s; "consecutive holds", story `efd07a`: 300 s, three episodes 60 s apart after the two holds) so that the 600 s burst window and the fall that follows it are inside the run. A nightly or `#[ignore]` test simulates 1 h. Hardware soaks are 1 h for M2 and 4 h for M4. |
 
 ### 5.12 Telemetry counters
 
@@ -4105,8 +4163,10 @@ Streaming, §5.5.3: a timeline that ended under an audible stream; story
 `2161ad`), `reacquires` (returns of the clock loop from tracking to
 acquisition after the first lock, §5.6.3; a re-buffer is not one; since story
 `c11f29` the clock never re-acquires, and the counter stays published and is
-0), filtered fill (ms; the DLL fill of §5.6.2 at the read position the block
-renders from, as used by the PI error, §5.5 step 7), target (`target_ms`: the
+0), filtered fill (`fill_ms`; the DLL fill of §5.6.2 at the read position the
+block renders from, as used by the PI error, §5.5 step 7: the fill just after
+an on-time burst, so the margin before an underrun is `fill_ms − period −
+W_low` of burst lateness, story `efd07a`), target (`target_ms`: the
 applied `target_frames` of §5.6.4, after the `max_target_ms` cap),
 `δ` (ppm), stream state, meters (§5.8) and limiter gain reduction (dB, on
 the bus), and `render_faults` (render faults, §5.5; 0 in normal
@@ -4115,8 +4175,9 @@ the render thread with the others in every block:
 
 * `setpoint_ms`: the PI setpoint (§5.6.3), ms of `fs_in`;
 * `burst_ms`: the `observed_burst_ms` the render thread loaded from the
-  burst word in that block (§5.6.4), ms. The burst memory (§5.6.5) reads
-  it;
+  burst word in that block (§5.6.4), ms; since story `efd07a` it
+  includes carried lateness (the largest interval plus the lateness past
+  the 2 ms dead-band). The burst memory (§5.6.5) reads it;
 * `target_capped`: a flag, true when the applied target is below the
   uncapped one (§5.6.4).
 
@@ -4834,6 +4895,39 @@ Exit gates are judged at Gate 3 (PLAN §3).
          a concealment gain below 1 and the tone has no run of zeros of
          1 ms or more; before that at most one gap, shorter than 100 ms
          (*provisional*); `render_faults == 0`; TH-14 over the whole run.
+       * **"consecutive holds"** (story `efd07a`; 300 s, unseeded): one
+         hold of 15.96 ms at t = 30 s and one of 21.56 ms at t = 60 s (as
+         in the C → A session of 2026-12-14), then at t = 90, 150 and
+         210 s the *episode* of that session: from the first burst at or
+         after the time, burst `i` is delivered whole `intervals[i]`
+         after the last datagram before it, with intervals of 15.25,
+         21.13, 14.37, 1.25, 0.06, 13.34, 4.64, 12.04 and 7.87 ms (each
+         waits for its own interval; the third burst is 20.8 ms late).
+         Up to t = 65 s at most two underruns and two re-buffers; none
+         from 65 s to 90 s; from 90 s to the end at most two underruns
+         and one re-buffer in total, all within 5 s after the start of
+         one episode (the first, or a later one while the setpoint still
+         ramps to the raised target), and no underrun after that
+         re-buffer; `reacquires == 0`; from t = 95 s `target_frames`
+         constant, `target_ms` within 48.5 to 50.5 ms and
+         `target_capped` false, and every block Streaming in tracking
+         except in that 5 s window; TH-8, TH-9, TH-10, TH-11 and TH-12.
+         The report adds, per episode, the lowest raw fill above `W_low`
+         just before a datagram arrives (the read position of the last
+         block start carried forward at the nominal rate). On the
+         estimator without carried lateness (20 seeds × 2 drifts) that
+         fill was below `W_low` at 120 of 120 episodes (−4.35 to
+         −10.13 ms), 40 and 42 of 60 episodes underran, and no run raised
+         the target at or after 65 s (`observed_burst_ms` 21.56 ms). With
+         it (§5.6.4): all 40 runs pass, the target 49.44–49.90 ms from
+         95 s, `observed_burst_ms` 28.71–29.43 ms; from 90 s, 9 runs
+         have no underrun or re-buffer, 29 have one underrun (two in 5)
+         and one re-buffer at the first episode, and 2 (+21 ppm, seeds 15
+         and 19, with the setpoint still ramping) at the second.
+       * **"consecutive no output gap"** (`pipeline_sim`, a 997 Hz tone,
+         "consecutive holds" at +21 ppm, seed 1): from t = 95 s no output
+         frame has a concealment gain below 1 and no run of zeros of
+         1 ms or more; `render_faults == 0`; TH-14 over the whole run.
 
        Each hold run reports the underruns and re-buffers with their
        times, the target changes with their times, the largest
@@ -5386,6 +5480,8 @@ update.
 | Slow lock and settle at 44.1 kHz on 1 ms-frame USB DACs (**PROVISIONAL**; story `20b6ac`, human decision 2026-12-14; known limit until stories `d33276` and `d488bf`) | Known limit, not a threshold: TH-6 and the hardware settle rule (settle within 15 s) are not met at 44.1 kHz on a USB DAC whose 309-frame period wraps by 1 ms on 1 ms frames every 147 periods (one wake interval about 1 ms longer, 8.0 ms, every 1.02 s); cause not yet established (`d33276`, `d488bf`). **Measured (`20b6ac` rerun, A, Mesh Card, 2026-12-14):** acquisition at 44.1 kHz locks 25.0 to 26.0 s after first Streaming (render n#1, n#2 25.0 s, settle +24.2 / +21.2 s; capture L2, L3 26.0 s, settle +26.7 s), against 6.0 to 9.0 s at 48 kHz (b1, b3, L0); the last pre-lock target rise on the capture runs is at +5.7 / +7.7 s, so the criterion holds the lock about 19 to 21 s. Capture rate change 48 → 44.1 kHz from a clean pre-window: re-prime fill +0.50 / +0.63 ms above target, worked off at 8.00 ppm per 1 s line, settle +22.5 / +24.0 s (44.1 → 48 kHz: +0.04 ms, settle +0.8 s). A 48 kHz cold start with render-line steps during acquisition (one run, b2): lock about 24 to 30 s (inferred from the slew), settle +93.2 s. No counter moves after the first Streaming line; each capture rate change itself counts 1 underrun (and 0 to 8 wrong_epoch/lost and 2 duplicate datagrams) at the re-prime | §5.11, §5.6.3, §6.1 |
 | Post-lock settle window for TH-7 (human decision 2026-12-01, story `64caf1`; validated by `aa635f`) | TH-7 peak and rms are judged from 5 s of render time after each lock switch (first lock, re-lock after a re-acquire, lock after a re-initialisation that starts in acquisition, that is a new session; an in-session re-initialisation resumes in tracking and opens none; a re-buffer is covered by the post-refill recovery window instead); inside, the peak bound is ±16 ppm. Cause: at the switch `δ = I = d̂`, so the error is that of the DLL rate estimate (sd 1.6 ppm, tails to 9.8 ppm, observed worst 11.6 ppm), back within ±8 ppm after at most 2.1 s. Fable analysis with the 5 s window: 0 of 32,000 runs fail; worst peak 5.89 ppm, ramp worst 8.46 ppm. Steady-state limits unchanged. **`aa635f` (1600 loss-free runs, 2 ms head):** validated. Worst settle-window peak 8.25 ppm (48 kHz +100 ppm, 1024/1024, seed 17); steady-state worst peak 5.39 ppm (ramp 4.66 ppm) and rms 1.71 ppm | §5.11, §5.6.3 |
 | Resume in tracking after an arrival-DLL re-initialisation or re-phase within the session (validated by `aa635f`) | the last locked trim is kept, as for any re-prime; not simulated by S4. **`aa635f`:** validated. Resumes in tracking in all 40 pause/resume runs and all 20 jump (re-initialisation) runs, with 0 re-acquires and TH-8 holding across the resume | §5.6.3 |
+| Carried-lateness dead-band `CARRY_DEADBAND_NS` (story `efd07a`) | 2 ms: lateness of the write index up to this adds nothing to a recorded interval; the 2 ms minimum head covers it, and a stream whose bursts stay within 2 ms of the line records its raw intervals exactly. **`efd07a`:** on-time 10 × 48-frame bursts and 128-frame datagrams record exactly their largest raw interval, a 23.5 ms hold released at once exactly 23.5 ms (unit tests); the C → A episode (intervals 15.25, 21.13, 14.37 ms; 20.8 ms late) records 28.75 ms after 10 s of on-time bursts; "consecutive holds" (40 runs) `observed_burst_ms` 28.71–29.43 ms, target 49.44–49.90 ms, no underrun after the first covered episode | §5.6.4 |
+| Carried-lateness leak `LATE_LEAK` (`LATE_LEAK_PPM`, story `efd07a`) | 1000 ppm of each interval (the DLL rate bound): a sender clock up to 1000 ppm slow does not accumulate lateness. **`efd07a`:** a sender 900 ppm slow for 600 s of active time records at most its largest raw interval plus 0.05 ms (unit test) | §5.6.4 |
 | Pause freeze (validated by `aa635f`) | while Idle, the `observed_burst_ms` window does not age and `target_frames`, `held` and the fall timer are not updated; not simulated by S4. **`aa635f`:** validated in 20 of 20 EOS runs: `target_frames`, and the burst word published by the EOS datagram and by the resume datagram, are identical. The word a render block loads can already include the next resumed burst's valid interval, which is not a pause | §5.6.4 |
 | Burst-step run extras | at most one underrun, and tracking again within 15 s of the step (S4: one underrun, 3.5 s). `rebuffers == 1` and TH-9 are asserted in the `clock_sim` run, which models the ASRC and has no TH-14 check; TH-14 is normative, and is asserted across a re-buffer at renderer level (`crates/lanmixer-dsp/tests/render_continuity.rs`). **`aa635f` (20 seeds):** validated. At most one underrun after the step (16 seeds one, 4 seeds none), back in tracking 0.05–0.06 s after the step (the re-buffer resumes in tracking). TH-7 is asserted with the post-refill recovery window: inside it `δ − d` peaks at 10.39–12.58 ppm (bound ±16 ppm) and is back within ±8 ppm 8.2–9.7 s after the step (8.1–9.7 s into the window; worst-case margin to the window's 15 s is 5.3 s); after it the steady peak is ≤ 3.18 ppm and the rms ≤ 1.49 ppm. **`c11f29` (20 seeds):** one underrun after the step in 20 of 20 (the first long gap; it re-buffers from Concealing), exactly one re-buffer, back in tracking 0.05–0.10 s after the step, 0 re-acquires. The target rises from 26.3–26.9 ms to 44.8–45.7 ms (a 10 ms head on the 11.3 ms excess), then falls 20 s after the median has moved, to 37.6–38.0 ms; the run ends inside the setpoint-ramp window (`δ − d` 60.1–63.8 ppm, bound ±80 ppm). Settle peak ≤ 5.17 ppm, steady peak ≤ 1.74 ppm, rms ≤ 0.91 ppm | §7 M1 |
 | Post-refill recovery window for TH-7 (**PROVISIONAL**, human decision 2026-12-01; validated by `aa635f`) | 15 s of render time from the first Streaming block in tracking after a re-buffer, and only then: ±16 ppm peak inside, not in the TH-7 rms; steady limits after it. The 5 s settle window for lock switches is unchanged. Measured (burst-step, 20 seeds): peak 10.39–12.58 ppm, back within ±8 ppm 8.1–9.7 s into the window, worst-case margin to 15 s 5.3 s | §5.11, §7 M1 |

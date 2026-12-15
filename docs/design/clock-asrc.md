@@ -451,6 +451,12 @@ Points pass two stages before the loop:
    one burst, and only its last point (the write index after the burst) is
    used. That is the assumption §5.6.4's floor relies on. One burst point
    is emitted when the next burst starts.
+   *Later change (story `efd07a`, 2026-12-15):* because the DLL follows
+   the write index after the earliest bursts, the DLL fill is the fill
+   just after an on-time burst. A late burst drains the ring by one period
+   plus its lateness against that line, and lateness adds up over
+   consecutive long intervals, so the floor's `observed_burst_ms` now
+   counts the carried lateness as well as the interval (SPEC §5.6.4).
 2. **Min-delay prefilter** (both DLLs): burst points are grouped into
    windows of min(16 mean burst periods, 0.1 s). Of each window only the
    point with the largest `X − r·t` reaches the loop: the earliest arrival
@@ -655,6 +661,13 @@ before the first lock (acquisition): target_frames = required_frames + head,
   re-locks.
 * TH-10 and TH-15 are now measured against this `target_ms`, with no
   separate loop target.
+
+*Later changes (not part of this spike):* story `c11f29` made the window
+600 s of active time, capped the head at 10 ms and dropped the
+burst-size-change rule; story `efd07a` records each interval plus the
+lateness of the write index carried into it (2 ms dead-band, 1000 ppm
+leak), so consecutive long intervals raise `observed_burst_ms` by their
+depth rather than by their largest member. SPEC §5.6.4 is authoritative.
 
 ### 4.9 W_low and H (§5.5.1)
 
