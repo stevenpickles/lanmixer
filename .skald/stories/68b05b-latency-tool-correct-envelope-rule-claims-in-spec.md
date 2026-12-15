@@ -1,12 +1,12 @@
 ---
 title: "Latency tool: correct envelope-rule claims in SPEC and docs; Gate 2 follow-ups from 1a0079"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-15T02:34:05Z"
-updated_at: "2026-12-15T03:03:51Z"
+updated_at: "2026-12-15T03:11:47Z"
 ---
 ## Requirements
 
@@ -53,15 +53,15 @@ The envelope rule also flags a bowed line. A rate that changes linearly by `Δ` 
 
 ## Acceptance
 
-- [ ] `cargo test -p lanmixer-testkit timeline_lower_envelope` passes with the two edge cases of requirement 1 (or the note says which was dropped and gives its measured rate).
-- [ ] `cargo test --release -p lanmixer-testkit -- --ignored --nocapture manual_envelope_step_sweep` passes; its table is in the handoff note, with 0 misses for ±0.3 and ±1.0 ms from 10 % to 90 %.
-- [ ] SPEC §7 M2, the module doc of `latency.rs` and the doc of `TimelineFit::envelope_ns` state facts (a) to (c) with the sweep's figures; `grep -n "0.15 ms" docs/SPEC.md` no longer shows "±0.15 ms and more ... are caught", and "first or last 5 %" is gone.
-- [ ] `cargo test -p lanmixer-testkit offset_fit_refuses_drift_just_above_the_bound` passes, and the note records that it fails with the final `drift.abs() <= MAX_DRIFT` check removed (checked locally, not committed).
-- [ ] The "listen: datagrams dropped" line has no "oversize"; `grep -n "oversize:" crates/lanmixer/examples/latency.rs` finds no struct field; `cargo test -p lanmixer --example latency large_datagrams_are_dropped` passes.
-- [ ] `cargo test -p lanmixer --example latency listen_idle_waits_120_s_then_10_s` passes (it is not behind `cfg(target_os = "windows")`), and `listen_net_thread` calls the function.
-- [ ] `cargo test -p lanmixer-testkit timeline_envelope_flags_curvature` passes; SPEC §7 M2, the module doc and the `--duration` help carry the curvature note with the test's 600 s figure; `help_lists_modes_and_common_flags` asserts "ppm".
-- [ ] `git diff dev --stat` shows only the three files and `.skald/`; no constant, validity rule or datagram layout changed.
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` are clean.
+- [x] `cargo test -p lanmixer-testkit timeline_lower_envelope` passes with the two edge cases of requirement 1 (or the note says which was dropped and gives its measured rate).
+- [x] `cargo test --release -p lanmixer-testkit -- --ignored --nocapture manual_envelope_step_sweep` passes; its table is in the handoff note, with 0 misses for ±0.3 and ±1.0 ms from 10 % to 90 %.
+- [x] SPEC §7 M2, the module doc of `latency.rs` and the doc of `TimelineFit::envelope_ns` state facts (a) to (c) with the sweep's figures; `grep -n "0.15 ms" docs/SPEC.md` no longer shows "±0.15 ms and more ... are caught", and "first or last 5 %" is gone.
+- [x] `cargo test -p lanmixer-testkit offset_fit_refuses_drift_just_above_the_bound` passes, and the note records that it fails with the final `drift.abs() <= MAX_DRIFT` check removed (checked locally, not committed).
+- [x] The "listen: datagrams dropped" line has no "oversize"; `grep -n "oversize:" crates/lanmixer/examples/latency.rs` finds no struct field; `cargo test -p lanmixer --example latency large_datagrams_are_dropped` passes.
+- [x] `cargo test -p lanmixer --example latency listen_idle_waits_120_s_then_10_s` passes (it is not behind `cfg(target_os = "windows")`), and `listen_net_thread` calls the function.
+- [x] `cargo test -p lanmixer-testkit timeline_envelope_flags_curvature` passes; SPEC §7 M2, the module doc and the `--duration` help carry the curvature note with the test's 600 s figure; `help_lists_modes_and_common_flags` asserts "ppm".
+- [x] `git diff dev --stat` shows only the three files and `.skald/`; no constant, validity rule or datagram layout changed.
+- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` are clean.
 
 ## [fable] 2026-12-15 03:02 UTC · decision
 Gate 1 (Fable): APPROVED for kickoff as rewritten. model:sonnet stands: docs, tests and two small refactors in a developer example, each with a named test. One PR, no split, no hardware, no question for the human.
@@ -72,3 +72,27 @@ Checked against dev (3204a0d):
 3. Item 3: decided to remove the counter instead of labelling it. A line that can only print 0 is noise; the WSAEMSGSIZE handling stays.
 4. Item 4 stands for the idle decision. The discontinuity baseline in `begin_quiet` cannot be tested without a capture device and is left as it is; a wrapper function around one comparison would test nothing.
 5. Item 5 stands. `Δ·T/8` gives 1.3 ppm at 600 s; against the fitted lower line the bound depends on the sign of the bow (about 1.4 ppm when the middle is high, about 2.1 ppm when the ends are), so the docs take the figure from the new test's print. The test's ±3 ppm and ±0.5 ppm cases have a margin of at least 1.4 times on each side.
+
+## [sonnet-worker] 2026-12-15 03:11 UTC · handoff
+Handoff (sonnet-worker). Files: crates/lanmixer-testkit/src/latency.rs, crates/lanmixer/examples/latency.rs, docs/SPEC.md (7 M2).
+
+Tests added: manual_envelope_step_sweep (ignored), timeline_envelope_flags_curvature, offset_fit_refuses_drift_just_above_the_bound, listen_idle_waits_120_s_then_10_s; large_datagrams_are_dropped (renamed); timeline_lower_envelope extended (+0.3 ms at 5 %, -0.3 ms at 95 %, 10 seeds, both block sizes: flagged every time, so not dropped). help test asserts "ppm". oversize counter removed; listen_idle/PEER_TIMEOUT/FIRST_REQUEST_WAIT moved into the portable `net` module, listen_net_thread calls listen_idle.
+
+Results: fmt, clippy -D warnings, cargo test --workspace, cargo doc -D warnings all clean (Windows; listen_idle is outside cfg(windows)). With the final `drift.abs() <= MAX_DRIFT` removed locally the drift test fails (drift 0.00105); restored, not committed.
+
+Sweep (release, fraction of runs not flagged, blocks 480 and 336 x 200 seeds = 400 runs per cell):
+ at %   -1ms   -0.3   -0.2   -0.15  +0.15  +0.2  +0.3  +1ms
+   2   100.0  100.0  100.0  100.0    0      0     0     0
+   5   100.0  100.0  100.0  100.0    0      0     0     0
+   8   100.0  100.0  100.0  100.0    0      0     0     0
+  10     0      0    17.8   17.8     0      0     0     0
+ 20-80   0      0      0      0      0      0     0     0
+  90     0      0      0      0    18.2   18.2    0     0
+  92     0      0      0      0    100    100    100   100
+  95     0      0      0      0    100    100    100   100
+  98     0      0      0      0    100    100    100   100
+(values in %). 0 misses for +-0.3 and +-1.0 ms from 10 % to 90 %. Note: my sweep does not reproduce the reviewer's 1.3/1.5 %; it shows 17.8/18.2 % at exactly 10 %/90 % for +-0.15/0.2 ms and 0 from 20 % to 80 %; docs quote my figures.
+
+Curvature, 600 s, 480-frame blocks (envelope): +1 ppm 72 us, -1 48; +1.5 108, -1.5 72; +2 144, -2 96. Threshold ~1.4 ppm (middle high) to ~2.1 ppm (ends high); docs say 1.5 to 2 ppm. 27 ppm at 30 s is the story's figure (Δ·T/8 scaling), not separately measured.
+
+Unmet: none.

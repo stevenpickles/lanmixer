@@ -5216,10 +5216,16 @@ Exit gates are judged at Gate 3 (PLAN §3).
   line fitted through the lowest-round-trip samples of 20 time requests
   per second over UDP (the socket rules are in §1.3). A run is invalid
   when the lowest point of any tenth of a time line lies more than 0.1 ms
-  above the whole-run line (a step of the line anywhere in the run, even
-  one the fitted slope partly absorbed; in simulation steps of ±0.15 ms
-  and more between 10 % and 90 % of the run are caught, while a step in
-  the first or last 5 % can escape), a capture
+  above the whole-run line (a step of the line even when the fitted slope
+  partly absorbed it, but only a whole tenth on the step's higher side
+  counts: in simulation a step of ±0.3 ms or more between 10 % and 90 %
+  of the run is always caught; ±0.15 and ±0.2 ms are caught from 20 % to
+  80 % and missed in 17.8 to 18.2 % of runs at 10 % and 90 %; in the first
+  or last tenth a step is caught only when the short end is the lower
+  side, so a negative step early or a positive step late escapes; a bowed
+  line is flagged too: a rate that drifts by 1.5 to 2 ppm over 600 s, or
+  about 27 ppm over 30 s, makes the run invalid, so long runs need a
+  steady clock), a capture
   reports a discontinuity or a ring overflow, half the lowest round trip
   is above 0.25 ms, fewer than 20 pulses or under 90 % match, or a tap
   was not quiet before the first pulse. **Repeatability** applies to run

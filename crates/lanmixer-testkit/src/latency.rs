@@ -25,8 +25,18 @@
 //!   the envelope (the lowest 10 % of residuals in each tenth of the run,
 //!   refitted four times), the intercept the lowest residual. The envelope
 //!   check ([`TimelineFit::envelope_ns`]) takes the lowest point of each
-//!   tenth of the run against that line: a step of the line anywhere in
-//!   the run lifts the tenths on one side of it.
+//!   tenth of the run against that line, so it sees a step only when a
+//!   whole tenth lies on the step's higher side. A step of ±0.3 ms or more
+//!   between 10 % and 90 % of the run is always caught (`timeline_lower_envelope`;
+//!   `manual_envelope_step_sweep` gave 0 misses in 400 runs per position
+//!   from 20 % to 80 %). Steps of ±0.15 and ±0.2 ms are caught from 20 % to
+//!   80 % and missed in 17.8 to 18.2 % of runs when the step is at 10 % or
+//!   90 %. In the first or the last tenth only a step whose short end is
+//!   the lower side is caught: a negative step in the first tenth or a
+//!   positive one in the last tenth escapes (100 % of runs). The rule also flags a bowed line: a rate that changes
+//!   linearly by `Δ` over a run of `T` s bows it by about `Δ·T/8`, so over
+//!   600 s a change of 1.5 to 2 ppm (the test's envelope: 108 µs at +1.5 ppm,
+//!   96 µs at −2 ppm) makes the run invalid; over 30 s it takes about 27 ppm.
 //! * [`OffsetSample`], [`fit_offset`]: the clock offset between two
 //!   machines, a line through the lowest-round-trip sample of each 1 s
 //!   window; its uncertainty is half the lowest round trip.
@@ -455,9 +465,14 @@ pub struct TimelineFit {
     pub frame0_ns: f64,
     /// The envelope check, ns: the largest height, above the whole-run
     /// line, of the lowest point of a tenth of the run (by frames). About 0
-    /// for a straight envelope; a step of the line anywhere in the run
-    /// lifts the tenths on its higher side by about the step, whatever the
-    /// fit's slope absorbed. A run above [`MAX_ENVELOPE_NS`] is invalid.
+    /// for a straight envelope. A step of the line lifts the tenths on its
+    /// higher side by about the step, whatever the fit's slope absorbed,
+    /// but only a whole tenth counts: a step of ±0.3 ms or more between 10
+    /// % and 90 % of the run is always caught; ±0.15 and ±0.2 ms are missed
+    /// in up to 18 % of runs when the step is at 10 % or 90 %; in the first
+    /// or last tenth only a step with the short end on the lower side is
+    /// caught. A bowed line (a rate drifting by 1.5 to 2 ppm over 600 s)
+    /// also counts. A run above [`MAX_ENVELOPE_NS`] is invalid.
     pub envelope_ns: f64,
     /// 99th percentile of the points' distance above the line, ns.
     pub resid_p99_ns: f64,
@@ -1854,6 +1869,135 @@ fn timeline_lower_envelope() {
             }
         }
     }
+    // +0.3 ms at 5 % and -0.3 ms at 95 % of the run: the short end is the
+    // lower side, so the step is caught.
+    for (at, step_ns) in [(1.5, 300_000.0), (28.5, -300_000.0)] {
+        for seed in 0..10 {
+            let block = if seed % 2 == 0 { 480 } else { 336 };
+            let mut rng = Rng::new(500 + seed);
+            let tl = sim::timeline(&mut rng, block, rate_act, t0, 30.0, Some((at, step_ns)));
+            let fit = tl.fit().expect("fit");
+            assert!(
+                fit.envelope_ns > MAX_ENVELOPE_NS,
+                "step {step_ns} ns at {at} s, seed {seed}: envelope {} ns",
+                fit.envelope_ns
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn timeline_envelope_flags_curvature() {
+    // A jitter-free time line of 480-frame blocks at 48 kHz over 600 s whose
+    // rate changes linearly by `delta` (relative) from start to end.
+    let envelope = |delta: f64| {
+        let (t_run, r0, block) = (600.0, 48_000.0, 480.0);
+        let a = delta / (2.0 * t_run);
+        let mut tl = Timeline::new();
+        for k in 1..=(t_run * r0 / block) as u64 {
+            let f = k as f64 * block;
+            // Frames f = r0 (t + a t^2), solved for t.
+            let t = 2.0 * f / r0 / (1.0 + (1.0 + 4.0 * a * f / r0).sqrt());
+            tl.push(f as u64, (5e9 + t * 1e9) as u64);
+        }
+        tl.fit().expect("fit").envelope_ns
+    };
+    for ppm in [1.0, 1.5, 2.0] {
+        for sign in [1.0, -1.0] {
+            println!(
+                "curvature {:+} ppm over 600 s: envelope {:.1} us",
+                sign * ppm,
+                envelope(sign * ppm * 1e-6) / 1e3
+            );
+        }
+    }
+    for ppm in [3.0, -3.0] {
+        let e = envelope(ppm * 1e-6);
+        assert!(e > MAX_ENVELOPE_NS, "{ppm} ppm: envelope {e} ns");
+    }
+    for ppm in [0.5, -0.5] {
+        let e = envelope(ppm * 1e-6);
+        assert!(e < MAX_ENVELOPE_NS, "{ppm} ppm: envelope {e} ns");
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "manual: prints the envelope rule's miss rates"]
+fn manual_envelope_step_sweep() {
+    let rate_act = 48_000.0 * (1.0 + 50e-6);
+    let t0 = 5e9;
+    let seeds = 200;
+    println!("fraction of runs not flagged (blocks 480 and 336 together, {seeds} seeds each)");
+    print!("{:>6}", "at %");
+    let steps = [-1.0e6, -0.3e6, -0.2e6, -0.15e6, 0.15e6, 0.2e6, 0.3e6, 1.0e6];
+    for s in steps {
+        print!("{:>10}", format!("{:+} ms", s / 1e6));
+    }
+    println!();
+    for pct in [2, 5, 8, 10, 20, 30, 40, 50, 60, 70, 80, 90, 92, 95, 98] {
+        print!("{pct:>6}");
+        for step_ns in steps {
+            let mut missed = 0;
+            let mut runs = 0;
+            for block in [480, 336] {
+                for seed in 0..seeds {
+                    let mut rng = Rng::new(10_000 + seed);
+                    let at = 30.0 * f64::from(pct) / 100.0;
+                    let tl =
+                        sim::timeline(&mut rng, block, rate_act, t0, 30.0, Some((at, step_ns)));
+                    let fit = tl.fit().expect("fit");
+                    runs += 1;
+                    if fit.envelope_ns <= MAX_ENVELOPE_NS {
+                        missed += 1;
+                    }
+                    if (10..=90).contains(&pct) && step_ns.abs() >= 0.3e6 {
+                        assert!(
+                            fit.envelope_ns > MAX_ENVELOPE_NS,
+                            "step {step_ns} ns at {pct} %, block {block}, seed {seed}"
+                        );
+                    }
+                }
+            }
+            print!(
+                "{:>10}",
+                format!("{:.1}%", 100.0 * f64::from(missed) / f64::from(runs))
+            );
+        }
+        println!();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn offset_fit_refuses_drift_just_above_the_bound() {
+    // Only the final drift check refuses these: the window filter still
+    // keeps a majority of the windows.
+    for drift in [1.05e-3, -1.05e-3, 1.1e-3] {
+        let mut rng = Rng::new(77);
+        let samples = sim::exchanges(
+            &mut rng,
+            123_456_789_000.0,
+            drift,
+            30.0,
+            (40_000.0, 60_000.0),
+        );
+        assert!(
+            fit_offset(&samples, OFFSET_WINDOW_NS).is_none(),
+            "drift {drift}"
+        );
+    }
+    let mut rng = Rng::new(77);
+    let samples = sim::exchanges(
+        &mut rng,
+        123_456_789_000.0,
+        0.95e-3,
+        30.0,
+        (40_000.0, 60_000.0),
+    );
+    let fit = fit_offset(&samples, OFFSET_WINDOW_NS).expect("fit");
+    assert!((fit.drift - 0.95e-3).abs() < 1e-5, "drift {}", fit.drift);
 }
 
 #[cfg(test)]
