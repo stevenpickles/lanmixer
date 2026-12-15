@@ -2,10 +2,10 @@
 title: "Hardware: confirm the carried-lateness target fix on the C to A path (efd07a)"
 status: "ready"
 rank: 960
-tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus"]
+tags: ["epic:m2-windows", "hw:win-a", "hw:win-c", "model:opus", "release:0.2.1"]
 blocked_by: ["efd07a"]
 created_at: "2026-12-15T03:00:37Z"
-updated_at: "2026-12-15T03:01:20Z"
+updated_at: "2026-12-15T03:55:01Z"
 ---
 ## Requirements
 
@@ -25,3 +25,7 @@ Hardware confirmation of the efd07a (Underruns at 24 to 36 ms fill) fix on the r
 
 ## [fable] 2026-12-15 03:01 UTC · question
 Should this hardware confirmation gate release 0.2.1? efd07a (the code fix) is in 0.2.1 by your decision of 2026-12-14; this story needs a C session and is not tagged release:0.2.1. Answer 'yes' to tag it, or 'no' to let 0.2.1 ship on the simulation evidence with the confirmation following in the next C session.
+
+## [fable] 2026-12-15 03:55 UTC · decision
+Answers Q1 [fable] 2026-12-15 03:01 UTC · Should this hardware confirmation gate release 0.2.1? efd07a (the code fix) is in 0.2.1 by your decision of 2026-12-14; this story needs a C session and is not tagged release:0.2.1. Answer 'yes' to tag it, or 'no' to let 0.2.1 ship on the simulation evidence with the confirmation following in the next C session.
+Yes (the user's decision, through the orchestrator, 2026-12-15): 71e115 gates 0.2.1; release:0.2.1 added.

@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:opus", "release:0.2.1"]
 blocked_by: []
 assignee: "opus-worker"
 created_at: "2026-12-14T20:49:46Z"
-updated_at: "2026-12-15T03:19:20Z"
+updated_at: "2026-12-15T03:55:00Z"
 ---
 ## Requirements
 
@@ -48,8 +48,13 @@ In `crates/lanmixer-dsp/tests/clock_sim/` (timing model in `sim.rs`, runs and ch
   * one `Hold` of 15.96 ms at t = 30 s (sets the target as in L1, about 35.7 ms);
   * one `Hold` of 21.56 ms at t = 60 s (as in L1: no underrun, no target change);
   * the case 1 episode at t = 90 s, 150 s and 210 s.
-* Run it on the unchanged `src/`. Expected: at least one underrun at each of the three episodes, no re-buffer and no target change at any of them. Quote the run's report table in the handoff note.
-* **If the unchanged code does not underrun at the episodes, stop.** The finding above is then wrong. Write a `--kind blocker` note with the table and make no estimator change.
+* Run it on the unchanged `src/`, seeds 1 to 20 at both drifts (Gate 1 amendment, 2026-12-15). The low watermark is tested only at block starts, every 7 ms at `B` = 336, and the dip below `W_low` lasts at most 4.6 ms, so an episode becomes an underrun only when a block start falls inside the dip (about two in three). The baseline is therefore:
+  * at every episode of every run, the ring's lowest raw fill before a late burst arrives (the read position carried forward at the nominal rate from the last block start to the arrival) is below `W_low`;
+  * at least half of the 60 episodes at each drift underrun;
+  * in every run there is no target change at or after 65 s, and `observed_burst_ms` is 21.56 ms at the end.
+
+  Re-buffers at an episode are reported, not judged: a few seeds re-buffer at 90 s by the existing rules. The run's report prints the per-episode lowest raw fill.
+* **If the unchanged code does not meet this baseline, stop.** The finding above is then wrong. Write a `--kind blocker` note with the table and make no estimator change. (Measured by the worker on 2026-12-15: the baseline holds; see the blocker note and the Gate 1 amendment below.)
 
 ### 2. Fix: `observed_burst_ms` counts carried lateness
 
@@ -88,8 +93,8 @@ Effect on the episode: the third burst records 14.34 + 14.37 = 28.71 ms (jitter-
 
 ## Acceptance
 
-- [ ] `cargo test -p lanmixer-dsp --test clock_sim holds_consecutive` (new, default set, seed 1, +21 ppm) passes with these asserts: up to t = 65 s at most two underruns and two re-buffers; none from 65 s to 90 s; from 90 s to 95 s at most two underruns and one re-buffer; none from 95 s to the end (the episodes at 150 s and 210 s are covered); `reacquires == 0`; from 95 s `target_frames` constant, `target_ms` within 48.5 to 50.5 ms and `target_capped` false; every block from 95 s Streaming in tracking; TH-9, TH-11 and TH-12 over the run. If the measured target is outside the band, the note shows the arithmetic and the band is moved, not made wider than 2 ms.
-- [ ] The handoff note quotes the "consecutive holds" report table from the unchanged `src/` (requirement 1), with at least one underrun at each of 90, 150 and 210 s and no target change there, and the table after the fix.
+- [ ] `cargo test -p lanmixer-dsp --test clock_sim holds_consecutive` (new, default set, seed 1, +21 ppm) passes with these asserts, which are the run's checks for every seed and drift: up to t = 65 s at most two underruns and two re-buffers; none from 65 s to 90 s; from 90 s to the end at most two underruns and at most one re-buffer in total, all within 5 s after the start of one episode (the first episode, or a later one while the setpoint is still ramping to the raised target), and no underrun after that re-buffer; `reacquires == 0`; from 95 s `target_frames` constant, `target_ms` within 48.5 to 50.5 ms and `target_capped` false; every block from 95 s Streaming in tracking, except in that one 5 s window; TH-9, TH-11 and TH-12 over the run. If the measured target is outside the band, the note shows the arithmetic and the band is moved, not made wider than 2 ms.
+- [ ] The handoff note gives the baseline of requirement 1 on the unchanged `src/` over seeds 1 to 20 at both drifts: the lowest raw fill is below `W_low` at 120 of 120 episodes; at least 30 of 60 episodes underrun at each drift; no target change at or after 65 s and `observed_burst_ms` 21.56 ms in 40 of 40 runs. It also quotes the seed 1 tables before and after the fix.
 - [ ] `full_holds` (`--ignored`, release) includes the new run over seeds 1 to 20 at both drifts and passes; the note gives the count of underruns and re-buffers per run.
 - [ ] `cargo test -p lanmixer-dsp --test pipeline_sim holds_consecutive_no_output_gap` (new, default set, 997 Hz tone, seed 1, +21 ppm): from t = 95 s no output frame has a concealment gain below 1 and the tone has no run of zeros of 1 ms or more; `render_faults == 0`; TH-14 over the run.
 - [ ] New unit tests in `crates/lanmixer-dsp/src/clock/tests.rs`, each named in the note: (a) the episode vector after 10 s of on-time 10-datagram bursts gives `observed_ns` between 28.3 and 29.3 ms; (b) on-time bursts (10 × 48 frames every 10 ms, and single 128-frame datagrams) give exactly the largest raw interval; (c) one hold of 23.5 ms released at once (the `sim::Hold` shape) gives exactly 23.5 ms; (d) a sender 900 ppm slow for 600 s of active time gives at most its largest raw interval plus 0.05 ms; (e) an invalid interval, an idle arrival and `clear` each reset the carry; (f) the value never exceeds 50 ms (an episode of ten 30 ms intervals).
@@ -215,3 +220,17 @@ I recommend (a), or (b) as the smallest change.
 
 ## [opus-worker] 2026-12-15 03:19 UTC · question
 Q (from the blocker note above): seed 1 of "consecutive holds" underruns at only two of the three episodes on unchanged src (render-phase sampling of a 4.6 ms dip at B = 336). Which baseline criterion replaces "at least one underrun at each of 90, 150 and 210 s" in requirement 1 and acceptance item 2: (a) per-episode raw fill below W_low plus at least one underrun and no target change after 65 s, (b) the same wording on a seed that underruns at all three (8, 10 or 20 at +21 ppm), or (c) a deeper episode? Worker recommends (a) or (b).
+
+## [fable] 2026-12-15 03:55 UTC · decision
+Gate 1 amendment (Fable, 2026-12-15): option (a), over seeds 1 to 20 at both drifts instead of seed 1 alone. The story is unblocked; go on to requirement 2.
+
+1. My criterion "at least one underrun at each episode" was wrong, not the finding. The dip below `W_low` lasts at most 20.8 − 16.2 = 4.6 ms and the watermark is sampled every 7 ms, so about two episodes in three underrun. The worker's 40 of 60 and 42 of 60 match that, and L1 itself was one such sample.
+2. New baseline (requirement 1, acceptance item 2): lowest raw fill before a late burst below `W_low` at 120 of 120 episodes; at least 30 of 60 episodes underrun at each drift; no target change at or after 65 s and `observed_burst_ms` 21.56 ms in 40 of 40 runs. The worker's probe already shows the last two; the first needs the ring minimum at the burst's arrival, not the block-start reading, printed by the run's report.
+3. Not (b): picking a seed that underruns three times hides the sampling and says less than the aggregate. Not (c): it leaves the L1 vector.
+4. "No re-buffer at any episode" is dropped from the baseline; re-buffers there are reported only (seeds +21: 4, 17, 18; −21: 8, 19).
+5. Acceptance item 1 is also corrected, because the same sampling applies after the fix. When the first episode does not underrun (seed 1 at −21 ppm), the target still rises at once but the setpoint ramps at 0.05 ms/s, about 270 s for 13.5 ms, so a later episode can underrun once and re-buffer. The asserts now allow at most two underruns and one re-buffer in total from 90 s on, inside one 5 s window after one episode, and none after that re-buffer. The target asserts from 95 s are unchanged. Items 3 and 4 follow item 1 as written; if seed 1 at +21 ppm in `pipeline_sim` shows a gap after 95 s, that is a finding, not a wording problem.
+6. The worker's committed test code (`sim::Episode`, `HoldRun::Consecutive`) is accepted as the reproduction; `consecutive_checks` takes the item 1 wording above.
+
+## [fable] 2026-12-15 03:55 UTC · decision
+Answers Q1 [opus-worker] 2026-12-15 03:19 UTC · Q (from the blocker note above): seed 1 of "consecutive holds" underruns at only two of the three episodes on unchanged src (render-phase sampling of a 4.6 ms dip at B = 336). Which baseline criterion replaces "at least one underrun at each of 90, 150 and 210 s" in requirement 1 and acceptance item 2: (a) per-episode raw fill below W_low plus at least one underrun and no target change after 65 s, (b) the same wording on a seed that underruns at all three (8, 10 or 20 at +21 ppm), or (c) a deeper episode? Worker recommends (a) or (b).
+Option (a), judged over seeds 1 to 20 at both drifts: raw fill below W_low at every episode, at least half of the episodes underrun at each drift, no target change at or after 65 s with observed_burst_ms 21.56 ms. Requirement 1 and acceptance items 1 and 2 are rewritten; see the Gate 1 amendment note. Unblocked: go on to the fix.
