@@ -177,6 +177,17 @@ fn holds_capped_below_the_floor() {
     holds_test(holds::HoldRun::CappedLow);
 }
 
+/// Story efd07a: consecutive long intervals (the case 1 episode at 90,
+/// 150 and 210 s) underrun once, then are covered.
+///
+/// Ignored while the story is blocked: on the unchanged estimator it is
+/// the reproduction and fails (see the efd07a blocker note).
+#[test]
+#[ignore = "efd07a: reproduction, fails until the estimator fix lands"]
+fn holds_consecutive() {
+    holds_test(holds::HoldRun::Consecutive);
+}
+
 /// Full hold set: 20 seeds × 2 drifts × the six hold runs.
 #[test]
 #[ignore = "full set: run in release by the clock-sim CI job"]
