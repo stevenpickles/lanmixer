@@ -1,11 +1,12 @@
 ---
 title: "Latency tool: correct envelope-rule claims in SPEC and docs; Gate 2 follow-ups from 1a0079"
-status: "ready"
-rank: 960
+status: "in_progress"
+rank: 10
 tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
+assignee: "sonnet-worker"
 created_at: "2026-12-15T02:34:05Z"
-updated_at: "2026-12-15T03:02:51Z"
+updated_at: "2026-12-15T03:03:51Z"
 ---
 ## Requirements
 
