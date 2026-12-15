@@ -339,6 +339,7 @@ pub fn run(pc: &PipeConfig) -> PipeTrace {
             ren_at_bound_ns: None,
             holds: Vec::new(),
             episodes: Vec::new(),
+            episode_min_raw: vec![f64::INFINITY; pc.sim.episodes.len()],
             last_burst: (0, 0),
             w_low: 0,
             catch_up_ends: Vec::new(),

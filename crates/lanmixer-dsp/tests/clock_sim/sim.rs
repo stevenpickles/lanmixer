@@ -968,6 +968,13 @@ pub struct Trace {
     pub holds: Vec<AppliedHold>,
     /// The episodes as applied: `(index, first burst's delivery, ns)`.
     pub episodes: Vec<(usize, u64)>,
+    /// Per configured episode (efd07a), the lowest raw fill above `W_low`
+    /// just before a datagram arrives in `[at_s, at_s + 1 s)`, input
+    /// frames: `W` before the write minus the read position of the last
+    /// block start in Streaming carried forward at the nominal rate to the
+    /// arrival. Unlike the block-start reading it sees the whole dip
+    /// before a late burst. `INFINITY` if no reading.
+    pub episode_min_raw: Vec<f64>,
     /// The burst word published last (`observed_burst`, `period`), ns.
     pub last_burst: (u32, u32),
     /// `W_low`, input frames, at the run's rates.
@@ -1068,6 +1075,7 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
         ren_at_bound_ns: None,
         holds: Vec::new(),
         episodes: Vec::new(),
+        episode_min_raw: vec![f64::INFINITY; cfg.episodes.len()],
         last_burst: (0, 0),
         w_low: 0,
         catch_up_ends: Vec::new(),
@@ -1079,6 +1087,14 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
     let mut next_poll = 0u64;
     let mut resume_primed = false;
     let mut readings: Vec<Reading> = Vec::new();
+    // The last block start in Streaming (not a final segment): its wake
+    // time and read position `R + φ` (efd07a episode readings).
+    let mut streaming_start: Option<(u64, f64)> = None;
+    let episode_windows: Vec<(u64, u64)> = cfg
+        .episodes
+        .iter()
+        .map(|e| (to_ns(e.at_s), to_ns(e.at_s + 1.0)))
+        .collect();
     let mut j: u64 = 0;
     while let Some(t_w) = timing.wake(j) {
         // ---- network thread: every datagram that arrived by t_w, and the
@@ -1102,6 +1118,17 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
                 dll.points(),
             );
             let w_before = ing.write_index();
+            if let Some((t0, pos0)) = streaming_start {
+                for (k, &(a, z)) in episode_windows.iter().enumerate() {
+                    if (a..z).contains(&d.t_ns) {
+                        let pos = pos0 + d.t_ns.saturating_sub(t0) as f64 * fs_in / 1e9;
+                        let raw = w_before as f64 - pos - plc.w_low(b, H) as f64;
+                        if let Some(m) = tr.episode_min_raw.get_mut(k) {
+                            *m = m.min(raw);
+                        }
+                    }
+                }
+            }
             let payload = ZERO_PAYLOAD
                 .get(..usize::from(d.header.frame_count) * usize::from(CHANNELS) * 4)
                 .unwrap_or(&[]);
@@ -1226,6 +1253,11 @@ pub fn run_with_readings(cfg: &Config) -> (Trace, Vec<Reading>) {
         let w_low = plc.w_low(b, H);
         let raw_above_wlow = (state0 == StreamState::Streaming && !fsp0)
             .then_some(w as f64 - (r0 as f64 + phi0) - w_low as f64);
+        // Not from a block that re-buffers (it ends in Priming, where the
+        // read position stops).
+        streaming_start =
+            (state0 == StreamState::Streaming && !fsp0 && plc.state() != StreamState::Priming)
+                .then_some((t_w, r0 as f64 + phi0));
         if let Some(s) = plan.discard_to {
             read = s.to;
             phi = s.phi;
