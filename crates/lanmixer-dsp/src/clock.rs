@@ -205,6 +205,17 @@ pub const HINT_ACTIVE_NS: u64 = 10_000_000_000;
 /// Upper bound of `observed_burst`, `period`, the hint and the burst seed,
 /// ns (50 ms).
 pub const BURST_MAX_NS: u32 = 50_000_000;
+/// Dead-band of the carried lateness, ns (§5.6.4; story efd07a;
+/// *provisional*, Appendix B.1): lateness of the write index up to this
+/// much adds nothing to a recorded interval. The minimum head
+/// ([`MIN_HEAD_NS`]) already covers lateness of that size, and with it a
+/// stream whose bursts stay within 2 ms of the line records its raw
+/// intervals exactly.
+pub const CARRY_DEADBAND_NS: u64 = 2_000_000;
+/// Leak of the carried lateness, ppm of each interval (§5.6.4; story
+/// efd07a; *provisional*, Appendix B.1): the DLL rate bound (1000 ppm), so
+/// a sender clock up to that much slow does not accumulate lateness.
+pub const LATE_LEAK_PPM: u64 = 1_000;
 /// Intervals kept for the burst-period median.
 pub const PERIOD_INTERVALS: usize = 32;
 /// Below this many intervals the period is the hint.
@@ -1117,8 +1128,15 @@ pub fn hint_ns(capture_block_frames: u32, fs_in: u32) -> u32 {
 }
 
 /// The §5.6.4 burst estimator: the largest accepted inter-arrival interval
-/// in the trailing 600 s of *active* time (100 buckets of 6 s; c11f29 D3),
-/// and the median of the last 32 intervals of at least 0.5 ms. Active time
+/// plus carried lateness (story efd07a) in the trailing 600 s of *active*
+/// time (100 buckets of 6 s; c11f29 D3), and the median of the last 32 raw
+/// intervals of at least 0.5 ms. The carried lateness `late` is how far the
+/// write index after the last accepted datagram is behind the earliest
+/// recent arrivals: each valid interval `iv` records `iv + max(0, late −
+/// CARRY_DEADBAND_NS)` (capped at 50 ms), then `late ← max(0, late + iv −
+/// audio − iv·LATE_LEAK_PPM/10⁶)`, with `audio` the audio time the datagram
+/// wrote. Consecutive long intervals therefore record their depth, not only
+/// the largest one. Active time
 /// advances by each accepted arrival's interval unless the tracking record
 /// was idle (the pause freeze; a24577 decision 5). A burst seed (c11f29
 /// D9) is one interval recorded in the window at active time 0; it never
@@ -1132,6 +1150,8 @@ pub struct BurstEstimator {
     prev_t: Option<u64>,
     recent: [u32; PERIOD_INTERVALS],
     n_recent: u64,
+    /// Carried lateness of the write index, ns (at most [`BURST_MAX_NS`]).
+    late_ns: u64,
 }
 
 impl Default for BurstEstimator {
@@ -1151,6 +1171,7 @@ impl BurstEstimator {
             prev_t: None,
             recent: [0; PERIOD_INTERVALS],
             n_recent: 0,
+            late_ns: 0,
         }
     }
 
@@ -1165,19 +1186,50 @@ impl BurstEstimator {
         self.active_ns
     }
 
-    /// One accepted arrival at `t_ns`. `idle_before`: the tracking record
+    /// Carried lateness after the last arrival, ns.
+    #[must_use]
+    pub fn late_ns(&self) -> u64 {
+        self.late_ns
+    }
+
+    /// One accepted arrival at `t_ns` that wrote `audio_ns` of audio
+    /// (`frames_written × 10⁹ / fs_in`). `idle_before`: the tracking record
     /// was idle when it arrived. `interval_valid`: the interval to the
-    /// previous arrival spans no `Gap`, `Reset` or stall.
-    pub fn on_arrival(&mut self, t_ns: u64, idle_before: bool, interval_valid: bool) {
+    /// previous arrival spans no `Gap`, `Reset` or stall. The first
+    /// arrival, an invalid interval and an idle arrival reset the carried
+    /// lateness to 0.
+    pub fn on_arrival(
+        &mut self,
+        t_ns: u64,
+        idle_before: bool,
+        interval_valid: bool,
+        audio_ns: u64,
+    ) {
+        let max = u64::from(BURST_MAX_NS);
+        let mut late = 0;
         if let Some(prev) = self.prev_t {
             let iv = t_ns.saturating_sub(prev);
             if !idle_before {
                 self.active_ns = self.active_ns.saturating_add(iv);
             }
             if interval_valid {
-                self.record(iv.min(u64::from(BURST_MAX_NS)) as u32);
+                let raw = iv.min(max) as u32;
+                let window = if idle_before {
+                    raw
+                } else {
+                    let carry = self.late_ns.saturating_sub(CARRY_DEADBAND_NS);
+                    late = self
+                        .late_ns
+                        .saturating_add(iv)
+                        .saturating_sub(audio_ns)
+                        .saturating_sub(iv.saturating_mul(LATE_LEAK_PPM) / 1_000_000)
+                        .min(max);
+                    iv.saturating_add(carry).min(max) as u32
+                };
+                self.record(raw, window);
             }
         }
+        self.late_ns = late;
         self.prev_t = Some(t_ns);
     }
 
@@ -1190,7 +1242,9 @@ impl BurstEstimator {
         }
     }
 
-    fn record(&mut self, iv: u32) {
+    /// Records the raw interval `iv` for the period median and `window`
+    /// (the interval plus carried lateness) in the window.
+    fn record(&mut self, iv: u32, window: u32) {
         if iv >= PERIOD_MIN_INTERVAL_NS {
             let i = (self.n_recent % PERIOD_INTERVALS as u64) as usize;
             if let Some(cell) = self.recent.get_mut(i) {
@@ -1198,7 +1252,7 @@ impl BurstEstimator {
             }
             self.n_recent = self.n_recent.wrapping_add(1);
         }
-        self.record_window(iv);
+        self.record_window(window);
     }
 
     fn record_window(&mut self, iv: u32) {
@@ -1412,8 +1466,15 @@ impl ArrivalClock {
         if arrival.frames_written > 0 {
             self.dll.measure(arrival.t_ns, arrival.w_after as f64);
         }
-        self.burst
-            .on_arrival(arrival.t_ns, self.idle_before, arrival.interval_valid);
+        let audio_ns = (u128::from(arrival.frames_written) * 1_000_000_000)
+            .checked_div(u128::from(self.fs_in))
+            .map_or(0, |ns| u64::try_from(ns).unwrap_or(u64::MAX));
+        self.burst.on_arrival(
+            arrival.t_ns,
+            self.idle_before,
+            arrival.interval_valid,
+            audio_ns,
+        );
         shared.publish_dll(&self.dll.snapshot());
         shared.publish_burst(self.observed_burst_ns(), self.period_ns());
     }

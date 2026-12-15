@@ -15,7 +15,8 @@
 //!   `clock_sim_startup` target (story 139eac), outside this CI job.
 //! * Hold runs (story c11f29, `holds.rs`): seed 1 of each run at +21 and
 //!   −21 ppm in the default run; seeds 1 to 20 in the full set
-//!   (`full_holds`).
+//!   (`full_holds`). Story efd07a adds "consecutive holds"
+//!   (`holds_consecutive`).
 //! * Render-stall runs (story a00397, `render_stall.rs`): seed 1 of the
 //!   2 s stall with overdue blocks 100 µs apart and (story 709261) seed 1
 //!   of the 0.3 s frames-lost stall in the default run; seeds 1 to 20 of
@@ -178,17 +179,13 @@ fn holds_capped_below_the_floor() {
 }
 
 /// Story efd07a: consecutive long intervals (the case 1 episode at 90,
-/// 150 and 210 s) underrun once, then are covered.
-///
-/// Ignored while the story is blocked: on the unchanged estimator it is
-/// the reproduction and fails (see the efd07a blocker note).
+/// 150 and 210 s) underrun at most once, then are covered.
 #[test]
-#[ignore = "efd07a: reproduction, fails until the estimator fix lands"]
 fn holds_consecutive() {
     holds_test(holds::HoldRun::Consecutive);
 }
 
-/// Full hold set: 20 seeds × 2 drifts × the six hold runs.
+/// Full hold set: 20 seeds × 2 drifts × the seven hold runs.
 #[test]
 #[ignore = "full set: run in release by the clock-sim CI job"]
 fn full_holds() {

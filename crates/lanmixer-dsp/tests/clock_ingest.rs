@@ -211,12 +211,21 @@ fn burst_word_is_stored_before_w() {
 #[test]
 fn per_datagram_and_per_block_paths_do_not_allocate() {
     let mut r = Rig::new();
-    // A stream with contiguous datagrams, a stall, an EOS and a resume
-    // with RESET_STREAM; all built before the checked scope.
+    // A stream with contiguous datagrams, a late episode (efd07a: three
+    // consecutive long intervals, then the backlog in one go, so the burst
+    // estimator carries lateness), a stall, an EOS and a resume with
+    // RESET_STREAM; all built before the checked scope.
     let mut dgs = Vec::new();
     let mut fi = 0u32;
     let mut t = 0u64;
+    let mut late = 0u64;
     for seq in 0..8000u32 {
+        match seq {
+            1000 => late += 14 * MS,
+            1001 => late += 20 * MS,
+            1002 => late += 13 * MS,
+            _ => late = late.saturating_sub(MS),
+        }
         let mut flags = 0;
         if seq == 3000 {
             t += 70 * MS; // stall
@@ -229,7 +238,7 @@ fn per_datagram_and_per_block_paths_do_not_allocate() {
             t += 5000 * MS; // pause
             flags = FLAG_RESET_STREAM;
         }
-        dgs.push((dg(seq, fi, 48, flags), t));
+        dgs.push((dg(seq, fi, 48, flags), t + late));
         fi += 48;
         t += MS;
     }

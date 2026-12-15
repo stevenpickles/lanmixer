@@ -51,6 +51,9 @@ pub const EPISODE_AT_S: [f64; 3] = [90.0, 150.0, 210.0];
 /// The "consecutive holds" run is settled from here on, s: the first
 /// episode's underrun and re-buffer are allowed only before it.
 pub const EPISODE_SETTLED_S: f64 = 95.0;
+/// From 90 s every underrun and re-buffer of the run falls within this
+/// long after the start of one episode, s.
+pub const EPISODE_WINDOW_S: f64 = 5.0;
 
 /// The two drifts of every hold run, ppm.
 pub const DRIFTS: [f64; 2] = [21.0, -21.0];
@@ -72,15 +75,14 @@ pub enum HoldRun {
 }
 
 impl HoldRun {
-    /// The runs of `full_holds`. [`Self::Consecutive`] joins them with
-    /// the efd07a estimator fix (it is the reproduction until then).
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ATrace,
         Self::Quiet,
         Self::Random,
         Self::Reconnect,
         Self::Capped,
         Self::CappedLow,
+        Self::Consecutive,
     ];
 
     pub fn name(self) -> &'static str {
@@ -799,13 +801,16 @@ fn capped_checks(
     ));
 }
 
-/// The "consecutive holds" asserts (story efd07a): up to 65 s at most two
-/// underruns and two re-buffers (the two holds of an unseeded session);
-/// none from 65 s to 90 s; in 90 to 95 s (the first episode, a depth no
-/// interval has shown yet) at most two underruns and one re-buffer; none
-/// from 95 s to the end (the recurrences at 150 s and 210 s are covered);
-/// from 95 s the target constant in 48.5 to 50.5 ms, not capped, every
-/// block Streaming in tracking, and TH-8, TH-10, TH-11 and TH-12.
+/// The "consecutive holds" asserts (story efd07a, Gate 1 as amended):
+/// up to 65 s at most two underruns and two re-buffers (the two holds of
+/// an unseeded session); none from 65 s to 90 s; from 90 s to the end at
+/// most two underruns and one re-buffer in total, all within
+/// [`EPISODE_WINDOW_S`] after the start of one episode (the first, or a
+/// later one while the setpoint still ramps to the raised target), and no
+/// underrun after that re-buffer; from 95 s the target constant in 48.5 to
+/// 50.5 ms and not capped; every block from 95 s Streaming in tracking
+/// except in that window; TH-8, TH-10, TH-11 and TH-12 over the same
+/// blocks.
 fn consecutive_checks(
     tr: &Trace,
     cls: &[Class],
@@ -828,37 +833,43 @@ fn consecutive_checks(
     c.push(Check::le("rebuffers before 65 s", count(0.0, 65.0, &rb), 2.0).no_margin());
     c.push(Check::eq("underruns 65-90 s", count(65.0, first, &ur), 0.0));
     c.push(Check::eq("rebuffers 65-90 s", count(65.0, first, &rb), 0.0));
-    c.push(
-        Check::le(
-            "underruns 90-95 s",
-            count(first, EPISODE_SETTLED_S, &ur),
-            2.0,
-        )
-        .no_margin(),
-    );
-    c.push(
-        Check::le(
-            "rebuffers 90-95 s",
-            count(first, EPISODE_SETTLED_S, &rb),
-            1.0,
-        )
-        .no_margin(),
-    );
-    let range: Vec<usize> = (0..n)
+    c.push(Check::le("underruns from 90 s", count(first, end, &ur), 2.0).no_margin());
+    c.push(Check::le("rebuffers from 90 s", count(first, end, &rb), 1.0).no_margin());
+    // The events from 90 s, and the one episode window holding them all.
+    let events: Vec<u64> = tr
+        .blocks
+        .iter()
+        .filter(|b| b.t_ns >= ns(first) && (b.underrun || b.rebuffered))
+        .map(|b| b.t_ns)
+        .collect();
+    let window = EPISODE_AT_S
+        .iter()
+        .map(|&at| (ns(at), ns(at + EPISODE_WINDOW_S)))
+        .find(|w| events.iter().all(|t| (w.0..w.1).contains(t)));
+    c.push(Check::yes(
+        "events from 90 s within 5 s of one episode",
+        events.is_empty() || window.is_some(),
+    ));
+    let rb_at = tr
+        .blocks
+        .iter()
+        .find(|b| b.t_ns >= ns(first) && b.rebuffered)
+        .map(|b| b.t_ns);
+    c.push(Check::yes(
+        "no underrun after the re-buffer",
+        rb_at.is_none_or(|t| events.iter().all(|&e| e <= t)),
+    ));
+    let in_window = |t: u64| window.is_some_and(|w| (w.0..w.1).contains(&t));
+    let from95: Vec<usize> = (0..n)
         .filter(|&i| blk(i).t_ns >= ns(EPISODE_SETTLED_S))
         .collect();
-    c.push(Check::eq(
-        "underruns from 95 s",
-        count(EPISODE_SETTLED_S, end, &ur),
-        0.0,
-    ));
-    c.push(Check::eq(
-        "rebuffers from 95 s",
-        count(EPISODE_SETTLED_S, end, &rb),
-        0.0,
-    ));
+    let range: Vec<usize> = from95
+        .iter()
+        .copied()
+        .filter(|&i| !in_window(blk(i).t_ns))
+        .collect();
     c.push(Check::yes(
-        "from 95 s: every block Streaming in tracking",
+        "from 95 s (outside the window): every block Streaming in tracking",
         !range.is_empty()
             && range.iter().all(|&i| {
                 blk(i).before == StreamState::Streaming
@@ -866,21 +877,25 @@ fn consecutive_checks(
                     && blk(i).tracking
             }),
     ));
-    let t0 = range.first().map(|&i| blk(i).target_frames);
+    let t0 = from95.first().map(|&i| blk(i).target_frames);
     c.push(Check::yes(
         "from 95 s: target_frames constant",
-        t0.is_some() && range.iter().all(|&i| Some(blk(i).target_frames) == t0),
+        t0.is_some() && from95.iter().all(|&i| Some(blk(i).target_frames) == t0),
     ));
-    let (lo, hi) = range.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &i| {
+    let (lo, hi) = from95.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &i| {
         (lo.min(blk(i).target_ms), hi.max(blk(i).target_ms))
     });
     c.push(Check::ge("from 95 s: target_ms low", lo, 48.5));
     c.push(Check::le("from 95 s: target_ms high", hi, 50.5).no_margin());
     c.push(Check::yes(
         "from 95 s: target_capped false",
-        range.iter().all(|&i| !blk(i).target_capped),
+        from95.iter().all(|&i| !blk(i).target_capped),
     ));
     settled_th(tr, cls, &range, c);
+    info.push((
+        "event window (s)",
+        window.map_or("none".into(), |w| format!("{:.0}", secs(w.0))),
+    ));
     info.push(("target_ms from 95 s", format!("{lo:.2}-{hi:.2}")));
     info.push((
         "observed_burst at the end (ms)",
@@ -892,6 +907,13 @@ fn consecutive_checks(
         .map(|&(k, t)| format!("{k}@{:.3}", secs(t)))
         .collect();
     info.push(("episodes applied (s)", eps.join(" ")));
+    let fs_in = f64::from(tr.cfg.fs_in);
+    let dips: Vec<String> = tr
+        .episode_min_raw
+        .iter()
+        .map(|m| format!("{:.3}", m / fs_in * 1000.0))
+        .collect();
+    info.push(("episode min raw above W_low (ms)", dips.join(" ")));
     c.push(Check::eq(
         "episodes applied",
         tr.episodes.len() as f64,

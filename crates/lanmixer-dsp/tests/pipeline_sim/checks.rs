@@ -862,6 +862,64 @@ pub fn no_gap_cell(seed: u64) -> PipeConfig {
     }
 }
 
+/// Story efd07a: the "consecutive holds" run (case 1 episode at 90, 150
+/// and 210 s) at +21 ppm through the real pipeline with a 997 Hz tone.
+pub fn consecutive_no_gap_cell(seed: u64) -> PipeConfig {
+    PipeConfig {
+        sim: crate::holds::hold_config(crate::holds::HoldRun::Consecutive, 21.0, seed),
+        ..no_gap_cell(seed)
+    }
+}
+
+/// From t = 95 s (after the first episode) no frame below full
+/// concealment level and no zero run of 1 ms or more; `render_faults ==
+/// 0`; TH-14 over the whole run.
+pub fn check_consecutive_no_gap(pt: &PipeTrace) -> RunResult {
+    let settled = (crate::holds::EPISODE_SETTLED_S * 1e9) as u64;
+    let ms = |frames: u64| frames as f64 / f64::from(FS_OUT) * 1000.0;
+    let late_gaps: Vec<&(u64, u64)> = pt.gaps.iter().filter(|g| g.0 >= settled).collect();
+    let late_zero: Vec<&(u64, u64)> = pt.zero_runs.iter().filter(|z| z.0 >= settled).collect();
+    let mut c = vec![
+        Check::eq("gaps from 95 s", late_gaps.len() as f64, 0.0),
+        Check::eq("zero runs >= 1 ms from 95 s", late_zero.len() as f64, 0.0),
+        Check::eq("render_faults", pt.render_faults as f64, 0.0),
+        level_step(pt),
+        Check::eq("reacquires", pt.reacquires as f64, 0.0),
+        Check::yes("finite output", pt.out_finite),
+    ];
+    c.push(Check::le("TH-13 |out|", pt.out_peak, harness::ceiling()).no_margin());
+    let mut r = scenarios::result(
+        &pt.tr.cfg,
+        pt.tr.cfg.name.clone(),
+        scenarios::Stats::default(),
+        c,
+    );
+    let fmt = |v: &[&(u64, u64)]| {
+        if v.is_empty() {
+            "none".to_string()
+        } else {
+            v.iter()
+                .map(|g| format!("{:.3}s {:.2}ms", g.0 as f64 / 1e9, ms(g.1)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    };
+    r.info = vec![
+        ("gaps", fmt(&pt.gaps.iter().collect::<Vec<_>>())),
+        (
+            "zero runs >= 1 ms",
+            fmt(&pt.zero_runs.iter().collect::<Vec<_>>()),
+        ),
+        (
+            "underrun/rebuffers",
+            format!("{}/{}", pt.underrun, pt.rebuffers),
+        ),
+        ("render_faults", pt.render_faults.to_string()),
+        ("max level step", pt.level_step_max.to_string()),
+    ];
+    r
+}
+
 /// From t = 35 s no frame below full concealment level and no zero run of
 /// 1 ms or more; before, at most one gap, shorter than 100 ms
 /// (*provisional*); `render_faults == 0`; TH-14 over the whole run.
