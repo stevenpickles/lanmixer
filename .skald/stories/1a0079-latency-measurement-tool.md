@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "hw:win-a", "model:opus", "release:0.2.1"]
 blocked_by: ["1655a2", "c2320d"]
 assignee: "opus-worker"
 created_at: "2026-12-01T15:03:22Z"
-updated_at: "2026-12-14T21:31:04Z"
+updated_at: "2026-12-15T02:22:38Z"
 ---
 ## Requirements
 
@@ -170,10 +170,10 @@ invalid). Detection and all arithmetic run on another thread.
 - [x] A test of the listen side's accept rule: a datagram from an address other than `--peer` gets no reply and is counted; `--bind 0.0.0.0` is a usage error (exit 2)
 - [x] The playback callback and the capture callback of the example pass the `lanmixer-testkit` `no_alloc` harness (a test that drives each with blocks of 128, 336 and 480 frames, including ring-full)
 - [x] On Linux the example builds, and each of `local`, `listen`, `probe` prints `not supported on this platform` and exits with 2; `--help` lists the three modes and the common flags (tests in `crates/lanmixer/tests/` or the example's own tests)
-- [ ] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
-- [ ] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
+- [x] Hardware, A alone, agent-run, null check (no lanmixer process running): `latency local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)"`, three runs of 30 s: each `valid`, at least 90 % matched, |median `L_mix`| ≤ 0.1 ms
+- [x] Hardware, A alone, null check through the socket: `listen` and `probe` as two processes on A, both on "Speakers (Mesh Card)", three runs: each `valid`, |median `L_mix`| ≤ 0.15 ms (this checks the clock-offset path against a true value of 0)
 - [x] Hardware, A alone, through lanmixer: server on "Speakers (Mesh Card)" with `LANMIXER_WAKE_LOG`, a lanmixer client on A with `capture_device = "Speakers (Realtek(R) Audio)"`, and `latency local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)"`: after the session has been Streaming for 120 s, five consecutive 30 s runs are `valid` and their medians lie within ±0.5 ms of the median of the five, with `underrun`, `rebuffers` and `restarts` unchanged and `target_ms` constant over the five (a run that overlaps a render line step by the §5.11 wake-log rule is repeated, and said so)
-- [ ] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
+- [x] The three hardware checks are posted as one note in the `docs/hw-report-template.md` form, with the exact command lines, every run's summary, the server's `target_ms`, `fill_ms` and `burst_ms`, and the wake log's median `padding / fs`
 - [x] SPEC §1.2, §2, §7 M2 and the socket paragraph are updated as the Requirements list; N, OI-1 and the §1.2 table are unchanged
 
 ## [fable] 2026-12-14 16:35 UTC · decision
@@ -281,3 +281,58 @@ CORRECTION to the hardware note (items 11 and 12 re-judged). The time-line point
 - Item 12 run 1 is UNDETERMINED. Its rates (48000.580 / 48000.576 Hz) show no absorbed slope, but the fit p99 of 1.04 ms on both taps means at least 1 % of points sit about 1 ms above the line. That fits a step in the first or last few percent of the run, which the rule can miss. Its median (-0.001 ms) is unaffected, because both taps share the step.
 - Item 13 (runs 3-7) stands. The listen tap is the Mesh Card, and its render wake log shows no off-period wake from 21:06:37 to 21:12:04. The Realtek probe tap's rate varied by only 0.07 Hz (1.4 ppm) across the five runs, with p99 at most 0.32 ms. No envelope figure exists for these runs, though.
 Unticked 11, 12 and 14. Needed: rerun items 11 and 12 (3 runs each, the same commands) with the new build, and optionally item 13 to get envelope figures. These play pulses, so the user's OK is needed first. Then amend item 14.
+
+## [opus-worker] 2026-12-15 02:22 UTC · handoff
+Hardware report, rerun with the Gate 2 build (opus-worker). This AMENDS item 14: the hardware note above is replaced by this one. It is the result of record for items 11-13. The earlier runs (build 6ec952b) predate the envelope rule; see the correction note above.
+
+A first attempt at 22:05 UTC on 2026-12-14 stopped at the quiet check in every run (6 of 6): other audio (Spotify) was playing on the Mesh Card. No pulse was played, because a failed quiet check ends the run before the pulses are armed. The user stopped the playback, and these runs followed.
+
+```
+Machine (hw:* tag):     hw:win-a
+OS and build:           Windows 11 Pro 10.0.26300
+Audio device:           Speakers (Mesh Card) (USB DAC), Speakers (Realtek(R) Audio)
+Audio format:           48000 Hz, 2 ch, f32; Mesh Card loopback/render period 336, Realtek loopback 480
+lanmixer commit:        a6109c3 (release lanmixer.exe and examples/latency.exe)
+Commands run:           E = target\release\examples\latency.exe, L = target\release\lanmixer.exe, H = scratchpad\hw-1a0079, R = H\r2
+  11: E local --probe-device "Speakers (Mesh Card)" --listen-device "Speakers (Mesh Card)" --seed N --csv R\n11-N.csv   (N=1..3; no lanmixer process running)
+  12: E listen --device "Speakers (Mesh Card)" --bind 127.0.0.1:47123 --peer 127.0.0.1   and
+      E probe --device "Speakers (Mesh Card)" --bind 127.0.0.1 --connect 127.0.0.1:47123 --seed N --csv R\n12-N.csv   (N=1..3)
+  13: LANMIXER_WAKE_LOG=R\wake.log L --config H\server.toml   (127.0.0.1:56101/56100, output "Speakers (Mesh Card)", state_dir H\state; the burst memory line points there)
+      L --config H\client.toml   (loopback of "Speakers (Realtek(R) Audio)", name lat-a)
+      First Streaming 02:16:13 UTC 2026-12-15; runs from 02:18:16 (123 s later):
+      E local --probe-device "Speakers (Realtek(R) Audio)" --listen-device "Speakers (Mesh Card)" --seed N --csv R\l13-N.csv   (N=1..6)
+Duration:               11: 3 x 30 s; 12: 3 x 30 s; 13: 6 x 30 s after 120 s Streaming
+Saved per run:          R\s11-N.txt, R\s12-N.txt, R\l12-N.txt, R\s13-N.txt (full summaries with each tap's envelope figure), the CSVs, R\wake.log, R\server.err
+
+Item 11 (local null check): all valid, 100 % matched
+  run 1: sent 59, median -0.003 ms (min -0.003, max -0.003, half 5-95 0.000); taps 48000.596 Hz, p99 0.127/0.129 ms, envelope 0.007/0.009 ms
+  run 2: sent 60, median  0.001 ms (min 0.001, max 0.001, half 5-95 0.000); taps 48000.589/.590 Hz, p99 0.133/0.129 ms, envelope 0.010/0.008 ms
+  run 3: sent 59, median -0.001 ms (min -0.002, max -0.001, half 5-95 0.000); taps 48000.595/.594 Hz, p99 0.152/0.151 ms, envelope 0.004/0.006 ms
+Item 12 (listen + probe over 127.0.0.1): all valid, 100 % matched, 0 datagrams dropped
+  run 1: median  0.000 ms (min -0.003, max 0.004, half 5-95 0.003); lowest round trip 0.049 ms, uncertainty 0.025 ms; envelope probe/listen 0.010/0.009 ms
+  run 2: median -0.005 ms (min -0.006, max -0.004, half 5-95 0.001); round trip 0.052, uncertainty 0.026; envelope 0.004/0.008
+  run 3: median -0.016 ms (min -0.021, max -0.011, half 5-95 0.005); round trip 0.074, uncertainty 0.037; envelope 0.010/0.018
+Item 13 (through lanmixer): all 6 runs valid
+  run 1 02:18:16 matched 57/59 (96.6 %), median 32.038 (31.963-32.049, half 5-95 0.033), envelope 0.032/0.004  REPEATED: inside a render line step window
+  run 2 02:18:48 matched 60/60, median 32.024 (32.009-32.038, 0.014), envelope 0.006/0.006
+  run 3 02:19:20 matched 59/59, median 32.018 (32.007-32.031, 0.012), envelope 0.012/0.005
+  run 4 02:19:52 matched 59/59, median 32.024 (32.011-32.031, 0.010), envelope 0.009/0.008
+  run 5 02:20:24 matched 59/59, median 32.022 (32.013-32.029, 0.008), envelope 0.015/0.004
+  run 6 02:21:28 matched 59/59, median 32.040 (31.970-32.044, 0.035), envelope 0.013/0.005
+  Probe tap (Realtek loopback): 48000.395-48000.412 Hz, block 480, p99 0.24-0.29 ms. Listen tap (Mesh Card): 48000.595-48000.604 Hz, block 336, p99 0.09-0.17 ms.
+  Render line steps (SPEC 5.11 wake-log rule): there were off-period wakes at 02:16:46, 02:17:48, 02:18:06, 02:18:29 and 02:18:51. Only 02:16:46 is a step: a single 6.02 ms wake with a phase move of -0.507 ms between the 5 s medians. Its window (to 02:18:26) covers the first 10 s of run 1, so run 1 was repeated as run 6. The others moved the phase by 0.003-0.018 ms (a late wake followed by an early one), so they are not steps. There was no off-period wake from 02:18:52 to the end of the log (02:22:06).
+  Five consecutive clean runs, 2-6: medians 32.024 / 32.018 / 32.024 / 32.022 / 32.040. The median of the five is 32.024 ms, and every run is within -0.006 / +0.016 ms of it (bound +-0.5 ms).
+
+Telemetry (server, client 0, runs 2-6 window 02:18:48-02:22:01, 193 lines)
+  Underruns:            0 (underrun=0 on every line since 02:16:13)
+  Overruns:             0
+  Buffer fill:          target_ms 23.50 constant (it was 23.00 in the 2026-12-14 session: burst memory raised it); fill_ms 23.47-23.52
+  Target and holds:     setpoint 23.50; burst_ms 11.20; target_capped false
+  Re-buffers/re-acq.:   rebuffers 0; reacquires 0
+  Restarts:             0
+  Trim (ppm):           not used for this check
+  Added latency:        L_mix median of five 32.024 ms (mix of the client's captured endpoint to the mix of the server output, local mode, one clock). Wake log median padding 402 frames = 8.375 ms (the render-queue term within L_mix)
+
+Verdict:                PASS (items 11, 12, 13)
+Notes:                  No volume, mute, default device or format changed. Server and client were stopped by pid (53860, 7196). %LOCALAPPDATA%\lanmixer does not exist. L_mix is 0.49 ms higher than on 2026-12-14 (31.537), the same as the rise in target_ms (23.00 to 23.50). Run 1 of item 13 dropped 2 pulses (probe 58 of 59 detected); no cause was found, and the run is valid (96.6 %). This is A alone over 127.0.0.1, not C to A (story 0d662d).
+```
