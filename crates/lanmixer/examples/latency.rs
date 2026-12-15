@@ -78,8 +78,8 @@ struct Cli {
 struct Common {
     /// Run length after the quiet check, seconds (10 to 600). Long runs
     /// need a steady clock: the run is invalid when the time line bows by
-    /// 0.1 ms, which a rate drifting by 1.5 to 2 ppm over 600 s (about
-    /// 27 ppm over 30 s) does.
+    /// 0.1 ms, which a rate drifting by about 1.4 ppm (rising) to 2.1 ppm
+    /// (falling) over 600 s (about 28 to 42 ppm over 30 s) does.
     #[arg(long, global = true, default_value_t = 30.0)]
     duration: f64,
     /// Pulse peak level, dBFS (-60 to -6).

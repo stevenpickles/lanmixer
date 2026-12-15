@@ -27,16 +27,21 @@
 //!   check ([`TimelineFit::envelope_ns`]) takes the lowest point of each
 //!   tenth of the run against that line, so it sees a step only when a
 //!   whole tenth lies on the step's higher side. A step of ±0.3 ms or more
-//!   between 10 % and 90 % of the run is always caught (`timeline_lower_envelope`;
-//!   `manual_envelope_step_sweep` gave 0 misses in 400 runs per position
-//!   from 20 % to 80 %). Steps of ±0.15 and ±0.2 ms are caught from 20 % to
-//!   80 % and missed in 17.8 to 18.2 % of runs when the step is at 10 % or
-//!   90 %. In the first or the last tenth only a step whose short end is
-//!   the lower side is caught: a negative step in the first tenth or a
-//!   positive one in the last tenth escapes (100 % of runs). The rule also flags a bowed line: a rate that changes
-//!   linearly by `Δ` over a run of `T` s bows it by about `Δ·T/8`, so over
-//!   600 s a change of 1.5 to 2 ppm (the test's envelope: 108 µs at +1.5 ppm,
-//!   96 µs at −2 ppm) makes the run invalid; over 30 s it takes about 27 ppm.
+//!   between 10 % and 90 % of the run is always caught
+//!   (`timeline_lower_envelope`; `manual_envelope_step_sweep` gave 0 misses
+//!   in 400 runs per position from 10 % to 90 %). Steps of ±0.15 and
+//!   ±0.2 ms are caught from 20 % to 80 %; a -0.15 or -0.2 ms step exactly
+//!   at 10 % (17.8 % of runs) or a +0.15 or +0.2 ms step exactly at 90 %
+//!   (18.2 %) is missed, the opposite signs are caught (a boundary effect:
+//!   0 % misses at 10.2 % and 89.8 %). In the first or the last tenth only
+//!   a step whose short end is the lower side is caught: a negative step
+//!   in the first tenth or a positive one in the last tenth escapes (100 %
+//!   of runs at 2 to 8 % and 92 to 98 %; at 9.5 %, a -0.3 ms step is missed
+//!   in 36 %). The rule also flags a bowed line: a rate that changes
+//!   linearly by `Δ` over a run of `T` s bows it by about `Δ·T/8`, so the
+//!   run is invalid at about 1.4 ppm (rate rising) to 2.1 ppm (rate
+//!   falling) over 600 s (the test's envelope: 108 µs at +1.5 ppm, 96 µs,
+//!   just under the limit, at −2 ppm), and at about 28 to 42 ppm over 30 s.
 //! * [`OffsetSample`], [`fit_offset`]: the clock offset between two
 //!   machines, a line through the lowest-round-trip sample of each 1 s
 //!   window; its uncertainty is half the lowest round trip.
@@ -468,11 +473,14 @@ pub struct TimelineFit {
     /// for a straight envelope. A step of the line lifts the tenths on its
     /// higher side by about the step, whatever the fit's slope absorbed,
     /// but only a whole tenth counts: a step of ±0.3 ms or more between 10
-    /// % and 90 % of the run is always caught; ±0.15 and ±0.2 ms are missed
-    /// in up to 18 % of runs when the step is at 10 % or 90 %; in the first
-    /// or last tenth only a step with the short end on the lower side is
-    /// caught. A bowed line (a rate drifting by 1.5 to 2 ppm over 600 s)
-    /// also counts. A run above [`MAX_ENVELOPE_NS`] is invalid.
+    /// % and 90 % of the run is always caught; a -0.15 or -0.2 ms step at
+    /// 10 % (17.8 % of runs) or a +0.15 or +0.2 ms step at 90 % (18.2 %) is
+    /// missed, the opposite signs are caught; in the first or last tenth
+    /// only a step with the short end on the lower side is caught (the
+    /// others escape in 100 % of runs at 2 to 8 % and 92 to 98 %). A bowed
+    /// line also counts: a rate drifting by about 1.4 ppm (rising) to 2.1
+    /// ppm (falling) over 600 s, or 28 to 42 ppm over 30 s. A run above
+    /// [`MAX_ENVELOPE_NS`] is invalid.
     pub envelope_ns: f64,
     /// 99th percentile of the points' distance above the line, ns.
     pub resid_p99_ns: f64,

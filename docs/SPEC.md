@@ -5220,12 +5220,16 @@ Exit gates are judged at Gate 3 (PLAN §3).
   partly absorbed it, but only a whole tenth on the step's higher side
   counts: in simulation a step of ±0.3 ms or more between 10 % and 90 %
   of the run is always caught; ±0.15 and ±0.2 ms are caught from 20 % to
-  80 % and missed in 17.8 to 18.2 % of runs at 10 % and 90 %; in the first
-  or last tenth a step is caught only when the short end is the lower
-  side, so a negative step early or a positive step late escapes; a bowed
-  line is flagged too: a rate that drifts by 1.5 to 2 ppm over 600 s, or
-  about 27 ppm over 30 s, makes the run invalid, so long runs need a
-  steady clock), a capture
+  80 %, while a -0.15 or -0.2 ms step exactly at 10 % (17.8 % of runs) or
+  a +0.15 or +0.2 ms step exactly at 90 % (18.2 %) is missed and the
+  opposite signs are caught (a boundary effect: 0 % misses at 10.2 % and
+  89.8 %); in the first or last tenth a step is caught only when the
+  short end is the lower side, so a negative step early or a positive
+  step late escapes (100 % of runs at 2 to 8 % and 92 to 98 %; at 9.5 %, a
+  -0.3 ms step is missed in 36 %); a bowed line is flagged too: a rate
+  that drifts by about 1.4 ppm (rising) to 2.1 ppm (falling) over 600 s,
+  or about 28 to 42 ppm over 30 s, makes the run invalid, so long runs
+  need a steady clock), a capture
   reports a discontinuity or a ring overflow, half the lowest round trip
   is above 0.25 ms, fewer than 20 pulses or under 90 % match, or a tap
   was not quiet before the first pulse. **Repeatability** applies to run

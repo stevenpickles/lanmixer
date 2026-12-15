@@ -6,7 +6,7 @@ tags: ["epic:m2-windows", "model:sonnet", "release:0.2.1"]
 blocked_by: []
 assignee: "sonnet-worker"
 created_at: "2026-12-15T02:34:05Z"
-updated_at: "2026-12-15T03:11:47Z"
+updated_at: "2026-12-15T04:03:08Z"
 ---
 ## Requirements
 
@@ -96,3 +96,7 @@ Sweep (release, fraction of runs not flagged, blocks 480 and 336 x 200 seeds = 4
 Curvature, 600 s, 480-frame blocks (envelope): +1 ppm 72 us, -1 48; +1.5 108, -1.5 72; +2 144, -2 96. Threshold ~1.4 ppm (middle high) to ~2.1 ppm (ends high); docs say 1.5 to 2 ppm. 27 ppm at 30 s is the story's figure (Δ·T/8 scaling), not separately measured.
 
 Unmet: none.
+
+## [sonnet-worker] 2026-12-15 04:03 UTC · handoff
+Gate 2 round 1 wording fixes: curvature thresholds now +1.4 ppm (rising) / -2.1 ppm (falling) over 600 s and 28 to 42 ppm over 30 s; the 17.8/18.2 % miss rates are per sign at exactly 10 %/90 % (0 % at 10.2/89.8 %); the first/last-tenth "100 %" is stated for 2-8 % and 92-98 % (36 % at 9.5 % for -0.3 ms); 0.3 ms evidence cited from 10 % to 90 %; long module-doc line re-wrapped.
+Known test limit: the +0.3 ms at 5 % and -0.3 ms at 95 % asserts in timeline_lower_envelope do not exercise the end tenths; they still pass when the end tenths are excluded (the step is also seen by the other tenths). The end-tenth behaviour is documented from the sweep only.
